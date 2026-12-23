@@ -2,14 +2,21 @@
 mod bands;
 pub mod biff;
 mod cad;
+mod captions;
 mod charts;
 mod data;
 mod data_tables;
+mod digest;
 mod display;
 mod dxf;
+mod edges;
 #[cfg(test)]
 mod effort;
+mod folders;
+mod frames;
+mod item_numbers;
 mod legacy_cad;
+mod long_sheets;
 mod odf;
 mod ods;
 mod office;
@@ -19,22 +26,38 @@ mod visibility;
 mod workflows;
 pub mod worksheet;
 mod xls;
+#[doc(hidden)]
+pub mod xls_book;
 mod xls_filepass;
+mod xls_flat;
 mod xls_outline;
 mod xls_package;
+mod xls_pages;
 mod xls_records;
+mod xls_texts;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]
+pub use digest::Digest;
+#[doc(hidden)]
+pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
-pub use services::Scope;
+#[doc(hidden)]
+pub use pdf::page_table;
+pub use picture_signs::unread as unread_pictures;
+pub use picture_titles::picture_titles;
+pub use services::{Beside, Scope};
+#[doc(hidden)]
+pub use threads::beside;
 pub use unseen::unseen;
 
+mod looks;
 mod markup;
 mod media;
 mod media_files;
 mod mend;
+mod merged_start;
 mod pdf;
 mod pdf_accents;
 mod pdf_actual;
@@ -56,22 +79,28 @@ mod pdf_held;
 mod pdf_layers;
 mod pdf_ligatures;
 mod pdf_lines;
+mod pdf_marks;
 mod pdf_numbers;
 mod pdf_parts;
 mod pdf_points;
+mod pdf_raised;
 mod pdf_second;
 mod pdf_sheet;
 mod pdf_side;
 mod pdf_signs;
 mod pdf_spaces;
+mod pdf_stars;
 mod pdf_table_tags;
 mod pdf_tags;
+mod pdf_titles;
 mod pdf_torn;
 mod pdf_unseen;
 mod pdf_update;
 mod pdf_upright;
 mod pdf_wrapped;
 pub mod picture;
+mod picture_signs;
+mod picture_titles;
 mod pictures;
 mod powerbi;
 #[doc(hidden)]
@@ -79,27 +108,39 @@ pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
 mod ppt95;
+mod ppt_charts;
+mod ppt_feet;
 mod ppt_hidden;
 mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;
+mod ppt_runs;
+mod ppt_scene;
 mod ppt_tables;
 mod printed;
 mod properties;
+mod room;
 pub mod route;
 mod ruled;
 mod salvage;
 mod services;
 mod sheet_media;
 mod sheet_shapes;
+mod slide_feet;
+mod slide_order;
+mod slide_titles;
+mod small_lists;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;
 mod text_damage;
+mod threads;
 mod to_png;
 mod tree;
 mod uncached;
 mod unseen;
+mod usual;
+mod usual_cells;
 mod without_text;
 mod word_pictures;
 mod wordml;
@@ -110,9 +151,9 @@ pub use route::Route;
 pub use services::{Answer, Recognizer, Services, Tesseract};
 pub use to_png::to_png;
 
-fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> Result<()> {
+fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session) -> Result<()> {
     #[cfg(test)]
-    if bytes == b"Simulated internal reader failure" {
+    if bytes == b"Simulated internal reader failure"[..] {
         panic!("private document contents");
     }
     let options = session.options;
@@ -129,7 +170,8 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             | Format::Jsonl
             | Format::Xml
     ) {
-        if session.services.encoding.is_none()
+        let bytes = Vec::from(bytes);
+        let text = if session.services.encoding.is_none()
             && let Some((name, le)) = route::utf32_bom(&bytes)
         {
             out.field("encoding", name);
@@ -208,7 +250,8 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                 decoded
             };
             text_damage::gaps(out, decoded)
-        }
+        };
+        text.into()
     } else {
         bytes
     };
@@ -217,24 +260,14 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             powerbi::parse(out, &bytes, options.location_markers, false)?;
         }
         Format::Dxf | Format::Dwg => {
-            cad::parse(out, bytes, session.services.encoding.as_deref())?;
+            cad::parse(out, bytes.into(), session.services.encoding.as_deref())?;
             if session.ocr() {
                 media::linked(out, session);
             }
         }
         Format::Pdf => pdf::parse(out, bytes, session)?,
         f if f.is_picture() => media::standalone(out, session, &bytes)?,
-        Format::Docx
-        | Format::Pptx
-        | Format::Xlsx
-        | Format::Xlsm
-        | Format::Doc
-        | Format::Ppt
-        | Format::Pps
-        | Format::Xls
-        | Format::Odt
-        | Format::Odp
-        | Format::Ods => office::parse(out, bytes, session).map_err(|error| {
+        f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
             // All Office streams come from the bytes already in memory.
             // A failed checksum or decompression is a document error.
             match error {
@@ -276,14 +309,20 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     } else {
                         text
                     };
-                    if format == Format::Md {
-                        doctwill_layout::text(out, text, true)?;
+                    let end = if format == Format::Md {
+                        let end = doctwill_layout::text(out, text, true)?;
                         properties::front_matter(out, text);
+                        end
                     } else if let Some((text, margins)) = printed::clear(text) {
-                        doctwill_layout::text(out, &text, false)?;
+                        let end = doctwill_layout::text(out, &text, false)?;
                         out.field("page_furniture", margins);
+                        end
                     } else {
-                        doctwill_layout::text(out, text, false)?;
+                        doctwill_layout::text(out, text, false)?
+                    };
+                    if let Some(end) = end {
+                        let limit = room::reached(&end.limit).ok_or(end.limit)?;
+                        room::ends_after(out, "line", end.lines, limit)?;
                     }
                 }
                 Format::Json | Format::Jsonl => {
@@ -311,6 +350,8 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             }
         }
     }
+    captions::mark(&mut out.doc);
+    item_numbers::mark(&mut out.doc, out.limits.max_output_bytes);
     without_text::file(out);
     Ok(())
 }

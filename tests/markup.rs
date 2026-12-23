@@ -1,5 +1,5 @@
 //! XML, HTML, RTF and mail: what a reader must find again in the text.
-use doctwill::{Document, Error, Kind, Loader};
+use doctwill::{Document, Error, Format, Kind, Loader};
 
 fn read(name: &str, text: &str) -> Document {
     Loader::default()
@@ -144,7 +144,7 @@ fn xml_documents_read_as_text() {
     assert_eq!(
         text,
         "Fast [1], see [the data](https://example.test/d) and [b1].\n\n\
-         H_{2}O x_{1}^{2} [Note.]\n\n1. One\n\n   - Deep\n\n(b) Two\n\n```\na\n  b\n```\n\n\
+         H<sub>2</sub>O x_{1}^{2} [Note.]\n\n1. One\n\n   - Deep\n\n(b) Two\n\n```\na\n  b\n```\n\n\
          **note**: Mind the gap."
     );
 }
@@ -181,7 +181,7 @@ fn xml_feeds_show_the_html_they_carry() {
         "{}",
         doc.content
     );
-    assert!(doc.content.contains("description: 2 < 3 and <T> stays"));
+    assert!(doc.content.contains("description: 2 < 3 and \\<T> stays"));
     // XHTML inside of XML follows XML rules.
     let doc = read(
         "cms.xml",
@@ -203,8 +203,8 @@ fn xml_values_are_html_only_where_their_place_says_so() {
 <rights type="html">&lt;p&gt;Free &lt;b&gt;now&lt;/b&gt;&lt;/p&gt;</rights></entry></feed>"#,
     );
     for text in [
-        "summary: Write <p>Hello</p> in the file.",
-        "content: Wrap it in <div><p>x</p></div>.",
+        "summary: Write \\<p>Hello\\</p> in the file.",
+        "content: Wrap it in \\<div>\\<p>x\\</p>\\</div>.",
         "Free **now**",
     ] {
         assert!(doc.content.contains(text), "{text}\n{}", doc.content);
@@ -215,8 +215,8 @@ fn xml_values_are_html_only_where_their_place_says_so() {
          <pre>&lt;p&gt;Hi&lt;/p&gt;\n&lt;p&gt;Bye&lt;/p&gt;</pre></doc>",
     );
     for text in [
-        "code: <p>Hello</p>",
-        "literal: <div></div>",
+        "code: \\<p>Hello\\</p>",
+        "literal: \\<div>\\</div>",
         "```\n<p>Hi</p>\n<p>Bye</p>\n```",
     ] {
         assert!(doc.content.contains(text), "{text}\n{}", doc.content);
@@ -233,11 +233,33 @@ fn xml_values_are_html_only_where_their_place_says_so() {
     for text in [
         "description: Price **12** EUR",
         "**/rss/channel/item/encoded**\n\nRain  \nnow",
-        "note: Price <b>13</b> EUR",
+        "note: Price \\<b>13\\</b> EUR",
         "body: Hello **you**",
     ] {
         assert!(doc.content.contains(text), "{text}\n{}", doc.content);
     }
+}
+
+#[test]
+fn an_ampersand_in_xml_that_begins_no_reference_stands_for_itself() {
+    let load = |text: &str| {
+        let xml = format!(r#"<list><!-- a & b --><buyer at="1&2">{text}</buyer></list>"#);
+        Loader::default().load_bytes("a.xml", xml.into_bytes())
+    };
+    let doc = load("R & D at AT&T, &#53&#54 <![CDATA[x & y]]> &amp; Co.").unwrap();
+    assert!(
+        doc.content.contains("R & D at AT&T, &#53&#54 x & y & Co."),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("1&2"), "{}", doc.content);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    // With the name of a sign that only HTML knows
+    let doc = load("Fish & Chips&nbsp;5&euro;").unwrap();
+    assert!(doc.content.contains("Fish & Chips 5€"), "{}", doc.content);
+    assert_eq!(doc.warnings.len(), 1, "{:?}", doc.warnings);
+    // What is broken in another way too is refused as before.
+    assert!(load("R & D</list>").is_err());
 }
 
 #[test]
@@ -406,7 +428,7 @@ fn html_shows_controls_terms_and_text_for_readers_without_scripts() {
              <p>x <math><msup><mi>a</mi><mn>2</mn></msup></math> <svg><title>Logo</title><text>Up</text></svg></p>\
              <p>Auf&shy;gabe&nbsp;1&nbsp;</p><p>&nbsp;</p>"
         ),
-        "H_{2}O ~~5~~ “so” 漢(kan)\n\nx a^{2} Up\n\nAufgabe 1"
+        "H<sub>2</sub>O ~~5~~ “so” 漢(kan)\n\nx a^{2} Up\n\nAufgabe 1"
     );
     // Formulas come with a copy for the eye. Other signs are no copy.
     assert_eq!(
@@ -658,14 +680,37 @@ fn html_tables_that_only_place_content_are_read_in_order() {
 }
 
 #[test]
+fn html_numbers_that_count_nothing_keep_their_backslash() {
+    for (text, markdown) in [
+        ("1. five", "1. five"),
+        ("12) five", "12) five"),
+        ("1. <b>Five</b> # 5", "1. **Five** # 5"),
+        ("1. -5 °C", "1. -5 °C"),
+        ("1986. A year", "1986\\. A year"),
+        ("4. 5. 2024", "4\\. 5. 2024"),
+        ("2. # five", "2\\. # five"),
+        ("1. &gt; five", "1\\. > five"),
+        ("1. * five", "1\\. * five"),
+        ("1. ``` five", "1\\. ``` five"),
+        ("1. - five<br>2. ~~~", "1\\. - five  \n2\\. ~~~"),
+        ("<ul><li>1. five</li></ul>", "*   1\\. five"),
+        ("<blockquote>1. five</blockquote>", "> 1. five"),
+    ] {
+        let shown = html(&format!("<p>Seven</p><div>{text}</div>"));
+        assert_eq!(shown.trim_end(), format!("Seven\n\n{markdown}"));
+    }
+}
+
+#[test]
 fn html_lists_keep_their_labels_and_nesting() {
+    // A viewer would show 2 and 3 for the numbers with a backslash.
     assert_eq!(
         html("<ol><li>one<ol type=a><li>x<li value=27>y</ol><li value=5>five<li><li>seven</ol>"),
-        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n6.\n7.  seven"
+        "1.  one\n\n    a. x\n\n    aa. y\n\n5\\.  five\n\n6.\n7.  seven"
     );
     assert_eq!(
         html("<ol type=I start=4><li>a<li>b</ol><ol reversed><li>c<li>d</ol><ul><li><li>e</ul>"),
-        "IV. a\n\nV. b\n\n2.  c\n1.  d\n\n*   e"
+        "IV. a\n\nV. b\n\n2.  c\n\n1\\.  d\n\n*   e"
     );
     // A table ends the list around it, so the text below moves to the edge.
     let table = "<table><tr><td>1<td>2</table>";
@@ -763,7 +808,7 @@ fn deep_html_keeps_text_and_shallow_structure_on_pages_and_in_mail() {
 fn deep_tables_keep_their_text_in_the_last_safe_cell() {
     let html = format!(
         "{}deepest{}",
-        "<table border=1><tr><td>no<td>label ".repeat(45),
+        "<table border=1><tr><th>no<th>label<tr><td>1<td>".repeat(45),
         "</td></tr></table>".repeat(45)
     );
     let doc = read("a.html", &html);
@@ -1022,10 +1067,13 @@ fn rtf_paragraphs_keep_headings_lists_and_marks() {
 }");
     assert_eq!(
         doc.content,
-        "Plain title\n\n# Intro\n\nBody **bold** and *it*^{2} ~~gone~~ xy\n\n\
+        "# Plain title\n\n# Intro\n\nBody **bold** and *it*<sup>2</sup> ~~gone~~ xy\n\n\
          - bullet one\n    - nested\n1. num one\n2. num two\n\n## Second part\n\n\\# not a heading"
     );
-    assert_eq!(kinds(&doc, Kind::Heading), ["# Intro", "## Second part"]);
+    assert_eq!(
+        kinds(&doc, Kind::Heading),
+        ["# Plain title", "# Intro", "## Second part"]
+    );
     assert_eq!(doc.metadata.fields["title"], "Doc T");
 }
 
@@ -1037,6 +1085,7 @@ fn rtf_tables_keep_merges_headers_and_nested_tables() {
 \trowd\clvmgf\cellx1000\cellx2000\cellx3000\pard\intbl Tall\cell X\cell Y\par Y2\cell\row
 \trowd\clvmrg\cellx1000\cellx2000\cellx3000\pard\intbl\cell Z\cell
 \pard\intbl\itap2 I1\nestcell I2\nestcell{\*\nesttableprops\trowd\cellx500\cellx900\nestrow}{\nonesttables\par}
+\pard\intbl\itap2 3\nestcell 4\nestcell{\*\nesttableprops\trowd\cellx500\cellx900\nestrow}{\nonesttables\par}
 \pard\intbl\itap1 W\cell\row
 \pard after\par}");
     assert_eq!(doc.tables.len(), 2, "{}", doc.content);
@@ -1052,31 +1101,20 @@ fn rtf_tables_keep_merges_headers_and_nested_tables() {
     let inner = &doc.tables[1];
     let parent = inner.parent_cell.as_ref().unwrap();
     assert_eq!((parent.table_index, parent.row, parent.column), (0, 4, 3));
-    assert_eq!((inner.rows, inner.columns), (1, 2));
+    assert_eq!((inner.rows, inner.columns), (2, 2));
     assert!(doc.content.contains("Y<br> Y2"), "{}", doc.content);
     assert!(doc.content.ends_with("after"), "{}", doc.content);
 }
 
 #[test]
-fn rtf_nested_table_preserves_preceding_outer_cell_text() {
+fn a_line_of_an_rtf_table_in_a_cell_stands_below_the_text_before_it() {
     let doc = rtf(r"{\rtf1\ansi
 \trowd\cellx2000\cellx4000
 \intbl OuterLeft\cell OuterRight{\*\nesttableprops\trowd\cellx1000}\intbl\itap2 InnerCell\nestcell\nestrow\cell\row
 }");
-    assert_eq!(doc.tables.len(), 2, "{}", doc.content);
-    assert!(
-        doc.content.contains("| OuterLeft | OuterRight |"),
-        "{}",
-        doc.content
-    );
-    assert!(doc.content.contains("| InnerCell |"), "{}", doc.content);
-    assert!(
-        !doc.content.contains("OuterRightInnerCell"),
-        "{}",
-        doc.content
-    );
-    let parent = doc.tables[1].parent_cell.as_ref().unwrap();
-    assert_eq!((parent.table_index, parent.row, parent.column), (0, 1, 2));
+    assert_eq!(doc.tables.len(), 1, "{}", doc.content);
+    let row = "| OuterLeft | OuterRight<br>InnerCell |";
+    assert!(doc.content.contains(row), "{}", doc.content);
 }
 
 #[test]
@@ -1185,8 +1223,14 @@ fn rtf_that_is_damaged_or_hostile_fails_cleanly() {
     let doc = rtf(r"{\rtf1\ansi Hello {\b world");
     assert_eq!(doc.content, "Hello **world**");
     assert_eq!(doc.warnings.len(), 1);
+    // Words alone are a text under another name. RTF that lost its start is neither.
+    let doc = bytes("note.rtf", b"plain words").unwrap();
+    assert_eq!(
+        (doc.content.as_str(), doc.metadata.format),
+        ("plain words", Format::Txt)
+    );
     assert!(matches!(
-        bytes("note.rtf", b"plain words"),
+        bytes("note.rtf", br"\ansi\pard plain words\par}"),
         Err(Error::Invalid(_))
     ));
     let doc = rtf(r"{\rtf1 before\bin99999999 }after}");
@@ -1286,7 +1330,10 @@ fn rtf_marks_never_split_a_word() {
     let doc = rtf(
         r"{\rtf1 jams,c{\i oated in toffee}, x{\super 2}, {\b whole} {\v\*\cs7 gone}{\i0\*\cs7 kept}\par}",
     );
-    assert_eq!(doc.content, "jams,coated in toffee, x^{2}, **whole** kept");
+    assert_eq!(
+        doc.content,
+        "jams,coated in toffee, x<sup>2</sup>, **whole** kept"
+    );
 }
 
 #[test]
@@ -1428,8 +1475,8 @@ secret note text
     assert_eq!(
         doc.content,
         "# Quarterly plan\n\n\
-         From: Jürgen <j@example.com>  \n\
-         To: Bob <bob@example.com>, team@example.com  \n\
+         From: Jürgen \\<j@example.com>  \n\
+         To: Bob \\<bob@example.com>, team@example.com  \n\
          Cc: Team: x@example.com, y@example.com;  \n\
          Date: Tue, 3 Feb 2026 10:00:00 +0800\n\n\
          Plain body\n\n\
@@ -1809,8 +1856,8 @@ fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
         "Repeats: every 2 weeks, until 2027-03-31 01:00 UTC",
         "Summary: Valve holiday\nStart: 2026-12-24\nDuration: 1 d",
         "Location: Room 4B; Building 2",
-        "Organizer: Alice Lin <alice@example.org>",
-        "Attendees: Bob Wu <bob@example.org>",
+        "Organizer: Alice Lin \\<alice@example.org>",
+        "Attendees: Bob Wu \\<bob@example.org>",
         "Description: Bring notes\nCheck specs",
     ] {
         assert!(
@@ -2604,6 +2651,46 @@ fn xml_spreadsheetml_2003_reads_sheets_formats_merges_and_hides_styles() {
         unseen(&doc),
         r#"{"sheets":1,"rows":1,"columns":1,"cells":1,"notes":1}"#
     );
+}
+
+#[test]
+fn excel_2003_xml_shows_truth_as_its_formats_say() {
+    let cell = |style: &str, value: u8| {
+        format!(r#"<Cell ss:StyleID="{style}"><Data ss:Type="Number">{value}</Data></Cell>"#)
+    };
+    let style = |id: &str, name: &str| {
+        format!(r#"<Style ss:ID="{id}"><NumberFormat ss:Format="{name}"/></Style>"#)
+    };
+    let xml = format!(
+        r#"<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles>{}{}{}</Styles><Worksheet ss:Name="S"><Table><Row>{}{}{}</Row></Table></Worksheet></Workbook>"#,
+        style("a", "Yes/No"),
+        style("b", "True/False"),
+        style("c", "On/Off"),
+        cell("a", 1),
+        cell("b", 0),
+        cell("c", 1),
+    );
+    let doc = read("a.xls", &xml);
+    assert!(
+        doc.content.contains("| Yes | False | On |"),
+        "{}",
+        doc.content
+    );
+}
+
+#[test]
+fn excel_2003_xml_that_names_its_columns_again_and_again_is_refused() {
+    let columns = |count: usize| {
+        let column = r#"<Column ss:Index="1" ss:Span="16383" ss:Hidden="1"/>"#.repeat(count);
+        let xml = format!(
+            r#"<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="S"><Table>{column}<Row><Cell><Data ss:Type="String">hidden</Data></Cell></Row></Table></Worksheet></Workbook>"#
+        );
+        Loader::default().load_bytes("a.xls", xml.into_bytes())
+    };
+    let doc = columns(64).unwrap();
+    assert!(!doc.content.contains("hidden"), "{}", doc.content);
+    let error = columns(65).unwrap_err().to_string();
+    assert!(error.contains("max_columns"), "{error}");
 }
 
 #[test]

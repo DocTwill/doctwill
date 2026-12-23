@@ -35,8 +35,8 @@ UNICODE = (
     b" /CMapName /Adobe-Identity-UCS def /CMapType 2 def"
     b" 1 begincodespacerange <0000> <FFFF> endcodespacerange"
     b" 1 beginbfrange <0000> <00FF> <0000> endbfrange"
-    b" 6 beginbfchar <6B3E> <6B3E> <9805> <9805> <76EE> <76EE> <7BC0> <7BC0>"
-    b" <540D> <540D> <7A31> <7A31> endbfchar"
+    b" 5 beginbfchar <516C> <516C> <5370> <5370> <7701> <7701> <7565> <7565>"
+    b" <8A18> <8A18> endbfchar"
     b" endcmap CMapName currentdict /CMap defineresource pop end end"
 )
 # Two bytes a glyph, each code the Unicode of its letter.
@@ -106,7 +106,7 @@ def test_letters_of_a_font_with_two_bytes_a_glyph(tmp_path):
         # moves of two sizes between letters, none of them clearly a word gap
         (b"(A)-180(B)-300(C)-180(D)-300(E)-180(F)", "A B C D E F"),
         # a leader of dots, signs and no letters
-        (b"(Data)-300(.)-300(.)-300(.)-300(.)-300(.)-1500(12)", "Data . . . . . 12"),
+        (b"(Data)-300(.)-300(.)-300(.)-300(.)-300(.)-1500(1.2)", "Data . . . . . 1.2"),
         # a row of a font table: cells of signs at one pitch, a blank cell first
         (b"( )-651(+)-651(=)-651(~)-651(;)-651(:)-651(!)", "+ = ~ ; : !"),
         # cells of a row at one pitch, a space inside two of them
@@ -119,12 +119,12 @@ def test_moves_that_part_words_stay_spaces(tmp_path, array, words):
     assert words in read(tmp_path, array)
 
 
-def test_cells_of_a_script_without_word_spaces_stay_apart(tmp_path):
-    # the heads of narrow columns at one pitch, the last head further apart:
-    # Han parts no words with spaces, so these moves part cells
-    heads = b"<6B3E>-2000<9805>-2000<76EE>-2000<7BC0>-2000<540D>-5000<7A31>"
+def test_letters_of_a_script_without_word_spaces_are_one_word_up_to_a_wider_move(tmp_path):
+    # Han parts no words with spaces: letters at one pitch are a word that is set wider, as in
+    # the "\u516c \u5370 \u7701 \u7565" of a letter. The heads of narrow columns are set so more rarely.
+    heads = b"<516C>-2000<5370>-2000<7701>-2000<7565>-5000<8A18>"
     text = read(tmp_path, heads, font=WIDE)
-    assert "\u6b3e \u9805 \u76ee \u7bc0 \u540d" in text, text
+    assert "\u516c\u5370\u7701\u7565 \u8a18" in text, text
 
 
 # Helvetica with the widths of its letters a to o written out.
@@ -181,6 +181,29 @@ def test_negative_tc_cancelled_by_tj_in_single_word_array(tmp_path):
     text = " ".join(doctwill.load(str(write(tmp_path / "neg_tc.pdf", objects))).content.split())
     assert "RANGERS" in text, text
     assert "THE CAT" in text, text
+
+
+@pytest.mark.parametrize("turn", [b"10 0 0 10", b"0 10 -10 0"])
+def test_a_number_with_negative_tc_stays_whole_where_two_digits_need_no_move(tmp_path, turn):
+    """A producer that moves the pen between the letters writes two of them in one string where the
+    move would be the usual one. The others still undo the negative `Tc`, and a wide move parts words."""
+    content = (
+        b"BT /F1 1 Tf -0.116 Tc %s 72 600 Tm "
+        b"[(4)-149(7)-67(22)-46(5)-163(-)-72(1)-75(9)] TJ "
+        b"%s 172 600 Tm [(N)-90(o)-66(rt)-80(h)-420(p)-90(i)-67(er)] TJ ET" % (turn, turn)
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>"
+        ),
+        4: stream(content),
+        **HELVETICA,
+    }
+    text = " ".join(doctwill.load(str(write(tmp_path / "number.pdf", objects))).content.split())
+    assert text == "47225-19 North pier", text
 
 
 def test_negative_tc_tj_array_preserves_last_glyph_ink_edge(tmp_path):

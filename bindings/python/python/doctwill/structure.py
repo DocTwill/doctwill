@@ -6,7 +6,8 @@ import itertools
 import re
 from collections import Counter
 from dataclasses import replace
-from statistics import median
+
+from ._index import FIGURES, heading_text
 
 # A heading must be a source block, never a generated summary or a data cell.
 _SCOPE = re.compile(
@@ -27,8 +28,9 @@ _LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
 _ENTRY = re.compile(r"\s*\S+\s+\S.*?(?:\t| {3}|(?:[.…·_]\s?){3})\s*(?:\d{1,4}|[ivxlc]{1,7})\W*$")
 # These characters take the room of two letters, and a line can end between any two of them.
 _WIDE = r"\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60"
-_ROOM = re.compile(f"[{_WIDE}]")
-_FIRST = re.compile(rf"[^\s{_WIDE}]{{1,20}}|\S")
+# Few texts ask for these two, and a set of so many characters takes long to compile.
+_ROOM = f"[{_WIDE}]"
+_FIRST = rf"[^\s{_WIDE}]{{1,20}}|\S"
 _STOPS = (".", "!", "?", ":", ";", "。", "！", "？", "：", "；")
 # Room between or before words sets a mark at the right side of the page, or parts the columns of a table.
 _GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
@@ -36,6 +38,8 @@ _GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
 _SIGNS = re.compile(r"[_=\[\]{}<>$;\\`]")
 # Wrapped lines are rarely shorter. In a list, or below a title, all lines can be.
 _WRAPPED = 50
+# No caption of a figure or a table has more characters.
+_CAPTION = 4_000
 _TEXT = {"normal", "text", "paragraph", "heading", "title", "section"}
 _ANCHORS = {"heading", "sheet", "grid"}
 _BOUND = {
@@ -72,6 +76,13 @@ def _height(b):
     return 0
 
 
+def _median(values):
+    """The middle one of some numbers. The module `statistics` takes longer to load than a small file to read."""
+    values = sorted(values)
+    half = len(values) // 2
+    return values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2
+
+
 def _numbering(text):
     first = text[:1]
     if first not in _BEGINS and first.isascii():
@@ -86,7 +97,7 @@ def _numbering(text):
 
 
 def _columns(text):
-    return len(text.expandtabs()) + (0 if text.isascii() else len(_ROOM.findall(text)))
+    return len(text.expandtabs()) + (0 if text.isascii() else len(re.findall(_ROOM, text)))
 
 
 class Lines:
@@ -124,7 +135,7 @@ class Lines:
         room = max(_WRAPPED, *columns)
         self._joined.update(dict.fromkeys(range(first, last + 1)))
         for place, (above, text) in enumerate(itertools.pairwise(texts)):
-            word = _FIRST.search(text)
+            word = re.search(_FIRST, text)
             # A sentence ends there, or the line is drawn.
             if not word or above.endswith(_STOPS) or not any(map(str.isalnum, above)):
                 continue
@@ -143,7 +154,7 @@ def _candidates(graph):
     heights = [
         _height(b) for b in graph.blocks if b.kind in _TEXT and len(b.text) > 45 and b.source.get("bbox_pt")
     ]
-    body = median(heights) if heights else 0
+    body = _median(heights) if heights else 0
     seen = Counter()
     out = []
     lines = Lines((b.kind, b.source, b.text) for b in graph.blocks)
@@ -353,7 +364,7 @@ def _column_names(node, lookup, back, known, inherited=frozenset()):
             break
         seen.add(node.id)
         chain.append(node.id)
-        if node.id not in inherited:
+        if node.id not in inherited and not node.attributes.get("unnamed"):
             found = rule_names(node.text or "")
             if found:
                 break
@@ -382,7 +393,7 @@ def inherited_names(graph, lookup):
     that row is data. A Markdown part gets the line of names, an HTML part the names of each of its columns."""
     from ._merged import _first_row
 
-    inherited = {e["source"] for e in graph.relations if e["type"] == "continues" and e.get("inherited")}
+    inherited = _without_names(graph, lookup)
     if not inherited:
         return {}
     back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
@@ -407,6 +418,47 @@ def inherited_names(graph, lookup):
     return found
 
 
+def _without_names(graph, lookup):
+    """The parts that go on with a table of an earlier page and name no columns: the reader says so of a part that
+    prints no header as the first one does, or no row of the part reads like names."""
+    return {
+        e["source"]
+        for e in graph.relations
+        if e["type"] == "continues"
+        and (e.get("inherited") or e["source"] in lookup and lookup[e["source"]].attributes.get("unnamed"))
+    }
+
+
+def naming_tables(graph, lookup):
+    """The same as `inherited_names` for the tables that the native code cuts: for each later part without names of its
+    own, the ID of the part that names its columns."""
+    later = _without_names(graph, lookup)
+    if not later:
+        return {}
+    back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
+    heads, found = {}, {}
+    for key in later:
+        table = graph._table(lookup[key]) if key in lookup else None
+        if table is None:
+            continue
+        chain, at = {}, back.get(key)
+        while at not in heads and at in lookup and at not in chain:
+            chain[at] = None
+            if at not in later:
+                heads[at] = None if lookup[at].attributes.get("unnamed") else at
+                break
+            at = back.get(at)
+        head = heads.get(at)
+        heads.update(dict.fromkeys(chain, head))
+        first = graph._table(lookup[head]) if head else None
+        if not first or first["columns"] != table["columns"]:
+            continue
+        # The same names printed again are the header of this part.
+        if not table["header_rows"] or table["headers"] != first["headers"]:
+            found[key] = head
+    return found
+
+
 def _header_of(node, lookup, back, heads, inherited):
     """The header of a merged table, as `header()` reads it, from the part that heads the table: the first part
     back from `node` that is not itself without a header. `heads` holds the answer of each part already read, for
@@ -421,7 +473,7 @@ def _header_of(node, lookup, back, heads, inherited):
         seen.add(node.id)
         chain.append(node.id)
         if node.id not in inherited:
-            found = header((node.text or "").split("\n"))
+            found = None if node.attributes.get("unnamed") else header((node.text or "").split("\n"))
             break
         node = lookup.get(back.get(node.id))
     for key in chain:
@@ -444,7 +496,7 @@ def _link_index(graph, lookup):
     links = {}
     # The part of a table that each later part continues, back to the part that names its columns.
     back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
-    inherited = {e["source"] for e in graph.relations if e["type"] == "continues" and e.get("inherited")}
+    inherited = _without_names(graph, lookup)
     known = {}
     for edge in graph.relations:
         key = edge["source"]
@@ -460,7 +512,8 @@ def _link_index(graph, lookup):
                 source={"sheet": edge["sheet"], "cell": edge["address"]},
             )
         elif signal == "caption":
-            ref["title"] = node.text
+            # Each passage of a table has it. A file can call a whole chapter a title.
+            ref["title"] = node.text[:_CAPTION]
         elif signal == "continues":
             names = [edge[k] for k in ("caption", "header") if edge.get(k)]
             ref["title"] = " · ".join(names) or f"Table on page {node.source['page']}"
@@ -541,6 +594,8 @@ def _furniture(graph):
     for b in graph.blocks:
         if b.text and b.source.get("page") is not None:
             pages.setdefault(b.source["page"], []).append(b)
+    if len(pages) < 3:
+        return set()
     seen = {}
     for page, blocks in pages.items():
         lettered = [i for i, b in enumerate(blocks) if any(c.isalpha() for c in b.text)]
@@ -550,8 +605,9 @@ def _furniture(graph):
             above = bool(lettered) and lettered[0] < i
             below = bool(lettered) and lettered[-1] > i
             place = "head" if below and not above else "foot" if above and not below else ""
-            numbers = [int(n) for n in re.findall(r"\d+", _clean(b.text))]
-            seen.setdefault(_shape(b.text), {}).setdefault(page, (numbers, place))
+            parts = re.split(r"(\d+)", _clean(b.text))
+            shape, numbers = tuple(parts[::2]), [int(n) for n in parts[1::2]]
+            seen.setdefault(shape, {}).setdefault(page, (numbers, place))
     out = set()
     for shape, found in seen.items():
         if len(found) < 3:
@@ -579,12 +635,12 @@ def _without_furniture(text, ancestors, furniture):
     it to drown, and a number alone names nothing."""
     lines, changed = text.split("\n"), False
     for i, line in enumerate(lines):
-        parts = line.split(" › ")
+        parts = heading_text(line).split(" › ")
         if not all(p in ancestors for p in parts):
             continue
-        kept = " › ".join(p for p in parts if _shape(p) not in furniture)
-        if kept != line:
-            lines[i], changed = kept or None, True
+        kept = [p for p in parts if _shape(p) not in furniture]
+        if len(kept) < len(parts):
+            lines[i], changed = " › ".join(kept) or None, True
     kept = "\n".join(line for line in lines if line is not None)
     return kept if changed and any(c.isalpha() for c in kept) else text
 
@@ -598,16 +654,30 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
     links = _link_index(graph, lookup)
     furniture = _furniture(graph)
     original = {b.id: b for b in graph.blocks}
+    paths = {}
+
+    def path_to(b):
+        """The headings above a block, the same for all blocks of a section."""
+        if b.parent not in paths:
+            paths[b.parent] = title_path(lookup, b)
+        return paths[b.parent]
+
     result = []
     for c in chunks:
-        nodes = title_path(lookup, lookup[c.block_ids[0]])
+        above = path_to(lookup[c.block_ids[0]])
+        nodes = above[:]
         # No conflicting title is propagated over a heading boundary inside an existing chunk.
         for key in c.block_ids[1:]:
             if not nodes:
                 break
-            other = title_path(lookup, lookup[key])
+            other = path_to(lookup[key])
+            if other is above:
+                continue
             while nodes and (len(other) < len(nodes) or nodes[-1].id != other[len(nodes) - 1].id):
                 nodes.pop()
+        # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
+        first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
+        path = path_to(lookup[c.block_ids[first]]) if c.places else nodes
         refs = [
             {
                 "id": n.id,
@@ -616,14 +686,10 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                 "source": n.source,
                 "signal": n.attributes.get("outline_signal", "native"),
             }
-            for n in nodes
+            for n in path
         ]
         # Keep sheet coordinates, slide numbers and physical CAD placements explicit.
-        if (
-            c.parent in lookup
-            and lookup[c.parent].kind == "grid"
-            and not any(n.id == c.parent for n in nodes)
-        ):
+        if c.parent in lookup and lookup[c.parent].kind == "grid" and not any(n.id == c.parent for n in path):
             grid = lookup[c.parent]
             refs.append(
                 {
@@ -657,11 +723,11 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
         if not refs or c.sources[0].get("layout") or c.sources[0].get("slide"):
             refs.append(
                 {
-                    "id": c.block_ids[0],
-                    "kind": lookup[c.block_ids[0]].kind,
+                    "id": c.block_ids[first],
+                    "kind": lookup[c.block_ids[first]].kind,
                     "signal": "source",
-                    "source": c.sources[0],
-                    "title": _scope_label(c.sources[0]) or graph.filename,
+                    "source": c.sources[first],
+                    "title": _scope_label(c.sources[first]) or graph.filename,
                 }
             )
         view = getattr(c, "index_text", None)
@@ -669,5 +735,18 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
             view = _compose(c.text, nodes, budget, measure) if index_titles else c.text
             if furniture:
                 view = _without_furniture(view, _ancestors(original, c.block_ids), furniture)
-        result.append(GraphChunk(c.text, c.block_ids, c.sources, c.parent, c.index, view, refs, rows=c.rows))
+        result.append(
+            GraphChunk(
+                c.text,
+                c.block_ids,
+                c.sources,
+                c.parent,
+                c.index,
+                view,
+                refs,
+                rows=c.rows,
+                columns=c.columns,
+                places=c.places,
+            )
+        )
     return result

@@ -408,8 +408,8 @@ impl EncryptDict {
             std_cf.insert("CFM".to_string(), Object::Name(cfm));
             std_cf.insert("AuthEvent".to_string(), Object::Name("DocOpen".to_string()));
             std_cf.insert("Length".to_string(), Object::Integer(16));
-            cf_dict.insert("StdCF".to_string(), Object::Dictionary(std_cf));
-            dict.insert("CF".to_string(), Object::Dictionary(cf_dict));
+            cf_dict.insert("StdCF".to_string(), Object::Dictionary(std_cf.into()));
+            dict.insert("CF".to_string(), Object::Dictionary(cf_dict.into()));
             dict.insert("StmF".to_string(), Object::Name("StdCF".to_string()));
             dict.insert("StrF".to_string(), Object::Name("StdCF".to_string()));
         }
@@ -421,13 +421,13 @@ impl EncryptDict {
             std_cf.insert("CFM".to_string(), Object::Name("AESV3".to_string()));
             std_cf.insert("AuthEvent".to_string(), Object::Name("DocOpen".to_string()));
             std_cf.insert("Length".to_string(), Object::Integer(32));
-            cf_dict.insert("StdCF".to_string(), Object::Dictionary(std_cf));
-            dict.insert("CF".to_string(), Object::Dictionary(cf_dict));
+            cf_dict.insert("StdCF".to_string(), Object::Dictionary(std_cf.into()));
+            dict.insert("CF".to_string(), Object::Dictionary(cf_dict.into()));
             dict.insert("StmF".to_string(), Object::Name("StdCF".to_string()));
             dict.insert("StrF".to_string(), Object::Name("StdCF".to_string()));
         }
 
-        Object::Dictionary(dict)
+        Object::Dictionary(dict.into())
     }
 }
 

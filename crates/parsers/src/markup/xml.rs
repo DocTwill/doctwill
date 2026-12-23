@@ -3,7 +3,7 @@
 //! `name: value` lines under its path. Path, slash and label join to the XPath
 //! of a value by local names, so a quoted line can be found in the file again.
 use super::{Node, Plan, Words, citations, fenced, formula, html, numeral, paragraph, xhtml};
-use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, marks};
 use doctwill_renderers::Grid;
 use std::{
     borrow::Cow,
@@ -316,8 +316,8 @@ pub(super) fn annotate(node: Element, words: &mut Words, begin: usize) {
     {
         let label = words.text[begin..].trim();
         if !label.is_empty() && !url.ends_with(label) {
-            words.text.insert(begin, '[');
-            words.text.push_str(&format!("]({url})"));
+            words.text.insert_str(begin, &marks::own("["));
+            marks::put(&mut words.text, &format!("]({url})"));
         }
     }
     for unit in ["unit", "units", "uom", "unitCode", "currency", "currencyID"] {
@@ -617,22 +617,13 @@ struct Fields {
     size: usize,
 }
 
-/// Stands for a backslash that only Markdown needs while the text of a block is put together. The
-/// text of XML itself has no escapes, that of HTML inside it has, and no XML holds this character.
-const ESCAPE: &str = "\u{2}";
-
-/// A line of HTML with its escapes told apart from the backslashes of its own.
+/// A line of HTML, which has its marks and escapes.
 fn marked(line: Cow<'_, str>) -> String {
-    let line = line.into_owned();
-    if line.contains(ESCAPE) {
-        return line.replace(ESCAPE, "");
-    }
-    let escapes = doctwill_core::plain::escapes(&line);
-    let mut bytes = line.into_bytes();
-    for at in escapes {
-        bytes[at] = ESCAPE.as_bytes()[0];
-    }
-    String::from_utf8(bytes).expect("one ASCII sign in the place of another")
+    marks::own(&line)
+}
+
+fn bold(text: &str) -> String {
+    marks::own("**") + text + &marks::own("**")
 }
 
 struct Walk<'a, 'o> {
@@ -651,15 +642,12 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn block(&mut self, text: &str, kind: Kind, level: Option<u8>) -> Result<()> {
-        let index = self.out.doc.blocks.len();
-        let source = Source::Element { element: index + 1 };
-        if !text.contains(ESCAPE) {
-            return self.out.block(text, kind, source, level);
-        }
-        let markdown = text.replace(ESCAPE, "\\");
-        self.out.block(&markdown, kind, source, level)?;
-        let plain = text.replace(ESCAPE, "");
-        self.out.doc.unescaped.insert(index, plain);
+        let source = Source::Element {
+            element: self.out.doc.blocks.len() + 1,
+        };
+        self.out.prose(text, kind, source, level)?;
+        // A line of HTML has escapes of its own.
+        self.out.escaped();
         Ok(())
     }
 
@@ -686,13 +674,13 @@ impl<'a> Walk<'a, '_> {
         let mut text = if path.above.is_none() {
             String::new()
         } else {
-            format!("**{path}**")
+            bold(&path.to_string())
         };
         for line in fields.lines.drain(..) {
             if !text.is_empty() {
-                text.push_str("  \n");
+                marks::put(&mut text, "  \n");
             }
-            text.push_str(&line.replace('\n', "  \n"));
+            text.push_str(&line.replace('\n', &marks::own("  \n")));
         }
         fields.size = 0;
         self.block(&text, Kind::Text, None)
@@ -892,7 +880,7 @@ impl<'a> Walk<'a, '_> {
             _ => false,
         };
         if labelled && !scope.document {
-            self.block(&format!("**{place}**"), Kind::Text, None)?;
+            self.block(&bold(&place.to_string()), Kind::Text, None)?;
         }
         match role {
             Role::Value | Role::Words if heading(tag) => {
@@ -900,13 +888,13 @@ impl<'a> Walk<'a, '_> {
                 if !text.is_empty() {
                     self.visit(node)?;
                     let level = (scope.level + 1).min(6);
-                    let mark = "#".repeat(level as usize);
-                    self.block(&format!("{mark} {text}"), Kind::Heading, Some(level))?;
+                    let mark = marks::own(&("#".repeat(level as usize) + " "));
+                    self.block(&(mark + &text), Kind::Heading, Some(level))?;
                 }
                 return Ok(());
             }
             Role::Value | Role::Words => return self.paragraph(node, ""),
-            Role::Group => self.broken(node, &format!("**{tag}**: "), &place, scope, 0)?,
+            Role::Group => self.broken(node, &(bold(tag) + ": "), &place, scope, 0)?,
             Role::Section => return self.section(node, &place, scope),
             Role::Code => return self.listing(node),
             Role::Grid => return self.grid(node),
@@ -1052,7 +1040,8 @@ impl<'a> Walk<'a, '_> {
             } else {
                 self.flush(path, fields)?;
                 self.visit(node)?;
-                self.block(&format!("**{path}/{label}**{notes}"), Kind::Text, None)?;
+                let place = bold(&format!("{path}/{label}"));
+                self.block(&(place + &notes), Kind::Text, None)?;
                 return page.write(self.out);
             }
         }
@@ -1122,7 +1111,8 @@ impl<'a> Walk<'a, '_> {
             self.visit(*part)?;
         }
         let level = (scope.level + 1).min(6);
-        let text = format!("{} {tag} {label}", "#".repeat(level as usize));
+        let mark = marks::own(&("#".repeat(level as usize) + " "));
+        let text = format!("{mark}{tag} {label}");
         self.block(text.trim_end(), Kind::Heading, Some(level))?;
         // Titled paragraphs without any field are a document in any vocabulary.
         let field = |n: Element| {
@@ -1168,8 +1158,8 @@ impl<'a> Walk<'a, '_> {
                 let text = self.label(entry)?;
                 if !text.is_empty() {
                     self.visit(entry)?;
-                    let margin = " ".repeat(indent.min(12));
-                    self.block(&format!("{margin}**{text}**"), Kind::Text, None)?;
+                    let margin = marks::own(&" ".repeat(indent.min(12)));
+                    self.block(&(margin + &bold(&text)), Kind::Text, None)?;
                 }
                 continue;
             } else if matches!(tag, "dd" | "def") || term {
@@ -1196,7 +1186,7 @@ impl<'a> Walk<'a, '_> {
     ) -> Result<()> {
         let margin = " ".repeat(indent.min(12));
         if matches!(self.shape(node).role, Role::Value | Role::Words) {
-            return self.paragraph(node, &format!("{margin}{mark}"));
+            return self.paragraph(node, &marks::own(&format!("{margin}{mark}")));
         }
         let before = self.out.doc.blocks.len();
         let indent = indent + mark.len();
@@ -1206,8 +1196,11 @@ impl<'a> Walk<'a, '_> {
             .map(|n| Node::Xml(n).prose())
             .transpose()?
             .filter(|s| !s.is_empty() && !s.contains('\n'));
-        let mark = label.map_or(mark.to_owned(), |label| format!("{label} "));
-        self.broken(node, &format!("{margin}{mark}"), path, scope, indent)?;
+        let mark = label.map_or(mark.to_owned(), |label| {
+            format!("{} ", marks::parts(&label).0)
+        });
+        let lead = marks::own(&format!("{margin}{mark}"));
+        self.broken(node, &lead, path, scope, indent)?;
         if self.out.doc.blocks.len() > before {
             self.links.visit(node, before, false)?;
         }
@@ -1229,7 +1222,7 @@ impl<'a> Walk<'a, '_> {
             bare: true,
             ..scope.deeper()?
         };
-        let rest = " ".repeat(indent.min(12));
+        let rest = marks::own(&" ".repeat(indent.min(12)));
         let mut lead = lead.to_owned();
         let mixed = node.children().any(filled);
         let mut steps = Steps::new(node);
@@ -1309,11 +1302,7 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn text(&mut self, lead: &str, text: &str) -> Result<()> {
-        // A paragraph is no heading, whatever sign it starts with.
-        let marks = text.bytes().take_while(|c| *c == b'#').count();
-        let escape = lead.is_empty() && (1..=6).contains(&marks) && text[marks..].starts_with(' ');
-        let escape = if escape { ESCAPE } else { "" };
-        self.block(&format!("{lead}{escape}{text}"), Kind::Text, None)
+        self.block(&format!("{lead}{text}"), Kind::Text, None)
     }
 
     fn grid(&mut self, node: Element<'a>) -> Result<()> {
@@ -1347,7 +1336,10 @@ impl<'a> Walk<'a, '_> {
             return Ok(());
         };
         self.visit(node)?;
-        self.block(&text, Kind::Code, None)
+        let source = Source::Element {
+            element: self.out.doc.blocks.len() + 1,
+        };
+        self.out.block(&text, Kind::Code, source, None)
     }
 
     /// The content of a value that is HTML source.
@@ -1533,10 +1525,21 @@ pub(crate) fn xml(out: &mut Builder, text: &str, raw: Option<&[u8]>) -> Result<(
         }
         return crate::xml_salvage::document(out, text, raw, error, limit, svg);
     }
-    // Never stack repairs. The whole document must be well-formed afterwards.
-    let undefined = matches!(error, roxmltree::Error::UnknownEntityReference(..));
+    // An ampersand that begins no reference stands for itself. This loses nothing, so names of
+    // characters may be read after it.
+    let mut undefined = matches!(error, roxmltree::Error::UnknownEntityReference(..));
+    let mut escaped = None;
+    if matches!(error, roxmltree::Error::MalformedEntityReference(..)) {
+        escaped = crate::office::ampersands(text);
+        match escaped.as_deref().map(|xml| (xml, parse(xml, limit))) {
+            Some((xml, Ok(document))) => return write(out, xml, &document),
+            Some((_, Err(roxmltree::Error::UnknownEntityReference(..)))) => undefined = true,
+            _ => {}
+        }
+    }
+    // Never stack other repairs. The whole document must be well-formed afterwards.
     let repaired = if undefined {
-        xhtml::entities(text)
+        xhtml::entities(escaped.as_deref().unwrap_or(text))
     } else {
         repair_quoted_names(text, limit)
     };
@@ -1705,7 +1708,7 @@ fn write<'a>(
                 through = node.range().end;
             } else if node.is_element() {
                 for (key, value) in attributes(node) {
-                    out.block(
+                    out.prose(
                         &format!("@{key}: {value}"),
                         Kind::Text,
                         Source::Element {
@@ -1715,7 +1718,7 @@ fn write<'a>(
                     )?;
                 }
             } else if filled(node) {
-                out.block(
+                out.prose(
                     node.text().unwrap_or_default().trim(),
                     Kind::Text,
                     Source::Element {

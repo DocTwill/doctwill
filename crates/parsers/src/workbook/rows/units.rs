@@ -9,8 +9,8 @@ use super::{
     },
     Frame, REPEAT, Row, Under, clip, flat,
 };
-use doctwill_core::is_amount;
-use std::ops::Range;
+use doctwill_core::{SAME, is_amount};
+use std::{iter, ops::Range};
 
 /// Bytes of a column name that stands with a word.
 const NAME: usize = 80;
@@ -56,7 +56,7 @@ impl<'a> Frame<'a> {
         };
         let speaks = !amount || i == 0 || i < table.labels;
         let name = if named {
-            table.name(i, NAME)
+            self.book.typed(table.name(i, NAME))
         } else {
             String::new()
         };
@@ -71,6 +71,79 @@ impl<'a> Frame<'a> {
             words.push_str(if name.is_empty() { "" } else { ": " });
             words.push_str(&flat(shown));
         }
+    }
+
+    /// What a row stands under: the titles, and the labels that are merged down to it and that its words
+    /// leave out, unless a question above says them.
+    pub(super) fn about(&self, row: &Row<'a>, under: &[Under]) -> String {
+        let above = self.above(row.at, under);
+        let [labels, _] = self.reaching(row, &above);
+        above + &labels.concat()
+    }
+
+    /// The texts that are merged down to a row and that neither its words nor the line `above` say: its
+    /// labels, and those behind them that are no amounts.
+    fn reaching(&self, row: &Row<'a>, above: &str) -> [Vec<String>; 2] {
+        let said = |text: &str| {
+            let mut texts = above.split(" › ").flat_map(|text| text.split(" | "));
+            texts.any(|said| said == text)
+        };
+        let mut texts = [Vec::new(), Vec::new()];
+        let mut last = "";
+        for place in &row.places {
+            let text = &row.text[place.value.clone()];
+            let text = text.strip_prefix(SAME).unwrap_or(text);
+            // One that begins in this row is the cell itself or the next one to the left.
+            let upto = row.cells.partition_point(|&(i, _)| i <= place.column);
+            let own = upto.checked_sub(1).map(|at| row.cells[at].1);
+            let own = own.is_some_and(|cell| flat(self.table.sheet.shown(cell)) == text);
+            let label = place.column < self.table.labels;
+            if !own && text != last && (label || !is_amount(text, false)) && !said(text) {
+                texts[usize::from(!label)].push(format!(" › {text}"));
+            }
+            last = text;
+        }
+        texts
+    }
+
+    /// What a passage or a unit that begins with this row stands under: the titles, the labels, and the
+    /// other texts that are merged down to it as far as a quarter of a unit has room for them.
+    fn opening(&self, maker: &Maker<'_>, row: &Row<'a>, under: &[Under]) -> [String; 3] {
+        let above = self.above(row.at, under);
+        let [labels, others] = self.reaching(row, &above);
+        let mut more = String::new();
+        for text in others {
+            if maker.line(&more) + maker.line(&text) > maker.unit / 4 {
+                break;
+            }
+            more.push_str(&text);
+        }
+        [above, labels.concat(), more]
+    }
+
+    /// The first lines of a unit that begins with this row: what it stands under, and the names of its
+    /// columns. Without room for all of that the labels stay and the titles go, that of the sheet first,
+    /// which the other units of the table have as well.
+    fn top(&self, maker: &Maker<'_>, row: &Row<'a>, under: &[Under], names: &str) -> String {
+        let [titles, labels, others] = self.opening(maker, row, under);
+        let about = titles + &labels;
+        let heads = [format!("{about}{others}"), about.clone()].into_iter();
+        let heads = heads.chain(self.fewer(&about));
+        let heads = heads.chain([labels.trim_start_matches(" › ").to_owned()]);
+        let mut heads = heads.map(|head| below(&head, names));
+        heads
+            .find(|head| maker.top(head).is_some())
+            .unwrap_or_else(|| names.to_owned())
+    }
+
+    /// A line about this table with fewer titles, where there is no room for all: without that of the
+    /// sheet, and with the nearest one alone.
+    fn fewer(&self, about: &str) -> impl Iterator<Item = String> {
+        let sheet = &about[..self.lead(about)];
+        let nearer = (!self.shared.is_empty()).then(|| self.nearer(about));
+        let last = self.titles.last().filter(|_| self.titles.len() > 1);
+        let last = last.map(|title| format!("{sheet} › {title}{}", &about[self.head.len()..]));
+        nearer.into_iter().chain(last)
     }
 
     /// The text to search for, as a whole and in units. Each unit starts with the titles and the
@@ -92,11 +165,14 @@ impl<'a> Frame<'a> {
         first: bool,
     ) -> (String, Vec<Unit>) {
         // Names and titles take two thirds of a unit at most.
-        let most = (maker.unit * 2 / 3).saturating_sub(maker.line(&self.head) + 1);
+        let about = rows.first().map(|row| self.opening(maker, row, under));
+        let about = about.map_or_else(|| above.to_owned(), |texts| texts.concat());
+        let most = maker.line(&self.nearer(&about)) + 1;
+        let most = (maker.unit * 2 / 3).saturating_sub(most);
         let most = most.clamp(maker.unit / 3, maker.unit / 2);
         let brief = (!self.paired).then(|| maker.shorter(names, most)).flatten();
         let whole = brief.as_deref() == Some(names);
-        let mut index = below(above, names);
+        let mut index = below(&about, names);
         let top = &text[..starts.first().map_or(text.len(), |start| start - 1)];
         // The first unit with rows shows what stands above them. Long names are units of their own
         // instead, once for all passages of the table.
@@ -119,9 +195,8 @@ impl<'a> Frame<'a> {
                 ..open.end()?
             })
         };
-        // The unit at hand and its first row.
-        let mut open: Option<(Open, usize)> = None;
-        for (n, (row, &start)) in rows.iter().zip(starts).enumerate() {
+        let mut said = Vec::with_capacity(rows.len());
+        for row in rows {
             let plain = self.words(row, false);
             if !plain.is_empty() {
                 index.push('\n');
@@ -132,28 +207,42 @@ impl<'a> Frame<'a> {
                 None => self.words(row, true),
             };
             let cost = [maker.line(&words), row.cost];
-            if let Some((open, from)) = open.take_if(|(open, _)| !maker.takes(open, cost)) {
+            said.push((words, cost));
+        }
+        // The unit at hand and its first row.
+        let mut open: Option<(Open, usize)> = None;
+        // The end of the rows that go together, as a question and its answers do.
+        let mut together = 0;
+        for (n, (row, &start)) in rows.iter().zip(starts).enumerate() {
+            let (words, cost) = &said[n];
+            let cost = *cost;
+            let mut all = cost;
+            if n >= together {
+                together = self.together(rows, n, under);
+                let costs = said[n + 1..together].iter();
+                all = costs.fold(cost, |all, (_, cost)| [all[0] + cost[0], all[1] + cost[1]]);
+            }
+            let full = |open: &Open| !maker.takes(open, cost) || maker.stops(open, all);
+            if let Some((open, from)) = open.take_if(|(open, _)| full(open)) {
                 units.extend(end(open, &rows[from..n]));
             }
             let lead = lead.take();
             let (unit, _) = open.get_or_insert_with(|| {
-                let above = self.above(row.at, under);
                 let brief = brief.as_deref().unwrap_or("");
-                let head = below(&above, brief);
-                let head = maker.top(&head).map_or(brief, |_| &*head);
-                let mut open = maker.open(head);
+                let mut open = maker.open(&self.top(maker, row, under, brief));
                 // Where each value has its name beside it, the line of names says nothing new.
-                open.names = below(&above, if self.paired { "" } else { names });
+                let names = if self.paired { "" } else { names };
+                open.names = below(&self.above(row.at, under), names);
                 if let Some(lead) = lead {
                     open.show_top(lead);
                 }
                 (open, n)
             });
             if maker.takes(unit, cost) {
-                unit.add(&words, cost, start..start + row.text.len());
+                unit.add(words, cost, start..start + row.text.len());
             } else {
                 open = None;
-                let above = self.above(row.at, under);
+                let above = self.about(row, under);
                 units.extend(self.slices(maker, row, &above, start, lead));
             }
         }
@@ -161,6 +250,16 @@ impl<'a> Frame<'a> {
             units.extend(end(open, &rows[from..]));
         }
         (index, units)
+    }
+
+    /// The end of the rows that go together from this one on: headings with what follows them, and a
+    /// row with a value at the left with those that go on with it.
+    fn together(&self, rows: &[Row<'a>], from: usize, under: &[Under]) -> usize {
+        let headings = rows[from..].iter().take_while(|row| self.opens(row.at));
+        let first = (from + headings.count()).min(rows.len() - 1);
+        let more = rows[first + 1..].iter();
+        let more = more.take_while(|row| self.goes_on(row.at, under) == Some(rows[first].at));
+        first + 1 + more.count()
     }
 
     /// The units of a row that is longer than one. Each repeats the label of the row and has the
@@ -181,7 +280,8 @@ impl<'a> Frame<'a> {
         let label = label.join(" | ");
         let whole = below(above, &label);
         // The label before the titles, where a unit has no room for both.
-        let heads = [whole.clone(), label].into_iter();
+        let heads = iter::once(whole.clone()).chain(self.fewer(&whole));
+        let heads = heads.chain([label]);
         let mut heads = heads.filter(|head| maker.line(head) * 2 <= maker.unit);
         let head = heads.next().unwrap_or_default();
         let room = [maker.unit - maker.line(&head), maker.stretch];
@@ -224,6 +324,7 @@ impl<'a> Frame<'a> {
                     cites: 0..1,
                     names,
                     top: top && units.is_empty(),
+                    over: String::new(),
                     area: Some(self.area(&columns, row.row, row.row)),
                 });
                 from = start + pieces.get(n).map_or(end, |piece| piece.span.start);
@@ -255,7 +356,7 @@ impl<'a> Frame<'a> {
             let mut words = String::new();
             if let Ok(at) = row.cells.binary_search_by_key(&column, |&(i, _)| i) {
                 let cell = row.cells[at].1;
-                if column >= labels || table.sheet.shown(cell).len() > REPEAT {
+                if column >= labels || table.sheet.plain(cell).len() > REPEAT {
                     self.say(&mut words, column, cell, !row.loose, true);
                 }
             }
@@ -272,7 +373,7 @@ impl<'a> Frame<'a> {
             }
             let mut name = String::new();
             if !row.loose && !table.names[column].is_empty() {
-                name = table.name(column, NAME) + ": ";
+                name = self.book.typed(table.name(column, NAME)) + ": ";
             }
             let most = room[0].min(room[1]).saturating_sub(maker.line(&name) + 1);
             let value = &row.text[place.value.clone()];

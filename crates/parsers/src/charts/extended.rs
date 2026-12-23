@@ -1,5 +1,5 @@
 //! Chart types added in Office 2016, which keep their data apart from the series.
-use super::{Formats, List, MAX_LEVELS, MAX_SERIES, Plan, Series};
+use super::{Cells, Formats, List, MAX_LEVELS, MAX_SERIES, Plan, Series};
 use super::{child, children, points, words};
 use crate::visibility::flagged;
 use doctwill_core::Result;
@@ -94,12 +94,18 @@ pub(super) fn plan<'a>(
         };
         let labels = dimension(set, &["cat"])?;
         let values = dimension(set, &["val", "size", "colorVal", "colorStr"])?;
+        let (shown, formatted) = formats.values(&values);
+        let behind = match formatted {
+            true => formats.behind(&values, &shown, &shown),
+            false => Cells::new(),
+        };
         plan.series.push(Series {
             name: words(Some(series)),
             along: Some(0),
             measure: Some(1),
-            labels: formats.labels(&labels, "", false),
-            values: values.cells(),
+            labels: formats.labels(&labels, "", false).into(),
+            stored: [behind, Cells::new()],
+            values: shown,
             ranges: [labels.range, values.range, ""],
             ..Default::default()
         });

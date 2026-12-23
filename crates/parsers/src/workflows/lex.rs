@@ -82,10 +82,22 @@ pub(super) fn numeral(s: &str) -> bool {
             .is_none_or(|n| digits(n.strip_prefix(['+', '-']).unwrap_or(n)))
 }
 
+/// Whether a name can hold a character. VBA takes every one of a code page outside of ASCII: `№`, the
+/// marks for tones of Thai, `Total€`.
+fn named(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+    !c.is_whitespace() && c != char::REPLACEMENT_CHARACTER
+}
+/// Whether one can begin with it.
+fn begins(c: char) -> bool {
+    c.is_ascii_alphabetic() || !c.is_ascii() && named(c) && !c.is_numeric()
+}
+
 pub(super) fn identifier(s: &str) -> bool {
-    s.len() <= 1024
-        && s.starts_with(char::is_alphabetic)
-        && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    s.len() <= 1024 && s.starts_with(begins) && (s.bytes().all(plain) || s.chars().all(named))
 }
 
 fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
@@ -124,10 +136,8 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
         } else if c == '[' {
             n = line.find(']')? + 1;
             Cow::Borrowed("bracket")
-        } else if c.is_alphanumeric() || c == '_' {
-            n = line
-                .find(|v: char| !v.is_alphanumeric() && v != '_')
-                .unwrap_or(line.len());
+        } else if named(c) {
+            n = line.find(|v| !named(v)).unwrap_or(line.len());
             // `1E-07` is one number.
             if c.is_ascii_digit()
                 && line[..n].ends_with('E')
@@ -148,14 +158,14 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             }
             // The type character in f$ is not part of the variable's name, and that in 0# not of
             // the number.
-            if (c.is_alphabetic() || numeral(word))
+            if (begins(c) || numeral(word))
                 && line[n..].starts_with(['$', '%', '@', '#', '&', '!'])
-                && !line[n + 1..]
-                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '[' | '_'))
+                && !line[n + 1..].starts_with(|c| named(c) || matches!(c, '"' | '['))
             {
                 n += 1;
             }
-            if c.is_alphabetic() {
+            let small = |b: u8| b.is_ascii() && !b.is_ascii_uppercase();
+            if begins(c) && !word.bytes().all(small) {
                 Cow::Owned(word.to_lowercase())
             } else {
                 Cow::Borrowed(word)
@@ -167,7 +177,7 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             Cow::Borrowed(&line[..n])
         };
         out.push(Token {
-            raw: if c.is_alphanumeric() {
+            raw: if named(c) {
                 line[..n].trim_end_matches(['$', '%', '@', '#', '&', '!'])
             } else {
                 &line[..n]

@@ -12,9 +12,17 @@ pub fn is_slanted(degrees: f32) -> bool {
     degrees.abs() > SKEW && (degrees - (degrees / 90.).round() * 90.).abs() > SKEW
 }
 
+/// The angle of a run that is painted over the lines of a page, as a stamp is. Its letters stand
+/// upright, but it is read by itself as a diagonal run is. No text matrix has this angle.
+pub(crate) const STAMP: f32 = 360.0;
+
 impl TextSpan {
     pub fn is_slanted(&self) -> bool {
-        is_slanted(self.rotation_degrees)
+        is_slanted(self.rotation_degrees) || self.is_stamp()
+    }
+
+    pub fn is_stamp(&self) -> bool {
+        self.rotation_degrees == STAMP
     }
 
     /// Whether the run goes up or down the page as a viewer shows it, or stands

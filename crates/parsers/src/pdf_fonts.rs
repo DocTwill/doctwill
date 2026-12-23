@@ -3,10 +3,9 @@ use super::pdf_cmap::Map;
 use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Codes to compare and bytes to append for one file. Equal maps count once. A
 /// report with a hundred complete fonts needs a third of this.
@@ -16,12 +15,6 @@ const MAX_BYTES: usize = 1 << 26;
 /// Bytes of pages and forms to search for the names of their fonts.
 const MAX_CONTENT: usize = 1 << 28;
 
-/// Fonts that the library keeps, and sets of them that share a dictionary.
-const KEPT_FONTS: usize = 512;
-const KEPT_SETS: usize = 256;
-/// Names in all these sets. More of them are in no set that it could keep.
-const KEPT_NAMES: usize = KEPT_FONTS * KEPT_SETS;
-
 /// Collects the ToUnicode streams of all fonts that pages, forms inside them
 /// and the appearances of their annotations can use.
 struct Fonts<'a> {
@@ -29,21 +22,17 @@ struct Fonts<'a> {
     /// Leave out fonts that have other names.
     names: Option<HashSet<String>>,
     seen: HashSet<ObjectRef>,
+    /// The last dictionaries that were not references, by their address.
+    parts: HashMap<usize, Dict>,
+    /// How many there are.
+    count: usize,
     /// Resources to look at.
     resources: Vec<Object>,
     maps: Vec<ObjectRef>,
-    /// The number of fonts, and the different sets of them in dictionaries by
-    /// the names that they have there.
-    fonts: usize,
-    sets: HashMap<u64, HashSet<Vec<Option<ObjectRef>>>>,
-    /// The number of names in these sets.
-    set_names: usize,
-    /// The names of fonts that only notes have. If two of them share one, or a
-    /// note draws a form, then it matters which note is read first.
-    noted: HashSet<String>,
-    alike: bool,
     /// Whether a font is missing. Once the library has read one that tells
-    /// nothing about itself, it takes that for each missing one.
+    /// nothing about itself, it takes that for each missing one. This is all
+    /// that the order of the pages can change: other fonts are the same one if
+    /// all that the library reads of them is the same.
     missing: bool,
     /// The forms, which can show text.
     forms: Vec<ObjectRef>,
@@ -57,13 +46,10 @@ impl<'a> Fonts<'a> {
             pdf,
             names,
             seen: HashSet::new(),
+            parts: HashMap::new(),
+            count: 0,
             resources: Vec::new(),
             maps: Vec::new(),
-            fonts: 0,
-            sets: HashMap::new(),
-            set_names: 0,
-            noted: HashSet::new(),
-            alike: false,
             missing: false,
             forms: Vec::new(),
             glyphs: false,
@@ -79,11 +65,21 @@ impl<'a> Fonts<'a> {
         fonts
     }
 
-    /// Follow a reference once. Direct objects are always new.
+    /// Follow a reference once, and a dictionary that pages share because they
+    /// have it from the node above them.
     fn open(&mut self, object: Option<&Object>) -> Option<Object> {
         let id = object?.as_reference();
         if id.is_some_and(|id| !self.seen.insert(id)) {
             return None;
+        }
+        if let Object::Dictionary(part) = object? {
+            // Each page can also have its own.
+            if self.parts.len() == 1024 {
+                self.parts.clear();
+            }
+            if self.parts.insert(part.address(), part.clone()).is_some() {
+                return None;
+            }
         }
         let object = self.pdf.resolve_object(object?).ok();
         if matches!(object, Some(Object::Stream { .. })) {
@@ -102,24 +98,22 @@ impl<'a> Fonts<'a> {
 
     fn page(&mut self, page: &Object) {
         self.resources(Some(page));
-        self.follow(false);
         let notes = page.as_dict().and_then(|page| page.get("Annots"));
         if let Some(Object::Array(notes)) = self.open(notes) {
             for note in &notes {
                 self.appearance(note);
             }
         }
-        self.follow(true);
+        self.follow();
     }
 
-    /// Look at the resources that were found, of a page or of its notes.
-    fn follow(&mut self, noted: bool) {
+    /// Look at the resources that were found.
+    fn follow(&mut self) {
         while let Some(entry) = self.resources.pop() {
             let Some(entry) = entry.as_dict() else {
                 continue;
             };
             if let Some(Object::Dictionary(fonts)) = self.open(entry.get("Font")) {
-                self.keep(&fonts);
                 for (name, entry) in &fonts {
                     if self.names.as_ref().is_some_and(|v| !v.contains(name)) {
                         continue;
@@ -130,11 +124,7 @@ impl<'a> Fonts<'a> {
                         self.missing |= font.is_some();
                         continue;
                     };
-                    self.fonts += 1;
-                    if noted {
-                        let name = font.get("BaseFont").and_then(Object::as_name);
-                        self.alike |= !self.noted.insert(name.unwrap_or_default().to_owned());
-                    }
+                    self.count += 1;
                     self.glyphs |= font.contains_key("Resources");
                     let map = font.get("ToUnicode").and_then(Object::as_reference);
                     self.maps.extend(map.filter(|id| self.seen.insert(*id)));
@@ -152,71 +142,6 @@ impl<'a> Fonts<'a> {
         }
     }
 
-    /// Keep the fonts of a dictionary in the order of their names.
-    fn keep(&mut self, fonts: &HashMap<String, Object>) {
-        if self.set_names > KEPT_NAMES {
-            return;
-        }
-        let mut set: Vec<_> = fonts.iter().collect();
-        set.sort_unstable_by_key(|(name, _)| name.as_str());
-        let mut names = DefaultHasher::new();
-        for (name, _) in &set {
-            name.hash(&mut names);
-        }
-        let set = set.iter().map(|(_, font)| font.as_reference()).collect();
-        if self.sets.entry(names.finish()).or_default().insert(set) {
-            self.set_names += fonts.len();
-        }
-    }
-
-    /// Whether the library finds the same fonts for a set whatever it has read
-    /// before. For all sets with the same names it keeps only the last one that
-    /// it had to load, and takes it for each one that looks the same. Where it
-    /// did so, it has to look there again the next time, and finds the fonts of
-    /// another set if one that looks different came in between.
-    fn steady(&self) -> bool {
-        let sets: usize = self.sets.values().map(HashSet::len).sum();
-        let forgets = self.fonts > KEPT_FONTS || sets > KEPT_SETS || self.set_names > KEPT_NAMES;
-        if forgets || self.alike || self.missing {
-            return false;
-        }
-        let mut known = HashMap::new();
-        let mut look = |id: &Option<ObjectRef>| {
-            let id = (*id)?;
-            *known.entry(id).or_insert_with(|| self.look_of(id))
-        };
-        let mut many = self.sets.values().filter(|sets| sets.len() > 2);
-        many.all(|sets| {
-            let looks = sets.iter().map(|set| set.iter().map(&mut look).collect());
-            looks.collect::<HashSet<Vec<_>>>().len() == sets.len()
-        })
-    }
-
-    /// Entries by which the library tells fonts apart. It compares more, so
-    /// that fonts with the same look can still be different ones for it.
-    fn look_of(&self, font: ObjectRef) -> Option<u64> {
-        let font = self.pdf.load_object(font).ok()?;
-        let entry = |key| font.as_dict().and_then(|font| font.get(key));
-        let mut look = DefaultHasher::new();
-        for key in ["BaseFont", "Subtype", "Encoding"] {
-            entry(key).and_then(Object::as_name).hash(&mut look);
-        }
-        for key in ["FirstChar", "LastChar"] {
-            entry(key).and_then(Object::as_integer).hash(&mut look);
-        }
-        let map = entry("ToUnicode").and_then(Object::as_reference);
-        map.hash(&mut look);
-        let items = |key| entry(key).and_then(Object::as_array).into_iter().flatten();
-        for width in items("Widths") {
-            let real = width.as_real().map(f64::to_bits);
-            (width.as_integer(), real).hash(&mut look);
-        }
-        for inner in items("DescendantFonts").filter_map(Object::as_reference) {
-            inner.hash(&mut look);
-        }
-        Some(look.finish())
-    }
-
     /// The normal look is one form, or one for each state of a button.
     fn appearance(&mut self, note: &Object) {
         let note = self.open(Some(note));
@@ -227,27 +152,11 @@ impl<'a> Fonts<'a> {
             Some(Object::Dictionary(states)) => {
                 for state in states.values() {
                     let state = self.open(Some(state));
-                    self.look(state.as_ref());
+                    self.resources(state.as_ref());
                 }
             }
-            look => self.look(look.as_ref()),
+            look => self.resources(look.as_ref()),
         }
-    }
-
-    fn look(&mut self, look: Option<&Object>) {
-        let open = |entry: Option<&Object>| self.pdf.resolve_object(entry?).ok();
-        let entries = open(look.and_then(|look| look.as_dict()?.get("Resources")));
-        let forms = open(
-            entries
-                .as_ref()
-                .and_then(|all| all.as_dict()?.get("XObject")),
-        );
-        let mut forms = forms.iter().filter_map(Object::as_dict).flatten();
-        self.alike |= forms.any(|(_, form)| {
-            let id = form.as_reference();
-            id.is_none_or(|id| self.pdf.is_form_xobject(id))
-        });
-        self.resources(look);
     }
 }
 
@@ -256,14 +165,15 @@ pub(super) struct Corrected {
     pub pdf: PdfDocument,
     /// Character maps that could not be verified.
     pub unverified: usize,
-    /// Whether the document can safely be read ahead under the current
-    /// limits on the number of cached fonts and resource sets.
+    /// Whether the pages can be read in any order.
     pub steady: bool,
+    /// How many fonts the pages can use.
+    pub fonts: usize,
 }
 
 pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
     let fonts = Fonts::of(&pdf, pages, None);
-    let steady = fonts.steady();
+    let (steady, count) = (!fonts.missing, fonts.count);
     let maps = fonts.maps;
     let mut unverified = maps.len();
     let mut copy = None;
@@ -289,6 +199,7 @@ pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
         pdf: copy.unwrap_or(pdf),
         unverified,
         steady,
+        fonts: count,
     }
 }
 
@@ -395,7 +306,7 @@ fn shown(update: &Update, pages: usize, forms: &[ObjectRef]) -> Option<Vec<Objec
 
 #[cfg(test)]
 mod tests {
-    use super::super::pdf_update::sample::{encrypted, pages, stream};
+    use super::super::pdf_update::sample::{encrypted, open, pages, stream};
     use super::*;
     use doctwill_pdf::encryption::Algorithm;
     use std::collections::BTreeMap;
@@ -456,21 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn notes_with_fonts_of_one_name_or_with_forms_need_the_order_of_pages() {
-        let steady = |looks: [&str; 2]| {
-            let look = |entries| stream(&format!("/Subtype/Form/Resources<<{entries}>>"), "");
-            let note = |look| format!("/Annots[<</Subtype/Stamp/AP<</N {look} 0 R>>>>]");
-            let page = |look| (note(look), String::new());
-            corrected(pages(&[page(3), page(4)], &looks.map(look)), 2).steady
-        };
-        let font = |name: &str| format!("/Font<</F<</Type/Font/BaseFont/{name}>>>>");
-        let (one, other) = (font("One"), font("Other"));
-        assert!(steady([&one, &other]));
-        assert!(!steady([&one, &one]));
-        assert!(!steady([&one, "/XObject<</X 3 0 R>>"]));
-    }
-
-    #[test]
     fn missing_fonts_need_the_order_of_pages() {
         let page = |id| (format!("/Resources<</Font<</F {id} 0 R>>>>"), String::new());
         let steady = |second: usize| {
@@ -481,27 +377,11 @@ mod tests {
         assert!(!steady(99));
     }
 
+    /// Each page, its form and its note use distinct fonts named F, of which
+    /// some are equal, and more of them than the library keeps. Their metrics
+    /// must be independent of the order of the pages and of the threads.
     #[test]
-    fn fonts_that_the_library_forgets_need_the_order_of_pages() {
-        let steady = |count: usize, shared: bool| {
-            let font = |i| format!("/F<</Type/Font/BaseFont/F{i}>>");
-            let name = |i| format!("/F{} 3 0 R", if shared { 0 } else { i });
-            let page = |i| format!("/Resources<</Font<<{}{}>>>>", name(i), font(i));
-            let all: Vec<_> = (0..count).map(|i| (page(i), String::new())).collect();
-            let object = "<</Type/Font/BaseFont/Shared>>".to_owned();
-            corrected(pages(&all, &[object]), count).steady
-        };
-        assert!(steady(KEPT_SETS, false));
-        assert!(!steady(KEPT_SETS + 1, false));
-        assert!(steady(KEPT_FONTS - 1, true));
-        assert!(!steady(KEPT_FONTS, true));
-    }
-
-    /// Each page and its form use distinct fonts named F. Even when the
-    /// read-ahead check is conservative, form metrics must be independent
-    /// of page order.
-    #[test]
-    fn form_metrics_do_not_depend_on_page_order() {
+    fn metrics_do_not_depend_on_page_order() {
         let font = |width: usize| {
             format!(
                 "<</Type/Font/Subtype/Type1/BaseFont/Helvetica\
@@ -509,7 +389,7 @@ mod tests {
             )
         };
         // The widths of the letter in the fonts of the forms.
-        let read = |widths: &[usize], order: &[usize]| {
+        let read = |widths: &[usize], order: &[usize], threads: usize| {
             let count = widths.len();
             let form = |i| {
                 let entries =
@@ -522,7 +402,8 @@ mod tests {
             let page = |i| {
                 let (form, font) = (3 + i, 3 + 2 * count + i);
                 let entries = format!(
-                    "/Resources<</Font<</F {font} 0 R/G {font} 0 R>>/XObject<</X {form} 0 R>>>>"
+                    "/Resources<</Font<</F {font} 0 R/G {font} 0 R>>/XObject<</X {form} 0 R>>>>\
+                     /Annots[<</Subtype/Stamp/AP<</N {form} 0 R>>>>]"
                 );
                 (
                     entries,
@@ -536,23 +417,32 @@ mod tests {
                 let spans = spans.map(|s| (s.text, s.bbox, s.char_x_offsets));
                 (page, spans.collect::<Vec<_>>())
             };
-            let found: BTreeMap<_, _> = order.iter().map(read).collect();
-            (found, corrected(pages(&all, &objects), count).steady)
+            // Each thread takes its share of the pages.
+            let found: BTreeMap<_, _> = std::thread::scope(|scope| {
+                let share = |first| order.iter().skip(first).step_by(threads).map(read);
+                let share = |first| scope.spawn(move || share(first).collect::<Vec<_>>());
+                let all: Vec<_> = (0..threads).map(share).collect();
+                all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+            });
+            assert!(corrected(pages(&all, &objects), count).steady);
+            found
         };
-        for (widths, steady) in [
-            (&[700, 700, 700, 800][..], false),
-            (&[700, 700, 800], false),
-            (&[700, 800, 900, 1000], true),
-            (&[700, 700], true),
+        let many: Vec<_> = (0..600).map(|i| 700 + i % 7 * 10).collect();
+        for widths in [
+            &[700, 700, 700, 800][..],
+            &[700, 700, 800],
+            &[700, 800, 900, 1000],
+            &[700, 700],
+            &many,
         ] {
             let mut order: Vec<_> = (0..widths.len()).collect();
-            let expected = read(widths, &order);
+            let expected = read(widths, &order, 1);
+            assert_eq!(read(widths, &order, 4), expected);
             order[1..].reverse();
-            let found = read(widths, &order);
-            assert_eq!(found.1, steady);
+            let found = read(widths, &order, 1);
             assert_eq!(found, expected, "{widths:?}");
             for (page, width) in widths.iter().enumerate() {
-                let spans = &found.0[&page];
+                let spans = &found[&page];
                 assert_eq!(spans.len(), 2);
                 assert!((spans[1].1.width - *width as f32 * 0.03).abs() < 0.01);
             }
@@ -663,6 +553,26 @@ mod tests {
         };
         update.replace(ObjectRef::new(7, 0), &stream);
         update.open(1).unwrap()
+    }
+
+    #[test]
+    fn fonts_that_pages_have_from_one_node_are_seen_once() {
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>";
+        let fonts: String = (0..9).map(|n| format!("/F{n}{font}")).collect();
+        let own = format!("<</Type/Page/Parent 2 0 R/Resources<</Font<</F{font}>>>>>>");
+        let pdf = open(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4\
+                 /MediaBox[0 0 9 9]/Resources<</Font<<{fonts}>>>>>>"
+            ),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            own.clone(),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            own,
+        ]);
+        // Those of the node, and one of each page that has its own.
+        assert_eq!(Fonts::of(&pdf, 4, None).count, 9 + 2);
     }
 
     #[test]

@@ -5,13 +5,13 @@
 //! such as "[math]" for a formula. Read such a page by the places of its text,
 //! from a copy without the tree.
 use super::pdf_update::Update;
+use doctwill_core::letters::{Letter, Tally};
 use doctwill_pdf::{
     PdfDocument,
     layout::TextSpan,
     object::{Object, ObjectRef},
 };
 use std::cell::OnceCell;
-use std::collections::HashMap;
 
 const TREE: &str = "StructTreeRoot";
 /// Larger pages are kept as they are.
@@ -19,28 +19,29 @@ const MAX_TEXT: usize = 64_000;
 const MAX_SPANS: usize = 5_000;
 
 /// How much more often spans have each letter or digit than a text has it.
-struct Balance(HashMap<char, isize>);
+struct Balance(Tally);
 
 impl Balance {
     fn of<'a>(spans: impl Iterator<Item = &'a TextSpan>, text: &str) -> Self {
-        let mut counts = HashMap::new();
-        let spans = spans.flat_map(|span| span.text.chars()).map(|c| (c, 1));
-        for (c, n) in spans.chain(text.chars().map(|c| (c, -1))) {
-            if c.is_alphanumeric() {
-                *counts.entry(c).or_default() += n;
+        let mut counts = Tally::default();
+        let mut count = |text: &str, n: isize| {
+            for c in text.chars().filter(|c| c.is_letter_or_digit()) {
+                *counts.of(c) += n;
             }
-        }
+        };
+        spans.for_each(|span| count(&span.text, 1));
+        count(text, -1);
         Self(counts)
     }
 
     /// Characters that the text lacks.
     fn lost(&self) -> isize {
-        self.0.values().map(|count| *count.max(&0)).sum()
+        self.0.iter().map(|(_, count)| count.max(0)).sum()
     }
 
     /// Characters that only the text has.
     fn added(&self) -> isize {
-        self.0.values().map(|count| -count.min(&0)).sum()
+        self.0.iter().map(|(_, count)| -count.min(0)).sum()
     }
 }
 
@@ -79,7 +80,7 @@ impl<'a> Untagged<'a> {
             root.remove(TREE);
             root.remove("MarkInfo");
             let mut update = Update::new(self.pdf)?;
-            update.replace(id, &Object::Dictionary(root));
+            update.replace(id, &Object::Dictionary(root.into()));
             let mut copy = update.open(self.pages)?;
             // Only the catalog's structure entries differ. Use the original
             // page positions to avoid scanning the entire copy for headers.
@@ -111,8 +112,8 @@ impl<'a> Untagged<'a> {
         if page > 0 {
             let mut previous = self.pdf.extract_spans(page - 1).ok()?;
             super::pdf_points::mend(self.pdf, page - 1, &mut previous);
-            for (c, count) in Balance::of(previous.iter(), before).0 {
-                balance.0.entry(c).and_modify(|lost| *lost += count.min(0));
+            for (c, count) in Balance::of(previous.iter(), before).0.iter() {
+                *balance.0.of(c) += count.min(0);
             }
         }
         let lost = Some(balance.lost()).filter(notable)?;

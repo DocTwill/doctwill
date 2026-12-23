@@ -8,14 +8,16 @@
 #![forbid(unsafe_code)]
 
 use crate::color::cmyk_to_rgb;
+use doctwill_core::letters::Letter;
 
 use super::cells::{spread, Columns, Parted};
+use super::scopes::{Key, Names, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
-use crate::content::parser::{execute_with_recovery, operators_with_recovery};
+use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::FontInfo;
+use crate::fonts::{FontInfo, FontList, FontSet, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -50,7 +52,7 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     // space. Two adjacent CJK letters give a complete sequence in their
     // own right, including a Han letter next to kana.
     let cjk = |c: char| {
-        c.is_alphabetic()
+        c.is_letter()
             && matches!(
                 c.script(),
                 Script::Han
@@ -71,7 +73,7 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     let mut letters = 0;
     let (mut latin, mut other) = (false, false);
     for c in text.chars() {
-        if !c.is_alphabetic() {
+        if !c.is_letter() {
             if !unicode_normalization::char::is_combining_mark(c) {
                 (latin, other) = (false, false);
             }
@@ -206,38 +208,55 @@ fn simple_legacy_cjk(font: &FontInfo, bytes: &[u8]) -> Option<(String, Vec<usize
     Some((decoded, lens, enc.name()))
 }
 
-fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256]) {
+/// Whether the byte shows a glyph without a letter.
+fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256]) -> bool {
     let ch = table[byte as usize];
     if ch != '\0' {
         out.push(ch);
-    } else if let Some(text) = font.glyph_text(byte.into(), 0) {
+        return false;
+    }
+    if let Some(text) = font.glyph_text(byte.into(), 0) {
         // A replacement entry for a control slot is still a positioned
         // blank for layout. Suppress only its unreadable-ink diagnostic
         // when no glyph is assigned, retaining the advance in show_text.
         if byte < 32 && &*text == "\u{fffd}" {
             if let Some(blank) = font.blank_text(byte.into()) {
                 out.push_str(&blank);
-                return;
+                return false;
             }
         }
         out.extend(
             text.chars()
                 .filter(|&ch| ch >= ' ' || matches!(ch, '\t' | '\n' | '\r')),
         );
-    } else {
-        out.push('\u{fffd}');
+        return &*text == "\u{fffd}";
     }
+    out.push('\u{fffd}');
+    true
 }
 
 use crate::layout::{Color, FontWeight, TextChar, TextSpan};
-use crate::object::{Object, ObjectRef};
+use crate::object::{Held, Object, ObjectRef};
 use crate::pipeline::config::WordBoundaryMode;
+use crate::text::ideographs;
+use crate::text::rtl_line::{self, Painted};
 use crate::text::{BoundaryContext, CharacterInfo, DocumentScript, WordBoundaryDetector};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 #[path = "drop_initial.rs"]
 mod drop_initial;
+#[path = "large_signs.rs"]
+mod large_signs;
+#[path = "scripts.rs"]
+pub(super) mod scripts;
+#[path = "struck_signs.rs"]
+mod struck_signs;
+#[path = "traced.rs"]
+mod traced;
+#[path = "vowel_signs.rs"]
+mod vowel_signs;
 
 /// Source of a space decision in the unified pipeline.
 ///
@@ -901,6 +920,24 @@ pub(crate) fn is_monospace_font(font_name: &str) -> bool {
     MONO_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// Whether the last font that was asked for has letters of one width. Runs beside each other mostly
+/// have the same font.
+#[derive(Default)]
+struct LastFont {
+    name: String,
+    is_monospace: bool,
+}
+
+impl LastFont {
+    fn is_monospace(&mut self, name: &str) -> bool {
+        if self.name != name {
+            name.clone_into(&mut self.name);
+            self.is_monospace = is_monospace_font(name);
+        }
+        self.is_monospace
+    }
+}
+
 /// True for codepoints in the main emoji / pictographic blocks.
 ///
 /// Used only as a word-spacing hint — ISO 32000-1:2008 §9.10 leaves word
@@ -1041,6 +1078,17 @@ const SCRIPT_SHIFT: f32 = 0.05;
 /// A script set by position is short: an index or an exponent, which holds a
 /// letter or digit. Accents and stops drawn apart are no scripts.
 const SCRIPT_CHARS: usize = 6;
+/// A word of this many glyphs is still a script when it is lowered by no more
+/// than a third of the em, as an index is: the next line stands lower.
+const SCRIPT_WORD: usize = 16;
+/// The words of one line of recognized text stand off each other by less than
+/// this share of their em, a sign from its letter by more.
+const WORD_SHIFT: f32 = 0.15;
+/// A sign that touches the end of its base is raised by at most this share of
+/// the base's em. Marks set flush with the capitals, or with the top of a
+/// bracket, stand up to 0.65 em high; what stands higher is nearer to the line
+/// above.
+pub const SCRIPT_RISE: f32 = 0.66;
 
 /// The runs of a page that can be the base of a raised or lowered run, by
 /// size class: class `k` holds the sizes from 2^k up to 2^(k+1). Within a
@@ -1103,10 +1151,11 @@ impl Bases {
 
     /// Every base on which a run at `x`, `y` of size `size` can rest, and a
     /// few more. A base stands at most half its em below or above the run,
-    /// plus the slack of places; its right edge lies from one em before to a
-    /// quarter em after the start of the run; and it is at least the run's
-    /// size over 1.15. The reach here is one band and a quarter of the bound
-    /// or more wider on each side, which covers the rounding of those tests.
+    /// plus the slack of places; its last glyph ends from one em and the
+    /// spacing after it (at most three quarters of an em) before to a quarter em
+    /// after the start of the run; and it is at least the run's size over 1.15.
+    /// The reach here is one band and a quarter of the bound or more wider on
+    /// each side, which covers the rounding of those tests.
     fn near(&self, x: f32, y: f32, size: f32, out: &mut Vec<usize>) {
         let (x, y) = (f64::from(x), f64::from(y));
         let slack = f64::from(PLACE_SLACK_PT);
@@ -1118,7 +1167,7 @@ impl Bases {
             let height = bound.max(slack);
             let low = ((y - bound / 2.0) / height).floor() as i64;
             let high = ((y + bound / 2.0 + slack) / height).floor() as i64;
-            let (left, right) = (x - bound * 1.5, x + bound * 0.5);
+            let (left, right) = (x - bound * 2.0, x + bound * 0.5);
             for band in low.saturating_sub(1)..=high.saturating_add(1) {
                 let from = members
                     .partition_point(|&(b, r, _)| b < band || (b == band && f64::from(r) < left));
@@ -1130,6 +1179,103 @@ impl Bases {
                 );
             }
         }
+    }
+}
+
+/// Off the base's line by half an em of the run or of the base.
+fn half_line(y_offset: f32, size: f32, base: f32) -> bool {
+    [size, base]
+        .iter()
+        .any(|size| (y_offset.abs() - size * 0.5).abs() <= PLACE_SLACK_PT)
+}
+
+/// The places of the runs that have one text, each with its cell of the page.
+/// They are looked through while they are few, and only in the cells around a
+/// place when a page repeats one label many times.
+#[derive(Default)]
+struct Copies {
+    few: Vec<((i32, i32), Rect)>,
+    many: HashMap<(i32, i32), Vec<Rect>>,
+}
+
+impl Copies {
+    const FEW: usize = 32;
+
+    /// Whether one of those in the same cell or in one beside it is the same.
+    fn near(&self, (x, y): (i32, i32), same: impl Fn(&Rect) -> bool) -> bool {
+        if self.many.is_empty() {
+            let close = |at: (i32, i32)| at.0.abs_diff(x) <= 1 && at.1.abs_diff(y) <= 1;
+            return self.few.iter().any(|(at, place)| close(*at) && same(place));
+        }
+        // A box far out of the page can have a cell at the limits of the number.
+        let around = |at: i32| at.saturating_sub(1)..=at.saturating_add(1);
+        around(x).any(|x| {
+            let mut cells = around(y).filter_map(|y| self.many.get(&(x, y)));
+            cells.any(|places| places.iter().any(&same))
+        })
+    }
+
+    fn add(&mut self, at: (i32, i32), place: Rect) {
+        self.few.push((at, place));
+        if self.few.len() > Self::FEW || !self.many.is_empty() {
+            for (at, place) in self.few.drain(..) {
+                self.many.entry(at).or_default().push(place);
+            }
+        }
+    }
+}
+
+/// The runs of a page by their baseline and size. On most pages no baseline is
+/// near enough to another one for a script, whatever stands on it, and there
+/// are far fewer of them than runs.
+struct Levels {
+    /// The level of each run.
+    of: Vec<usize>,
+    /// Whether a run of this level can be a script of any other one.
+    near: Vec<bool>,
+}
+
+impl Levels {
+    /// More levels than this are not compared: the runs themselves are.
+    const MOST: usize = 1 << 10;
+
+    /// Runs as (x, y, width, size), all of them finite numbers, and their order
+    /// by y. `None` if they have too many levels.
+    fn of(runs: &[(f32, f32, f32, f32)], by_order: &[usize]) -> Option<Self> {
+        let mut levels: Vec<(f32, f32)> = Vec::new();
+        let mut of = vec![0; runs.len()];
+        for &i in by_order {
+            let (_, y, _, size) = runs[i];
+            let same = levels.iter().rev().take_while(|level| level.0 == y);
+            let known = same.clone().position(|level| level.1 == size);
+            of[i] = known.map_or(levels.len(), |back| levels.len() - 1 - back);
+            if known.is_none() {
+                if levels.len() == Self::MOST || same.count() > SCRIPT_CHARS {
+                    return None;
+                }
+                levels.push((y, size));
+            }
+        }
+        // Farther away than this no base stands, with room for the rounding.
+        let reach = levels.iter().map(|level| level.1).fold(0.0, f32::max);
+        let near = levels.iter().map(|&(y, size)| {
+            let reach = f64::from(reach) + 1.0 + f64::from(y).abs() * 1e-5;
+            let from = levels.partition_point(|l| f64::from(l.0) < f64::from(y) - reach);
+            (levels[from..].iter())
+                .take_while(|l| f64::from(l.0) <= f64::from(y) + reach)
+                .any(|&(by, base)| Self::script(y - by, size, base))
+        });
+        let near = near.collect();
+        Some(Self { of, near })
+    }
+
+    /// Whether a run can be a script so far above or below the line of a base,
+    /// by the first tests that each pair of runs has to pass.
+    fn script(y_offset: f32, size: f32, base: f32) -> bool {
+        if base <= size * 1.15 {
+            return half_line(y_offset, size, base);
+        }
+        y_offset <= base * SCRIPT_RISE && y_offset >= -(base * 0.5 + PLACE_SLACK_PT)
     }
 }
 
@@ -1146,6 +1292,8 @@ struct LineCluster {
     right: f32,
     font_size: f32,
     nonspace_chars: usize,
+    /// How many words of two letters or more it holds.
+    words: usize,
 }
 
 struct RaisedClusters {
@@ -1154,15 +1302,57 @@ struct RaisedClusters {
     lines: Vec<LineCluster>,
     /// Index into `lines` for each span (`usize::MAX` for non-finite / rotated).
     span_line: Vec<usize>,
-    /// Left edge of each span's tightly joined word (intra-word gap <= 0.15 em).
-    word_left: Vec<f32>,
+    /// The first span of each span's tightly joined word (intra-word gap
+    /// <= 0.15 em), `usize::MAX` for non-finite / rotated spans.
+    word_first: Vec<usize>,
+    /// What a word holds, by its first span.
+    words: Vec<RaisedWord>,
+}
+
+/// Whether a run is one bracket, root, sum or integral, the signs that a
+/// formula sets in a larger size than its letters.
+fn large_sign(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| {
+        "()[]{}|‖⟨⟩⌈⌉⌊⌋√∏∐∑".contains(c)
+            || matches!(c as u32, 0x222B..=0x2233 | 0x22C0..=0x22C3 | 0x2A00..=0x2A3F)
+    }) && chars.next().is_none()
+}
+
+/// Where a form is drawn, as the text of forms is kept by it. Modified by
+/// DocTwill: a function of its own, so that a caller can count the places.
+///
+/// Rounded to the nearest millipoint, not cut off with `as i64`, so that
+/// floating-point noise in the same matrix gives the same key.
+pub fn form_place(ctm: &Matrix) -> [i64; 6] {
+    [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f].map(|v| (v * 1000.0).round() as i64)
+}
+
+/// Whether a character says something in a script: a letter, a digit or a sign
+/// of a formula. Accents, stops and quotes are drawn apart for other reasons.
+fn says(c: char) -> bool {
+    c.is_letter_or_digit()
+        || matches!(c, '+' | '±' | '×' | '<' | '=' | '>')
+        || matches!(c as u32, 0x2190..=0x22FF | 0x27C0..=0x27EF | 0x2900..=0x2AFF)
+}
+
+/// A tightly joined word: glyphs of one size that follow each other on one
+/// baseline, in however many runs the producer drew them.
+#[derive(Clone, Copy, Default)]
+struct RaisedWord {
+    glyphs: usize,
+    /// The word before it on its line, one more than its first span.
+    before: usize,
+    /// It holds a letter, a digit or a sign of a formula.
+    says: bool,
 }
 
 impl RaisedClusters {
     fn new(snapshot: &[(f32, f32, f32, f32)], by_order: &[usize], spans: &[TextSpan]) -> Self {
         let n = spans.len();
         let mut span_line = vec![usize::MAX; n];
-        let mut word_left = vec![0.0f32; n];
+        let mut word_first = vec![usize::MAX; n];
+        let mut words = vec![RaisedWord::default(); n];
         let mut lines: Vec<LineCluster> = Vec::new();
         let mut band: Vec<usize> = Vec::new();
         let mut band_y = f32::NAN;
@@ -1170,7 +1360,8 @@ impl RaisedClusters {
         let flush = |band: &mut Vec<usize>,
                      lines: &mut Vec<LineCluster>,
                      span_line: &mut [usize],
-                     word_left: &mut [f32]| {
+                     word_first: &mut [usize],
+                     words: &mut [RaisedWord]| {
             if band.is_empty() {
                 return;
             }
@@ -1180,9 +1371,21 @@ impl RaisedClusters {
             let mut cur_line: Option<usize> = None;
             let mut prev_right = f32::NEG_INFINITY;
             let mut prev_fs = 0.0f32;
-            let mut cur_word_left = 0.0f32;
+            let mut cur_word = 0usize;
             let mut prev_word_right = f32::NEG_INFINITY;
             let mut prev_nonspace = false;
+            // The letters of the word that goes on.
+            let mut letters = 0;
+            // Counts the words of two letters or more of a run, the first of
+            // which may go on with the word before.
+            let mut count = |idx: usize, goes_on: bool, line: &mut LineCluster| {
+                for (at, word) in spans[idx].text.split_whitespace().enumerate() {
+                    let before = if goes_on && at == 0 { letters } else { 0 };
+                    letters = before + word.chars().filter(|c| c.is_alphabetic()).count();
+                    line.words += usize::from(before < 2 && letters >= 2);
+                }
+            };
+            let says = |idx: usize| spans[idx].text.chars().any(says);
 
             for &idx in band.iter() {
                 let (x, y, raw_w, fs) = snapshot[idx];
@@ -1206,16 +1409,23 @@ impl RaisedClusters {
                         line.right = line.right.max(right);
                         span_line[idx] = li;
                         let word_gap = x - prev_word_right;
-                        if nonspace > 0
+                        let goes_on = nonspace > 0
                             && prev_nonspace
                             && word_gap <= max_fs * 0.15
-                            && word_gap >= -max_fs * 0.35
-                        {
-                            word_left[idx] = cur_word_left;
+                            && word_gap >= -max_fs * 0.35;
+                        count(idx, goes_on, line);
+                        if goes_on {
+                            words[cur_word].glyphs += nonspace;
+                            words[cur_word].says |= says(idx);
                         } else {
-                            cur_word_left = x;
-                            word_left[idx] = x;
+                            words[idx] = RaisedWord {
+                                glyphs: nonspace,
+                                before: cur_word + 1,
+                                says: says(idx),
+                            };
+                            cur_word = idx;
                         }
+                        word_first[idx] = cur_word;
                         prev_right = prev_right.max(right);
                         prev_word_right = right;
                         prev_fs = fs;
@@ -1225,17 +1435,25 @@ impl RaisedClusters {
                 }
 
                 let li = lines.len();
-                lines.push(LineCluster {
+                let mut line = LineCluster {
                     y,
                     left: x,
                     right,
                     font_size: fs,
                     nonspace_chars: nonspace,
-                });
+                    words: 0,
+                };
+                count(idx, false, &mut line);
+                lines.push(line);
                 span_line[idx] = li;
                 cur_line = Some(li);
-                cur_word_left = x;
-                word_left[idx] = x;
+                cur_word = idx;
+                word_first[idx] = idx;
+                words[idx] = RaisedWord {
+                    glyphs: nonspace,
+                    before: 0,
+                    says: says(idx),
+                };
                 prev_right = right;
                 prev_word_right = right;
                 prev_fs = fs;
@@ -1257,20 +1475,180 @@ impl RaisedClusters {
                 continue;
             }
             if !band.is_empty() && (y - band_y).abs() > PLACE_SLACK_PT {
-                flush(&mut band, &mut lines, &mut span_line, &mut word_left);
+                flush(
+                    &mut band,
+                    &mut lines,
+                    &mut span_line,
+                    &mut word_first,
+                    &mut words,
+                );
             }
             if band.is_empty() {
                 band_y = y;
             }
             band.push(idx);
         }
-        flush(&mut band, &mut lines, &mut span_line, &mut word_left);
+        flush(
+            &mut band,
+            &mut lines,
+            &mut span_line,
+            &mut word_first,
+            &mut words,
+        );
 
         Self {
             lines,
             span_line,
-            word_left,
+            word_first,
+            words,
         }
+    }
+
+    /// Whether run `i` is a part of running text and no sign: the runs of its
+    /// size that follow each other on its line are longer together than any
+    /// sign. Text recognition gives each word of a line a baseline of its own,
+    /// so runs that stand off by less than [`WORD_SHIFT`] are on the line too.
+    fn in_text(&self, i: usize) -> bool {
+        // The runs of a line of print that are looked at.
+        const NEAR: usize = 256;
+        let own = &self.lines[self.span_line[i]];
+        let em = own.font_size;
+        let long =
+            |left: f32, right: f32, glyphs: usize| right - left > em * 10.0 || glyphs > SCRIPT_WORD;
+        let (mut left, mut right, mut glyphs) = (own.left, own.right, own.nonspace_chars);
+        if long(left, right, glyphs) {
+            return true;
+        }
+        let shift = em * WORD_SHIFT;
+        let from = self.lines.partition_point(|c| c.y < own.y - shift);
+        let line = self.lines[from..]
+            .iter()
+            .take_while(|c| c.y <= own.y + shift);
+        let mut near: Vec<&LineCluster> = line
+            .take(NEAR)
+            .filter(|c| c.font_size >= em * 0.85 && c.font_size <= em * 1.18)
+            .filter(|c| !std::ptr::eq(*c, own))
+            .collect();
+        near.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let mut grow = |c: &LineCluster| {
+            let gap = (c.left - right).max(left - c.right);
+            if (-em * 0.35..=em * 0.65).contains(&gap) {
+                (left, right) = (left.min(c.left), right.max(c.right));
+                glyphs += c.nonspace_chars;
+            }
+            long(left, right, glyphs)
+        };
+        near.iter().any(|c| grow(c)) || near.iter().rev().any(|c| grow(c))
+    }
+
+    /// Whether run `i` stands in a line of two words or more that is longer
+    /// than the line of run `j`: the text beside a large mark or number, whose
+    /// second line is lower than the mark. No script is longer than its line.
+    fn next_line(&self, i: usize, j: usize) -> bool {
+        let line = |i: usize| self.lines.get(self.span_line[i]);
+        line(i).zip(line(j)).is_some_and(|(own, base)| {
+            own.words > 1 && own.right - own.left > base.right - base.left
+        })
+    }
+
+    /// Give each run of a word the base of its first run, and each word of a
+    /// short line of signs that has no base the one of the word before it:
+    /// what begins beside a letter belongs to it whole.
+    fn follow(&self, snapshot: &[(f32, f32, f32, f32)], base_of: &mut [Option<usize>]) {
+        for first in 0..base_of.len() {
+            if self.word_first[first] != first || base_of[first].is_some() {
+                continue;
+            }
+            let line = &self.lines[self.span_line[first]];
+            if line.nonspace_chars > SCRIPT_WORD || line.right - line.left > line.font_size * 10.0 {
+                continue;
+            }
+            let mut at = first;
+            for _ in 0..SCRIPT_WORD {
+                let before = self.words[at].before;
+                if before == 0 {
+                    break;
+                }
+                at = before - 1;
+                if let Some(base) = base_of[at] {
+                    if snapshot[base].3 > snapshot[at].3 * 1.15 {
+                        base_of[first] = Some(base);
+                    }
+                    break;
+                }
+            }
+        }
+        self.go_on(snapshot, base_of);
+        for i in 0..base_of.len() {
+            let first = self.word_first[i];
+            if first != i && first != usize::MAX {
+                base_of[i] = base_of[i].or(base_of[first]);
+            }
+        }
+    }
+
+    /// A raised line goes on behind the small letter that hangs on its last
+    /// sign: the index in `0 < θᵢ ≤ 75` stands on a line of its own, and the
+    /// signs on both sides of it are one line.
+    fn go_on(&self, snapshot: &[(f32, f32, f32, f32)], base_of: &mut [Option<usize>]) {
+        let hangs = |base_of: &[Option<usize>], i: usize| {
+            let letter = base_of[i]?;
+            Some((letter, base_of[letter]?))
+        };
+        if !(0..base_of.len()).any(|i| hangs(base_of, i).is_some()) {
+            return;
+        }
+        let mut words: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, &first) in self.word_first.iter().enumerate() {
+            if first == i {
+                words.entry(self.span_line[i]).or_default().push(i);
+            }
+        }
+        let mut small: Vec<usize> = (0..base_of.len())
+            .filter(|&i| base_of[i].is_some())
+            .collect();
+        small.sort_by(|&a, &b| snapshot[a].0.total_cmp(&snapshot[b].0));
+        for i in small {
+            let Some((letter, base)) = hangs(base_of, i) else {
+                continue;
+            };
+            // A lowered line can hold accents, which belong to letters above it.
+            if snapshot[letter].1 < snapshot[base].1 {
+                continue;
+            }
+            let next = self.behind(snapshot, i, letter);
+            for &word in next.and_then(|line| words.get(&line)).into_iter().flatten() {
+                if snapshot[base].3 > snapshot[word].3 * 1.15 && !self.in_text(word) {
+                    base_of[word] = base_of[word].or(Some(base));
+                }
+            }
+        }
+    }
+
+    /// The short line that goes on behind the index `i` of a letter, on the
+    /// height of the letter and in its size.
+    fn behind(&self, snapshot: &[(f32, f32, f32, f32)], i: usize, letter: usize) -> Option<usize> {
+        // The lines on one height that are looked at.
+        const NEAR: usize = 256;
+        let own = self.lines.get(self.span_line[letter])?;
+        let em = own.font_size;
+        let (x, _, width, size) = snapshot[i];
+        if size * 1.15 > em {
+            return None;
+        }
+        let from = self.lines.partition_point(|c| c.y < own.y - PLACE_SLACK_PT);
+        let level = self.lines[from..]
+            .iter()
+            .take_while(|c| c.y <= own.y + PLACE_SLACK_PT);
+        let at = level.take(NEAR).position(|c| {
+            let gap = c.left - (x + width.max(0.0));
+            c.left > own.left
+                && (em * 0.85..=em * 1.18).contains(&c.font_size)
+                && (-em * 0.35..=em * 0.65).contains(&gap)
+                && c.nonspace_chars <= SCRIPT_WORD
+                && c.right - c.left <= c.font_size * 10.0
+        })?;
+        Some(from + at)
     }
 
     /// True when another baseline of comparable-sized text also sits beside
@@ -1301,6 +1679,47 @@ impl RaisedClusters {
         let above_lo = self.lines.partition_point(|c| c.y < cand_y + min_sep);
         let above_hi = self.lines.partition_point(|c| c.y <= by + bfs);
         above_lo < above_hi && self.lines[above_lo..above_hi].iter().any(matches)
+    }
+}
+
+/// What is known of the letters of a line while its runs are put together. To
+/// look through the whole line for each run would take time by the square.
+#[derive(Default)]
+struct Letters {
+    count: usize,
+    are_digits: bool,
+    touch_arabic: bool,
+    /// Whether the last letter is a joined one.
+    end_joined: bool,
+    /// How wide the blanks behind the last letter are, if the widths of the run tell it.
+    blanks: Option<f32>,
+}
+
+impl Letters {
+    fn of(span: &TextSpan) -> Self {
+        let text = span.text.as_str();
+        let is_arabic = |c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}');
+        let count = text.chars().count();
+        let ends = text.trim_end_matches(' ');
+        let blanks = text.len() - ends.len();
+        let (letters, behind) =
+            (span.char_widths).split_at(span.char_widths.len().saturating_sub(blanks));
+        let has_blanks = blanks > 0 && has_widths_of_ends(span, count, blanks);
+        Self {
+            count,
+            are_digits: text.bytes().all(|b| b.is_ascii_digit()),
+            touch_arabic: !text.is_ascii() && text.chars().any(is_arabic),
+            end_joined: ends_joined(ends, || count - blanks, letters),
+            blanks: has_blanks.then(|| behind.iter().sum()),
+        }
+    }
+
+    /// Add the letters of the next run, behind `separators` that were put in.
+    fn join(&mut self, next: Self, separators: usize) {
+        self.count += separators + next.count;
+        self.are_digits &= next.are_digits && separators == 0;
+        self.touch_arabic |= next.touch_arabic;
+        (self.end_joined, self.blanks) = (next.end_joined, next.blanks);
     }
 }
 
@@ -1380,6 +1799,40 @@ fn written_without_spaces(c: char) -> bool {
     )
 }
 
+/// Whether the move at the start of `rest` is a blank between two Chinese or
+/// Japanese characters, told by the gaps beside it. The character spacing moves
+/// the pen as well, and can take back what the array gives.
+fn blank_of_ideographs(buffer: &TjBuffer, rest: &[TextElement]) -> Option<bool> {
+    let font = buffer.cached_font.as_deref()?;
+    let (left, before) =
+        ideographs::end_of(&buffer.unicode, &buffer.char_widths, buffer.font_size)?;
+    let spacing = buffer.char_space / buffer.font_size.abs().max(1e-3);
+    let mut gap = spacing;
+    let mut right = None;
+    // Empty strings hold no place, so a few elements are enough.
+    for element in rest.iter().take(16) {
+        let string = match element {
+            TextElement::Offset(by) => {
+                gap -= by / 1000.0;
+                continue;
+            }
+            TextElement::String(string) => string,
+        };
+        for (code, bytes) in TextCharIter::new(string, Some(font)) {
+            let next = font.glyph_text(u32::from(code), bytes)?.chars().next()?;
+            let Some((right, between)) = right else {
+                right = Some((next, gap)).filter(|(c, _)| ideographs::ideographic(*c));
+                right?;
+                gap = spacing;
+                continue;
+            };
+            let behind = ideographs::tells(right, next, gap);
+            return Some(ideographs::blank(left, right, between, [before, behind]));
+        }
+    }
+    right.map(|(right, gap)| ideographs::blank(left, right, gap, [before, None]))
+}
+
 /// The share of a proportional font's own space glyph that a gap between two
 /// runs must exceed before [`should_insert_space`] reads it as a word space.
 /// A `Tm` that moves the pen on inside a run by as much becomes a space in
@@ -1392,6 +1845,7 @@ fn should_insert_space(
     gap_pt: f32,
     font_size: f32,
     font_name: &str,
+    is_monospace: bool,
     font: Option<&FontInfo>,
     tj_offset_triggered: bool,
     config: &SpanMergingConfig,
@@ -1593,8 +2047,8 @@ fn should_insert_space(
     } else {
         1.0
     };
-    let invisible_mono_ocr = is_invisible
-        && (is_monospace_font(font_name) || font_name.to_ascii_uppercase().contains("GLYPHLESS"));
+    let invisible_mono_ocr =
+        is_invisible && (is_monospace || font_name.to_ascii_uppercase().contains("GLYPHLESS"));
     let geometric_threshold = if let Some(font_info) = font {
         // Font found: use space glyph width for calculation
         let mut space_width_units = font_info.get_space_glyph_width(); // in 1000ths of em
@@ -1608,7 +2062,7 @@ fn should_insert_space(
         // proportional-font threshold. Use a 1.2× ratio for monospace
         // so spurious spaces around punctuation in code listings
         // (`function add (a , b )` → `function add(a, b)`) don't fire.
-        let mut word_margin_ratio = if !is_invisible && is_monospace_font(font_name) {
+        let mut word_margin_ratio = if !is_invisible && is_monospace {
             1.2
         } else {
             WORD_MARGIN // 50% of space width (proportional default)
@@ -1636,7 +2090,7 @@ fn should_insert_space(
             font_size,
             space_width_pt,
             threshold,
-            is_monospace_font(font_name),
+            is_monospace,
         );
 
         threshold
@@ -2079,8 +2533,6 @@ fn is_citation_context(
 /// a single logical text span, only breaking on explicit word boundaries.
 #[derive(Debug)]
 struct TjBuffer {
-    /// A same-colour TJ emitted spans between strings in this run.
-    array_shown: bool,
     /// Accumulated Unicode text
     unicode: String,
     /// Multi-character destinations in UTF-8. Each is one painted unit.
@@ -2088,11 +2540,19 @@ struct TjBuffer {
     /// Explicit Tm origins within a continuing RTL buffer, by UTF-8 offset.
     origins: Vec<(usize, f32)>,
     keep_order: bool,
+    /// The painted text, if its order depends on what stands beside it.
+    unturned: Option<Box<Painted>>,
+    /// The width of the first glyph, before a move behind it changes it.
+    first_width: Option<f32>,
+    /// The text goes to the left, as it is read (see `turn_left`).
+    leftward: bool,
     shaped: bool,
     joining_forms: bool,
     /// Codes and letters painted by a composite font, from its first Arabic
     /// glyph on, while no other evidence of shaping is known.
     painted: Vec<(u32, char)>,
+    /// The code of the last glyph without a letter.
+    unnamed: Option<u32>,
     replacement: bool,
     /// Text matrix at the start of this buffer
     start_matrix: Matrix,
@@ -2115,7 +2575,7 @@ struct TjBuffer {
     accumulated_width: f32,
     /// Cached font reference — avoids per-Tj HashMap lookup in append.
     /// Set once at buffer creation, never changes (font change flushes buffer).
-    cached_font: Option<Arc<FontInfo>>,
+    cached_font: Option<PageFont>,
     /// Pre-computed effective font size (CTM × text_matrix scaling × font_size).
     /// Computed once at buffer creation to avoid matrix multiply + sqrt per flush.
     effective_font_size: f32,
@@ -2165,6 +2625,9 @@ struct TjBuffer {
     /// A word space that a `Tm` inside the run left, in text space, to be
     /// written before the next string shown (see `note_word_space`).
     pending_space: Option<f32>,
+    /// How far such a `Tm` moved the pen beyond the last glyph, in text space.
+    /// The run ends at that glyph unless another one follows.
+    moved: f32,
     /// How far the pen lies beyond `accumulated_width` in text space. A `Tm`
     /// inside the run sets that width to its move as measured in the space
     /// the matrix maps into, which is text space only for a matrix of scale 1.
@@ -2173,17 +2636,196 @@ struct TjBuffer {
     /// awaiting a possible touching same-baseline `tx 0 Td` + `TJ` continuation
     /// (e.g. Ghostscript `pdfwrite` splitting long lines mid-word across `TJ`s).
     deferred_rtl_tj: bool,
+    /// Modified by DocTwill: where the last string begins, as a place in text
+    /// space and in the text.
+    last_shown: (f32, usize),
+    /// The letter that stands where a `Tm` has put the pen back to, and the
+    /// width of the run before that move.
+    under_pen: Option<(char, f32)>,
+    /// Where the last letter ends, as a place in text space, and how wide the
+    /// blanks are that were painted behind it.
+    letter_end: (f32, f32),
+    /// Whether that letter is a joined one.
+    ends_joined: bool,
+    /// So many bytes at the beginning of the text hold no letter of a script that is
+    /// written from right to left. The largest number if one of the others does.
+    forwards: usize,
 }
 
-/// Use the painted axis to identify diagonals. For axis-aligned runs keep
-/// the existing quadrant convention, including the sign of mirrored text.
+/// Modified by DocTwill: how far, in em, the next letter may stand from the end of the last
+/// one if a blank between them is only painted over it. The two touch, but for rounding.
+const COVERED_BLANK: f32 = 0.01;
+/// How far it may reach into a joined letter. Programs that paint blanks over one place the
+/// next letter by the widths of the single letters.
+const INTO_JOINED: f32 = 0.1;
+
+/// So many blanks behind a letter are no slip of a program.
+const MOST_BLANKS: usize = 64;
+
+/// The hyphen at the end of a line touches the letter before it too. Each program writes another
+/// one of these.
+const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
+
+/// Modified by DocTwill: whether a text of so many letters ends with a joined one. Its letters
+/// have equal parts of its width, or one width in common.
+fn ends_joined(text: &str, count: impl FnOnce() -> usize, widths: &[f32]) -> bool {
+    let mut last = text.chars().rev();
+    let ends = (last.next(), last.next());
+    matches!(ends, (Some('b' | 'f' | 'h'..='l' | 't'), Some('f' | 't')))
+        && (matches!(widths, [.., a, b] if a == b) || widths.len() != count())
+}
+
+/// Modified by DocTwill: whether so many blanks at an end of a run of `count` signs have widths
+/// of their own there. The letters of a joined one can have one width in common. The widths at
+/// the ends are right all the same if all of them add up to the run.
+fn has_widths_of_ends(span: &TextSpan, count: usize, blanks: usize) -> bool {
+    let adds_up = || {
+        let rest = span.char_widths.iter().sum::<f32>() - span.bbox.width;
+        rest.abs() <= COVERED_BLANK * span.font_size
+    };
+    let widths = span.char_widths.len();
+    widths > blanks && (widths == count || widths < count && adds_up())
+}
+
+/// Modified by DocTwill: whether the next letter, `gap` em behind the last one, touches it.
+fn touches(gap: f32, joined: bool) -> bool {
+    let into = if joined { INTO_JOINED } else { COVERED_BLANK };
+    (-into..=COVERED_BLANK).contains(&gap)
+}
+
+/// Modified by DocTwill: take away the blanks between two runs, at the end of the first or at
+/// the start of the second one, if they are painted over a letter: then the next letter begins
+/// where the last one ends, and nobody sees a gap.
+///
+/// Only between two letters of one size, whose gap would part a word. The letters of a layer
+/// that nobody sees do not tell where the words of the picture end. Whether there were some.
+fn drop_blanks_over_letters(
+    (last, known): (&mut TextSpan, &mut Letters),
+    (next, letters): (&mut TextSpan, &mut Letters),
+) -> bool {
+    let level = |span: &TextSpan| {
+        span.rotation_degrees == 0.0 && span.wmode == 0 && !span.mirrored && !span.is_invisible
+    };
+    let behind = last.text.ends_with(' ');
+    if behind == next.text.starts_with(' ')
+        || (last.bbox.y - next.bbox.y).abs() >= 1.0
+        || (last.font_size - next.font_size).abs() > 0.02 * last.font_size
+        || !last
+            .text
+            .trim_end_matches(' ')
+            .ends_with(char::is_alphabetic)
+        || !next
+            .text
+            .trim_start_matches(' ')
+            .starts_with(|c: char| c.is_alphabetic() || HYPHENS.contains(&c))
+        || !level(last)
+        || !level(next)
+    {
+        return false;
+    }
+    let count = match behind {
+        true => last.text.len() - last.text.trim_end_matches(' ').len(),
+        false => next.text.len() - next.text.trim_start_matches(' ').len(),
+    };
+    let blanks = match behind {
+        true => known.blanks,
+        false => has_widths_of_ends(next, letters.count, count)
+            .then(|| next.char_widths[..count].iter().sum()),
+    };
+    let Some(blanks) = blanks.filter(|blanks| *blanks > 0.1 * last.font_size) else {
+        return false;
+    };
+    // The way back to the end of the last letter is as long as the blanks.
+    let gap = next.bbox.x - last.bbox.right() + blanks;
+    if !touches(gap / last.font_size, known.end_joined) {
+        return false;
+    }
+    if behind {
+        (known.count, known.blanks) = (known.count - count, None);
+        last.text.truncate(last.text.len() - count);
+        last.char_widths.truncate(last.char_widths.len() - count);
+        last.bbox.width -= blanks;
+    } else {
+        letters.count -= count;
+        next.text.drain(..count);
+        next.char_widths.drain(..count);
+        next.bbox.x += blanks;
+        next.bbox.width -= blanks;
+    }
+    true
+}
+
+/// Modified by DocTwill: whether the strings on both sides of a move show one
+/// letter, the last one before it and the first one behind it. Where the text
+/// goes from right to left, the pen steps back to the next letter.
+fn same_letter_again(before: &[TextElement], behind: &[TextElement], buffer: &TjBuffer) -> bool {
+    let wide = buffer
+        .cached_font
+        .as_ref()
+        .is_some_and(|font| font.subtype == "Type0");
+    let bytes = if wide { 2 } else { 1 };
+    let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+    if buffer.unicode.ends_with(char::is_whitespace) || buffer.unicode.contains(backwards) {
+        return false;
+    }
+    match (before.last(), behind.first()) {
+        (Some(TextElement::String(before)), Some(TextElement::String(behind))) => {
+            let last = before
+                .len()
+                .checked_sub(bytes)
+                .and_then(|at| before.get(at..));
+            last.is_some() && last == behind.get(..bytes)
+        }
+        _ => false,
+    }
+}
+
+/// Modified by DocTwill: whether a move goes back by `way` over all that was
+/// painted since the move before it. A line that is read from the right can be
+/// painted so, word by word from the right and the letters of each word from
+/// the left: each word and each blank is a run of its own then. A blank that
+/// the pen only takes back stands under the letter beside it.
+fn back_over_word(buffer: &TjBuffer, mut way: f32, behind: &[TextElement]) -> bool {
+    let em = buffer.font_size.abs();
+    let (mut letters, mut blank) = (0, true);
+    let widths = buffer.char_widths.iter().rev();
+    // No word has more letters.
+    for (c, width) in buffer.unicode.chars().rev().zip(widths).take(64) {
+        if *width < 0.0 {
+            break;
+        }
+        way -= width;
+        if way < 0.0 {
+            return false;
+        }
+        letters += usize::from(crate::text::bidi::rtl_letter(c));
+        blank &= c.is_whitespace();
+    }
+    let next = || {
+        let font = buffer.cached_font.as_deref()?;
+        let string = behind.iter().find_map(|element| match element {
+            TextElement::String(string) if !string.is_empty() => Some(string),
+            _ => None,
+        })?;
+        let (code, bytes) = TextCharIter::new(string, Some(font)).next()?;
+        font.glyph_text(u32::from(code), bytes)?.chars().next()
+    };
+    letters > 1 || blank && way > 0.3 * em && next().is_some_and(crate::text::bidi::rtl_letter)
+}
+
+/// The direction in which a run is painted. Mirrored text along the axes of
+/// the page keeps the sign of the two matrices in the other order.
 fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
     let layout = snap_run_rotation(&ctm.multiply(text));
     if ctm.b == 0. && ctm.c == 0. && ctm.a == ctm.d {
         return layout;
     }
-    let painted = snap_run_rotation(&text.multiply(ctm));
-    if crate::layout::is_slanted(painted) || crate::layout::is_slanted(layout) {
+    let combined = text.multiply(ctm);
+    let painted = snap_run_rotation(&combined);
+    if !run_is_mirrored(&combined)
+        || crate::layout::is_slanted(painted)
+        || crate::layout::is_slanted(layout)
+    {
         painted
     } else {
         layout
@@ -2268,7 +2910,92 @@ impl TjBuffer {
         if self.is_invisible {
             return self.accumulated_width;
         }
-        self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
+        self.accumulated_width + self.pen_offset - self.moved
+    }
+
+    /// A glyph follows a move of the pen. Between two Chinese or Japanese
+    /// characters no blank is written for it, so the room belongs to the first
+    /// of them, as after a number in an array: the widths add up to the run.
+    fn close_move(&mut self) {
+        let room = std::mem::take(&mut self.moved);
+        if room > 0.0 && self.unicode.ends_with(ideographs::ideographic) {
+            if let Some(width) = self.char_widths.last_mut() {
+                *width += room;
+            }
+        }
+    }
+
+    /// Modified by DocTwill: note where the last letter ends, and how wide the blanks
+    /// behind it are, when the text from `at` on has been painted. Letters that are set
+    /// wide apart end before the pen does, and nothing is told there.
+    fn note_letter_end(&mut self, (at, index): (usize, usize), spacing: f32) {
+        if spacing.abs() > 0.1 * self.font_size.abs() {
+            self.letter_end.1 = 0.0;
+            return;
+        }
+        let shown = self.unicode.get(at..).unwrap_or_default();
+        let letters = shown.trim_end_matches(' ').len();
+        let count = shown.len() - letters;
+        let blanks = self.char_widths.iter().rev().take(count).sum::<f32>();
+        if letters > 0 {
+            let (shown, widths) = (&shown[..letters], self.char_widths.get(index..));
+            let widths = widths.unwrap_or_default();
+            let widths = &widths[..widths.len().saturating_sub(count)];
+            self.ends_joined = ends_joined(shown, || shown.chars().count(), widths);
+            self.letter_end = (self.accumulated_width + self.pen_offset - blanks, blanks);
+        } else {
+            self.letter_end.1 += blanks;
+        }
+    }
+
+    /// Modified by DocTwill: take the blanks off the end of the run if the pen, `way` from
+    /// here, comes back to where the last letter ends. They are painted over that letter,
+    /// as some programs do beside joined letters, and the next letter touches it.
+    fn drop_covered_blanks(&mut self, way: f32, folded: bool) -> bool {
+        let (end, blanks) = self.letter_end;
+        let em = (self.font_size * self.horizontal_scaling / 100.0).abs();
+        let pen = self.accumulated_width + self.pen_offset + way;
+        if blanks <= 0.1 * em || !touches((pen - end) / em, self.ends_joined) {
+            return false;
+        }
+        let tail = self.unicode.bytes().rev().take(MOST_BLANKS);
+        let count = tail.take_while(|b| *b == b' ').count();
+        let letters = self.unicode.len() - count;
+        let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+        if count == 0
+            || count == MOST_BLANKS
+            || letters == 0
+            || count >= self.char_widths.len()
+            || self.wmode != 0
+            || matches!(self.render_mode, 3 | 7)
+        {
+            return false;
+        }
+        // Each letter is looked at once.
+        let new = self.unicode.get(self.forwards..letters);
+        if new.is_none_or(|new| new.contains(backwards)) {
+            self.forwards = usize::MAX;
+            return false;
+        }
+        self.forwards = letters;
+        self.unicode.truncate(letters);
+        let widths = self.char_widths.split_off(self.char_widths.len() - count);
+        if let Some(last) = self.char_widths.last_mut().filter(|_| folded) {
+            // The moves of an array belong to the glyph before them.
+            *last += widths.iter().sum::<f32>();
+        }
+        self.letter_end.1 = 0.0;
+        true
+    }
+
+    /// The character spacing behind the last glyph of the run in user space.
+    /// None where it is narrower than the slack that a script has beside its
+    /// letter, which is so in nearly every run, and where the letters stand so
+    /// far apart that they are no word.
+    fn spacing_after(&self) -> Option<f32> {
+        let spacing = self.char_space * self.horizontal_scaling / 100.0 * self.user_h_scale;
+        let wide = self.effective_font_size * SCRIPT_TOUCH..=self.effective_font_size * 0.75;
+        (self.wmode == 0 && wide.contains(&spacing)).then_some(spacing)
     }
 
     /// Create a new empty buffer with current state.
@@ -2289,7 +3016,7 @@ impl TjBuffer {
             _ => FontWeight::Normal,
         };
         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
-        // Invisible text (Tr 3/7, ISO 32000-1 §9.3.6) is never real visible
+        // Invisible text (Tr 3, ISO 32000-1 §9.3.6) is never real visible
         // monospace content — it's an OCR text-sandwich layer sitting under
         // a scanned page image, or deliberately hidden text. Such layers
         // commonly use a synthetic font (conventionally named
@@ -2300,9 +3027,8 @@ impl TjBuffer {
         // uses `is_monospace` to fence a line/paragraph as a code block; an
         // OCR'd scanned novel's dialogue tripping this on FixedPitch alone
         // fences narrative prose as code (#1024).
-        let is_invisible_or_glyphless = state.render_mode == 3
-            || state.render_mode == 7
-            || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
+        let is_invisible_or_glyphless =
+            state.render_mode == 3 || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
         let is_monospace = !is_invisible_or_glyphless
             && cached_font.as_ref().is_some_and(|f| {
                 f.flags.is_some_and(|flags| flags & 1 != 0) || f.named_glyphs().monospace
@@ -2315,14 +3041,17 @@ impl TjBuffer {
         let text_pos = state.text_matrix.transform_point(0.0, 0.0);
         let user_pos = state.ctm.transform_point(text_pos.x, text_pos.y);
         Self {
-            array_shown: false,
             unicode: String::new(),
             clusters: Vec::new(),
             origins: Vec::new(),
             keep_order: false,
+            unturned: None,
+            first_width: None,
+            leftward: false,
             shaped: false,
             joining_forms: false,
             painted: Vec::new(),
+            unnamed: None,
             replacement: false,
             start_matrix: state.text_matrix,
             font_name: state.font_name.clone(),
@@ -2353,14 +3082,92 @@ impl TjBuffer {
             },
             render_mode: state.render_mode,
             pending_space: None,
+            moved: 0.0,
             pen_offset: 0.0,
             deferred_rtl_tj: false,
+            last_shown: (0.0, 0),
+            under_pen: None,
+            letter_end: (0.0, 0.0),
+            ends_joined: false,
+            forwards: 0,
         }
+    }
+
+    /// The letter of the run that begins at `along`, the pen in text space, and
+    /// the width of the run: its first letter or the first one of the last string.
+    fn begins_at(&self, along: f32, font_size: f32) -> Option<(char, f32)> {
+        // Bold by a second painting: the copy stands a hair beside the letter.
+        let near = 0.05 * font_size;
+        let end = self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0);
+        let at = |(place, at): (f32, usize)| {
+            let letter = self.unicode.get(at..).and_then(|s| s.chars().next());
+            letter.filter(|c| (along - place).abs() <= near && !c.is_whitespace())
+        };
+        let back = self.wmode == 0 && along < end - near;
+        let letter = back
+            .then(|| at(self.last_shown).or_else(|| at((0.0, 0))))
+            .flatten();
+        // The pen steps back to each next letter where text goes from right to left.
+        let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+        letter
+            .filter(|_| !self.unicode.contains(backwards))
+            .map(|letter| (letter, end))
     }
 
     /// Check if the buffer is empty.
     fn is_empty(&self) -> bool {
         self.unicode.is_empty()
+    }
+
+    /// Some writers show right-to-left text as it is read and move the pen back
+    /// over each glyph (§9.4.3), so the last one stands at the left. Such a run
+    /// gets the place and the widths that it has from left to right. A blank is
+    /// often painted under the letter beside it, so blanks do not tell. Signs
+    /// alone are taken as they stand on the page: their line tells how it is read.
+    fn turn_left(&mut self) {
+        let back = |from: usize, to: usize| {
+            let moved: f32 = self.char_widths[from..to].iter().sum();
+            moved < -0.1 * self.font_size.abs()
+        };
+        let ink = |c: char| !c.is_whitespace();
+        let first = self.unicode.chars().position(ink);
+        let last = self.unicode.chars().rev().position(ink);
+        let last = last.and_then(|n| self.char_widths.len().checked_sub(n + 1));
+        if !first.zip(last).is_some_and(|(a, b)| a < b && back(a, b))
+            || self.wmode != 0
+            || self.mirrored
+            || self.replacement
+            || self.render_mode == 3
+            || self.user_h_scale <= 0.
+            || !self.clusters.is_empty()
+            || self.char_widths.len() != self.unicode.chars().count()
+        {
+            return;
+        }
+        self.leftward = self.unicode.chars().any(crate::text::bidi::rtl_letter);
+        if !self.leftward {
+            if self.unicode.chars().any(char::is_letter_or_digit) {
+                return;
+            }
+            self.unicode = self.unicode.chars().rev().collect();
+        }
+        let first = self.first_width.unwrap_or(self.char_widths[0]).max(0.);
+        let mut at = 0.;
+        let mut left = 0f32;
+        // Each glyph reaches as far as the one that was shown before it.
+        let mut end = first;
+        let mut widths: Vec<f32> = Vec::with_capacity(self.char_widths.len());
+        for step in &self.char_widths {
+            left = left.min(at);
+            widths.push((end - at).max(0.));
+            end = at;
+            at += step;
+        }
+        widths.reverse();
+        self.user_pos_x += left * self.user_h_scale;
+        self.accumulated_width = first - left;
+        (self.pen_offset, self.pending_space, self.moved) = (0., None, 0.);
+        self.char_widths = widths;
     }
 
     /// Resolve one painted buffer before sorting destroys the order
@@ -2378,8 +3185,14 @@ impl TjBuffer {
         sequence: usize,
         in_reversed_chars: bool,
     ) -> (String, bool, bool) {
-        use crate::text::bidi::{logical_run, lone_word, presentation, rtl_letter, visual_order};
+        use crate::text::bidi::{
+            attach_marks, logical_run, lone_word, presentation, rtl_letter, stands_still,
+            visual_order,
+        };
         let text = std::mem::take(&mut self.unicode);
+        if self.leftward {
+            return (text, true, false);
+        }
         let mut numeric_or_mark = false;
         let mut letters = text.chars().filter(|&c| {
             if !crate::text::rtl_detector::is_rtl_text(c as u32) {
@@ -2396,7 +3209,7 @@ impl TjBuffer {
             if numeric_or_mark
                 && !text.contains(other)
                 && self.accumulated_width > 0.0
-                && !matches!(self.render_mode, 3 | 7)
+                && self.render_mode != 3
             {
                 return (
                     crate::text::bidi::reverse_rtl_keep_numbers(&text),
@@ -2421,7 +3234,7 @@ impl TjBuffer {
         let plain = self.clusters.is_empty() && crate::text::bidi::plain_hebrew(&text);
         // One joined form and blanks show their order by their places alone.
         if (!resolved && !plain && !self.shaped)
-            || matches!(self.render_mode, 3 | 7)
+            || self.render_mode == 3
             || self.wmode != 0
             || self.mirrored
             || self.replacement
@@ -2433,13 +3246,25 @@ impl TjBuffer {
             // without setting `keep_order = true`, which would lock the entire
             // enclosing `/ReversedChars` line backwards.
             if in_reversed_chars
-                && !matches!(self.render_mode, 3 | 7)
+                && self.render_mode != 3
                 && self.wmode == 0
                 && !self.mirrored
                 && (!resolved || self.replacement)
             {
                 self.keep_order = false;
                 return (text, resolved, true);
+            }
+            if !self.mirrored && self.wmode == 0 && self.render_mode != 3 {
+                if self.replacement {
+                    // The file says what these glyphs mean, often a lam-alef alone. That
+                    // is in reading order, and stands as one word at the place of the glyphs.
+                    self.unturned = Painted::of(&text, std::slice::from_ref(&(0..text.len())));
+                    return (text, resolved, false);
+                }
+                if !resolved {
+                    // One letter has no order, but the signs beside it have one.
+                    self.unturned = Painted::of(&text, &self.clusters);
+                }
             }
             self.keep_order = resolved;
             return (text, resolved, false);
@@ -2458,50 +3283,14 @@ impl TjBuffer {
             .cached_font
             .as_ref()
             .is_some_and(|font| font.subtype == "Type0");
-        if needs_position && self.origins.is_empty() {
-            if in_reversed_chars {
-                self.keep_order = false;
-                return (text, false, true);
-            }
-            // A later show at this size can establish the direction for
-            // this page. Keep only visible, strictly advancing simple runs.
-            // The marks of a composite font advance by nothing; its letters
-            // must still advance one after the other.
-            let advancing = if composite {
-                let mut at = 0.;
-                let glyphs: Vec<(char, f32)> = (text.chars().zip(&self.char_widths))
-                    .map(|(c, &w)| {
-                        at += w;
-                        (c, at - w)
-                    })
-                    .collect();
-                visual_order(&glyphs)
-            } else {
-                self.char_widths.iter().all(|w| w.is_finite() && *w > 0.)
-            };
-            if self.clusters.is_empty()
-                && (composite
-                    || self.cached_font.as_ref().is_some_and(|f| {
-                        f.subtype == "TrueType"
-                            && f.to_unicode.is_some()
-                            && f.diff_glyph_names.is_empty()
-                    }))
-                && self.char_widths.len() == text.chars().count()
-                && advancing
-                && self.user_h_scale > 0.
-            {
-                candidates.insert(sequence, self.joining_forms);
-            }
-            self.keep_order = resolved;
-            return (text, resolved, false);
-        }
         let mut x = self.user_pos_x;
         let mut widths = self.char_widths.iter();
         let mut clusters = self.clusters.iter().peekable();
         let mut positions = Vec::new();
         let mut origins = self.origins.iter().peekable();
         let mut previous_letter = false;
-        // A composite run without its own evidence waits for the page.
+        // A run without its own evidence waits for the page. Its marks advance
+        // by nothing; its letters must still advance one after the other.
         let mut deferred = false;
         for (i, c) in text.char_indices() {
             let explicit = origins.next_if(|&&(at, _)| at == i);
@@ -2514,17 +3303,7 @@ impl TjBuffer {
             let inside = clusters.peek().is_some_and(|r| r.start < i && i < r.end);
             if !inside {
                 if needs_position && rtl_letter(c) {
-                    if previous_letter && explicit.is_none() {
-                        if !composite {
-                            if in_reversed_chars {
-                                self.keep_order = false;
-                                return (text, false, true);
-                            }
-                            self.keep_order = resolved;
-                            return (text, resolved, false);
-                        }
-                        deferred = true;
-                    }
+                    deferred |= previous_letter && explicit.is_none();
                     previous_letter = true;
                 }
                 positions.push((c, x));
@@ -2542,9 +3321,16 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, false, true);
             }
-            if self.clusters.is_empty() && widths.as_slice().is_empty() && visual_order(&positions)
+            if widths.as_slice().is_empty()
+                && (visual_order(&positions)
+                    || stands_still(&positions, self.effective_font_size.abs()))
             {
-                candidates.insert(sequence, false);
+                candidates.insert(sequence, self.joining_forms);
+                let (grouped, words) = attach_marks(&text, &positions, &self.clusters);
+                self.unturned = (grouped != text || !words.is_empty()).then(|| {
+                    let text = grouped;
+                    Box::new(Painted { text, words })
+                });
             }
             self.keep_order = resolved;
             return (text, resolved, false);
@@ -2554,9 +3340,11 @@ impl TjBuffer {
             && positions.windows(2).all(|w| w[0].1 < w[1].1)
             && widths.as_slice().is_empty()
         {
-            // Keep plain Hebrew in the existing path. Its page pass uses
-            // measured glyphs to stamp each origin and check word order.
-            return (text.chars().rev().collect(), false, false);
+            // It is in reading order now, and no later pass may turn it again.
+            // One that tells by the measured glyphs cannot match a string whose
+            // last blank is taken back under a letter, and turned it back.
+            self.unturned = Painted::of(&text, &[]);
+            return (text.chars().rev().collect(), true, false);
         }
         if widths.next().is_none() && (visual_order(&positions) || lone_word(&positions)) {
             // Shaped Arabic in visual order also decides for the other runs
@@ -2569,20 +3357,19 @@ impl TjBuffer {
             {
                 proofs.insert(sequence);
             }
-            if self.clusters.is_empty()
-                && positions.iter().any(|&(c, _)| crate::text::bidi::mark(c))
-            {
-                crate::text::bidi::attach_marks(&mut positions);
-                let grouped: String = positions.iter().map(|&(c, _)| c).collect();
-                return (logical_run(&grouped, &[]), true, false);
+            if positions.iter().any(|&(c, _)| crate::text::bidi::mark(c)) {
+                let (grouped, clusters) = attach_marks(&text, &positions, &self.clusters);
+                self.unturned = Painted::of(&grouped, &clusters);
+                return (logical_run(&grouped, &clusters), true, false);
             }
+            self.unturned = Painted::of(&text, &self.clusters);
             return (logical_run(&text, &self.clusters), true, false);
         }
         (text, resolved, in_reversed_chars && !resolved)
     }
 
     fn append_replacement(&mut self, text: &str) {
-        self.pending_space = None;
+        (self.pending_space, self.moved) = (None, 0.);
         self.replacement = true;
         self.unicode.push_str(text);
     }
@@ -2604,6 +3391,13 @@ impl TjBuffer {
             .filter(|c| crate::text::rtl_detector::is_arabic_letter(*c as u32))
             .nth(1)
             .is_some();
+    }
+
+    /// Whether two codes of a simple font for one letter can only be two of its
+    /// joined forms. Codes that the file names itself can also be two styles of
+    /// one glyph, such as `uni064A` and `uni064A.bold`.
+    fn codes_tell_forms(font: &FontInfo) -> bool {
+        font.subtype != "Type0" && font.to_unicode.is_some() && font.diff_glyph_names.is_empty()
     }
 
     /// In visual order a dual-joining letter between two Arabic letters
@@ -2710,7 +3504,9 @@ impl TjBuffer {
                 continue;
             }
             let start = self.unicode.len();
-            append_byte(&mut self.unicode, font, byte, table);
+            if append_byte(&mut self.unicode, font, byte, table) {
+                self.unnamed = Some(byte.into());
+            }
             let n = self.unicode[start..].chars().count();
             if n > 1 {
                 Self::record_destination(
@@ -2732,8 +3528,8 @@ impl TjBuffer {
                     .extend(std::iter::repeat_n(eff_w / n as f32, n));
             }
         }
-        if font.to_unicode.is_some()
-            && !self.joining_forms
+        if !self.joining_forms
+            && Self::codes_tell_forms(font)
             && !self.unicode[start_of_show..].is_ascii()
         {
             self.joining_forms = Self::joining_forms(&[bytes], table);
@@ -2768,7 +3564,9 @@ impl TjBuffer {
                 let table = font.get_byte_to_char_table();
                 for &byte in bytes {
                     let start = self.unicode.len();
-                    append_byte(&mut self.unicode, font, byte, table);
+                    if append_byte(&mut self.unicode, font, byte, table) {
+                        self.unnamed = Some(byte.into());
+                    }
                     Self::record_destination(
                         &self.unicode,
                         &mut self.clusters,
@@ -2791,6 +3589,9 @@ impl TjBuffer {
                     });
                 }
 
+                if value == "\u{fffd}" {
+                    self.unnamed = Some(code);
+                }
                 let start = self.unicode.len();
                 self.unicode.extend(
                     value
@@ -2860,6 +3661,21 @@ pub(crate) fn spaced_script(c: char) -> bool {
             | '\u{ff00}'..='\u{ffef}'
             | '\u{20000}'..='\u{3ffff}'
     )
+}
+
+/// Whether the pen goes out of its way for a vowel sign at the start of `rest`:
+/// the moves before and behind the sign count together, and are no word space.
+fn moves_for_mark(rest: &[TextElement], font: Option<&FontInfo>, space: f32) -> bool {
+    let [TextElement::Offset(there), TextElement::String(sign), TextElement::Offset(back), ..] =
+        rest
+    else {
+        return false;
+    };
+    // A sign is one glyph, of at most two letters and four bytes.
+    there + back >= space
+        && sign.len() <= 4
+        && font.is_some()
+        && rtl_line::only_marks(&decode_text_to_unicode(sign, font))
 }
 
 /// The bound beyond which a move of a TJ array parts words, when the array
@@ -3098,6 +3914,40 @@ enum LineGap {
     Ordinary,
     SeparateAbove(f32),
     TrackBelow(f32),
+    /// Every wider gap parts two words, see [`word_by_word`].
+    Words(f32),
+}
+
+/// The least gap between two words that are set one by one, in ems. A narrow
+/// justified line has gaps of 0.1.
+const LEAST_WORD_GAP: f32 = 0.08;
+
+/// Whether each word of a line is a run of its own and no blank is drawn, so
+/// that also a narrow gap parts two words. Most of these gaps, and more than
+/// one, stand between two runs of two letters and more then. Letters that are
+/// kerned or set apart stand alone in their runs, and where a word is cut in two
+/// the line has blanks elsewhere.
+fn word_by_word(line: &[TextSpan], em: f32) -> bool {
+    let letter = |c: char| {
+        c.is_alphabetic() && spaced_script(c) && !crate::text::rtl_detector::is_rtl_text(c as u32)
+    };
+    if line.iter().any(|s| s.text.contains(char::is_whitespace)) {
+        return false;
+    }
+    let (mut narrow, mut words) = (0, 0);
+    for pair in line.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let gap = b.bbox.x - (a.bbox.x + a.bbox.width);
+        if gap < LEAST_WORD_GAP * em || gap >= 0.25 * em {
+            continue;
+        }
+        narrow += 1;
+        let (left, right) = (a.text.chars().rev(), b.text.chars());
+        let whole = left.take_while(|c| letter(*c)).nth(1).is_some()
+            && right.take_while(|c| letter(*c)).nth(1).is_some();
+        words += usize::from(whole);
+    }
+    words > 1 && 2 * words > narrow
 }
 
 /// Where char mode put the characters of an `/ActualText`: their range in
@@ -3183,6 +4033,24 @@ struct InheritedFont {
     size: u32,
 }
 
+/// Modified by DocTwill: the work of drawing a form with text or other forms in
+/// it is the size of its content, and this for each place, in bytes. A small
+/// form takes up to 30 µs until its text stands on the page.
+pub const FORM_WORK: usize = 1 << 10;
+/// Every page reads this many forms, and more while their work is not larger
+/// than this. A caller that has weighed the whole document can allow a page
+/// more: see [`crate::document::PdfDocument::allow_forms`].
+pub const FORMS: usize = 500;
+pub const ANY_PAGE: usize = 1 << 20;
+
+/// What the names of a form stand for.
+#[derive(Debug, Default)]
+struct FormScope {
+    resources: Option<Object>,
+    fonts: FontSet,
+    names: Option<Names>,
+}
+
 /// Two views through different clips can expose different parts of the
 /// same drawing at exactly the same coordinates (ISO 32000-1 §8.10.1).
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -3192,6 +4060,18 @@ struct DrawingState {
     clear_fill: bool,
     clear_stroke: bool,
     excluded_ink: bool,
+}
+
+/// Added by DocTwill: InDesign names each place where a word may be divided by a soft
+/// hyphen, also two and three of them behind each other. The last one is printed at most.
+fn one_soft_hyphen(mut text: String) -> String {
+    let mut last = ' ';
+    text.retain(|c| {
+        let again = c == '\u{ad}' && last == c;
+        last = c;
+        !again
+    });
+    text
 }
 
 /// Modified by DocTwill: what else a form takes from the page that shows it
@@ -3225,7 +4105,10 @@ pub(crate) struct FormSpans {
     taken: u64,
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
-    spans: Vec<(TextSpan, Option<Arc<FontInfo>>)>,
+    /// The size of the form's content.
+    bytes: usize,
+    /// Each run with its font and the spacing behind its last glyph.
+    spans: Vec<(TextSpan, Option<PageFont>, Option<f32>)>,
 }
 
 /// Text extractor that processes content streams.
@@ -3241,13 +4124,13 @@ pub struct TextExtractor<'doc> {
     /// Graphics state stack for handling q/Q operators
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
-    fonts: HashMap<String, Arc<FontInfo>>,
+    fonts: FontSet,
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
-    parent_fonts: Vec<HashMap<String, Arc<FontInfo>>>,
+    parent_fonts: Vec<FontSet>,
     font_fallbacks: usize,
     /// Extracted text spans (complete strings from Tj/TJ operators)
     spans: Vec<TextSpan>,
@@ -3259,16 +4142,24 @@ pub struct TextExtractor<'doc> {
     document: Option<&'doc crate::document::PdfDocument>,
     /// Each placement can use an inherited font even with local resources.
     processed_xobjects: HashSet<(ObjectRef, [i64; 6], InheritedFont, Option<DrawingState>)>,
-    /// Cached XObject name → ObjectRef mapping for current resources context.
+    /// XObject names of the current resources context, once one was asked for.
     /// Avoids expensive repeated resolution of the resources/XObject dict chain.
-    cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
+    names: Option<Names>,
+    /// Modified by DocTwill: the same for the forms that were drawn before,
+    /// with their fonts.
+    form_scopes: Scopes<FormScope>,
     /// Current XObject recursion depth (0 = page level)
     xobject_depth: u32,
-    /// Number of XObjects decoded on this page (for budget limiting)
-    xobject_decode_count: u32,
-    /// Number of decoded forms for which replay on the next page read
-    /// emits the same sequence and leaves the same state in the caller.
-    replayable_forms: u32,
+    /// Modified by DocTwill: the forms with text or other forms in them that
+    /// this page has drawn, and their work (see [`FORM_WORK`]).
+    forms_drawn: usize,
+    form_work: usize,
+    /// Whether the page has no work left for a form that it draws. The forms
+    /// behind that one are left out too.
+    forms_left_out: bool,
+    /// Whether a form could not be read in full. A page with such a form is
+    /// read again: the next reading may find what this one missed.
+    form_failed: bool,
     /// Configuration for text extraction heuristics
     config: TextExtractionConfig,
     /// Configuration for span merging behavior
@@ -3344,7 +4235,22 @@ pub struct TextExtractor<'doc> {
     tj_span_buffer: Option<TjBuffer>,
     /// Indexed by TextSpan::sequence through sorting and merging. Aliases
     /// may already have a different meaning when a form returns to the page.
-    span_fonts: Vec<Option<Arc<FontInfo>>>,
+    span_fonts: Vec<Option<PageFont>>,
+    /// How much of a run follows its last glyph, by its number in
+    /// `span_fonts`: the character spacing (`Tc`), where it is wide enough to
+    /// part a sign from its letter.
+    spacing_after: HashMap<usize, f32>,
+    /// Modified by DocTwill: the runs that begin with a letter which the page
+    /// paints again at its own place, by number.
+    painted_again: Vec<usize>,
+    /// Modified by DocTwill: the code of each run that shows one glyph without
+    /// a letter and nothing else, by number.
+    unnamed: HashMap<usize, u32>,
+    /// The raised and lowered runs of the body, found before the snap.
+    raised: Option<super::raised::Scripts>,
+    /// How far the figures that stand on the line of their word now were drawn
+    /// above it, by the number of the run.
+    figures: Vec<(usize, f32)>,
     /// Simple Arabic runs with increasing origins, by original span number.
     arabic_runs: HashMap<usize, bool>,
     /// Spans whose own glyphs proved shaped Arabic in visual order.
@@ -3432,7 +4338,7 @@ impl<'doc> TextExtractor<'doc> {
         let word_boundary_mode = config.word_boundary_mode;
         Self {
             state_stack: GraphicsStateStack::new(),
-            fonts: HashMap::new(),
+            fonts: FontSet::default(),
             columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
@@ -3441,10 +4347,13 @@ impl<'doc> TextExtractor<'doc> {
             resources: None,
             document: None,
             processed_xobjects: HashSet::new(),
-            cached_xobject_refs: HashMap::new(),
+            names: None,
+            form_scopes: Scopes::default(),
             xobject_depth: 0,
-            xobject_decode_count: 0,
-            replayable_forms: 0,
+            forms_drawn: 0,
+            form_work: 0,
+            forms_left_out: false,
+            form_failed: false,
             config,
             merging_config: SpanMergingConfig::default(),
             current_mcid: None,
@@ -3453,6 +4362,11 @@ impl<'doc> TextExtractor<'doc> {
             extract_spans: true,  // Default to span mode (PDF spec compliant)
             tj_span_buffer: None, // No buffer initially
             span_fonts: Vec::new(),
+            spacing_after: HashMap::new(),
+            painted_again: Vec::new(),
+            unnamed: HashMap::new(),
+            raised: None,
+            figures: Vec::new(),
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
@@ -3513,6 +4427,7 @@ impl<'doc> TextExtractor<'doc> {
     /// This allows the extractor to access XObjects and fonts during extraction.
     pub fn set_resources(&mut self, resources: Object) {
         self.resources = Some(resources);
+        self.names = None;
     }
 
     /// Set the document reference for loading XObjects.
@@ -3566,12 +4481,12 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Tc is added to the advance and TJ subtracts its move (§9.4.4).
     /// In a run that writes its word spaces — or a glyph-by-glyph TJ array
-    /// whose elements are single characters (e.g. InDesign/Acrobat small-caps
-    /// runs setting `-0.385 Tc` and cancelling it with `-385` moves) — a move
-    /// can just undo negative character spacing. Compare the remaining gap in
-    /// thousandths of an em. Scaling and the text matrix affect both
-    /// displacements equally. Leave multi-character runs without explicit
-    /// spaces to the usual spacing rules.
+    /// with a move at most places between two glyphs (e.g. InDesign/Acrobat
+    /// small-caps runs setting `-0.385 Tc` and cancelling it with `-385`
+    /// moves) — a move can just undo negative character spacing. Compare the
+    /// remaining gap in thousandths of an em. Scaling and the text matrix
+    /// affect both displacements equally. Leave multi-character runs without
+    /// explicit spaces to the usual spacing rules.
     fn negative_tracking(&self, array: &[TextElement]) -> f32 {
         let state = self.state_stack.current();
         if state.char_space >= 0. || state.font_size <= 0. || state.text_wmode != 0 {
@@ -3579,13 +4494,12 @@ impl<'doc> TextExtractor<'doc> {
         }
         let font = state.font.as_deref();
         let mut has_space = false;
-        let mut strings = 0usize;
-        let mut all_single_glyph = true;
+        let (mut strings, mut glyphs) = (0usize, 0usize);
         for element in array {
             if let TextElement::String(s) = element {
-                let mut count = 0usize;
+                strings += usize::from(!s.is_empty());
                 for (code, n) in TextCharIter::new(s, font) {
-                    count += 1;
+                    glyphs += 1;
                     if n == 1
                         && code == 32
                         && font.is_none_or(|f| f.glyph_text(32, n).as_deref() == Some(" "))
@@ -3593,15 +4507,10 @@ impl<'doc> TextExtractor<'doc> {
                         has_space = true;
                     }
                 }
-                if count > 0 {
-                    strings += 1;
-                    if count != 1 {
-                        all_single_glyph = false;
-                    }
-                }
             }
         }
-        if has_space || (strings >= 2 && all_single_glyph) {
+        // Two glyphs have one place between them, and two strings one move.
+        if has_space || 2 * strings > glyphs + 1 {
             1000. * state.char_space / state.font_size
         } else {
             0.
@@ -3921,26 +4830,9 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// Returns the resolved color space array if the name refers to a resource entry.
     fn resolve_color_space(&self, name: &str) -> Option<Vec<Object>> {
-        let resources = self.resources.as_ref()?;
-        let res_dict = if let Some(res_ref) = resources.as_reference() {
-            self.document?.load_object(res_ref).ok()?
-        } else {
-            resources.clone()
-        };
-        let res_dict = res_dict.as_dict()?;
-        let cs_dict_obj = res_dict.get("ColorSpace")?;
-        let cs_dict = if let Some(r) = cs_dict_obj.as_reference() {
-            self.document?.load_object(r).ok()?
-        } else {
-            cs_dict_obj.clone()
-        };
-        let cs_dict = cs_dict.as_dict()?;
-        let cs_obj = cs_dict.get(name)?;
-        let resolved = if let Some(r) = cs_obj.as_reference() {
-            self.document?.load_object(r).ok()?
-        } else {
-            cs_obj.clone()
-        };
+        let res_dict = self.resource(self.resources.as_ref()?)?;
+        let cs_dict = self.resource(res_dict.as_dict()?.get("ColorSpace")?)?;
+        let resolved = self.resource(cs_dict.as_dict()?.get(name)?)?;
         resolved.as_array().cloned()
     }
 
@@ -4047,7 +4939,7 @@ impl<'doc> TextExtractor<'doc> {
     /// the single replacement once, before TJ positions split the word.
     /// A missing entry, a second nonempty one or an ordinary LTR string
     /// still follows the normal decoding path.
-    fn rtl_replacement<'a>(&mut self, strings: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+    fn rtl_replacement<'a>(&self, strings: impl Iterator<Item = &'a [u8]>) -> Option<String> {
         let font = self.state_stack.current().font.as_deref()?;
         let map = font.to_unicode.as_ref()?.get()?;
         if map.empty_sources.is_empty() {
@@ -4090,12 +4982,27 @@ impl<'doc> TextExtractor<'doc> {
             word.pop();
             word.insert(0, ' ');
         }
-        // Like ActualText, the replacement takes a separate character
-        // cursor. The span pass neither draws those characters nor
-        // advances its speculative glyph cursor through the source.
-        // A partial capture must never reach the page character cache.
-        self.discard_glyphs();
         Some(word)
+    }
+
+    /// Added by DocTwill: whether a soft hyphen stands for blanks alone. InDesign names
+    /// one at each place where a word may be divided, and writes a blank: nothing is
+    /// printed, and the pen goes back for the next letter. A hyphen that shows is drawn.
+    fn unprinted_hyphen<'a>(
+        &self,
+        replacement: &str,
+        mut strings: impl Iterator<Item = &'a [u8]>,
+    ) -> bool {
+        let font = self.state_stack.current().font.as_deref();
+        replacement.trim() == "\u{ad}"
+            && font.is_some_and(|font| {
+                strings.all(|bytes| {
+                    TextCharIter::new(bytes, Some(font)).all(|(code, width)| {
+                        let text = font.glyph_text(u32::from(code), width);
+                        text.is_some_and(|text| text.trim().is_empty())
+                    })
+                })
+            })
     }
 
     /// Mark the innermost scope's `/ActualText` as emitted. See
@@ -4243,7 +5150,7 @@ impl<'doc> TextExtractor<'doc> {
     /// * `name` - The font resource name (e.g., "F1", "TT1")
     /// * `font` - The font information
     pub fn add_font(&mut self, name: String, font: FontInfo) {
-        self.fonts.insert(name, Arc::new(font));
+        self.add_font_shared(name, Arc::new(font));
     }
 
     /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
@@ -4251,12 +5158,26 @@ impl<'doc> TextExtractor<'doc> {
         self.fonts.insert(name, font);
     }
 
-    /// Return the current font set for caching purposes.
-    pub fn get_font_set(&self) -> Vec<(String, Arc<FontInfo>)> {
+    /// Modified by DocTwill: add the fonts of a list. The first list is not
+    /// copied.
+    pub(crate) fn add_fonts(&mut self, list: Arc<FontList>) {
+        if self.fonts.list().is_empty() {
+            self.fonts = list.into();
+            return;
+        }
+        for (name, font) in list.iter() {
+            self.add_font_shared(name.clone(), Arc::clone(font));
+        }
+    }
+
+    /// Modified by DocTwill: the fonts that were loaded.
+    pub(crate) fn into_fonts(self) -> FontSet {
         self.fonts
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v)))
-            .collect()
+    }
+
+    /// Return the current font set for caching purposes.
+    pub(crate) fn font_list(&self) -> Arc<FontList> {
+        Arc::clone(self.fonts.list())
     }
 
     /// ISO 32000-1 §9.6.4 names a subset with six uppercase ASCII
@@ -4312,6 +5233,17 @@ impl<'doc> TextExtractor<'doc> {
         Ok(self.read_spans(content_stream, false)?.0)
     }
 
+    /// The raised and lowered runs of the body that was read last.
+    pub(crate) fn take_raised(&mut self) -> Option<super::raised::Scripts> {
+        self.raised.take()
+    }
+
+    /// How far the raised and lowered figures of that body stood above the line
+    /// of their word, by the number of the run.
+    pub(crate) fn take_figures(&mut self) -> Vec<(usize, f32)> {
+        std::mem::take(&mut self.figures)
+    }
+
     /// The page reader lays out separately placed drawings as blocks. A
     /// caller asking for just spans still receives all the visible text.
     pub(crate) fn read_spans(
@@ -4323,6 +5255,9 @@ impl<'doc> TextExtractor<'doc> {
         self.extract_spans = true;
         self.spans.clear();
         self.span_fonts.clear();
+        self.spacing_after.clear();
+        self.painted_again.clear();
+        self.unnamed.clear();
         self.arabic_runs.clear();
         self.arabic_proofs.clear();
         self.reversed_chars_runs.clear();
@@ -4338,6 +5273,7 @@ impl<'doc> TextExtractor<'doc> {
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
             (self.document, self.mcid_scope_stack.first())
         {
+            super::unnamed::mark(&mut self.spans, &self.unnamed, &self.span_fonts);
             let before = self.spans.len();
             doc.omit_unmapped(
                 *page as usize,
@@ -4348,15 +5284,19 @@ impl<'doc> TextExtractor<'doc> {
             if self.spans.len() != before && self.placements.is_empty() {
                 // A form can bind the same resource name as its caller.
                 // Keep each surviving span paired with the actual font.
+                let (mut after, mut again) = (HashMap::new(), Vec::new());
                 self.span_fonts = self
                     .spans
                     .iter_mut()
                     .enumerate()
                     .map(|(n, span)| {
                         let old = std::mem::replace(&mut span.sequence, n);
+                        after.extend(self.spacing_after.get(&old).map(|&after| (n, after)));
+                        again.extend(self.painted_again.binary_search(&old).ok().map(|_| n));
                         self.span_fonts[old].clone()
                     })
                     .collect();
+                (self.spacing_after, self.painted_again) = (after, again);
             }
         }
 
@@ -4367,9 +5307,11 @@ impl<'doc> TextExtractor<'doc> {
         };
         for drawing in &mut drawings {
             std::mem::swap(&mut self.spans, drawing);
+            struck_signs::join(&mut self.spans);
+            vowel_signs::join(&mut self.spans, &self.span_fonts);
             self.detect_rtl_draw_direction();
             self.simple_sort_spans();
-            self.deduplicate_overlapping_spans();
+            self.deduplicate_overlapping_spans(&[]);
             std::mem::swap(&mut self.spans, drawing);
         }
 
@@ -4383,6 +5325,8 @@ impl<'doc> TextExtractor<'doc> {
         // columns, raised letters and overprints are decided, even when
         // the same words are painted at the same origin in both directions.
         let slanted: Vec<_> = self.spans.extract_if(.., |s| s.is_slanted()).collect();
+        struck_signs::join(&mut self.spans);
+        vowel_signs::join(&mut self.spans, &self.span_fonts);
 
         // Detect RTL glyph DRAW DIRECTION on the raw stream order, BEFORE the
         // reading-order sort destroys it (ISO 32000-1 §14.8.2.3.3 method 1).
@@ -4420,20 +5364,29 @@ impl<'doc> TextExtractor<'doc> {
         // glyphs into a separate Y-band above the body, producing
         // output like `"1,2 ★ 3,4 5 / Chibueze, …"` instead of
         // `"Chibueze,1,2★ Caleb,3,4† …"`.
-        self.snap_superscript_baselines();
+        scripts::open_lines(&mut self.spans, &self.spacing_after);
+        large_signs::set(&mut self.spans);
+        // The heights are lost with the snap.
+        self.raised = super::raised::find(&self.spans, &self.spacing_after);
+        let heights = self.snap_superscript_baselines();
+        if let Some(raised) = &mut self.raised {
+            raised.settle(&mut self.spans);
+        }
 
         self.sort_spans_by_reading_order();
 
         // Deduplicate overlapping spans
-        self.deduplicate_overlapping_spans();
+        traced::drop_copies(&mut self.spans, &heights, &self.painted_again);
+        self.deduplicate_overlapping_spans(&heights);
 
         // Merge adjacent spans on the same line to reconstruct complete words
-        Self::defer_layout_blanks(&mut self.spans);
+        Self::settle_blanks(&mut self.spans);
         self.merge_adjacent_spans(has_rtl);
+        self.figures = scripts::figures(&self.spans, &heights);
 
         if !slanted.is_empty() {
             let mut body = std::mem::replace(&mut self.spans, slanted);
-            self.deduplicate_overlapping_spans();
+            self.deduplicate_overlapping_spans(&[]);
             body.append(&mut self.spans);
             self.spans = body;
         }
@@ -4579,7 +5532,7 @@ impl<'doc> TextExtractor<'doc> {
         let state = self.state_stack.current();
         let plain = state.char_space == 0.0 && state.word_space == 0.0 && state.text_wmode == 0;
         let columns = self.columns.as_ref().filter(|_| plain)?;
-        columns.parted(array, state.font.as_deref()?, state.font_size)
+        columns.parted(array, state.font.as_deref()?, state.font_size.abs())
     }
 
     fn run_operators(&mut self, content_stream: &[u8]) -> Result<()> {
@@ -4587,25 +5540,32 @@ impl<'doc> TextExtractor<'doc> {
         // lose an enclosing placement or clip, also in a nested form.
         let drawing =
             self.inside_placed_pdf || memchr::memmem::find(content_stream, b"PlacedPDF").is_some();
-        let incomplete = if self.has_emission_filter() || drawing {
-            let (operators, incomplete) = operators_with_recovery(content_stream)?;
-            for op in operators {
-                if drawing && self.clip_points(&op) {
-                    continue;
+        let lost = if self.has_emission_filter() || drawing {
+            execute_with_drawings(content_stream, |op| {
+                if self.state_stack.is_full() || drawing && self.clip_points(&op) {
+                    return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
-                self.execute_operator(op)?;
-            }
-            incomplete
+                self.execute_operator(op)
+            })?
         } else {
             execute_with_recovery(content_stream, |op| {
+                if self.state_stack.is_full() {
+                    return Ok(());
+                }
                 self.look_for_columns(&op, content_stream);
                 self.execute_operator(op)
             })?
         };
-        if incomplete {
-            if let Some(document) = self.document {
+        if let Some(document) = self.document {
+            if lost.operand {
                 document.note_incomplete_operands();
+            }
+            if let (true, Some(crate::structure::McidScope::Page(page))) = (
+                lost.rest || self.state_stack.is_full(),
+                self.mcid_scope_stack.first(),
+            ) {
+                document.note_unread_rest(*page as usize);
             }
         }
         Ok(())
@@ -4731,42 +5691,36 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         let before = self.chars.len();
-        let mut prev_y_rounded: Option<i32> = None;
-        let mut prev_x: Option<f32> = None;
-        let mut prev_char: Option<char> = None;
+        // The last letter that was kept, and where it stands.
+        let mut prev: Option<(char, f32, f32)> = None;
 
         // Retained in place: the predicate only looks back at the previously
         // kept glyph, which `retain`'s in-order visit preserves.
         self.chars.retain(|ch| {
-            let y_rounded = ch.bbox.y.round() as i32;
-            let x = ch.bbox.x;
+            let (x, y) = (ch.bbox.x, ch.bbox.y);
 
-            // Check if this char overlaps with the previous one
-            let should_skip = if let (Some(prev_y), Some(prev_x_val), Some(prev_ch)) =
-                (prev_y_rounded, prev_x, prev_char)
-            {
+            // Same character, same line, and within a threshold horizontally
+            let should_skip = prev.is_some_and(|(prev_ch, prev_x, prev_y)| {
                 // Reference width: advance_width if known, else bbox.width,
                 // else the legacy cap (keeps behaviour for pathological
                 // inputs without advance metrics).
-                let ref_width = if ch.advance_width > 0.0 {
-                    ch.advance_width
-                } else if ch.bbox.width > 0.0 {
-                    ch.bbox.width
-                } else {
-                    Self::DEDUP_OVERLAP_CAP_PT
+                let threshold = || {
+                    let ref_width = if ch.advance_width > 0.0 {
+                        ch.advance_width
+                    } else if ch.bbox.width > 0.0 {
+                        ch.bbox.width
+                    } else {
+                        Self::DEDUP_OVERLAP_CAP_PT
+                    };
+                    (ref_width * Self::DEDUP_OVERLAP_RATIO).min(Self::DEDUP_OVERLAP_CAP_PT)
                 };
-                let threshold =
-                    (ref_width * Self::DEDUP_OVERLAP_RATIO).min(Self::DEDUP_OVERLAP_CAP_PT);
-                // Same character, same line, and within `threshold` horizontally
-                ch.char == prev_ch && y_rounded == prev_y && (x - prev_x_val).abs() < threshold
-            } else {
-                false
-            };
+                ch.char == prev_ch
+                    && (x - prev_x).abs() < threshold()
+                    && y.round() as i32 == prev_y.round() as i32
+            });
 
             if !should_skip {
-                prev_y_rounded = Some(y_rounded);
-                prev_x = Some(x);
-                prev_char = Some(ch.char);
+                prev = Some((ch.char, x, y));
             } else {
                 log::trace!(
                     "Deduplicating overlapping char '{}' at X={:.1}, Y={:.1} (too close to previous)",
@@ -4805,7 +5759,8 @@ impl<'doc> TextExtractor<'doc> {
     /// - it is raised, its font_size is < 85 % of the base's, and its X
     ///   falls between the base's right edge and one base font_size
     ///   beyond (the position a superscript would appear when typeset
-    ///   directly after the base); or
+    ///   directly after the base); one that touches the base may stand
+    ///   [`SCRIPT_RISE`] high; or
     /// - it is raised by exactly half an em, about as large as the base, short,
     ///   and starts right where the base ends. WeasyPrint sets every `<sup>`
     ///   and `<sub>` half an em of its own size off the line, and its smaller
@@ -4817,11 +5772,16 @@ impl<'doc> TextExtractor<'doc> {
     ///   rise or a smaller font (groff, Ghostscript), and a run of the
     ///   body's size half an em off a line is no line of its own.
     ///
+    /// Smaller signs move by the word: a formula set glyph by glyph has the
+    /// `q`, the `−` and the `1` of one index in runs of their own, and what is
+    /// true of the first is true of the others. A sign on a sign goes to the
+    /// line of the letter below both.
+    ///
     /// The characters stay as drawn: a lowered `2` stays `2`.
-    fn snap_superscript_baselines(&mut self) {
+    fn snap_superscript_baselines(&mut self) -> Vec<(usize, f32)> {
         let n = self.spans.len();
         if n < 2 {
-            return;
+            return Vec::new();
         }
 
         // Snapshot the read-side fields we need; the moves are made after
@@ -4941,8 +5901,17 @@ impl<'doc> TextExtractor<'doc> {
         let max_fs = snapshot.iter().map(|s| s.3).fold(0.0f32, f32::max);
         let regular_sizes = snapshot.iter().all(|s| s.3.is_finite());
         let max_half_em = max_fs * 0.5;
+        let max_rise = max_fs * SCRIPT_RISE;
         let mut by_order: Vec<usize> = (0..n).collect();
         by_order.sort_by(|&a, &b| crate::utils::safe_float_cmp(snapshot[a].1, snapshot[b].1));
+        let finite = regular_sizes
+            && snapshot
+                .iter()
+                .all(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite());
+        let levels = finite.then(|| Levels::of(&snapshot, &by_order)).flatten();
+        if levels.as_ref().is_some_and(|l| !l.near.contains(&true)) {
+            return Vec::new();
+        }
         let ys_sorted: Vec<f32> = by_order.iter().map(|&idx| snapshot[idx].1).collect();
         // The width of all runs on a baseline. A script of the body's size
         // stands on a baseline of its own that holds far less text than the
@@ -4959,55 +5928,77 @@ impl<'doc> TextExtractor<'doc> {
             prefix[b] - prefix[a]
         };
         // Whether a run of the same size stands over the middle of run `i`
-        // within one em above it: the glyph before it in a column of glyphs,
-        // as vertical writing set glyph by glyph has. A spot under more runs
-        // than a word has letters counts as stacked.
-        let stacked = |i: usize| {
+        // within `reach` em above it. A spot under more runs than a word has
+        // letters counts as one below another.
+        let below = |i: usize, reach: f32, other: &dyn Fn(usize) -> bool| {
             let (x, y, w, fs) = snapshot[i];
             let middle = x + w * 0.5;
             let a = ys_sorted.partition_point(|&v| v <= y + PLACE_SLACK_PT);
-            let b = ys_sorted.partition_point(|&v| v <= y + fs + PLACE_SLACK_PT);
+            let b = ys_sorted.partition_point(|&v| v <= y + fs * reach + PLACE_SLACK_PT);
             let over = &by_order[a..b];
             over.len() > 64
                 || over.iter().any(|&k| {
                     let (kx, _, kw, kfs) = snapshot[k];
-                    (kfs - fs).abs() < 0.01 && kx < middle && middle < kx + kw
+                    (kfs - fs).abs() < 0.01 && kx < middle && middle < kx + kw && other(k)
                 })
         };
+        // The glyph before run `i` in a column of glyphs, as vertical writing
+        // set glyph by glyph has.
+        let stacked = |i: usize| below(i, 1.0, &|_| true);
+        // The upper number of a fraction of which run `i` is the lower one.
+        let divides = |i: usize| starts_digit(i) && below(i, 1.5, &starts_digit);
 
         // The window above grows with the runs of the nearby lines: one large
         // title widens it to whole lines of glyphs set one by one, and a page
         // of thirty thousand of them took seconds. When every size and place
         // is a finite number, the bases are found by size class and place.
-        let bases = (regular_sizes
-            && snapshot
-                .iter()
-                .all(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite()))
-        .then(|| Bases::new(&snapshot));
+        // Where the last glyph of a run ends, a sign may start, as well as
+        // behind the character spacing that follows it.
+        let mut after = Vec::new();
+        if !self.spacing_after.is_empty() {
+            let known = |s: &TextSpan| self.spacing_after.get(&s.sequence).copied();
+            after.extend(spans.iter().map(|s| known(s).unwrap_or(0.0)));
+        }
+        let bases = finite.then(|| {
+            let mut inked = snapshot.clone();
+            for (run, after) in inked.iter_mut().zip(&after) {
+                run.2 -= after;
+            }
+            Bases::new(&inked)
+        });
         let raised: std::cell::OnceCell<RaisedClusters> = std::cell::OnceCell::new();
         let mut near = Vec::new();
-        let mut moves: Vec<(usize, f32)> = Vec::new();
+        // Runs that are piled up on one spot are all near each other. The rest
+        // of such a page stays as it is, or its time would grow by the square.
+        let mut looks = 200_000_000usize;
+        // The base of each script.
+        let mut base_of: Vec<Option<usize>> = Vec::new();
+        // The short lines that go up to the line of the word beside them, and
+        // how far.
+        let mut boxes: Vec<(usize, f32)> = Vec::new();
+        let written = |j: usize| {
+            let first = spans[j].text.trim_start().chars().next();
+            first.is_some_and(|c| c.is_ascii_graphic() || c.is_alphanumeric())
+        };
         for i in 0..n {
             let (sx, sy, _sw, sfs) = snapshot[i];
-            if sfs <= 0.0 {
+            if sfs <= 0.0 || levels.as_ref().is_some_and(|l| !l.near[l.of[i]]) {
                 continue;
             }
-            // Find the closest base candidate (in Y) that satisfies
-            // the super/subscript geometry. Pick the smallest |y_offset|
-            // tie-breaker so a candidate sandwiched between two body
-            // lines snaps onto the nearer one.
-            let mut best_base_y: Option<f32> = None;
-            let mut best_abs_offset = f32::MAX;
+            // Find the closest base candidate that satisfies the
+            // super/subscript geometry.
+            let mut best_base: Option<usize> = None;
+            let mut best_rank: Option<(bool, f32, f32, f32)> = None;
             near.clear();
             if let Some(bases) = &bases {
                 bases.near(sx, sy, sfs, &mut near);
             } else {
-                // A raised script has its base at most half an em below it, a
+                // A raised script has its base at most SCRIPT_RISE below it, a
                 // lowered one at most half the base's em above it, and that half
                 // em is no more than the script's own size, since the base is at
                 // most twice its size. Restrict the scan to that contiguous slice
                 // of the Y-sorted index.
-                let lo = ys_sorted.partition_point(|&y| y < sy - max_half_em);
+                let lo = ys_sorted.partition_point(|&y| y < sy - max_rise);
                 let hi =
                     ys_sorted.partition_point(|&y| y <= sy + max_half_em.min(sfs) + PLACE_SLACK_PT);
                 // A long line of equal-size glyphs has no larger base at or
@@ -5024,6 +6015,10 @@ impl<'doc> TextExtractor<'doc> {
                 };
                 near.extend_from_slice(&by_order[lo..hi]);
             }
+            looks = looks.saturating_sub(near.len());
+            if looks == 0 {
+                break;
+            }
             for &j in &near {
                 if i == j {
                     continue;
@@ -5031,12 +6026,7 @@ impl<'doc> TextExtractor<'doc> {
                 let (bx, by, bw, bfs) = snapshot[j];
                 let y_offset = sy - by;
                 let smaller = bfs > sfs * 1.15;
-                // Off the base's line by half an em of the run or of the base.
-                let half_line = || {
-                    [sfs, bfs]
-                        .iter()
-                        .any(|size| (y_offset.abs() - size * 0.5).abs() <= PLACE_SLACK_PT)
-                };
+                let half_line = || half_line(y_offset, sfs, bfs);
                 // A run on or above the base's baseline is a script only when
                 // it is smaller or half an em above it: most pairs of a line
                 // leave here.
@@ -5045,11 +6035,18 @@ impl<'doc> TextExtractor<'doc> {
                     continue;
                 }
                 let half_em = bfs * 0.5;
-                if !raised_line && (y_offset > half_em || y_offset < -(half_em + PLACE_SLACK_PT)) {
+                let base_right = bx + bw;
+                let mut dx = sx - base_right;
+                if let Some(after) = after.get(j) {
+                    dx = dx.max(0.0) + (dx + after).min(0.0);
+                }
+                let rise = match dx.abs() <= bfs * SCRIPT_TOUCH * 2.0 {
+                    true => bfs * SCRIPT_RISE,
+                    false => half_em,
+                };
+                if !raised_line && (y_offset > rise || y_offset < -(half_em + PLACE_SLACK_PT)) {
                     continue;
                 }
-                let base_right = bx + bw;
-                let dx = sx - base_right;
                 if raised_line {
                     // As large as its base, it is short, touches the end of the
                     // last glyph, and its baseline holds far less text than the
@@ -5093,23 +6090,46 @@ impl<'doc> TextExtractor<'doc> {
                     {
                         continue;
                     }
-                    let rc =
-                        raised.get_or_init(|| RaisedClusters::new(&snapshot, &by_order, spans));
-                    let line_idx = rc.span_line[i];
-                    if line_idx == usize::MAX {
+                    // A bracket or a sum larger than the letters after it is
+                    // set lower, so that both have their middle on one line.
+                    // That takes less than a quarter of its em, and a script
+                    // is raised by more.
+                    if y_offset < bfs * 0.25 && large_sign(spans[j].text.trim()) {
                         continue;
                     }
-                    let line = &rc.lines[line_idx];
-                    let word_dx = rc.word_left[i] - base_right;
-                    if word_dx < -bfs * 0.25
-                        || word_dx > bfs
-                        || line.right - line.left > sfs * 10.0
-                        || line.nonspace_chars > 16
-                    {
+                    let rc =
+                        raised.get_or_init(|| RaisedClusters::new(&snapshot, &by_order, spans));
+                    // The other runs of a word follow the first one.
+                    if rc.word_first[i] != i {
+                        continue;
+                    }
+                    if rc.in_text(i) {
+                        // Text recognition gives each word the size and the
+                        // place of its box. The box of a word with a letter
+                        // that reaches below the line is larger and lower, by
+                        // a tenth of its size at least: a word that is nearer
+                        // stands on the line already.
+                        let line = rc.span_line[j];
+                        if bfs <= sfs * 1.5
+                            && y_offset >= bfs * 0.1
+                            && y_offset <= bfs * WORD_SHIFT
+                            && dx <= bfs * 0.5
+                            && written(j)
+                            && line < rc.lines.len()
+                            && !rc.in_text(j)
+                        {
+                            boxes.push((line, y_offset));
+                        }
                         continue;
                     }
                     if bfs >= sfs * 2.0
-                        && rc.has_stacked_line_beside(line.y, sfs, by, bfs, base_right)
+                        && rc.has_stacked_line_beside(
+                            rc.lines[rc.span_line[i]].y,
+                            sfs,
+                            by,
+                            bfs,
+                            base_right,
+                        )
                     {
                         continue;
                     }
@@ -5131,8 +6151,14 @@ impl<'doc> TextExtractor<'doc> {
                     // the glyphs of a square grid are not, and no glyph stands
                     // one em above it, as the glyph before it does in a column
                     // of vertical writing set glyph by glyph.
+                    // An index as formulas have it may stand a little apart
+                    // from its letter, but so does the lower number of a
+                    // fraction.
+                    let index = |i: usize| smaller && -y_offset >= bfs * 0.1 && !divides(i);
+                    let near = dx.abs() <= bfs * SCRIPT_TOUCH
+                        || (-bfs * 0.25..=bfs * 0.15).contains(&dx) && index(i);
                     let script = y_offset < 0.0
-                        && dx.abs() <= bfs * SCRIPT_TOUCH
+                        && near
                         && if smaller {
                             sfs >= bfs * 0.5 && -y_offset >= bfs * SCRIPT_SHIFT
                         } else {
@@ -5141,7 +6167,7 @@ impl<'doc> TextExtractor<'doc> {
                         && spans[i].color == spans[j].color
                         && upright(i)
                         && upright(j)
-                        && short(i)
+                        && (smaller || short(i))
                         && {
                             let (base_ends_glyph, base_ends_digit) = ends(j);
                             base_ends_glyph
@@ -5151,30 +6177,64 @@ impl<'doc> TextExtractor<'doc> {
                                     !base_ends_digit && !full_width(i)
                                 }
                         }
-                        && line_width(sy) * 2.0 <= line_width(by)
-                        && !continued(i)
-                        && (smaller || !stacked(i));
+                        && match smaller {
+                            true => {
+                                let rc = raised.get_or_init(|| {
+                                    RaisedClusters::new(&snapshot, &by_order, spans)
+                                });
+                                let word = rc.words[i];
+                                let most = match -y_offset * 3.0 <= bfs {
+                                    true => SCRIPT_WORD,
+                                    false => SCRIPT_CHARS,
+                                };
+                                rc.word_first[i] == i
+                                    && word.says
+                                    && word.glyphs <= most
+                                    && rc.lines[rc.span_line[i]].nonspace_chars <= SCRIPT_WORD
+                                    && !rc.next_line(i, j)
+                                    && !rc.in_text(i)
+                            }
+                            false => {
+                                line_width(sy) * 2.0 <= line_width(by)
+                                    && !continued(i)
+                                    && !stacked(i)
+                            }
+                        };
                     if !script {
                         continue;
                     }
                 }
-                let abs_off = y_offset.abs();
-                // Of two bases as near, the lower one wins, as it did when
-                // the bases were scanned from the bottom up.
-                if abs_off < best_abs_offset
-                    || (abs_off == best_abs_offset && best_base_y.is_some_and(|y| by < y))
-                {
-                    best_abs_offset = abs_off;
-                    best_base_y = Some(by);
+                // The letter that the sign touches comes first, then the
+                // nearest line, of two as near the lower one, and on one line
+                // the letter with the least space before the sign.
+                let apart = dx.abs();
+                let rank = (apart > bfs * SCRIPT_TOUCH, y_offset.abs(), by, apart);
+                if best_rank.is_none_or(|best| rank < best) {
+                    best_rank = Some(rank);
+                    best_base = Some(j);
                 }
             }
-            if let Some(by) = best_base_y {
-                moves.push((i, by));
+            if best_base.is_some() {
+                base_of.resize(n, None);
+                base_of[i] = best_base;
             }
         }
-        for (i, by) in moves {
-            self.spans[i].bbox.y = by;
+        if let Some(rc) = raised.get().filter(|_| !boxes.is_empty()) {
+            let mut up = vec![0.0; rc.lines.len()];
+            for (line, height) in boxes {
+                up[line] = height;
+            }
+            for (span, line) in self.spans.iter_mut().zip(&rc.span_line) {
+                span.bbox.y += up.get(*line).copied().unwrap_or(0.0);
+            }
         }
+        if base_of.is_empty() {
+            return Vec::new();
+        }
+        if let Some(rc) = raised.get() {
+            rc.follow(&snapshot, &mut base_of);
+        }
+        scripts::set(&mut self.spans, &base_of)
     }
 
     /// Sort extracted text spans by reading order (top-to-bottom, left-to-right).
@@ -5394,7 +6454,7 @@ impl<'doc> TextExtractor<'doc> {
     /// collapse legitimate single-glyph spans of adjacent narrow glyphs
     /// (`ll`, `rr`, `II`, `ii` at small font sizes) in PDFs that emit text
     /// glyph-by-glyph with kerning.
-    fn deduplicate_overlapping_spans(&mut self) {
+    fn deduplicate_overlapping_spans(&mut self, heights: &[(usize, f32)]) {
         if self.spans.is_empty() {
             return;
         }
@@ -5407,15 +6467,12 @@ impl<'doc> TextExtractor<'doc> {
         // "CentralCentral". We bucket by lowercased text and compare each
         // new span's bbox against prior entries via IoU; any later span
         // whose bbox overlaps an earlier one by >= 70 % is dropped.
-        self.dedup_stroke_fill_overlap();
+        self.dedup_stroke_fill_overlap(heights);
 
-        // Take ownership of spans to avoid cloning during iteration
         let old_len = self.spans.len();
         let spans = std::mem::take(&mut self.spans);
-        let mut deduplicated = Vec::with_capacity(old_len);
-        let mut prev_y_rounded: Option<i32> = None;
-        let mut prev_x: Option<f32> = None;
-        let mut prev_text: Option<String> = None;
+        // The last span that was kept: its text, and where it stands.
+        let mut prev: Option<(&str, f32, f32)> = None;
         // Every place a given string has been kept, not merely the last one.
         //
         // One slot per string cannot see an overprint. A page that draws each
@@ -5426,31 +6483,33 @@ impl<'doc> TextExtractor<'doc> {
         // pass then compares its `S` against the wrong one and finds no
         // duplicate.
         const MAX_TRACKED_POSITIONS: usize = 32;
-        let mut seen_content: std::collections::HashMap<String, Vec<(f32, f32)>> =
-            std::collections::HashMap::new();
+        // Each place with the one before it of the same string. A string has the
+        // number of its places and the last of them.
+        let mut places: Vec<(f32, f32, usize)> = Vec::with_capacity(old_len);
+        let mut seen_content: HashMap<&str, (usize, usize)> = HashMap::with_capacity(old_len);
 
         let mut geometric_skips = 0;
         let mut content_skips = 0;
 
-        for span in spans {
-            let y_rounded = span.bbox.y.round() as i32;
-            let x = span.bbox.x;
+        let mut kept: Vec<bool> = Vec::with_capacity(old_len);
+        for span in &spans {
+            let (text, x) = (span.text.as_str(), span.bbox.x);
+            let y = scripts::height(span, heights);
+            // Threshold scales with the span's per-glyph advance so that
+            // single-glyph narrow spans (`l`, `r`, `I`) are never wrongly
+            // treated as overlapping with their legitimate neighbour.
+            let threshold = || {
+                let char_count = text.chars().count().max(1) as f32;
+                let per_glyph_width = (span.bbox.width / char_count).max(0.1);
+                (per_glyph_width * Self::DEDUP_OVERLAP_RATIO).min(Self::DEDUP_OVERLAP_CAP_PT)
+            };
 
             // PHASE 1: Geometric deduplication — require BOTH position AND text match
-            let geometric_duplicate = if let (Some(prev_y), Some(prev_x_val), Some(ref prev_txt)) =
-                (prev_y_rounded, prev_x, &prev_text)
-            {
-                // Threshold scales with the span's per-glyph advance so that
-                // single-glyph narrow spans (`l`, `r`, `I`) are never wrongly
-                // treated as overlapping with their legitimate neighbour.
-                let char_count = span.text.chars().count().max(1) as f32;
-                let per_glyph_width = (span.bbox.width / char_count).max(0.1);
-                let threshold =
-                    (per_glyph_width * Self::DEDUP_OVERLAP_RATIO).min(Self::DEDUP_OVERLAP_CAP_PT);
-                y_rounded == prev_y && (x - prev_x_val).abs() < threshold && span.text == *prev_txt
-            } else {
-                false
-            };
+            let geometric_duplicate = prev.is_some_and(|(prev_text, prev_x, prev_y)| {
+                text == prev_text
+                    && y.round() as i32 == prev_y.round() as i32
+                    && (x - prev_x).abs() < threshold()
+            });
 
             // PHASE 2: Content-based deduplication — require positions to OVERLAP
             //
@@ -5469,19 +6528,14 @@ impl<'doc> TextExtractor<'doc> {
             // legitimate repeats of one letter — the `ll` in `callibrator`, an
             // `SS` — stand a full advance apart and are never confused with a
             // pair that differs by a fraction of one.
-            let content_duplicate = {
-                let char_count = span.text.chars().count().max(1) as f32;
-                let per_glyph_width = (span.bbox.width / char_count).max(0.1);
-                let x_bar = if span.text.len() >= 5 {
-                    5.0
-                } else {
-                    (per_glyph_width * Self::DEDUP_OVERLAP_RATIO).min(Self::DEDUP_OVERLAP_CAP_PT)
-                };
-                seen_content.get(&span.text).is_some_and(|seen| {
-                    seen.iter().any(|(prev_x_val, prev_y_val)| {
-                        (span.bbox.y - prev_y_val).abs() < 2.0
-                            && (span.bbox.x - prev_x_val).abs() < x_bar
-                    })
+            let (count, last) = seen_content.entry(text).or_default();
+            let content_duplicate = *count > 0 && {
+                let x_bar = if text.len() >= 5 { 5.0 } else { threshold() };
+                let mut at = *last;
+                (0..*count).any(|_| {
+                    let (prev_x, prev_y, before) = places[at];
+                    at = before;
+                    (y - prev_y).abs() < 2.0 && (x - prev_x).abs() < x_bar
                 })
             };
 
@@ -5490,22 +6544,23 @@ impl<'doc> TextExtractor<'doc> {
             } else if content_duplicate {
                 content_skips += 1;
             } else {
-                prev_y_rounded = Some(y_rounded);
-                prev_x = Some(x);
-                prev_text = Some(span.text.clone());
-
+                prev = Some((text, x, y));
                 // Track content for duplicate detection. Bounded, so a page
                 // repeating one string thousands of times cannot grow this
                 // without limit; the positions that matter for an overprint are
                 // the recent ones.
-                let at = seen_content.entry(span.text.clone()).or_default();
-                if at.len() < MAX_TRACKED_POSITIONS {
-                    at.push((span.bbox.x, span.bbox.y));
+                if *count < MAX_TRACKED_POSITIONS {
+                    places.push((x, y, *last));
+                    (*count, *last) = (*count + 1, places.len() - 1);
                 }
-                // Move span instead of cloning
-                deduplicated.push(span);
             }
+            kept.push(!geometric_duplicate && !content_duplicate);
         }
+        drop(seen_content);
+
+        let mut kept = kept.into_iter();
+        self.spans = spans;
+        self.spans.retain(|_| kept.next().unwrap_or(true));
 
         log::debug!(
             "Deduplicated {} spans (geometric: {}, content: {}) ({} -> {} spans)",
@@ -5513,10 +6568,8 @@ impl<'doc> TextExtractor<'doc> {
             geometric_skips,
             content_skips,
             old_len,
-            deduplicated.len()
+            self.spans.len()
         );
-
-        self.spans = deduplicated;
     }
 
     /// Drop same-text spans whose bounding boxes overlap heavily with an
@@ -5529,83 +6582,65 @@ impl<'doc> TextExtractor<'doc> {
     /// Keyed by lowercased text + rounded (x, y) bucket to make the
     /// lookup O(1) without quadratic bbox comparisons on large pages.
     /// The actual overlap check falls through to a real IoU on collision.
-    fn dedup_stroke_fill_overlap(&mut self) {
-        use std::collections::HashMap;
-
+    fn dedup_stroke_fill_overlap(&mut self, heights: &[(usize, f32)]) {
         if self.spans.len() < 2 {
             return;
         }
         let old_len = self.spans.len();
         let spans = std::mem::take(&mut self.spans);
-        // Bucket each text key into a coarse (cx,cy) grid instead of one flat
-        // Vec (O(k²) when a short label repeats N times). The IoU ≥ 0.7 test is
-        // unchanged: a partner with that overlap is within ≈0.176·width, so it
-        // falls in this cell or a neighbour — querying the 3×3 neighbourhood
-        // finds every match the full scan would. Only runs for text ≥ 2 chars
-        // (shorter candidates rely on downstream positional dedup).
+        // The IoU ≥ 0.7 test looks at copies in the same cell of a coarse
+        // (cx,cy) grid and in its neighbours, where a partner with that overlap
+        // of a short label stands. Only runs for text ≥ 2 chars (shorter
+        // candidates rely on downstream positional dedup).
         const CELL: f32 = 16.0;
-        type Grid = HashMap<(i32, i32), Vec<crate::geometry::Rect>>;
-        let mut seen: HashMap<String, Grid> = HashMap::new();
-        let mut kept: Vec<TextSpan> = Vec::with_capacity(old_len);
-        let mut skipped = 0usize;
-        for span in spans {
+        let mut seen: HashMap<Cow<str>, Copies> = HashMap::with_capacity(old_len);
+        let mut kept: Vec<bool> = Vec::with_capacity(old_len);
+        for span in &spans {
             let trimmed = span.text.trim();
-            if trimmed.chars().count() < 2 {
-                kept.push(span);
+            if trimmed.chars().nth(1).is_none() {
+                kept.push(true);
                 continue;
             }
-            let key = trimmed.to_ascii_lowercase();
-            let b = span.bbox;
+            let key = if trimmed.bytes().any(|c| c.is_ascii_uppercase()) {
+                Cow::Owned(trimmed.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(trimmed)
+            };
+            let mut b = span.bbox;
+            b.y = scripts::height(span, heights);
             let cx = ((b.x + b.width * 0.5) / CELL).floor() as i32;
             let cy = ((b.y + b.height * 0.5) / CELL).floor() as i32;
-            let mut is_dup = false;
-            if let Some(grid) = seen.get(&key) {
-                // Saturating bounds: a span with an extreme/out-of-page bbox can
-                // push cx/cy to the i32 limits, where `cx + 1` would overflow in
-                // an overflow-checked build (observed on 1008.3918v2.pdf).
-                'outer: for gx in cx.saturating_sub(1)..=cx.saturating_add(1) {
-                    for gy in cy.saturating_sub(1)..=cy.saturating_add(1) {
-                        let Some(others) = grid.get(&(gx, gy)) else {
-                            continue;
-                        };
-                        for other in others {
-                            // IoU — intersection over union. >= 0.7 means the
-                            // two bboxes are almost the same rectangle, which is
-                            // what stroke+fill produces.
-                            let ix1 = b.x.max(other.x);
-                            let iy1 = b.y.max(other.y);
-                            let ix2 = (b.x + b.width).min(other.x + other.width);
-                            let iy2 = (b.y + b.height).min(other.y + other.height);
-                            if ix2 <= ix1 || iy2 <= iy1 {
-                                continue;
-                            }
-                            let inter = (ix2 - ix1) * (iy2 - iy1);
-                            let area_a = b.width * b.height;
-                            let area_b = other.width * other.height;
-                            let union = area_a + area_b - inter;
-                            if union > 0.0 && inter / union >= 0.7 {
-                                is_dup = true;
-                                break 'outer;
-                            }
-                        }
-                    }
+            // IoU — intersection over union. >= 0.7 means the two bboxes are
+            // almost the same rectangle, which is what stroke+fill produces.
+            let same = |other: &Rect| {
+                let ix1 = b.x.max(other.x);
+                let iy1 = b.y.max(other.y);
+                let ix2 = (b.x + b.width).min(other.x + other.width);
+                let iy2 = (b.y + b.height).min(other.y + other.height);
+                if ix2 <= ix1 || iy2 <= iy1 {
+                    return false;
                 }
+                let inter = (ix2 - ix1) * (iy2 - iy1);
+                let area_a = b.width * b.height;
+                let area_b = other.width * other.height;
+                let union = area_a + area_b - inter;
+                union > 0.0 && inter / union >= 0.7
+            };
+            let copies = seen.entry(key).or_default();
+            let copy = copies.near((cx, cy), same);
+            if !copy {
+                copies.add((cx, cy), b);
             }
-            if is_dup {
-                skipped += 1;
-            } else {
-                seen.entry(key)
-                    .or_default()
-                    .entry((cx, cy))
-                    .or_default()
-                    .push(b);
-                kept.push(span);
-            }
+            kept.push(!copy);
         }
+        drop(seen);
+        let mut kept = kept.into_iter();
+        self.spans = spans;
+        self.spans.retain(|_| kept.next().unwrap_or(true));
+        let skipped = old_len - self.spans.len();
         if skipped > 0 {
             log::debug!("Stroke+fill dedup: dropped {skipped} duplicate spans of {old_len}");
         }
-        self.spans = kept;
     }
 
     /// Restore an unbroken number before the line sort. Some writers
@@ -5841,7 +6876,7 @@ impl<'doc> TextExtractor<'doc> {
         let key = |s: &TextSpan| {
             self.span_fonts[s.sequence]
                 .as_ref()
-                .map(|font| (Arc::as_ptr(font), s.font_size.to_bits()))
+                .map(|font| (Arc::as_ptr(font.shared()), s.font_size.to_bits()))
         };
         let shaped: HashSet<_> = self
             .spans
@@ -5855,11 +6890,23 @@ impl<'doc> TextExtractor<'doc> {
         if shaped.is_empty() {
             return;
         }
+        // One program writes all the text of a page in one way, so a run in a face or size
+        // of its own, such as a headline, is painted like the others. A line that a second
+        // program has put on the page without shaping it tells by its spelling.
         for span in &mut self.spans {
             if self.arabic_runs.contains_key(&span.sequence)
-                && key(span).is_some_and(|k| shaped.contains(&k))
+                && (key(span).is_some_and(|k| shaped.contains(&k))
+                    || !crate::text::bidi::spelled_in_order(&span.text))
             {
-                span.text = crate::text::bidi::logical_run(&span.text, &[]);
+                let Painted { text, words } = match span.rtl_painted.take() {
+                    Some(waiting) => *waiting,
+                    None => Painted {
+                        text: std::mem::take(&mut span.text),
+                        words: Vec::new(),
+                    },
+                };
+                span.rtl_painted = Painted::of(&text, &words);
+                span.text = crate::text::bidi::logical_run(&text, &words);
                 span.rtl_keep_order = false;
             }
         }
@@ -6046,8 +7093,22 @@ impl<'doc> TextExtractor<'doc> {
                     .collect();
                 if let Some(tracking) = positioned_tracking(&spans[i..=j]) {
                     out[i + 1..=j].fill(LineGap::TrackBelow(tracking));
-                } else if let Some(split) = Self::bimodal_gap_split(&gaps, fs) {
-                    out[i..=j].fill(LineGap::SeparateAbove(split));
+                } else {
+                    if let Some(split) = Self::bimodal_gap_split(&gaps, fs) {
+                        out[i..=j].fill(LineGap::SeparateAbove(split));
+                    }
+                    // What stands far apart, as the names below two charts, says
+                    // nothing about the gaps of the other.
+                    let mut from = i;
+                    for k in i..=j {
+                        let end = spans[k].bbox.x + spans[k].bbox.width;
+                        if k == j || spans[k + 1].bbox.x - end > fs {
+                            if word_by_word(&spans[from..=k], fs) {
+                                out[from + 1..=k].fill(LineGap::Words(LEAST_WORD_GAP * fs));
+                            }
+                            from = k + 1;
+                        }
+                    }
                 }
             }
             i = j + 1;
@@ -6093,55 +7154,49 @@ impl<'doc> TextExtractor<'doc> {
         None
     }
 
-    // A layout artifact (§14.8.2.2) may be a blank drawn on top of an
-    // earlier part of a word's line. Keep it, but let the ordinary run
-    // merger see both halves of the word before the column cut.
-    fn defer_layout_blanks(spans: &mut [TextSpan]) {
-        let mut i = 1;
-        while i + 1 < spans.len() {
-            let start = i;
-            let left = &spans[i - 1];
-            let end = left.bbox.x + left.bbox.width;
-            while let Some(blank) = spans.get(i) {
-                if blank.artifact_type != Some(ArtifactType::Layout)
-                    || blank.mcid.is_some()
-                    || blank.mcid_scope != left.mcid_scope
-                    || blank.bbox.width < 0.
-                    || (blank.bbox.y - left.bbox.y).abs() > PLACE_SLACK_PT
-                    || blank.bbox.x < left.bbox.x
-                    || blank.bbox.x + blank.bbox.width > end
-                    || !blank.text.trim().is_empty()
-                {
-                    break;
-                }
-                i += 1;
+    /// Takes out the blanks that are painted over the words before them.
+    ///
+    /// Acrobat can write the blanks between the words of a page once more, in a layer of their own
+    /// (§14.8.2.2), and other programs paint one over the number of a field. Over the words they say
+    /// nothing, and would part a word or a column. A blank that is painted after one word and before the
+    /// next one parts them, also where a letter reaches over it. Where the next words of the line begin
+    /// over these words too, the widths of the font are wrong, and only the blank tells that a word ends.
+    fn settle_blanks(spans: &mut Vec<TextSpan>) {
+        let level = |s: &TextSpan| s.wmode == 0 && s.rotation_degrees == 0. && !s.mirrored;
+        let beside = |a: &TextSpan, b: &TextSpan| {
+            level(b) && (a.bbox.y - b.bbox.y).abs() <= 0.5 * a.font_size.max(b.font_size)
+        };
+        let mut over = Vec::new();
+        let mut last = None;
+        for at in 0..spans.len() {
+            if spans[at].text.trim().is_empty() {
+                continue;
             }
-            if i > start && i < spans.len() {
-                let right = &spans[i];
-                if left.mcid.is_some()
-                    && right.mcid == left.mcid
-                    && right.mcid_scope == left.mcid_scope
-                    && left.artifact_type.is_none()
-                    && right.artifact_type.is_none()
-                    && !left.mirrored
-                    && !right.mirrored
-                    && left.wmode == 0
-                    && right.wmode == 0
-                    && left.rotation_degrees == 0.
-                    && right.rotation_degrees == 0.
-                    && left.font_name == right.font_name
-                    && left.font_size == right.font_size
-                    && left.text_rise == right.text_rise
-                    && right.bbox.y == left.bbox.y
-                    && (right.bbox.x - end).abs() <= left.font_size * SCRIPT_TOUCH
-                    && left.text.ends_with(char::is_alphabetic)
-                    && right.text.starts_with(char::is_alphabetic)
+            let Some(from) = last.replace(at).filter(|from| from + 1 < at) else {
+                continue;
+            };
+            let (words, blanks, next) = (&spans[from], &spans[from + 1..at], &spans[at]);
+            let end = words.bbox.x + words.bbox.width;
+            let near = words.font_size * SCRIPT_TOUCH;
+            let known = level(words) && !(beside(words, next) && next.bbox.x + near < end);
+            let turns = words.sequence.min(next.sequence)..words.sequence.max(next.sequence);
+            for (n, blank) in blanks.iter().enumerate() {
+                let right = blank.bbox.x + blank.bbox.width;
+                if known
+                    && beside(words, blank)
+                    && blank.bbox.x > words.bbox.x
+                    && right + near < end
+                    && !turns.contains(&blank.sequence)
                 {
-                    spans[start..=i].rotate_right(1);
+                    over.push(from + 1 + n);
                 }
             }
-            i += 1;
         }
+        let (mut at, mut over) = (0, over.into_iter().peekable());
+        spans.retain(|_| {
+            at += 1;
+            over.next_if_eq(&(at - 1)).is_none()
+        });
     }
 
     /// Strict intra-word merge for consecutive rotated (`rotation != 0`)
@@ -6164,11 +7219,15 @@ impl<'doc> TextExtractor<'doc> {
         }
         let spans = std::mem::take(&mut self.spans);
         let mut out = Vec::with_capacity(spans.len());
-        let mut current: Option<TextSpan> = None;
+        // The run so far, with the number of its letters and whether one of them
+        // is read from right to left, so that no run looks through all of it.
+        let mut current: Option<(TextSpan, usize, bool)> = None;
 
         for span in spans {
-            let Some(mut cur) = current.take() else {
-                current = Some(span);
+            let span_chars = span.text.chars().count();
+            let span_rtl = crate::text::bidi::looks_rtl(&span.text);
+            let Some((mut cur, cur_chars, cur_rtl)) = current.take() else {
+                current = Some((span, span_chars, span_rtl));
                 continue;
             };
             let same_face = match (
@@ -6176,7 +7235,7 @@ impl<'doc> TextExtractor<'doc> {
                 self.span_fonts[span.sequence].as_ref(),
             ) {
                 (Some(a), Some(b)) => {
-                    Arc::ptr_eq(a, b)
+                    a.is(b)
                         && (cur.mcid_scope != span.mcid_scope || cur.font_name == span.font_name)
                 }
                 (None, None) => cur.font_name == span.font_name,
@@ -6204,8 +7263,8 @@ impl<'doc> TextExtractor<'doc> {
                     .next_back()
                     .is_some_and(char::is_whitespace)
                 && !span.text.chars().next().is_some_and(char::is_whitespace)
-                && !crate::text::bidi::looks_rtl(&cur.text)
-                && !crate::text::bidi::looks_rtl(&span.text);
+                && !cur_rtl
+                && !span_rtl;
             if can_merge {
                 let rad = cur.rotation_degrees.to_radians();
                 let (ux, uy) = (rad.cos(), rad.sin());
@@ -6222,8 +7281,6 @@ impl<'doc> TextExtractor<'doc> {
                     && rot_gap >= -0.25 * fs
                     && rot_gap <= 0.22 * fs
                 {
-                    let cur_chars = cur.text.chars().count();
-                    let span_chars = span.text.chars().count();
                     let pad = if fs > 0.0 { fs * 0.25 } else { 1.0 };
                     if cur.char_widths.is_empty() && cur_chars > 0 {
                         let per = (cur.bbox.width / cur_chars as f32).max(0.0);
@@ -6237,7 +7294,7 @@ impl<'doc> TextExtractor<'doc> {
                     cur.text.push_str(&span.text);
                     cur.bbox.width = (along + span.bbox.width).max(cur.bbox.width);
                     cur.bbox.height = cur.bbox.height.max(span.bbox.height);
-                    let merged_chars = cur.text.chars().count();
+                    let merged_chars = cur_chars + span_chars;
                     if span.char_widths.is_empty() && span_chars > 0 {
                         let per = (span.bbox.width / span_chars as f32).max(0.0);
                         cur.char_widths.extend(std::iter::repeat_n(per, span_chars));
@@ -6245,14 +7302,14 @@ impl<'doc> TextExtractor<'doc> {
                         cur.char_widths.extend_from_slice(&span.char_widths);
                         cur.char_widths.resize(merged_chars, pad);
                     }
-                    current = Some(cur);
+                    current = Some((cur, merged_chars, false));
                     continue;
                 }
             }
             out.push(cur);
-            current = Some(span);
+            current = Some((span, span_chars, span_rtl));
         }
-        if let Some(cur) = current {
+        if let Some((cur, ..)) = current {
             out.push(cur);
         }
         self.spans = out;
@@ -6279,63 +7336,56 @@ impl<'doc> TextExtractor<'doc> {
             .filter(|s| !s.text.trim().is_empty())
             .map(|s| s.bbox)
             .collect();
+        // Each narrow gap looks at all of them. A page with more than 14,000 such
+        // gaps leaves the rest as they are, or its time would grow by the square.
+        let mut looks = 200_000_000usize;
+        let mut may_look = |count: usize| {
+            let may = looks > 0;
+            looks = looks.saturating_sub(count);
+            may
+        };
         // #847 M2: per-line bimodal word-gap thresholds, indexed to `spans`,
         // used below to rescue a narrow word gap the fixed kerning guard
         // suppressed. Computed before the fold consumes the list.
         let line_thresholds = Self::bimodal_line_gap_thresholds(&spans);
+        let blanks = ideographs::blanks_before(&spans);
         let mut merged = Vec::with_capacity(old_len);
-        // The sort above put separately drawn words in x order. Preserve
-        // the internal order of each resolved word when ordering the line.
-        // An intervening LTR word or number must stay between its neighbours.
-        let mut words: Vec<std::ops::Range<usize>> = Vec::new();
-        let remember = |words: &mut Vec<std::ops::Range<usize>>, offset: usize, text: &str| {
-            let start = offset + text.len() - text.trim_start().len();
-            let end = offset + text.trim_end().len();
-            if start < end {
-                words.push(start..end);
-            }
-        };
-        let finish = |mut span: TextSpan,
-                      words: &mut Vec<std::ops::Range<usize>>,
-                      reversed: bool| {
-            // One resolved word can share the line with an unresolved
-            // amount or name. Keep the word indivisible in that case too.
-            let mixed = match words.as_slice() {
-                [] => false,
-                [word] => span.text[..word.start]
-                    .chars()
-                    .chain(span.text[word.end..].chars())
-                    .any(char::is_alphanumeric),
-                _ => true,
-            };
-            // A span merged from `/ReversedChars BMC ... EMC` (§14.8.2.3.2) is
-            // explicitly in visual LTR order (unless it was a single indivisible
-            // logical ligature that never merged with any visual neighbour).
-            let has_visual_reversed = reversed
-                && !(words.is_empty() && span.rtl_draw_logical)
-                && span.text.chars().any(crate::text::bidi::rtl_letter);
-            if !span.rtl_keep_order
-                && (has_visual_reversed
-                    || (mixed
-                        && (span.rtl_draw_logical || !crate::text::bidi::plain_hebrew(&span.text))))
-            {
-                span.text = crate::text::bidi::logical_run(&span.text, words);
-                span.rtl_draw_logical = true;
-            } else if !span.rtl_keep_order && !words.is_empty() {
-                // This line keeps the order of its one word. Its blanks
-                // were put where they are painted, see below.
-                crate::text::bidi::turn_blanks(&mut span.text);
-            }
-            words.clear();
-            span
-        };
+        // A line is put together from left to right, each run as it is
+        // painted, and is put in reading order when all of it is there. The
+        // words that a run has in reading order already stay whole.
+        let mut shows = rtl_line::Shows::default();
         let mut current_span: Option<TextSpan> = None;
-        let mut current_reversed = false;
+        let mut known = Letters::default();
+        let mut last_font = LastFont::default();
+        // How far vowel signs that were drawn by themselves fill the place
+        // behind the current run.
+        let mut filled = f32::MIN;
+        // Whether the last run that was joined to the current one is only a blank.
+        let mut blank_alone = false;
 
-        for (span_idx, span) in spans.into_iter().enumerate() {
+        for (span_idx, mut span) in spans.into_iter().enumerate() {
+            span.blank_before = blanks.get(span_idx).copied().flatten();
+            let own = if has_rtl {
+                let words = rtl_line::paint(&mut span);
+                rtl_line::Shows::of(&span, words)
+            } else {
+                rtl_line::Shows::default()
+            };
+            if has_rtl && rtl_line::only_marks(&span.text) {
+                // It finds its letter when the whole line is there.
+                let end = current_span.as_ref().map_or(0., |s| s.bbox.right());
+                if span.bbox.x <= filled.max(end) + 0.1 * span.font_size {
+                    filled = filled.max(span.bbox.right());
+                }
+                merged.push(rtl_line::Run { span, shows: own });
+                continue;
+            }
+            let filled = std::mem::replace(&mut filled, f32::MIN);
+            let mut letters = Letters::of(&span);
             if current_span.is_none() {
                 // First span — move, no clone needed
-                current_reversed = self.reversed_chars_runs.contains(&span.sequence);
+                shows = own;
+                known = letters;
                 current_span = Some(span);
                 continue;
             }
@@ -6349,6 +7399,17 @@ impl<'doc> TextExtractor<'doc> {
                     continue;
                 }
             };
+
+            // A blank that was shown by itself has a place of its own: it is meant.
+            let own_blank = std::mem::replace(&mut blank_alone, span.text.trim().is_empty());
+            if !has_rtl
+                && !own_blank
+                && drop_blanks_over_letters((&mut current, &mut known), (&mut span, &mut letters))
+            {
+                // The gaps of the line were measured with these blanks, and none beside them
+                // looks wide there.
+                span.blank_before = Some(false);
+            }
 
             // Spans drawn under different writing modes must never merge,
             // even when their baselines coincide. A horizontal (`wmode=0`)
@@ -6396,7 +7457,11 @@ impl<'doc> TextExtractor<'doc> {
             let reliable_widths =
                 font.is_none_or(|f| f.has_explicit_widths() || f.has_builtin_widths());
             let space_gap = corrected_space_gap(
-                gap,
+                if filled > current_end_x {
+                    span.bbox.x - filled
+                } else {
+                    gap
+                },
                 reliable_widths,
                 current.bbox.width,
                 current.text.is_empty(),
@@ -6425,7 +7490,7 @@ impl<'doc> TextExtractor<'doc> {
             // Across streams the same alias carries no such information.
             let same_face = match (font, &self.span_fonts[span.sequence]) {
                 (Some(a), Some(b)) => {
-                    Arc::ptr_eq(a, b)
+                    a.is(b)
                         && (current.mcid_scope != span.mcid_scope
                             || current.font_name == span.font_name)
                 }
@@ -6509,7 +7574,7 @@ impl<'doc> TextExtractor<'doc> {
                 && !crosses_cjk_boundary
                 && prev_tail_char.is_some_and(|c| c.is_alphabetic())
                 && curr_head_char.is_some_and(|c| c.is_alphabetic())
-                && (current.text.chars().count() == 1 || span.text.chars().count() == 1);
+                && (known.count == 1 || letters.count == 1);
 
             // Small-caps / drop-cap glue: same base font and same
             // weight/italic flags but different font_size, adjacent
@@ -6607,9 +7672,10 @@ impl<'doc> TextExtractor<'doc> {
                 && gap < max_decimal_gap
                 && !current.text.is_empty()
                 && !span.text.is_empty()
-                && current.text.chars().all(|c| c.is_ascii_digit())
-                && span.text.chars().all(|c| c.is_ascii_digit())
+                && known.are_digits
+                && letters.are_digits
                 && (1..=2).contains(&span.text.len())
+                && may_look(ink_boxes.len())
                 && !decimal_gap_has_ink(&ink_boxes, &current.bbox, &span.bbox);
 
             // Snapshot the pre-merge shape for the positional `char_widths`
@@ -6617,36 +7683,9 @@ impl<'doc> TextExtractor<'doc> {
             // span`, so each contribution's widths must land at the same
             // position its chars occupy. (Captured before any branch mutates
             // `current.text` / `current.bbox`.)
-            let current_chars_before = current.text.chars().count();
-            let span_char_count = span.text.chars().count();
-            let original_len = current.text.len();
-
-            // The line is put together from left to right. A resolved
-            // right-to-left word has its last blank at its left end there.
-            // A visual `/ReversedChars` run whose `rtl_draw_logical` is false
-            // has NOT been reversed yet and must not be marked ordered.
-            let span_reversed = self.reversed_chars_runs.contains(&span.sequence);
-            let ordered = |s: &str, logical: bool, is_visual_reversed: bool| {
-                logical
-                    || (!is_visual_reversed
-                        && has_rtl
-                        && s.chars().nth(1).is_some()
-                        && crate::text::bidi::plain_hebrew(s))
-            };
-            let mut span = span;
-            if (decimal_merge || should_merge || cross_font_word_glue)
-                && !current.rtl_keep_order
-                && !span.rtl_keep_order
-            {
-                if words.is_empty()
-                    && ordered(&current.text, current.rtl_draw_logical, current_reversed)
-                {
-                    crate::text::bidi::turn_blanks(&mut current.text);
-                }
-                if ordered(&span.text, span.rtl_draw_logical, span_reversed) {
-                    crate::text::bidi::turn_blanks(&mut span.text);
-                }
-            }
+            let current_chars_before = known.count;
+            let bytes_before = current.text.len();
+            let span_char_count = letters.count;
 
             if decimal_merge {
                 // Join integer and decimal parts with "."
@@ -6695,13 +7734,15 @@ impl<'doc> TextExtractor<'doc> {
                     current.text.push_str(&span.text);
                 } else {
                     let tj_offset_triggered_override = has_split_boundary;
+                    let font_name = font.map_or(&current.font_name, |f| &f.base_font);
                     let mut space_decision = should_insert_space(
                         &current.text,
                         &span.text,
                         space_gap,
                         current.font_size,
-                        font.map_or(&current.font_name, |f| &f.base_font),
-                        font.map(Arc::as_ref),
+                        font_name,
+                        last_font.is_monospace(font_name),
+                        font.map(|font| &**font),
                         tj_offset_triggered_override,
                         &self.merging_config,
                         Some(&current.bbox),
@@ -6737,35 +7778,46 @@ impl<'doc> TextExtractor<'doc> {
                     //     empty. (`λᵢ` must not become `λ i`.)
                     let same_baseline = (current.bbox.y - span.bbox.y).abs()
                         < current.font_size.max(span.font_size).max(1.0) * 0.04;
-                    if space_decision.source == SpaceSource::IntraWordKerning
-                        && !self.saw_reversed_chars
+                    // Split only when the PER-LINE bimodal threshold fires.
+                    // A uniform per-pair advance floor (the way pdfminer/
+                    // poppler decide word boundaries) would catch a few more
+                    // footer instances this adaptive test misses, but a fixed
+                    // magnitude cannot tell a 0.10 em condensed word gap from
+                    // 0.10 em loose intra-word tracking, so it also splits
+                    // real words on loosely-set/scanned lines
+                    // (`walking` → `wa lking`) — exactly the over-splitting
+                    // pdfminer exhibits. The per-line bimodal only fires when
+                    // the intra-word cluster is genuinely tight, so it never
+                    // over-splits, at the cost of the handful of footer
+                    // instances whose gap distribution is not cleanly bimodal.
+                    let least = match line_thresholds[span_idx] {
+                        LineGap::SeparateAbove(least)
+                            if space_decision.source == SpaceSource::IntraWordKerning
+                                && !self.saw_reversed_chars =>
+                        {
+                            least
+                        }
+                        // A line whose words are set one by one tells by itself.
+                        LineGap::Words(least) if !space_decision.insert_space => least,
+                        _ => f32::INFINITY,
+                    };
+                    if gap > least
                         && same_baseline
+                        && may_look(ink_boxes.len())
                         && !gap_has_intervening_glyph(&ink_boxes, &current.bbox, &span.bbox)
                     {
-                        // Split only when the PER-LINE bimodal threshold fires.
-                        // A uniform per-pair advance floor (the way pdfminer/
-                        // poppler decide word boundaries) would catch a few more
-                        // footer instances this adaptive test misses, but a fixed
-                        // magnitude cannot tell a 0.10 em condensed word gap from
-                        // 0.10 em loose intra-word tracking, so it also splits
-                        // real words on loosely-set/scanned lines
-                        // (`walking` → `wa lking`) — exactly the over-splitting
-                        // pdfminer exhibits. The per-line bimodal only fires when
-                        // the intra-word cluster is genuinely tight, so it never
-                        // over-splits, at the cost of the handful of footer
-                        // instances whose gap distribution is not cleanly bimodal.
-                        if let LineGap::SeparateAbove(thr) = line_thresholds[span_idx] {
-                            if gap > thr {
-                                space_decision =
-                                    SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
-                            }
-                        }
+                        space_decision = SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
                     }
 
                     if let LineGap::TrackBelow(limit) = line_thresholds[span_idx] {
                         if gap < limit {
                             space_decision.insert_space = false;
                         }
+                    }
+
+                    // The gaps of a line tell the blanks of Chinese and Japanese text.
+                    if let Some(blank) = span.blank_before {
+                        space_decision.insert_space = blank;
                     }
 
                     // ReversedChars Arabic word-shatter guard (ISO 32000-1
@@ -6839,21 +7891,11 @@ impl<'doc> TextExtractor<'doc> {
             }
 
             if decimal_merge || should_merge || cross_font_word_glue {
-                if words.is_empty()
-                    && ordered(
-                        &current.text[..original_len],
-                        current.rtl_draw_logical,
-                        current_reversed,
-                    )
-                {
-                    remember(&mut words, 0, &current.text[..original_len]);
+                if has_rtl {
+                    // A blank or a point that was put in between is one byte.
+                    let at = current.text.len() - span.text.len();
+                    shows.join(own, at, at - bytes_before, current_end_x);
                 }
-                if current.bbox.x < span.bbox.x
-                    && ordered(&span.text, span.rtl_draw_logical, span_reversed)
-                {
-                    remember(&mut words, current.text.len() - span.text.len(), &span.text);
-                }
-                current_reversed |= span_reversed;
                 current.rtl_draw_logical |= span.rtl_draw_logical;
                 current.rtl_keep_order |= span.rtl_keep_order;
                 // Extend bounding box to include both spans
@@ -6900,9 +7942,10 @@ impl<'doc> TextExtractor<'doc> {
                 //    separator's own position: the real geometric gap the
                 //    separator stands in for, with the legacy pad as the
                 //    fallback for overlapping/degenerate layouts.
-                let merged_char_count = current.text.chars().count();
-                let separator_count =
-                    merged_char_count.saturating_sub(current_chars_before + span_char_count);
+                // A separator is one byte.
+                let separator_count = current.text.len() - bytes_before - span.text.len();
+                known.join(letters, separator_count);
+                let merged_char_count = known.count;
                 if separator_count > 0 {
                     let sep_gap = span.bbox.x - current_end_x;
                     let sep_width = if sep_gap.is_finite() && sep_gap > 0.0 {
@@ -6942,23 +7985,12 @@ impl<'doc> TextExtractor<'doc> {
                 // stretch the advance leading into the merged-in span's LAST glyph so
                 // `to_chars()` reconstructs it at `span.bbox.x`. Gated to Arabic so
                 // Latin/CJK output stays byte-identical.
-                let touches_arabic = |t: &str| {
-                    t.chars().any(|c| {
-                        ('\u{0600}'..='\u{06FF}').contains(&c)
-                            || ('\u{0750}'..='\u{077F}').contains(&c)
-                            || ('\u{08A0}'..='\u{08FF}').contains(&c)
-                    })
-                };
                 let n = current.char_widths.len();
-                let span_chars = span.text.chars().count();
-                if n >= 2
-                    && span_chars >= 1
-                    && span_chars < n
-                    && (touches_arabic(&current.text) || touches_arabic(&span.text))
+                if n >= 2 && (1..n).contains(&span_char_count) && known.touch_arabic && may_look(n)
                 {
                     // Index of the merged-in span's FIRST glyph in the (possibly
                     // space-inserted) merged text, and its target relative x.
-                    let first_idx = n - span_chars;
+                    let first_idx = n - span_char_count;
                     let prefix: f32 = current.char_widths[..first_idx].iter().sum();
                     let want = span.bbox.x - current.bbox.x;
                     let adjust = want - prefix;
@@ -6972,15 +8004,11 @@ impl<'doc> TextExtractor<'doc> {
                 // metadata. The single-letter side was typographic
                 // decoration, not semantic emphasis, so the dominant-run
                 // style should win.
-                if cross_font_word_glue {
-                    let span_chars = span.text.chars().count();
-                    let current_chars_before = current.text.chars().count() - span_chars;
-                    if span_chars > current_chars_before {
-                        self.span_fonts[current.sequence] = self.span_fonts[span.sequence].clone();
-                        current.font_name = span.font_name.clone();
-                        current.font_weight = span.font_weight;
-                        current.is_italic = span.is_italic;
-                    }
+                if cross_font_word_glue && span_char_count > merged_char_count - span_char_count {
+                    self.span_fonts[current.sequence] = self.span_fonts[span.sequence].clone();
+                    current.font_name = span.font_name.clone();
+                    current.font_weight = span.font_weight;
+                    current.is_italic = span.is_italic;
                 }
 
                 log::trace!(
@@ -7015,15 +8043,18 @@ impl<'doc> TextExtractor<'doc> {
                         );
                     }
                 }
-                merged.push(finish(current, &mut words, current_reversed));
-                current_reversed = span_reversed;
+                merged.push(rtl_line::Run {
+                    span: current,
+                    shows: std::mem::replace(&mut shows, own),
+                });
+                known = letters;
                 current_span = Some(span);
             }
         }
 
         // Don't forget the last span
         if let Some(last) = current_span {
-            merged.push(finish(last, &mut words, current_reversed));
+            merged.push(rtl_line::Run { span: last, shows });
         }
 
         log::debug!(
@@ -7032,7 +8063,13 @@ impl<'doc> TextExtractor<'doc> {
             merged.len()
         );
 
-        self.spans = merged;
+        self.spans = if has_rtl {
+            // As far apart as the columns above.
+            let floor = self.merging_config.column_boundary_threshold_pt;
+            rtl_line::order_lines(merged, |size| floor.max(size * 0.5))
+        } else {
+            merged.into_iter().map(|run| run.span).collect()
+        };
     }
 
     /// Sort extracted characters by reading order (top-to-bottom, left-to-right).
@@ -7055,10 +8092,14 @@ impl<'doc> TextExtractor<'doc> {
 
             // Sort by Y descending (top first), then by X ascending (left to right)
             // Round Y coordinates to ensure transitivity of the comparison function
-            let a_y_rounded = a.bbox.y.round() as i32;
-            let b_y_rounded = b.bbox.y.round() as i32;
+            let row = |c: &TextChar| c.bbox.y.round() as i32;
+            let rows = if a.bbox.y == b.bbox.y {
+                std::cmp::Ordering::Equal
+            } else {
+                row(b).cmp(&row(a))
+            };
 
-            match b_y_rounded.cmp(&a_y_rounded) {
+            match rows {
                 std::cmp::Ordering::Equal => {
                     // Same line: sort by X ascending (left to right)
                     if !a.bbox.x.is_finite() {
@@ -7368,6 +8409,53 @@ impl<'doc> TextExtractor<'doc> {
         cells
     }
 
+    /// Modified by DocTwill: whether the character spacing stands for the blanks of an array.
+    ///
+    /// Where most gaps of a few words are alike, some producers set them once as the character
+    /// spacing, and a move takes it back between two letters of one word. Where nearly every
+    /// letter keeps the spacing, or a blank is written too, the letters are only set apart.
+    fn writes_blanks_as_spacing(&self, array: &[TextElement]) -> bool {
+        /// The narrowest blank between two words, and how exactly it is taken back, in em.
+        const NARROW: f32 = 0.15;
+        const EXACT: f32 = 0.02;
+        /// So many blanks can stand for one gap between two letters of a word.
+        const MOST: usize = 3;
+        let state = self.state_stack.current();
+        let apart = state.char_space / state.font_size;
+        let is_back = |offset: f32| (offset / 1000.0 - apart).abs() <= EXACT;
+        let could_be = |element: &TextElement| matches!(element, TextElement::Offset(offset) if is_back(*offset));
+        if !(NARROW..1.0).contains(&apart) || state.text_wmode != 0 || !array.iter().any(could_be) {
+            return false;
+        }
+        let Some(font) = state.font.as_deref() else {
+            return false;
+        };
+        let (mut blanks, mut joints) = (0, 0);
+        let mut moved = None;
+        for element in array {
+            let string = match element {
+                TextElement::String(string) => string,
+                TextElement::Offset(offset) => {
+                    moved = moved.map(|sum: f32| sum + offset);
+                    continue;
+                }
+            };
+            for (code, bytes) in TextCharIter::new(string, Some(font)) {
+                let text = font.text_for_width(code.into(), bytes);
+                if text.is_some_and(|text| text.starts_with(char::is_whitespace)) {
+                    return false;
+                }
+                match moved {
+                    Some(offset) if is_back(offset) => joints += 1,
+                    Some(offset) if apart - offset / 1000.0 >= NARROW => blanks += 1,
+                    _ => {}
+                }
+                moved = Some(0.0);
+            }
+        }
+        blanks > 0 && blanks <= MOST * joints
+    }
+
     /// Show strings whose character spacing sets columns.
     ///
     /// Some producers write a row of a table like this: a spacing of several
@@ -7425,7 +8513,45 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
+    /// Modified by DocTwill: some programs turn the page upside down and set the letters
+    /// upright again by a negative size and a negative scale. While a text operator works,
+    /// both are positive here and the lines of text space count the other way, which paints
+    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
+    /// the size of the letters needs the one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
+        let state = self.state_stack.current();
+        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+            return self.carry_out(op);
+        }
+        let op = match op {
+            Operator::Tm { a, b, c, d, e, f } => {
+                let (c, d) = (-c, -d);
+                Operator::Tm { a, b, c, d, e, f }
+            }
+            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
+            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::DoubleQuote {
+                word_space,
+                char_space,
+                text,
+            } => Operator::DoubleQuote {
+                word_space: -word_space,
+                char_space: -char_space,
+                text,
+            },
+            Operator::TStar
+            | Operator::Tj { .. }
+            | Operator::TJ { .. }
+            | Operator::Quote { .. } => op,
+            _ => return self.carry_out(op),
+        };
+        self.state_stack.current_mut().turn_text_space();
+        let done = self.carry_out(op);
+        self.state_stack.current_mut().turn_text_space();
+        done
+    }
+
+    fn carry_out(&mut self, op: Operator) -> Result<()> {
         match op {
             // Text state operators
             Operator::Tf { font, size } => {
@@ -7440,14 +8566,16 @@ impl<'doc> TextExtractor<'doc> {
                         .rev()
                         .find_map(|outer| outer.get(&font))
                 });
-                let same_font = match (&state.font, selected) {
-                    (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                // Modified by DocTwill: the size that the letters have.
+                let scale = selected.as_ref().map_or(1.0, |font| font.letter_scale());
+                let size = size * scale;
+                let same_font = match (&state.font, &selected) {
+                    (Some(old), Some(new)) => old.is(new),
                     (None, None) => true,
                     _ => false,
                 };
                 if !same_font || state.font_name.as_ref() != Some(&font) || state.font_size != size
                 {
-                    let selected = selected.cloned();
                     self.flush_tj_span_buffer()?;
                     let state = self.state_stack.current_mut();
                     state.text_wmode = selected.as_ref().map_or(0, |f| f.wmode);
@@ -7525,7 +8653,12 @@ impl<'doc> TextExtractor<'doc> {
                             let upright_ok = (f - buffer.start_matrix.f).abs()
                                 <= ((cur_font_size * buffer.start_matrix.d).abs() * 0.5).max(0.5)
                                 && e >= buffer.start_matrix.e;
+                            buffer.under_pen = None;
                             if upright_ok {
+                                let start = buffer.start_matrix;
+                                let along = start.a * (e - start.e) + start.b * (f - start.f);
+                                let along = along / (start.a * start.a + start.b * start.b);
+                                buffer.under_pen = buffer.begins_at(along, cur_font_size);
                                 match Self::run_continuation_along(
                                     buffer.start_matrix,
                                     buffer.wmode,
@@ -7552,7 +8685,6 @@ impl<'doc> TextExtractor<'doc> {
                                         // return text space, and their offset is 0.
                                         Self::note_word_space(buffer, along);
                                         buffer.accumulated_width = along;
-                                        buffer.array_shown = false;
                                         true
                                     }
                                     None => false,
@@ -7575,7 +8707,6 @@ impl<'doc> TextExtractor<'doc> {
                                     Some(along) => {
                                         buffer.accumulated_width = along;
                                         buffer.pen_offset = 0.0;
-                                        buffer.array_shown = false;
                                         true
                                     }
                                     None => false,
@@ -7623,7 +8754,7 @@ impl<'doc> TextExtractor<'doc> {
                     match self.tj_span_buffer {
                         Some(ref mut buffer)
                             if !buffer.is_empty()
-                                && !buffer.array_shown
+                                && !buffer.deferred_rtl_tj
                                 && buffer.wmode == 0
                                 && !buffer.replacement
                                 && buffer.mcid == cur_mcid
@@ -7682,7 +8813,7 @@ impl<'doc> TextExtractor<'doc> {
                                     .cached_font
                                     .as_ref()
                                     .zip(state.font.as_ref())
-                                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b)) =>
+                                    .is_some_and(|(a, b)| a.is(b)) =>
                         {
                             // Ghostscript `pdfwrite` splits long visual-order RTL
                             // lines mid-word across `TJ` + touching `tx 0 Td` + `TJ`.
@@ -7755,7 +8886,11 @@ impl<'doc> TextExtractor<'doc> {
                 // A replacement also follows the preceding array's
                 // advance (§9.4.4). Close the older run before either
                 // the normal string or its replacement can append to it.
-                if self.tj_span_buffer.as_ref().is_some_and(|b| b.array_shown) {
+                if self
+                    .tj_span_buffer
+                    .as_ref()
+                    .is_some_and(|b| b.deferred_rtl_tj)
+                {
                     self.flush_tj_span_buffer()?;
                 }
                 // Note: We do NOT skip /Artifact content here.
@@ -7780,6 +8915,11 @@ impl<'doc> TextExtractor<'doc> {
                         // that fired on the first Tj. Advance positioning so
                         // any later, OUTER-scope show-text lands correctly,
                         // but emit nothing.
+                        self.capture_glyphs(|this| {
+                            this.advance_position_for_string(&text)?;
+                            this.stretch_replacement();
+                            Ok(())
+                        });
                         let w = self.advance_position_for_string(&text)?;
                         if let Some(ref mut buffer) = self.tj_span_buffer {
                             buffer.accumulated_width += w;
@@ -7787,6 +8927,12 @@ impl<'doc> TextExtractor<'doc> {
                         if !self.extract_spans {
                             self.stretch_replacement();
                         }
+                    } else if self.unprinted_hyphen(&actual_text, std::iter::once(&text[..])) {
+                        self.flush_tj_span_buffer()?;
+                        self.capture_glyphs(|this| {
+                            this.advance_position_for_string(&text).map(drop)
+                        });
+                        self.advance_position_for_string(&text)?;
                     } else if !self.extract_spans {
                         self.mark_actual_text_emitted();
                         self.show_replacement(&actual_text, |this| {
@@ -7812,6 +8958,11 @@ impl<'doc> TextExtractor<'doc> {
                                 buffer.append_replacement(&actual_text);
                             }
                         }
+                        self.capture_glyphs(|this| {
+                            this.show_replacement(&actual_text, |this| {
+                                this.advance_position_for_string(&text).map(drop)
+                            })
+                        });
                         // Advance position for the original text (to maintain layout)
                         let w = self.advance_position_for_string(&text)?;
                         if let Some(ref mut buffer) = self.tj_span_buffer {
@@ -7827,6 +8978,7 @@ impl<'doc> TextExtractor<'doc> {
                         // Per PDF Spec ISO 32000-1:2008, Section 9.4.4 NOTE 6:
                         // "text strings are as long as possible"
 
+                        self.end_run_painted_again(&text)?;
                         if self.tj_span_buffer.is_none() {
                             self.tj_span_buffer =
                                 Some(TjBuffer::new(self.state_stack.current(), self.current_mcid));
@@ -7840,7 +8992,17 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
             }
-            Operator::TJ { array } => {
+            Operator::TJ { mut array } => {
+                // Modified by DocTwill: a move is a thousandth of the size that Tf sets.
+                let font = self.state_stack.current().font.as_deref();
+                let scale = font.map_or(1.0, |font| font.letter_scale());
+                if scale != 1.0 {
+                    for element in &mut array {
+                        if let TextElement::Offset(offset) = element {
+                            *offset /= scale;
+                        }
+                    }
+                }
                 // Note: We do NOT skip /Artifact content here.
                 // Many PDFs incorrectly mark page content as artifacts.
                 // For tagged PDFs, the structure tree already excludes artifacts
@@ -7860,7 +9022,11 @@ impl<'doc> TextExtractor<'doc> {
                     }))
                 });
                 if let Some(actual_text) = current_at {
-                    if self.tj_span_buffer.as_ref().is_some_and(|b| b.array_shown) {
+                    if self
+                        .tj_span_buffer
+                        .as_ref()
+                        .is_some_and(|b| b.deferred_rtl_tj)
+                    {
                         self.flush_tj_span_buffer()?;
                     }
                     // ISO 32000-1 §§9.4.3 and 14.9.4. A move before the
@@ -7875,6 +9041,9 @@ impl<'doc> TextExtractor<'doc> {
                         {
                             for e in &array[..first] {
                                 if let TextElement::Offset(offset) = e {
+                                    self.capture_glyphs(|this| {
+                                        this.advance_position_for_offset(*offset)
+                                    });
                                     self.advance_position_for_offset(*offset)?;
                                 }
                             }
@@ -7909,11 +9078,38 @@ impl<'doc> TextExtractor<'doc> {
                         }
                         Ok(())
                     };
+                    // The same way for the pen of the glyphs, which has no buffer.
+                    let glyphs = |this: &mut Self| -> Result<()> {
+                        for element in array.iter() {
+                            match element {
+                                TextElement::String(s) => {
+                                    this.advance_position_for_string(s)?;
+                                }
+                                TextElement::Offset(offset) => {
+                                    this.advance_position_for_offset(*offset)?;
+                                }
+                            }
+                        }
+                        Ok(())
+                    };
+                    let shown = array.iter().filter_map(|part| match part {
+                        TextElement::String(bytes) => Some(bytes.as_slice()),
+                        TextElement::Offset(_) => None,
+                    });
                     if already_emitted {
+                        self.capture_glyphs(|this| {
+                            glyphs(this)?;
+                            this.stretch_replacement();
+                            Ok(())
+                        });
                         draw(self)?;
                         if !self.extract_spans {
                             self.stretch_replacement();
                         }
+                    } else if self.unprinted_hyphen(&actual_text, shown) {
+                        self.flush_tj_span_buffer()?;
+                        self.capture_glyphs(glyphs);
+                        draw(self)?;
                     } else {
                         log::debug!(
                             "TJ operator: emitting MC-scope ActualText '{}' (replacing {} elements)",
@@ -7931,15 +9127,18 @@ impl<'doc> TextExtractor<'doc> {
                             if let Some(ref mut buffer) = self.tj_span_buffer {
                                 buffer.append_replacement(&actual_text);
                             }
+                            self.capture_glyphs(|this| this.show_replacement(&actual_text, glyphs));
                             draw(self)?;
                         } else {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
-                } else if self.sets_columns(array.iter().filter_map(|e| match e {
-                    TextElement::String(s) => Some(s),
-                    TextElement::Offset(_) => None,
-                })) {
+                } else if self.writes_blanks_as_spacing(&array)
+                    || self.sets_columns(array.iter().filter_map(|e| match e {
+                        TextElement::String(s) => Some(s),
+                        TextElement::Offset(_) => None,
+                    }))
+                {
                     self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
@@ -7949,14 +9148,18 @@ impl<'doc> TextExtractor<'doc> {
                         // "text strings are as long as possible"
                         // This creates one span per logical text unit instead of fragmenting
                         self.capture_glyphs(|this| this.show_array(&array));
-                        self.process_tj_array(&array)?;
-                        if let Some(buffer) = &mut self.tj_span_buffer {
-                            // This is a single paint run. A change of ink
-                            // can instead delimit separately linked labels.
-                            buffer.array_shown |= !array.is_empty()
-                                && buffer.fill_color_rgb
-                                    == self.state_stack.current().fill_color_rgb;
+                        // The strings shown before the array end here. A `Tm`
+                        // behind it would let their run go on past the array,
+                        // whose own text then stood behind the whole line.
+                        if !array.is_empty()
+                            && self
+                                .tj_span_buffer
+                                .as_ref()
+                                .is_some_and(|b| !b.deferred_rtl_tj)
+                        {
+                            self.flush_tj_span_buffer()?;
                         }
+                        self.process_tj_array(&array)?;
                     } else {
                         self.show_array(&array)?;
                     }
@@ -8039,6 +9242,10 @@ impl<'doc> TextExtractor<'doc> {
                 self.state_stack.current_mut().leading = leading;
             }
             Operator::Ts { rise } => {
+                // An index and the exponent behind it are two runs.
+                if self.state_stack.current().text_rise != rise {
+                    self.flush_tj_span_buffer()?;
+                }
                 self.state_stack.current_mut().text_rise = rise;
             }
             Operator::Tr { render } => {
@@ -8800,10 +10007,9 @@ impl<'doc> TextExtractor<'doc> {
                     }
 
                     if let Some(actual_text_obj) = props_dict.get("ActualText") {
-                        // The character path advances both replacement and source.
-                        self.discard_glyphs();
                         if let Some(text_bytes) = actual_text_obj.as_string() {
-                            actual_text = Some(Self::decode_pdf_text_string(text_bytes));
+                            let text = Self::decode_pdf_text_string(text_bytes);
+                            actual_text = Some(one_soft_hyphen(text));
                             log::debug!("Marked content has ActualText: {:?}", actual_text);
                             // Record that this MCID's in-stream
                             // /ActualText is the authoritative
@@ -8931,79 +10137,65 @@ impl<'doc> TextExtractor<'doc> {
     /// graphics (charts, plots) with no text content.
     const MAX_XOBJECT_DEPTH: u32 = 10;
 
-    const MAX_XOBJECT_DECODES: u32 = 500;
-
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
-        // Check cache first (O(1) lookup)
-        if let Some(cached) = self.cached_xobject_refs.get(name) {
-            return Ok(*cached);
+        if self.names.is_none() {
+            let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
+                return Ok(None);
+            };
+            self.names = Some(Names::of(resources, doc)?);
         }
-
-        // Cache miss — resolve the full chain once and populate cache
-        let resources = match &self.resources {
-            Some(res) => res.clone(),
-            None => return Ok(None),
-        };
-
-        let doc = match self.document {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        // Resolve resources → XObject dict
-        let resources_obj = if let Some(res_ref) = resources.as_reference() {
-            doc.load_object(res_ref)?
-        } else {
-            resources
-        };
-
-        let resources_dict = match resources_obj.as_dict() {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        let xobject_entry = match resources_dict.get("XObject") {
-            Some(xobj) => xobj.clone(),
-            None => return Ok(None),
-        };
-
-        let xobject_obj = if let Some(xobj_ref) = xobject_entry.as_reference() {
-            doc.load_object(xobj_ref)?
-        } else {
-            xobject_entry
-        };
-
-        let xobject_dict = match xobject_obj.as_dict() {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        // Populate the entire cache for this resources context
-        for (key, val) in xobject_dict.iter() {
-            let obj_ref = val.as_reference();
-            self.cached_xobject_refs.insert(key.clone(), obj_ref);
-        }
-
-        // Return the requested name
-        Ok(self.cached_xobject_refs.get(name).copied().flatten())
+        Ok(self.names.as_ref().and_then(|names| names.get(name)))
     }
 
+    /// Take the resources of a form or of what draws it, and give the others.
+    fn set_scope(&mut self, scope: FormScope) -> FormScope {
+        FormScope {
+            resources: std::mem::replace(&mut self.resources, scope.resources),
+            fonts: std::mem::replace(&mut self.fonts, scope.fonts),
+            names: std::mem::replace(&mut self.names, scope.names),
+        }
+    }
+
+    /// Whether a second reading of the page would find the same. It decodes a
+    /// form again or takes its runs from the store, which holds only forms
+    /// that give back in full what they gave when they were decoded.
     pub(crate) fn can_reuse_spans(&self) -> bool {
-        self.xobject_decode_count == self.replayable_forms
-            && self.xobject_decode_count < Self::MAX_XOBJECT_DECODES
+        !self.form_failed
+    }
+
+    /// Modified by DocTwill: whether the page may draw one more form, with
+    /// content of this size. A form costs the same whether it is decoded or
+    /// taken from the store, so a page ends at the same form in whichever
+    /// order the pages are read.
+    fn may_draw(&mut self, bytes: usize) -> bool {
+        let work = self.form_work.saturating_add(FORM_WORK + bytes);
+        if self.forms_drawn >= FORMS && work > ANY_PAGE {
+            let page = match self.mcid_scope_stack.first() {
+                Some(crate::structure::McidScope::Page(page)) => Some(*page as usize),
+                _ => None,
+            };
+            let allowed = |doc: &crate::document::PdfDocument| doc.form_work(page?);
+            if work > self.document.and_then(allowed).unwrap_or(0) {
+                self.forms_left_out = true;
+                if let (Some(doc), Some(page)) = (self.document, page) {
+                    doc.leave_out_forms(page);
+                }
+                return false;
+            }
+        }
+        self.forms_drawn += 1;
+        self.form_work = work;
+        true
     }
 
     fn process_xobject(&mut self, name: &str) -> Result<()> {
         // A form saves and restores the caller's graphics state. An
         // invocation in a hidden layer cannot consume a later visible one.
-        if self.inside_excluded_layer {
+        if self.inside_excluded_layer || self.forms_left_out {
             return Ok(());
         }
         if self.xobject_depth >= Self::MAX_XOBJECT_DEPTH {
-            return Ok(());
-        }
-        if self.xobject_decode_count >= Self::MAX_XOBJECT_DECODES {
             return Ok(());
         }
 
@@ -9013,54 +10205,6 @@ impl<'doc> TextExtractor<'doc> {
             Some(r) => r,
             None => return Ok(()),
         };
-
-        // Build a CTM-aware deduplication key.
-        //
-        // Using just `xobject_ref` as the key incorrectly blocked re-processing
-        // the same Form XObject when it was invoked a second time on the same page
-        // with a different CTM (e.g., same header/footer XObject stamped at two
-        // different Y positions, or the nougat_005 pattern where each page's
-        // content stream sets a different `cm` translation before calling `Do`).
-        //
-        // The CTM is encoded as 6 millipoint-rounded i64 values so it can be
-        // stored in a HashSet without floating-point equality hazards.
-        // Infinite-recursion cycles are still prevented because a truly recursive
-        // call re-enters with the *same* XObject ref AND the same CTM at that
-        // nesting depth; the depth limiter (MAX_XOBJECT_DEPTH) provides a
-        // second backstop.
-        let current_ctm = self.state_stack.current().ctm;
-        // Round to nearest millipoint instead of truncating with `as i64`,
-        // so floating-point noise in the same logical CTM produces a
-        // stable hash key (truncation alone could send 0.99999...
-        // 1.00001... to different buckets).
-        let ctm_key = [
-            (current_ctm.a * 1000.0).round() as i64,
-            (current_ctm.b * 1000.0).round() as i64,
-            (current_ctm.c * 1000.0).round() as i64,
-            (current_ctm.d * 1000.0).round() as i64,
-            (current_ctm.e * 1000.0).round() as i64,
-            (current_ctm.f * 1000.0).round() as i64,
-        ];
-        let state = self.state_stack.current();
-        let inherited = InheritedFont {
-            font: state.font.as_ref().map(|f| FontKey(Arc::downgrade(f))),
-            size: state.font_size.to_bits(),
-        };
-        let drawing = self.inside_placed_pdf.then(|| DrawingState {
-            clip: state
-                .text_clip
-                .map(|r| [r.x, r.y, r.width, r.height].map(f32::to_bits)),
-            render: state.render_mode,
-            clear_fill: state.fill_alpha == 0.,
-            clear_stroke: state.stroke_alpha == 0.,
-            excluded_ink: self.inside_excluded_ink,
-        });
-        if !self
-            .processed_xobjects
-            .insert((xobject_ref, ctm_key, inherited.clone(), drawing))
-        {
-            return Ok(());
-        }
 
         // Get document reference for loading objects.
         let doc = match self.document {
@@ -9081,6 +10225,45 @@ impl<'doc> TextExtractor<'doc> {
         // Image XObjects can be megabytes of compressed pixel data — loading them
         // just to discover Subtype=Image is a major bottleneck (10-15ms per image).
         if !doc.is_form_xobject(xobject_ref) {
+            return Ok(());
+        }
+
+        // Build a CTM-aware deduplication key.
+        //
+        // Using just `xobject_ref` as the key incorrectly blocked re-processing
+        // the same Form XObject when it was invoked a second time on the same page
+        // with a different CTM (e.g., same header/footer XObject stamped at two
+        // different Y positions, or the nougat_005 pattern where each page's
+        // content stream sets a different `cm` translation before calling `Do`).
+        //
+        // The CTM is encoded as 6 millipoint-rounded i64 values so it can be
+        // stored in a HashSet without floating-point equality hazards.
+        // Infinite-recursion cycles are still prevented because a truly recursive
+        // call re-enters with the *same* XObject ref AND the same CTM at that
+        // nesting depth; the depth limiter (MAX_XOBJECT_DEPTH) provides a
+        // second backstop.
+        let ctm_key = form_place(&self.state_stack.current().ctm);
+        let state = self.state_stack.current();
+        let inherited = InheritedFont {
+            font: state
+                .font
+                .as_ref()
+                .map(|f| FontKey(Arc::downgrade(f.shared()))),
+            size: state.font_size.to_bits(),
+        };
+        let drawing = self.inside_placed_pdf.then(|| DrawingState {
+            clip: state
+                .text_clip
+                .map(|r| [r.x, r.y, r.width, r.height].map(f32::to_bits)),
+            render: state.render_mode,
+            clear_fill: state.fill_alpha == 0.,
+            clear_stroke: state.stroke_alpha == 0.,
+            excluded_ink: self.inside_excluded_ink,
+        });
+        if !self
+            .processed_xobjects
+            .insert((xobject_ref, ctm_key, inherited.clone(), drawing))
+        {
             return Ok(());
         }
 
@@ -9113,10 +10296,15 @@ impl<'doc> TextExtractor<'doc> {
                     && hit.mcid == mcid
                     && hit.artifact == artifact
             }) {
+                if !self.may_draw(hit.bytes) {
+                    return Ok(());
+                }
                 // The cached placement has spans but no character layer.
                 self.discard_glyphs();
-                for (mut span, font) in hit.spans.iter().cloned() {
+                for (mut span, font, after) in hit.spans.iter().cloned() {
                     span.sequence = self.span_fonts.len();
+                    self.spacing_after
+                        .extend(after.map(|after| (span.sequence, after)));
                     self.span_fonts.push(font);
                     self.spans.push(span);
                 }
@@ -9125,7 +10313,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Load the XObject (now known to be Form or unknown — worth the full load)
-        let xobject = doc.load_object(xobject_ref)?;
+        let xobject = doc.shared_object(xobject_ref)?;
 
         // Check if it's a Form XObject (has Subtype /Form)
         let xobject_dict = match xobject.as_dict() {
@@ -9152,7 +10340,6 @@ impl<'doc> TextExtractor<'doc> {
                 // An empty /Resources does not imply a text-free form:
                 // Tj can use the inherited font. Check the stream itself.
                 // Decode the stream — check cache first to avoid repeated FlateDecode.
-                self.xobject_decode_count += 1;
                 let cached_stream = {
                     doc.xobject_stream_cache
                         .lock()
@@ -9183,6 +10370,13 @@ impl<'doc> TextExtractor<'doc> {
                             data
                         }
                         Err(e) => {
+                            self.form_failed = true;
+                            // It is tried again at each of its places.
+                            let tried = match &*xobject {
+                                Object::Stream { data, .. } => data.len(),
+                                _ => 0,
+                            };
+                            self.may_draw(tried);
                             log::warn!(
                                 "Failed to decode Form XObject '{}' stream: {}, skipping",
                                 name,
@@ -9194,7 +10388,6 @@ impl<'doc> TextExtractor<'doc> {
                 };
 
                 if !crate::document::PdfDocument::may_contain_text(&stream_data) {
-                    self.replayable_forms += 1;
                     log::debug!(
                         "Skipping text-free Form XObject '{}' ({} bytes)",
                         name,
@@ -9204,6 +10397,9 @@ impl<'doc> TextExtractor<'doc> {
                         .lock()
                         .unwrap()
                         .insert(xobject_ref);
+                    return Ok(());
+                }
+                if !self.may_draw(stream_data.len()) {
                     return Ok(());
                 }
 
@@ -9266,47 +10462,37 @@ impl<'doc> TextExtractor<'doc> {
 
                 // Only save/restore fonts+resources when XObject has its own Resources.
                 // Avoids expensive HashMap clone for XObjects that inherit page fonts.
-                let has_own_resources = xobject_dict.contains_key("Resources");
+                let own_resources = xobject_dict.get("Resources");
+                let has_own_resources = own_resources.is_some();
 
                 let fallbacks_before = self.font_fallbacks;
                 let mut loaded = true;
-                let saved_resources;
-                let saved_xobj_cache;
+                let mut outer = None;
 
-                if has_own_resources {
-                    self.parent_fonts.push(std::mem::take(&mut self.fonts));
-                    saved_resources = self.resources.take();
-                    saved_xobj_cache = Some(std::mem::take(&mut self.cached_xobject_refs));
-
-                    // Safety: has_own_resources was set by contains_key("Resources")
-                    // so get("Resources") will always return Some here
-                    let xobj_resources = xobject_dict
-                        .get("Resources")
-                        .expect("contains_key confirmed Resources exists");
-                    let xobj_res = if let Some(res_ref) = xobj_resources.as_reference() {
-                        match doc.load_object(res_ref) {
-                            Ok(obj) => obj,
-                            Err(_) => xobj_resources.clone(),
+                if let Some(own) = own_resources {
+                    let key = Key::of(xobject_ref, own);
+                    let known = self.form_scopes.take(key);
+                    let new = known.is_none();
+                    let inner = known.unwrap_or_else(|| FormScope {
+                        resources: doc.resolve_object(own).ok().or_else(|| Some(own.clone())),
+                        ..FormScope::default()
+                    });
+                    let mut caller = self.set_scope(inner);
+                    self.parent_fonts.push(std::mem::take(&mut caller.fonts));
+                    outer = Some((key, caller));
+                    if let (true, Some(resources)) = (new, self.resources.take()) {
+                        if let Err(e) = doc.load_fonts(&resources, self) {
+                            loaded = false;
+                            log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
                         }
-                    } else {
-                        xobj_resources.clone()
-                    };
-
-                    if let Err(e) = doc.load_fonts(&xobj_res, self) {
-                        loaded = false;
-                        log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
+                        self.resources = Some(resources);
                     }
-
-                    self.resources = Some(xobj_res);
-                } else {
-                    saved_resources = None;
-                    saved_xobj_cache = None;
                 }
 
-                // A hit replays only the emitted spans. Keep the page only
-                // when decoding this form has no other effect on the
-                // enclosing stream. Marked content and nested forms can
-                // update page-wide bookkeeping even with a local q/Q stack.
+                // A hit replays only the emitted spans. Store a form only
+                // when decoding it has no other effect on the enclosing
+                // stream. Marked content and nested forms can update
+                // page-wide bookkeeping even with a local q/Q stack.
                 let alone = cacheable
                     && loaded
                     && has_own_resources
@@ -9314,10 +10500,6 @@ impl<'doc> TextExtractor<'doc> {
                     && memchr::memmem::find(&stream_data, b"BMC").is_none()
                     && memchr::memmem::find(&stream_data, b"BDC").is_none()
                     && memchr::memmem::find(&stream_data, b"EMC").is_none();
-                let isolated = alone && self.xobject_depth == 0;
-                if !isolated {
-                    self.discard_glyphs();
-                }
                 let offsets_before = self.tj_offset_history.len();
                 let fonts_before = self.span_fonts.len();
                 let spans_before = self.spans.len();
@@ -9360,6 +10542,7 @@ impl<'doc> TextExtractor<'doc> {
                 // restored even on errors.
                 self.mcid_scope_stack.pop();
                 let complete = parse_result.is_ok() && flush_result.is_ok();
+                self.form_failed |= !(loaded && complete);
                 if let Err(e) = parse_result.and(flush_result) {
                     log::debug!(
                         "Error parsing Form XObject '{}' content stream: {}, partial text may be extracted",
@@ -9501,12 +10684,12 @@ impl<'doc> TextExtractor<'doc> {
                     // At a hit the placement gets one sequence number per
                     // surviving span. A clipped span leaves a hole in the
                     // original sequence.
-                    if isolated {
-                        self.replayable_forms += 1;
-                    }
                     let spans = self.spans[spans_before..]
                         .iter()
-                        .map(|s| (s.clone(), self.span_fonts[s.sequence].clone()))
+                        .map(|s| {
+                            let after = self.spacing_after.get(&s.sequence).copied();
+                            (s.clone(), self.span_fonts[s.sequence].clone(), after)
+                        })
                         .collect();
                     doc.xobject_spans_cache.lock().unwrap().insert(
                         spans_cache_key,
@@ -9515,18 +10698,19 @@ impl<'doc> TextExtractor<'doc> {
                             taken,
                             mcid,
                             artifact,
+                            bytes: stream_data.len(),
                             spans,
                         },
                     );
                 }
 
                 self.state_stack = caller;
-                if has_own_resources {
-                    self.fonts = self.parent_fonts.pop().expect("saved on form entry");
-                    self.resources = saved_resources;
-                }
-                if let Some(cache) = saved_xobj_cache {
-                    self.cached_xobject_refs = cache;
+                if let Some((key, mut outer)) = outer {
+                    outer.fonts = self.parent_fonts.pop().expect("saved on form entry");
+                    let inner = self.set_scope(outer);
+                    if loaded {
+                        self.form_scopes.keep(key, inner);
+                    }
                 }
                 // Re-evaluate ink exclusion against the restored color space
                 // and resources. The XObject may have set an excluded ink that
@@ -9590,10 +10774,12 @@ impl<'doc> TextExtractor<'doc> {
         if buffer.is_empty() {
             return Ok(());
         }
+        buffer.turn_left();
 
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale
         let total_width = buffer.text_width() * buffer.user_h_scale;
+        let after = buffer.spacing_after();
 
         // Use pre-computed values from buffer creation (avoids
         // matrix multiply + sqrt + HashMap lookup + transform_point per flush)
@@ -9665,18 +10851,41 @@ impl<'doc> TextExtractor<'doc> {
             text_rise: buffer.text_rise,
             rtl_draw_logical,
             rtl_keep_order: buffer.keep_order,
+            rtl_painted: buffer.unturned.take(),
+            rtl_place: None,
+            rtl_glyphs: None,
+            blank_before: None,
             mirrored: buffer.mirrored,
             page_rotation_applied: 0,
             is_invisible: buffer.is_invisible,
         };
         self.push_span(span, buffer.cached_font);
+        self.keep_spacing(seq, after);
+        self.keep_unnamed(seq, buffer.unnamed);
         Ok(())
+    }
+
+    /// Note the spacing that follows the last glyph of run `seq`, unless the
+    /// run was dropped and its number is still free.
+    fn keep_spacing(&mut self, seq: usize, after: Option<f32>) {
+        if let Some(after) = after.filter(|_| seq < self.span_fonts.len()) {
+            self.spacing_after.insert(seq, after);
+        }
+    }
+
+    /// Note the code of run `seq`, the last one, if it shows one glyph without
+    /// a letter and nothing else.
+    fn keep_unnamed(&mut self, seq: usize, code: Option<u32>) {
+        let lone = |s: &TextSpan| s.sequence == seq && s.text.trim() == "\u{fffd}";
+        if let Some(code) = code.filter(|_| self.spans.last().is_some_and(lone)) {
+            self.unnamed.insert(seq, code);
+        }
     }
 
     /// A run consisting solely of missing glyphs advances the pen, but
     /// never reaches layout. Keep it for the diagnostic without moving
     /// later text past spans from a cached form in the paint order.
-    fn push_span(&mut self, mut span: TextSpan, font: Option<Arc<FontInfo>>) {
+    fn push_span(&mut self, mut span: TextSpan, font: Option<PageFont>) {
         if span.text.contains('\u{fffd}') && !self.can_paint(span.page_bbox()) {
             // Searchable text in an invisible OCR layer stays searchable.
             // An unassigned code there does not hide any visible letters.
@@ -9770,7 +10979,7 @@ impl<'doc> TextExtractor<'doc> {
                     && b.cached_font
                         .as_ref()
                         .zip(state.font.as_ref())
-                        .is_some_and(|(a, f)| Arc::ptr_eq(a, f))
+                        .is_some_and(|(a, f)| a.is(f))
             });
             if matches {
                 let mut prev = self.tj_span_buffer.take().expect("checked above");
@@ -9791,6 +11000,10 @@ impl<'doc> TextExtractor<'doc> {
         let start = self.spans.len();
         let mut begun = false;
         let unit = font_size / 1000.0 * horizontal_scaling * buffer.user_h_scale;
+
+        // Modified by DocTwill: a move behind the last string leads to no letter.
+        let shown = |element: &TextElement| matches!(element, TextElement::String(text) if !text.is_empty());
+        let last_string = array.iter().rposition(shown).unwrap_or(0);
 
         for (idx, element) in array.iter().enumerate() {
             _element_count += 1;
@@ -9864,6 +11077,14 @@ impl<'doc> TextExtractor<'doc> {
                         self.tj_character_array[last_idx].tj_offset = Some(*offset as i32);
                     }
 
+                    // Modified by DocTwill: a move back to the last letter leaves no word.
+                    let way = -*offset / 1000.0 * font_size * horizontal_scaling;
+                    if idx < last_string && buffer.drop_covered_blanks(way, true) {
+                        self.advance_position_for_offset(*offset)?;
+                        self.fold_offset_into_buffer(&mut buffer, *offset, false);
+                        continue;
+                    }
+
                     // Check if this offset indicates a word boundary
                     // Per PDF spec: negative offsets increase spacing
                     // Use geometry-based adaptive threshold
@@ -9877,8 +11098,21 @@ impl<'doc> TextExtractor<'doc> {
                                 .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
                                 .is_none_or(|bound| *offset < bound)
                     };
+                    let mut wide = || {
+                        wide()
+                            && !moves_for_mark(&array[idx..], font.as_deref(), threshold)
+                            && !vowel_signs::back_to_letter(
+                                &array[..idx],
+                                *offset,
+                                1000. * char_space / font_size,
+                                font.as_deref(),
+                                threshold,
+                            )
+                            && blank_of_ideographs(&buffer, &array[idx..]).unwrap_or(true)
+                    };
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);
                     // Before the first word of cells the place tells.
+                    let again;
                     if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
                         // Note: #365 split-word symptoms ("diffe rent", "cha nge",
                         // "equivalen t") are handled at the higher level by the
@@ -9961,10 +11195,25 @@ impl<'doc> TextExtractor<'doc> {
                         };
                         let adv = -*offset / 1000.0 * em;
                         let last_w = buffer.char_widths.last().copied().unwrap_or(0.0);
-                        last_w + adv < -em
+                        // Modified by DocTwill: the letter is painted again.
+                        again = (last_w + adv).abs() <= 0.05 * em
+                            && last_w > 0.1 * em
+                            && buffer.wmode == 0
+                            && same_letter_again(&array[..idx], &array[idx + 1..], &buffer);
+                        again
+                            || last_w + adv < -em
+                            || buffer.wmode == 0 && back_over_word(&buffer, -adv, &array[idx + 1..])
                     } {
                         gaps.push(idx);
                         self.flush_tj_buffer(buffer)?;
+                        if again {
+                            self.painted_again.push(self.span_fonts.len());
+                        }
+                        self.advance_position_for_offset(*offset)?;
+                        buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
+                    } else if buffer.is_empty() {
+                        // Added by DocTwill: a number before the first glyph of
+                        // a run moves that glyph (9.4.3), so the run begins there.
                         self.advance_position_for_offset(*offset)?;
                         buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
                     } else {
@@ -10013,12 +11262,11 @@ impl<'doc> TextExtractor<'doc> {
                 && buffer.wmode == 0
                 && !buffer.replacement
                 && !buffer.mirrored
-                && !matches!(buffer.render_mode, 3 | 7)
+                && buffer.render_mode != 3
                 && immediate_rtl
                 && buffer.unicode.chars().any(crate::text::bidi::rtl_letter);
             if defer_rtl {
                 buffer.deferred_rtl_tj = true;
-                buffer.array_shown = true;
                 self.tj_span_buffer = Some(buffer);
             } else {
                 // A move back after the last string is not in the widths.
@@ -10075,7 +11323,7 @@ impl<'doc> TextExtractor<'doc> {
         gaps: &[usize],
         first: usize,
     ) {
-        let Some(font) = font.filter(|f| f.subtype != "Type0") else {
+        let Some(font) = font.filter(|f| TjBuffer::codes_tell_forms(f)) else {
             return;
         };
         let mut words = Vec::with_capacity(gaps.len() + 1);
@@ -10277,7 +11525,7 @@ impl<'doc> TextExtractor<'doc> {
             .nth(1)
             .is_some();
         if rtl_draw_logical
-            && !matches!(state.render_mode, 3 | 7)
+            && state.render_mode != 3
             && unicode_text.chars().any(|c| {
                 crate::text::rtl_detector::is_hebrew_letter(c as u32)
                     || crate::text::bidi::presentation(c)
@@ -10352,10 +11600,14 @@ impl<'doc> TextExtractor<'doc> {
                 0.0
             },
             rtl_draw_logical,
-            rtl_keep_order: rtl_draw_logical && matches!(state.render_mode, 3 | 7),
+            rtl_keep_order: rtl_draw_logical && state.render_mode == 3,
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
+            blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
-            is_invisible: matches!(state.render_mode, 3 | 7)
+            is_invisible: state.render_mode == 3
                 || state
                     .font
                     .as_ref()
@@ -10501,7 +11753,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -10585,14 +11837,11 @@ impl<'doc> TextExtractor<'doc> {
 
     // Borrow direct dictionaries. In particular the ExtGState dictionary
     // can hold hundreds of entries and be addressed once per mark.
-    fn resource<'a>(&self, obj: &'a Object) -> Option<std::borrow::Cow<'a, Object>> {
-        match obj.as_reference() {
-            Some(id) => self
-                .document?
-                .load_object(id)
-                .ok()
-                .map(std::borrow::Cow::Owned),
-            None => Some(std::borrow::Cow::Borrowed(obj)),
+    fn resource<'a>(&self, obj: &'a Object) -> Option<Held<'a>> {
+        match (obj, self.document) {
+            (Object::Reference(_), None) => None,
+            (Object::Reference(_), Some(doc)) => doc.held(obj).ok(),
+            _ => Some(Held::Here(obj)),
         }
     }
 
@@ -10614,7 +11863,10 @@ impl<'doc> TextExtractor<'doc> {
     fn can_paint(&self, bounds: Rect) -> bool {
         let state = self.state_stack.current();
         let paints = match state.render_mode {
-            3 | 7 => false,
+            3 => false,
+            // Letters that only clip are a window for the picture behind them.
+            // [`crate::unseen`] has taken out those with nothing behind them.
+            7 => true,
             1 | 5 => state.stroke_alpha != 0.,
             2 | 6 => state.fill_alpha != 0. || state.stroke_alpha != 0.,
             _ => state.fill_alpha != 0.,
@@ -10704,7 +11956,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -10714,11 +11966,14 @@ impl<'doc> TextExtractor<'doc> {
             .tj_span_buffer
             .as_mut()
             .expect("tj_span_buffer initialized in begin_text_object");
+        buffer.drop_covered_blanks(0.0, false);
+        buffer.close_move();
         let (pending, at, index) = (
             buffer.pending_space.take(),
             buffer.unicode.len(),
             buffer.char_widths.len(),
         );
+        buffer.last_shown = (buffer.accumulated_width + buffer.pen_offset, at);
 
         let total_width = if let Some(font) = font {
             if font.subtype != "Type0" {
@@ -10780,6 +12035,7 @@ impl<'doc> TextExtractor<'doc> {
 
         Self::place_word_space(buffer, pending, at, index);
         buffer.accumulated_width += total_width;
+        buffer.note_letter_end((at, index), char_space);
 
         // Update text matrix position per ISO 32000-1:2008 §9.4.4. The
         // axis-swap (H vs V) is encapsulated in advance_text_matrix.
@@ -10814,12 +12070,14 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
         let ws_hs = word_space * hs_factor;
 
+        buffer.drop_covered_blanks(0.0, true);
+        buffer.close_move();
         let (pending, at, index) = (
             buffer.pending_space.take(),
             buffer.unicode.len(),
@@ -10881,6 +12139,7 @@ impl<'doc> TextExtractor<'doc> {
 
         Self::place_word_space(buffer, pending, at, index);
         buffer.accumulated_width += total_width;
+        buffer.note_letter_end((at, index), char_space);
 
         self.state_stack
             .current_mut()
@@ -11020,9 +12279,13 @@ impl<'doc> TextExtractor<'doc> {
             },
             rtl_draw_logical: false,
             rtl_keep_order: false,
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
+            blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
-            is_invisible: matches!(state.render_mode, 3 | 7),
+            is_invisible: state.render_mode == 3,
         };
         log::trace!(
             "PUSH space span with offset_semantic={}",
@@ -11075,9 +12338,7 @@ impl<'doc> TextExtractor<'doc> {
     /// (text space, before the `user_h_scale` applied at flush) so it lands in
     /// the same units as the per-glyph advances pushed during string append.
     /// The offset conventionally belongs to the *preceding* glyph (it adjusts
-    /// spacing after it), so it is added to the last recorded advance; if no
-    /// glyph has been recorded yet the matrix move alone already positions the
-    /// next buffer, so there is nothing to fold.
+    /// spacing after it), so it is added to the last recorded advance.
     ///
     /// Behind the `last` string of an array a move back places no glyph of the
     /// run. It takes back the spacing (`Tc`, `Tw`) that follows the last glyph,
@@ -11088,9 +12349,13 @@ impl<'doc> TextExtractor<'doc> {
     /// the text later, and its place is then the gap between two words.
     fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32, last: bool) {
         let blank = buffer.unicode.ends_with(' ');
+        let alone = buffer.char_widths.len() == 1;
         let Some(width) = buffer.char_widths.last_mut() else {
             return;
         };
+        if alone {
+            buffer.first_width.get_or_insert(*width);
+        }
         let state = self.state_stack.current();
         let mut adv = if state.text_wmode == 0 {
             -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0
@@ -11280,10 +12545,9 @@ impl<'doc> TextExtractor<'doc> {
         let start = buffer.start_matrix;
         let axis = (start.a * start.a + start.b * start.b).sqrt();
         let pen = if axis > 0.0 { along / axis } else { along };
-        // The end of the last glyph, before any gap already noted.
-        let end = buffer.accumulated_width + buffer.pen_offset
-            - buffer.pending_space.take().unwrap_or(0.0);
-        let gap = pen - end;
+        // From the end of the last glyph, before any move already noted.
+        let gap = pen - (buffer.accumulated_width + buffer.pen_offset - buffer.moved);
+        (buffer.pending_space, buffer.moved) = (None, gap);
         // The caller sets the width to `along`, as it always has.
         buffer.pen_offset = pen - along;
         let space = buffer
@@ -11357,6 +12621,31 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
+    /// Modified by DocTwill: end the run where `text` begins with the letter
+    /// that stands under the pen. The same letter at its own place is no next
+    /// letter: the text is painted again.
+    fn end_run_painted_again(&mut self, text: &[u8]) -> Result<()> {
+        let Some(buffer) = self.tj_span_buffer.as_mut() else {
+            return Ok(());
+        };
+        let Some((letter, width)) = buffer.under_pen.take() else {
+            return Ok(());
+        };
+        let font = self.state_stack.current().font.as_deref();
+        let first = font.and_then(|font| {
+            let (code, _) = TextCharIter::new(text, Some(font)).next()?;
+            font.char_to_unicode(code as u32)
+        });
+        if first.is_some_and(|first| first.starts_with(letter)) {
+            // The step back does not belong to the run that ends here.
+            buffer.accumulated_width = width;
+            (buffer.pen_offset, buffer.pending_space, buffer.moved) = (0.0, None, 0.0);
+            self.flush_tj_span_buffer()?;
+            self.painted_again.push(self.span_fonts.len());
+        }
+        Ok(())
+    }
+
     /// Flush accumulated Tj span buffer into a single TextSpan.
     ///
     /// This is similar to flush_tj_buffer but works with the tj_span_buffer field
@@ -11372,9 +12661,11 @@ impl<'doc> TextExtractor<'doc> {
             }
             if !buffer.is_empty() {
                 Self::restore_trailing_negative_tc(&mut buffer);
+                buffer.turn_left();
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
                 let total_width = buffer.text_width() * buffer.user_h_scale;
+                let after = buffer.spacing_after();
 
                 // Use pre-computed values from buffer creation (avoids
                 // matrix multiply + sqrt + HashMap lookup per flush)
@@ -11484,6 +12775,10 @@ impl<'doc> TextExtractor<'doc> {
                     text_rise: buffer.text_rise,
                     rtl_draw_logical,
                     rtl_keep_order: buffer.keep_order,
+                    rtl_painted: buffer.unturned.take(),
+                    rtl_place: None,
+                    rtl_glyphs: None,
+                    blank_before: None,
                     mirrored: buffer.mirrored,
                     page_rotation_applied: 0,
                     is_invisible: buffer.is_invisible,
@@ -11499,6 +12794,8 @@ impl<'doc> TextExtractor<'doc> {
                 );
 
                 self.push_span(span, buffer.cached_font);
+                self.keep_spacing(seq, after);
+                self.keep_unnamed(seq, buffer.unnamed);
             }
         }
         Ok(())
@@ -11571,7 +12868,7 @@ impl<'doc> TextExtractor<'doc> {
             // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
             // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
             // standard fonts and virtually all Type3 fonts encountered in practice.
-            let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+            let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
             let fs_factor = font_size * font_matrix_a;
             let hs_factor = horizontal_scaling / 100.0;
             let glyph_width_user_space = glyph_width_font_units * fs_factor * hs_factor;
@@ -11731,6 +13028,9 @@ mod combined_tests {
                 ("[(A short sto) -130 (ry)]", "A short story"),
                 ("[(A short) -450 (story)]", "A short story"),
                 ("[(short) -130 (story)]", "short story"),
+                // Letter by letter, but for two that need no move.
+                ("[(1) -130 (23) -130 (4) -130 (5)]", "12345"),
+                ("[(1) -130 (23) -450 (4) -130 (5)]", "123 45"),
             ] {
                 let stream = format!("BT /F {size} Tf {spacing} Tc 85 Tz 20 500 Td {array} TJ ET");
                 let mut extractor = TextExtractor::new();
@@ -11770,41 +13070,47 @@ mod combined_tests {
             "(Morning ) Tj [] TJ (at the harbour) Tj",
             "(Morning ) Tj 0.03 Tc [(at) 6 ( the )] TJ 0 Tc (harbour) Tj",
             "(Morning ) Tj [(at the )] TJ 1 0 0 1 40 655 Tm (harbour) Tj",
+            "(Morn) Tj 1 0 0 1 67.336 700 Tm [(i) (ng )] TJ 1 0 0 1 86.68 700 Tm (at the ) Tj \
+             1 0 0 1 120.04 700 Tm [(har) (bour)] TJ",
+            "(Morn) Tj 1 0 0 rg [(ing )] TJ 0 g 1 0 0 1 86.68 700 Tm (at the harbour) Tj",
         ] {
             let page = pdf(ops);
-            let spans = page.extract_spans(0).unwrap();
+            let mut spans = page.extract_spans(0).unwrap();
             let chars = page.extract_chars(0).unwrap();
             let drawn = chars.iter().map(|c| c.char).collect::<String>();
             let shown = spans.iter().map(|s| s.text.as_str()).collect::<String>();
             assert_eq!(drawn, "Morning at the harbour", "{ops}");
             assert_eq!(shown, drawn, "{ops}");
+            spans.sort_by_key(|span| span.sequence);
+            let painted = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+            assert_eq!(painted, drawn, "in the order of painting: {ops}");
         }
     }
 
     #[test]
-    fn only_overlaid_layout_blanks_leave_a_tagged_word_intact() {
-        let read = |label: &str, x: u32, next: u32, marker: &str| {
+    fn only_overlaid_blanks_leave_a_tagged_word_intact() {
+        let blank = |x: u32, marker: &str| {
+            format!("/Artifact <</Type /Layout>> BDC BT /F 10 Tf {x} 700 Td ({marker}) Tj ET EMC ")
+        };
+        let read = |before: &str, between: &str, next: u32| {
             let stream = format!(
-                "/Artifact <</Type /{label}>> BDC BT /F 10 Tf {x} 700 Td ({marker}) Tj ET EMC \
-                 /P <</MCID 2>> BDC BT /F 10 Tf 40 700 Td (Rain) Tj ET EMC \
-                 /P <</MCID {next}>> BDC BT /F 10 Tf 60 700 Td (bow) Tj ET EMC"
+                "{before}/P <</MCID 2>> BDC BT /F 10 Tf 40 700 Td (Rain) Tj ET EMC \
+                 {between}/P <</MCID {next}>> BDC BT /F 10 Tf 60 700 Td (bow) Tj ET EMC"
             );
             TextExtractor::new()
                 .extract_text_spans(stream.as_bytes())
                 .unwrap()
         };
-        let spans = read("Layout", 48, 2, " ");
-        let word = spans.iter().find(|s| s.text == "Rainbow").unwrap();
-        assert_eq!(word.mcid, Some(2));
-        assert_eq!(word.char_widths.len(), 7);
-        assert!(spans
-            .iter()
-            .any(|s| s.artifact_type == Some(ArtifactType::Layout) && s.text == " "));
+        let spans = read(&blank(48, " "), "", 2);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "Rainbow");
+        assert_eq!(spans[0].mcid, Some(2));
+        assert_eq!(spans[0].char_widths.len(), 7);
         for separate in [
-            read("Layout", 48, 3, " "),
-            read("Layout", 58, 2, " "),
-            read("Layout", 48, 2, "x"),
-            read("Pagination", 48, 2, " "),
+            read(&blank(48, " "), "", 3),
+            read(&blank(58, " "), "", 2),
+            read(&blank(48, "x"), "", 2),
+            read("", &blank(48, " "), 2),
         ] {
             assert!(separate.iter().all(|s| s.text != "Rainbow"));
         }
@@ -11838,11 +13144,43 @@ mod combined_tests {
         }
     }
 
-    fn snapped(spans: Vec<TextSpan>) -> Vec<f32> {
+    fn snapped_runs(spans: Vec<TextSpan>) -> Vec<(f32, f32, String)> {
         let mut reader = TextExtractor::new();
         reader.spans = spans;
         reader.snap_superscript_baselines();
-        reader.spans.iter().map(|s| s.bbox.y).collect()
+        let runs = reader.spans.into_iter();
+        runs.map(|s| (s.bbox.x, s.bbox.y, s.text)).collect()
+    }
+
+    fn snapped(spans: Vec<TextSpan>) -> Vec<f32> {
+        snapped_runs(spans).iter().map(|run| run.1).collect()
+    }
+
+    #[test]
+    fn a_raised_line_goes_on_behind_its_index() {
+        // The formula of a line of text, set higher than the line.
+        let mut runs = vec![
+            glyph_run(100., 200., 100., 10., "the angle, if "),
+            glyph_run(201., 204., 3.8, 7.6, "0"),
+            glyph_run(207., 204., 4.4, 7.6, "<"),
+            glyph_run(214., 204., 5.3, 7.6, "θ"),
+            glyph_run(219.5, 202., 1.7, 4.5, "i"),
+            glyph_run(225., 204., 4.4, 7.6, "≤"),
+            glyph_run(232.7, 204., 7.6, 7.6, "75"),
+            glyph_run(243., 200., 30., 10., ", then"),
+        ];
+        assert_eq!(snapped(runs.clone()), [200.; 8]);
+        // A lowered line stays as it is: its accents belong to other letters.
+        let lowered = vec![
+            glyph_run(200., 200., 5., 10., "c"),
+            glyph_run(205., 198., 2.5, 7., "i"),
+            glyph_run(207.5, 196.8, 5., 5., "αβ"),
+            glyph_run(212.8, 198., 6., 7., ",σ"),
+        ];
+        assert_eq!(snapped(lowered), [200., 200., 200., 198.]);
+        // Running text on the height of a formula is no part of it.
+        runs[5] = glyph_run(225., 204., 90., 7.6, "words that go on for long");
+        assert_eq!(snapped(runs)[5], 204.);
     }
 
     #[test]
@@ -11896,19 +13234,176 @@ mod combined_tests {
             runs.push(glyph_run(-2000., 104., 400., 12., "words"));
             runs.push(glyph_run(-500., 100., 40., 12., "Base"));
             runs.push(glyph_run(-460., 102., 4., 8., "2"));
-            let found = snapped(runs.clone());
+            let found = snapped_runs(runs.clone());
             let mut scanned = runs.clone();
             scanned.push(glyph_run(f32::NAN, -1e6, 0., 1., "z"));
-            let scanned = snapped(scanned);
+            let scanned = snapped_runs(scanned);
             assert_eq!(found[..], scanned[..found.len()], "page {page}");
-            assert_eq!(found[runs.len() - 1], 100.);
+            assert_eq!(found[found.len() - 1], (-460., 100., "2".to_string()));
+            // What stands where it was drawn has not moved.
+            let place = |x: f32, y: f32| (x.to_bits(), y.to_bits());
+            let still: HashSet<_> = found.iter().map(|r| place(r.0, r.1)).collect();
             moved += runs
                 .iter()
-                .zip(&found)
-                .filter(|(r, y)| r.bbox.y != **y)
+                .filter(|r| !still.contains(&place(r.bbox.x, r.bbox.y)))
                 .count();
         }
         assert!(moved > 300, "{moved}");
+    }
+
+    #[test]
+    fn a_font_after_another_is_asked_for_by_its_own_name() {
+        let mut last = LastFont::default();
+        let names = [
+            "",
+            "Courier",
+            "ABCDEF+CMTT10",
+            "Times",
+            "Times",
+            "Menlo-Bold",
+            "",
+            "Courier",
+        ];
+        for name in names {
+            assert_eq!(last.is_monospace(name), is_monospace_font(name), "{name}");
+        }
+    }
+
+    /// The runs that are not drawn twice, found by comparing each with all that were kept before it.
+    fn runs_drawn_once(runs: Vec<TextSpan>) -> Vec<TextSpan> {
+        let bar = |run: &TextSpan| {
+            let width = run.bbox.width / run.text.chars().count().max(1) as f32;
+            (width.max(0.1) * TextExtractor::DEDUP_OVERLAP_RATIO)
+                .min(TextExtractor::DEDUP_OVERLAP_CAP_PT)
+        };
+        let cell = |b: &Rect| {
+            [b.x + b.width * 0.5, b.y + b.height * 0.5].map(|at| (at / 16.0).floor() as i32)
+        };
+        let mut kept: Vec<TextSpan> = Vec::new();
+        for run in runs {
+            let copy = |other: &TextSpan| {
+                let (a, b) = (&run.bbox, &other.bbox);
+                let [x, y] = [cell(a), cell(b)];
+                let width = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let height = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                let both = width * height;
+                let same = run.text.trim().eq_ignore_ascii_case(other.text.trim());
+                same && run.text.trim().chars().count() >= 2
+                    && x.iter().zip(y).all(|(x, y)| x.abs_diff(y) <= 1)
+                    && width > 0.0
+                    && height > 0.0
+                    && both / (a.width * a.height + b.width * b.height - both) >= 0.7
+            };
+            if !kept.iter().any(copy) {
+                kept.push(run);
+            }
+        }
+        let mut once: Vec<TextSpan> = Vec::new();
+        for run in kept {
+            let near = |other: &TextSpan, bar: f32| (run.bbox.x - other.bbox.x).abs() < bar;
+            let row = |run: &TextSpan| run.bbox.y.round() as i32;
+            let beside = |other: &&TextSpan| {
+                other.text == run.text && row(other) == row(&run) && near(other, bar(&run))
+            };
+            let wide = if run.text.len() >= 5 { 5.0 } else { bar(&run) };
+            let mut same = once.iter().filter(|other| other.text == run.text).take(32);
+            let over = |other: &TextSpan| (run.bbox.y - other.bbox.y).abs() < 2.0;
+            if once.last().filter(beside).is_none()
+                && !same.any(|other| over(other) && near(other, wide))
+            {
+                once.push(run);
+            }
+        }
+        once
+    }
+
+    #[test]
+    fn runs_drawn_twice_are_found_however_often_a_text_comes() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let (mut dropped, mut many) = (0, 0);
+        for page in 0..300 {
+            let texts = ["l", "ll", "Word", "WORD", "word ", "Table", "é", "éa"];
+            let texts = &texts[..1 + next(texts.len())];
+            let wide = 1 + next(12);
+            let mut runs = Vec::new();
+            for _ in 0..next(250) {
+                let text = texts[next(texts.len())];
+                let shift = [0., 0., 0.4, 1., 1.6, 3., 5.][next(7)];
+                let (x, y) = (next(wide) as f32 * 15. + shift, next(12) as f32 * 11.);
+                let width = [2.5, 14., 40.][next(3)];
+                runs.push(glyph_run(x, y + shift / 2., width, 10., text));
+            }
+            let mut extractor = TextExtractor::new();
+            extractor.spans = runs.clone();
+            extractor.deduplicate_overlapping_spans(&[]);
+            let found: Vec<_> = (extractor.spans.iter())
+                .map(|run| (&run.text, run.bbox))
+                .collect();
+            let expected = runs_drawn_once(runs.clone());
+            let expected: Vec<_> = expected.iter().map(|run| (&run.text, run.bbox)).collect();
+            assert_eq!(found, expected, "page {page}");
+            dropped += runs.len() - found.len();
+            many += usize::from(found.len() > texts.len() * Copies::FEW);
+        }
+        assert!(dropped > 5_000 && many > 20, "{dropped} {many}");
+    }
+
+    #[test]
+    fn lines_apart_from_all_others_are_left_out_of_the_search_for_scripts() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let (mut moved, mut left, mut empty) = (0, 0, 0);
+        for page in 0..400 {
+            let mut runs = Vec::new();
+            let mut y = 700.;
+            for _ in 0..1 + next(12) {
+                y -= [4., 6., 9., 11., 12., 14., 20., 30.][next(8)];
+                let size = [6., 8., 9., 10., 10., 12.][next(6)];
+                let mut x = 30.;
+                for _ in 0..1 + next(8) {
+                    runs.push(glyph_run(x, y, size, size, ["a", "2", "word"][next(3)]));
+                    x += size + [0., 0., 3.][next(3)];
+                    if next(12) == 0 {
+                        let shift = [-0.5, -0.45, -0.2, 0.2, 0.35, 0.5, 0.7][next(7)] * size;
+                        let small = size * [0.6, 0.7, 0.9, 1.][next(4)];
+                        runs.push(glyph_run(x, y + shift, small * 0.5, small, "2"));
+                        x += small * 0.5;
+                    }
+                }
+            }
+            // A place that is no number makes the extractor try every run.
+            let found = snapped_runs(runs.clone());
+            let mut tried = runs.clone();
+            tried.push(glyph_run(f32::NAN, -1e6, 0., 1., "z"));
+            let tried = snapped_runs(tried);
+            assert_eq!(found[..], tried[..found.len()], "page {page}");
+            moved += (runs.iter().zip(&tried))
+                .filter(|(run, new)| run.bbox.y != new.1)
+                .count();
+            let places: Vec<_> = (runs.iter())
+                .map(|run| (run.bbox.x, run.bbox.y, run.bbox.width, run.font_size))
+                .collect();
+            let mut by_order: Vec<usize> = (0..runs.len()).collect();
+            by_order.sort_by(|&a, &b| places[a].1.total_cmp(&places[b].1));
+            let near = Levels::of(&places, &by_order).unwrap().near;
+            left += usize::from(near.contains(&false));
+            empty += usize::from(!near.contains(&true));
+        }
+        assert!(
+            moved > 100 && left > 200 && empty > 40,
+            "{moved} {left} {empty}"
+        );
     }
 
     #[test]
@@ -11937,6 +13432,13 @@ mod combined_tests {
             b"BT 3 8 Td (x) Tj q 2 0 0 1 0 0 cm (y) Tj Q (z) Tj 12 TL (p) ' 4 3 (q) \" ET",
             b"BT 0 1 -1 0 80 110 Tm (abc) Tj 5 2 Td (AB) Tj 7 -3 TD (xy) Tj T* (Z) Tj ET",
             b"BT (a) Tj (b) Tj ET BT (a) Tj (b) Tj ET",
+            // A replacement has the letters of the text and the place of the
+            // glyphs, over all that its sequence shows on the line.
+            b"BT 9 0 0 9 40 700 Tm /Span <</ActualText (alt)>> BDC (abc) Tj EMC (end) Tj ET",
+            b"BT 9 0 0 9 40 700 Tm (A) Tj /Span <</ActualText (fine)>> BDC (ab) Tj [-90 (c) 40 (d)] TJ (e) Tj EMC (end) Tj ET",
+            b"BT 9 0 0 9 40 700 Tm /Span <</ActualText (fi)>> BDC [120 () -40 (\\256) 15] TJ EMC [(nd)] TJ ET",
+            b"BT 9 0 0 9 40 700 Tm /P <</ActualText (outer)>> BDC (ab) Tj /Span <</ActualText (in)>> BDC (cd) Tj 0 -2 Td (ef) Tj EMC (gh) Tj EMC (i) Tj ET",
+            b"BT 9 0 0 9 40 700 Tm /Span <</ActualText ()>> BDC (abc) Tj EMC (end) Tj ET",
         ] {
             let mut both = TextExtractor::new();
             both.collect_glyphs(65536);
@@ -11951,18 +13453,15 @@ mod combined_tests {
 
     #[test]
     fn incomplete_capture_never_replaces_the_character_reading() {
-        for (bytes, stream) in [
+        for (letters, stream) in [
+            (1, &b"BT [(abc) -210 (xyz)] TJ ET"[..]),
             (
-                std::mem::size_of::<TextChar>(),
-                &b"BT [(abc) -210 (xyz)] TJ ET"[..],
-            ),
-            (
-                65536,
-                b"/Span << /ActualText (alt) >> BDC BT (abc) Tj ET EMC",
+                1,
+                b"/Span << /ActualText (alt) >> BDC BT (abc) Tj (d) Tj ET EMC",
             ),
         ] {
             let mut both = TextExtractor::new();
-            both.collect_glyphs(bytes);
+            both.collect_glyphs(letters * std::mem::size_of::<TextChar>());
             assert!(!both.extract_text_spans(stream).unwrap().is_empty());
             assert!(both.take_glyphs().is_none());
         }

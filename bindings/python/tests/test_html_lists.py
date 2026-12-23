@@ -101,8 +101,8 @@ def test_what_a_page_hides_in_a_list_stays_out(tmp_path):
     (item,) = doctwill.ingest([path])
     passages = "\n".join(chunk["text"] for chunk in item.chunks)
     assert (doc.content.count("LEAK"), doc.content.count("SEEN")) == (0, 10)
-    # A passage repeats its heading.
-    assert (passages.count("LEAK"), passages.count("SEEN")) == (0, 11)
+    # The table and the text beside it share one passage.
+    assert (passages.count("LEAK"), passages.count("SEEN")) == (0, 10)
     assert "LEAK" not in str(list(item.records()))
     # What does not show does not count.
     assert "4.  SEEN" in doc.content and "| SEEN | 1. SEEN |" in doc.content
@@ -225,8 +225,11 @@ def test_a_list_or_a_table_ends_the_heading_around_it(page, text):
         ("<p><b>one<i>two</i></b><b><i>three</i> four</b></p>", "**one*two******three* four**"),
         ("<p><b>one</b><b><i>two</i></b></p>", "**one*two***"),
         # Raised and lowered letters are parts as well.
-        ("<p><b>the 28</b><b><sup>th</sup></b><b> May</b></p>", "**the 28^{th} May**"),
-        ("<p><i>H</i><i><sub>2</sub></i><i>O</i> <b>x</b><sup><b>2</b></sup></p>", "*H_{2}O* **x**^{**2**}"),
+        ("<p><b>the 28</b><b><sup>th</sup></b><b> May</b></p>", "**the 28th May**"),
+        (
+            "<p><i>H</i><i><sub>2</sub></i><i>O</i> <b>x</b><sup><b>2</b></sup></p>",
+            "*H<sub>2</sub>O* **x**<sup>**2**</sup>",
+        ),
     ],
 )
 def test_no_signs_stand_between_the_parts_of_a_bold_text(page, text):

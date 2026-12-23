@@ -1,6 +1,7 @@
 //! Tables of RTF, where a row only names the right edge of each cell.
 use super::super::Plan;
 use doctwill_core::{Error, Limits, Merge, Result};
+use doctwill_renderers::{Header, Look};
 use std::{collections::HashMap, rc::Rc};
 
 /// Edges this close, in twentieths of a point, belong to one column.
@@ -14,6 +15,8 @@ pub(super) struct Edge {
     /// The cell continues the one before it, or the one above.
     pub(super) left: bool,
     pub(super) above: bool,
+    /// The colour behind it, by its number in the file, and how dark a grey or a pattern is.
+    pub(super) fill: [i32; 2],
 }
 
 /// The settings of a row: the edges of its cells, and whether it repeats as
@@ -28,6 +31,9 @@ pub(super) struct Shape {
 pub(super) struct Cell {
     pub(super) text: String,
     pub(super) nested: Vec<Plan>,
+    /// How its first text looks: bold, slanted, in the middle, at the right. And what is behind them,
+    /// as an edge says it.
+    pub(super) look: Option<([bool; 4], [i32; 2])>,
 }
 
 impl Cell {
@@ -43,6 +49,33 @@ pub(super) struct Table {
     pub(super) cell: Cell,
 }
 
+/// A cell with the edge at its right, if its row names one, and whether it continues the cell above.
+struct Ended {
+    right: Option<i32>,
+    above: bool,
+    cell: Cell,
+}
+
+/// The cells of a row. One that continues the cell before it only moves the edge of that cell.
+fn ended((cells, shape): (Vec<Cell>, Rc<Shape>)) -> Vec<Ended> {
+    let mut row: Vec<Ended> = Vec::with_capacity(cells.len());
+    for (i, mut cell) in cells.into_iter().enumerate() {
+        let edge = shape.edges.get(i).copied();
+        let right = edge.map(|edge| edge.right);
+        let Edge {
+            left, above, fill, ..
+        } = edge.unwrap_or_default();
+        if let Some(look) = &mut cell.look {
+            look.1 = fill;
+        }
+        match row.last_mut() {
+            Some(before) if left && cell.blank() => before.right = right,
+            _ => row.push(Ended { right, above, cell }),
+        }
+    }
+    row
+}
+
 /// A cell of the row above, as far as a merged cell can continue it.
 struct Above {
     end: usize,
@@ -51,6 +84,11 @@ struct Above {
 }
 
 impl Table {
+    /// Whether it still has to know how the first text of the cell looks.
+    pub(super) fn asks(&self) -> bool {
+        self.rows.len() < Header::LOOKS && self.cell.look.is_none()
+    }
+
     pub(super) fn end_cell(&mut self) {
         self.row.push(std::mem::take(&mut self.cell));
     }
@@ -68,8 +106,11 @@ impl Table {
 
     /// The text of a table that never ended a cell, which is no table.
     pub(super) fn loose(&mut self) -> Option<Cell> {
-        let loose = self.rows.is_empty() && self.row.is_empty();
-        loose.then(|| std::mem::take(&mut self.cell))
+        self.is_loose().then(|| std::mem::take(&mut self.cell))
+    }
+
+    pub(super) fn is_loose(&self) -> bool {
+        self.rows.is_empty() && self.row.is_empty()
     }
 
     /// Place all cells on the edges that the rows share. `left` is the number
@@ -90,29 +131,31 @@ impl Table {
                 .count(),
             ..Plan::default()
         };
-        let edges = |(cells, shape): &(Vec<Cell>, Rc<Shape>)| {
-            let edges = shape.edges.iter().take(cells.len());
-            edges.map(|edge| edge.right).collect::<Vec<_>>()
+        let rows: Vec<Vec<Ended>> = self.rows.into_iter().map(ended).collect();
+        let edges = |row: &Vec<Ended>| -> Vec<i32> {
+            let edges = row.iter().filter_map(|cell| cell.right);
+            edges.collect()
         };
-        let mut ends: Vec<i32> = self.rows.iter().flat_map(edges).collect();
+        let mut ends: Vec<i32> = rows.iter().flat_map(edges).collect();
         ends.sort_unstable();
         ends.dedup_by(|next, first| next.saturating_sub(*first) <= NEAR);
+        let mut ends: Vec<f64> = ends.into_iter().map(f64::from).collect();
+        // Only edges of different rows can be one.
+        if rows.iter().all(|row| row.len() < ends.len()) {
+            let edges = rows.iter().map(|row| edges(row).into_iter().map(f64::from));
+            crate::edges::join(&mut ends, edges);
+        }
         let mut above: HashMap<usize, Above> = HashMap::new();
-        for (r, (cells, shape)) in self.rows.into_iter().enumerate() {
-            let mut places: Vec<(usize, usize, bool, Cell)> = vec![];
-            for (i, cell) in cells.into_iter().enumerate() {
-                let edge = shape.edges.get(i).copied();
+        for (r, cells) in rows.into_iter().enumerate() {
+            let mut places: Vec<(usize, usize, bool, Cell)> = Vec::with_capacity(cells.len());
+            for Ended { right, above, cell } in cells {
                 let start = places.last().map_or(0, |place| place.1);
-                let end = edge.map_or(0, |edge| ends.partition_point(|end| *end <= edge.right));
-                let end = end.max(start + 1);
+                let right = right.map_or(f64::NEG_INFINITY, f64::from);
+                let end = ends.partition_point(|&end| end <= right).max(start + 1);
                 if end > MAX_COLUMNS {
                     return Err(Error::Limit("max_cells", limits.max_cells));
                 }
-                let edge = edge.unwrap_or_default();
-                match places.last_mut() {
-                    Some(before) if edge.left && cell.blank() => before.1 = end,
-                    _ => places.push((start, end, edge.above, cell)),
-                }
+                places.push((start, end, above, cell));
             }
             plan.columns = plan.columns.max(places.last().map_or(0, |place| place.1));
             *left = left
@@ -146,12 +189,14 @@ impl Table {
                     plan.nested.push((r + 1, start + 1, nested));
                 }
                 if !cell.text.is_empty() {
+                    plan.more.push(cell.look.map(Look::new));
                     values.push((start, cell.text));
                 }
             }
             above = current;
             plan.rows.push(values);
         }
+        plan.ends = ends;
         Ok(Some(plan))
     }
 }
@@ -164,7 +209,12 @@ mod tests {
         Rc::new(Shape {
             edges: edges
                 .iter()
-                .map(|&(right, left, above)| Edge { right, left, above })
+                .map(|&(right, left, above)| Edge {
+                    right,
+                    left,
+                    above,
+                    ..Edge::default()
+                })
                 .collect(),
             header: false,
         })

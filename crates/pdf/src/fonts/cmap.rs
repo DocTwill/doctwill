@@ -25,11 +25,11 @@
 
 use crate::cache::MutexExt;
 use crate::error::Result;
-use regex::Regex;
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A range entry for efficient binary search lookups.
 ///
@@ -40,6 +40,31 @@ struct RangeEntry {
     start: u32,
     end: u32,
     target: u32,
+}
+
+/// Codes from this number on whose characters follow each other as well are one
+/// entry instead of a text for each.
+const MIN_RUN: usize = 256;
+
+impl RangeEntry {
+    fn len(&self) -> usize {
+        (self.end - self.start) as usize + 1
+    }
+
+    /// Each code with its character, without the halves of a pair (U+D800 to
+    /// U+DFFF), which are none.
+    fn texts(&self) -> impl Iterator<Item = (u32, char)> + '_ {
+        (self.start..=self.end).filter_map(|code| {
+            let character = self.target.wrapping_add(code - self.start);
+            Some((code, char::from_u32(character)?))
+        })
+    }
+
+    /// The code that stands for this character.
+    fn code(&self, character: char) -> Option<u32> {
+        let at = u32::from(character).checked_sub(self.target)?;
+        (at <= self.end - self.start).then(|| self.start + at)
+    }
 }
 
 /// A character map from character codes to Unicode strings.
@@ -136,6 +161,33 @@ impl CMap {
         None
     }
 
+    /// Added by DocTwill: the codes that stand for one code of a font of signs each,
+    /// U+F020 to U+F0FF.
+    pub(super) fn sign_codes(&self) -> impl Iterator<Item = (u32, char)> + '_ {
+        let listed = self.chars.iter().filter_map(|(code, text)| {
+            let mut chars = text.chars();
+            let sign = chars.next().filter(|c| super::symbol_fonts::is_code(*c))?;
+            chars.next().is_none().then_some((*code, sign))
+        });
+        let runs = self.ranges.iter().flat_map(|run| {
+            let last = run.target.saturating_add(run.end - run.start);
+            let signs = run.target.max(0xF020)..=last.min(0xF0FF);
+            signs.filter_map(|sign| Some((run.start + (sign - run.target), char::from_u32(sign)?)))
+        });
+        listed.chain(runs)
+    }
+
+    /// The codes that stand for this character alone.
+    pub(crate) fn codes(&self, character: char) -> impl Iterator<Item = u32> + '_ {
+        let chars = self.chars.iter();
+        let chars = chars.filter(move |(_, text)| text.chars().eq([character]));
+        let ranged = self.ranges.iter();
+        let ranged = ranged.filter_map(move |range| range.code(character));
+        chars
+            .map(|(code, _)| *code)
+            .chain(ranged.filter(|code| !self.chars.contains_key(code)))
+    }
+
     pub(crate) fn mixed_widths(&self) -> bool {
         self.short.is_some()
     }
@@ -180,6 +232,91 @@ impl CMap {
         self.insert(code, text);
     }
 
+    /// Modified by DocTwill: a long run of codes stays one entry. The map of a
+    /// font that holds all of Unicode would else be 65,536 texts for a moment,
+    /// only to become a range again at the end.
+    fn put_run(&mut self, run: RangeEntry, width: usize) {
+        let last = run.target.checked_add(run.end - run.start);
+        let Some(last) = last.filter(|_| width != 1 && run.len() >= MIN_RUN) else {
+            for (code, character) in run.texts() {
+                self.put(code, width, character.to_string());
+            }
+            return;
+        };
+        for (low, high) in [(0, 0xD7FF), (0xE000, 0x10FFFF)] {
+            let (low, high) = (run.target.max(low), last.min(high));
+            if low > high {
+                continue;
+            }
+            let run = RangeEntry {
+                start: run.start + (low - run.target),
+                end: run.start + (high - run.target),
+                target: low,
+            };
+            let codes = run.start..=run.end;
+            // Go through the shorter of the two.
+            if self.empty_sources.capacity() <= run.len() {
+                self.empty_sources
+                    .retain(|(code, of)| *of != width || !codes.contains(code));
+            } else {
+                for code in codes {
+                    self.empty_sources.remove(&(code, width));
+                }
+            }
+            self.lay(run);
+        }
+    }
+
+    /// Put a run over all that its codes meant before.
+    fn lay(&mut self, run: RangeEntry) {
+        let codes = run.start..=run.end;
+        if self.chars.capacity() <= run.len() {
+            self.chars.retain(|code, _| !codes.contains(code));
+        } else {
+            for code in codes {
+                self.chars.remove(&code);
+            }
+        }
+        // Nearly every map gives its codes in ascending order.
+        match self.ranges.last_mut() {
+            Some(last) if last.end >= run.start => {}
+            Some(last)
+                if last.end + 1 == run.start
+                    && last.target + (run.start - last.start) == run.target =>
+            {
+                last.end = run.end;
+                return;
+            }
+            _ => {
+                self.ranges.push(run);
+                return;
+            }
+        }
+        let from = self.ranges.partition_point(|r| r.end < run.start);
+        let to = self.ranges.partition_point(|r| r.start <= run.end);
+        let covered = &self.ranges[from..to];
+        let left = covered.first().filter(|r| r.start < run.start);
+        let left = left.map(|r| RangeEntry {
+            end: run.start - 1,
+            ..r.clone()
+        });
+        let right = covered.last().filter(|r| r.end > run.end);
+        let right = right.map(|r| RangeEntry {
+            start: run.end + 1,
+            end: r.end,
+            target: r.target + (run.end + 1 - r.start),
+        });
+        let entries = left.into_iter().chain([run]).chain(right);
+        self.ranges.splice(from..to, entries);
+    }
+
+    /// The characters of the ranges, without those of codes that have a text of
+    /// their own.
+    fn in_ranges(&self) -> impl Iterator<Item = (u32, char)> + '_ {
+        let texts = self.ranges.iter().flat_map(RangeEntry::texts);
+        texts.filter(|(code, _)| !self.chars.contains_key(code))
+    }
+
     /// Some programs name a glyph by the last of its characters. In a font
     /// with one glyph for both, as Segoe UI, the parentheses then become the
     /// ornate ones of Arabic. Beside letters of other scripts they are plain.
@@ -189,12 +326,22 @@ impl CMap {
                 .values()
                 .chain(self.short.iter().flat_map(HashMap::values))
         };
-        if !texts().any(|text| matches!(text.as_str(), "\u{fd3e}" | "\u{fd3f}")) {
+        let ornate = [('\u{fd3e}', "("), ('\u{fd3f}', ")")];
+        let ranges = self.ranges.iter();
+        let ranged: Vec<(u32, &str)> = ranges
+            .flat_map(|range| ornate.map(|(sign, plain)| Some((range.code(sign)?, plain))))
+            .flatten()
+            .filter(|(code, _)| !self.chars.contains_key(code))
+            .collect();
+        if ranged.is_empty()
+            && !texts().any(|text| matches!(text.as_str(), "\u{fd3e}" | "\u{fd3f}"))
+        {
             return;
         }
         let letters = || {
             texts()
                 .flat_map(|text| text.chars())
+                .chain(self.in_ranges().map(|(_, c)| c))
                 .filter(|c| c.is_alphabetic())
         };
         if letters().next().is_none() || letters().any(crate::text::bidi::rtl_letter) {
@@ -208,11 +355,14 @@ impl CMap {
                 _ => {}
             }
         }
+        for (code, plain) in ranged {
+            self.insert(code, plain.into());
+        }
     }
 
     /// Collapse long contiguous runs in `chars` into `ranges`, cutting the
-    /// persistent memory of large sequential bfranges (e.g. `<0000><FFFF>`
-    /// expands to ~65 536 `String`s, shared via `Arc` in the global cache).
+    /// persistent memory of maps that name each code by itself (shared via
+    /// `Arc` in the global cache).
     ///
     /// Operates on the *final* `chars` state, so any code a later definition
     /// redefined already holds the document-order-correct value (§9.10.3)
@@ -221,8 +371,6 @@ impl CMap {
     /// is long enough to be worth it; multi-char (ligature) values and
     /// notdef-range targets are left in `chars`.
     fn compress_sequential_ranges(&mut self) {
-        const MIN_RUN: usize = 256;
-
         let notdef_targets: std::collections::HashSet<u32> =
             self.notdef_ranges.iter().map(|r| r.target).collect();
 
@@ -254,18 +402,14 @@ impl CMap {
                 j += 1;
             }
             if j - i + 1 >= MIN_RUN {
-                self.ranges.push(RangeEntry {
+                self.lay(RangeEntry {
                     start: singles[i].0,
                     end: singles[j].0,
                     target: singles[i].1,
                 });
-                for &(c, _) in &singles[i..=j] {
-                    self.chars.remove(&c);
-                }
             }
             i = j + 1;
         }
-        self.ranges.sort_unstable_by_key(|r| r.start);
     }
 
     /// Check if the CMap is empty.
@@ -368,16 +512,12 @@ static CMAP_CACHE: std::sync::LazyLock<Mutex<crate::cache::BoundedEntryCache<CMa
 /// # Design
 /// - **raw_stream**: Stores unparsed CMap stream bytes
 /// - **cache_key**: Hash of stream bytes for global cache lookup
-/// - **parsed**: Mutex-protected optional Arc of parsed CMap
-///   - Arc: Thread-safe sharing of the parsed result
-///   - Mutex: Thread-safe mutable access to the Option
-///   - Option: Tracks whether parsing has occurred
+/// - **parsed**: the parsed CMap, or `None` if the stream is not one
 ///
 /// # Thread Safety
 /// Multiple threads can safely call `get()` concurrently:
 /// - Parse happens once, even with concurrent access
 /// - Cached result is shared via `Arc<CMap>` globally
-/// - Mutex ensures atomic updates to cached state
 ///
 /// # Performance Impact
 /// - Font creation: 30-40% faster (skips CMap parsing)
@@ -394,9 +534,10 @@ pub struct LazyCMap {
     cache_key: CMapKey,
 
     /// Parsed CMap, lazily loaded on first access.
-    /// Uses Arc for efficient sharing between threads.
-    /// Uses Mutex for thread-safe mutable access.
-    parsed: Arc<Mutex<Option<Arc<CMap>>>>,
+    /// Modified by DocTwill: every string of a page asks for it, on several
+    /// threads at once. A lock or a counter would go from one processor to
+    /// the other each time, so a look at the known map writes nothing.
+    parsed: Arc<OnceLock<Option<Arc<CMap>>>>,
 }
 
 impl LazyCMap {
@@ -416,7 +557,7 @@ impl LazyCMap {
         LazyCMap {
             raw_stream,
             cache_key,
-            parsed: Arc::new(Mutex::new(None)),
+            parsed: Arc::default(),
         }
     }
 
@@ -441,37 +582,27 @@ impl LazyCMap {
     }
 
     /// Returns the parsed CMap, loading and caching it on first access.
-    pub fn get(&self) -> Option<Arc<CMap>> {
-        // Step 1: Check local cache
-        let mut parsed_guard = self.parsed.lock_or_recover();
+    pub fn get(&self) -> Option<&CMap> {
+        self.parsed.get_or_init(|| self.parse()).as_deref()
+    }
 
-        if let Some(cached) = parsed_guard.as_ref() {
-            // Already parsed locally, return immediately
-            return Some(Arc::clone(cached));
-        }
-
-        // Step 2: Check global cache
+    fn parse(&self) -> Option<Arc<CMap>> {
+        // Check global cache
         {
             let mut global = CMAP_CACHE.lock_or_recover();
             if let Some(cached) = global.get(&self.cache_key) {
-                let arc = Arc::clone(cached);
-                // Update local cache for next access
-                *parsed_guard = Some(Arc::clone(&arc));
                 log::debug!(
                     "CMap cache hit (global) for stream hash {:?}",
                     self.cache_key
                 );
-                return Some(arc);
+                return Some(Arc::clone(cached));
             }
         }
 
-        // Step 3: Parse on miss
+        // Parse on miss
         match parse_tounicode_cmap(&self.raw_stream) {
             Ok(cmap) => {
                 let cmap_arc = Arc::new(cmap);
-
-                // Update local cache
-                *parsed_guard = Some(Arc::clone(&cmap_arc));
 
                 // Update global cache
                 {
@@ -501,27 +632,57 @@ impl LazyCMap {
 ///
 /// # Arguments
 ///
-/// * `token` - A string token from the CMap (should be enclosed in angle brackets)
+/// * `token` - What stands in the angle brackets of the CMap
 ///
 /// # Returns
 ///
 /// Some(String) containing the mapped character, or None if not an escape sequence
 fn parse_escape_sequence(token: &str) -> Option<String> {
-    // Remove angle brackets and trim whitespace
-    let token = token.trim();
-    let token = if token.starts_with('<') && token.ends_with('>') {
-        &token[1..token.len() - 1]
-    } else {
-        token
-    };
+    let names = [
+        ("space", " "),
+        ("tab", "\t"),
+        ("newline", "\n"),
+        ("carriage return", "\r"),
+    ];
+    let named = names
+        .iter()
+        .find(|(name, _)| token.trim().eq_ignore_ascii_case(name));
+    named.map(|(_, text)| (*text).to_owned())
+}
 
-    let token_lower = token.to_lowercase();
-    match token_lower.trim() {
-        "space" => Some(" ".to_string()),
-        "tab" => Some("\t".to_string()),
-        "newline" => Some("\n".to_string()),
-        "carriage return" => Some("\r".to_string()),
-        _ => None,
+// Modified by DocTwill: the lines of a map are read sign by sign. The patterns
+// that did so cost more to build than a small file to read, and each line of a
+// range was asked for two of them.
+
+/// What stands between the angle brackets at the start of a text, and what
+/// follows them.
+fn bracket(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix('<')?.split_once('>')
+}
+
+/// What stands in the next `N` pairs of angle brackets that have only blanks
+/// between them, and what follows the last.
+fn brackets<const N: usize>(mut text: &str) -> Option<([&str; N], &str)> {
+    'start: loop {
+        text = &text[text.find('<')?..];
+        let (mut found, mut rest) = ([""; N], text);
+        for slot in &mut found {
+            let Some((inner, behind)) = bracket(rest.trim_start()) else {
+                text = bracket(text)?.1;
+                continue 'start;
+            };
+            (*slot, rest) = (inner, behind);
+        }
+        return Some((found, rest));
+    }
+}
+
+/// The digits of a hexadecimal string without the blanks between them.
+fn digits(text: &str) -> Cow<'_, str> {
+    if text.contains(char::is_whitespace) {
+        text.replace(char::is_whitespace, "").into()
+    } else {
+        text.into()
     }
 }
 
@@ -649,12 +810,16 @@ pub fn parse_tounicode_cmap(data: &[u8]) -> Result<CMap> {
                 // Format: <srcCodeLo> <srcCodeHi> [<dstString0> <dstString1> ... <dstStringN>]
                 //     or: <srcCodeLo> <srcCodeHi> <dstString>
                 for line in section.lines() {
-                    if let Some(mappings) = parse_bfrange_line(line) {
-                        log::trace!("ToUnicode bfrange: {} mappings parsed", mappings.len());
-                        let width = source_width(line);
-                        for (src, dst) in mappings {
-                            cmap.put(src, width, dst);
+                    match bfrange_entries(line) {
+                        Some(Mappings::Run(run)) => cmap.put_run(run, source_width(line)),
+                        Some(Mappings::Texts(mappings)) => {
+                            log::trace!("ToUnicode bfrange: {} mappings parsed", mappings.len());
+                            let width = source_width(line);
+                            for (src, dst) in mappings {
+                                cmap.put(src, width, dst);
+                            }
                         }
+                        None => {}
                     }
                 }
             }
@@ -751,8 +916,10 @@ pub(crate) fn parse_wmode_directive_public(content: &str) -> Option<u8> {
 }
 
 fn parse_wmode_directive(content: &str) -> Option<u8> {
-    static RE: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"/WMode\s+([0-9]+)\s+def").unwrap());
+    // Modified by DocTwill: nearly no map of a font names a direction.
+    if !content.contains("/WMode") {
+        return None;
+    }
     // PostScript comments run from `%` to end-of-line (Adobe PostScript
     // Language Reference §3.3.1). Strip them so a commented-out directive
     // like `% /WMode 1 def` does not flip the writing mode. Keep newlines
@@ -766,8 +933,17 @@ fn parse_wmode_directive(content: &str) -> Option<u8> {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let caps = RE.captures(&cleaned)?;
-    let value: u32 = caps[1].parse().ok()?;
+    // `/WMode`, a number and `def`, with blanks between them.
+    let value = cleaned.match_indices("/WMode").find_map(|(at, word)| {
+        let behind = &cleaned[at + word.len()..];
+        let number = behind.trim_start();
+        let (number, rest) = number.split_at(number.find(|c: char| !c.is_ascii_digit())?);
+        let parted = behind.starts_with(char::is_whitespace)
+            && rest.starts_with(char::is_whitespace)
+            && rest.trim_start().starts_with("def");
+        (parted && !number.is_empty()).then_some(number)
+    });
+    let value: u32 = value?.parse().ok()?;
     match value {
         0 => Some(0),
         1 => Some(1),
@@ -795,13 +971,11 @@ fn parse_wmode_directive(content: &str) -> Option<u8> {
 /// Returns 1 if the line does not contain a valid codespace pair, or 2 if at
 /// least one 2-byte (4-hex-digit) entry is found.
 fn parse_codespacerange_line_width(line: &str, short: &mut bool) -> u8 {
-    static RE: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"<([^>]*)>\s*<([^>]*)>").unwrap());
-
     let mut max_width: u8 = 1;
-    for caps in RE.captures_iter(line) {
-        let lo_hex = caps[1].trim().replace(char::is_whitespace, "");
-        let hi_hex = caps[2].trim().replace(char::is_whitespace, "");
+    let mut rest = line;
+    while let Some(([low, high], behind)) = brackets(rest) {
+        rest = behind;
+        let (lo_hex, hi_hex) = (digits(low), digits(high));
         *short |= lo_hex.len() == 2 && hi_hex.len() == 2;
         // 4 or more hex digits mean ≥2-byte codes.
         if lo_hex.len() >= 4 || hi_hex.len() >= 4 {
@@ -828,22 +1002,19 @@ fn parse_bfchar_line(line: &str) -> Vec<(u32, String)> {
 }
 
 fn bfchar_entries(line: &str) -> Vec<(u32, usize, String)> {
-    static RE: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"<([^>]*)>\s*<([^>]*)>").unwrap());
-
     let mut results = Vec::new();
 
-    for caps in RE.captures_iter(line) {
+    let mut rest = line;
+    while let Some(([source, target], behind)) = brackets(rest) {
+        rest = behind;
         let parsed = (|| -> Option<(u32, usize, String)> {
-            let src_str = caps[1].trim().replace(char::is_whitespace, "");
+            let src_str = digits(source);
             let src = u32::from_str_radix(&src_str, 16).ok()?;
 
-            let dst_str = caps[2].trim();
-
-            let dst = if let Some(escape) = parse_escape_sequence(&format!("<{}>", dst_str)) {
+            let dst = if let Some(escape) = parse_escape_sequence(target) {
                 escape
             } else {
-                let dst_hex = dst_str.replace(char::is_whitespace, "");
+                let dst_hex = digits(target);
 
                 // A PDF hexadecimal string uses ASCII digits (ISO 32000-1
                 // §7.3.4.3). Only then can we slice it at four-byte intervals.
@@ -924,6 +1095,53 @@ fn source_width(line: &str) -> usize {
         })
 }
 
+#[cfg(test)]
+fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
+    Some(match bfrange_entries(line)? {
+        Mappings::Texts(texts) => texts,
+        Mappings::Run(run) => run.texts().map(|(code, c)| (code, c.into())).collect(),
+    })
+}
+
+/// What a line of a range gives: a text for each of its codes, or codes whose
+/// characters follow each other as they do.
+enum Mappings {
+    Texts(Vec<(u32, String)>),
+    Run(RangeEntry),
+}
+
+/// `<start> <end> [<text> <text> …]`: the two codes, and the texts.
+fn array(line: &str) -> Option<(&str, &str, Vec<&str>)> {
+    if !line.contains('[') {
+        return None;
+    }
+    let read = |text| {
+        let (start, rest) = bracket(text)?;
+        let (end, rest) = bracket(rest.trim_start())?;
+        let mut rest = rest.trim_start().strip_prefix('[')?;
+        let mut texts = Vec::new();
+        loop {
+            let (text, behind) = bracket(rest.trim_start())?;
+            if text.is_empty() {
+                return None;
+            }
+            texts.push(text);
+            rest = behind;
+            if rest.trim_start().starts_with(']') {
+                return Some((start, end, texts));
+            }
+        }
+    };
+    let mut text = line;
+    loop {
+        text = &text[text.find('<')?..];
+        if let Some(found) = read(text) {
+            return Some(found);
+        }
+        text = bracket(text)?.1;
+    }
+}
+
 /// Parse a bfrange line: `<start> <end> <dst>`
 ///
 /// Example: `<0020> <007E> <0020>` maps codes 0x20-0x7E to Unicode U+0020-U+007E.
@@ -933,19 +1151,12 @@ fn source_width(line: &str) -> usize {
 /// 2. `<start> <end> [<dst1> <dst2> ...]` - Array of individual destinations
 ///
 /// This function supports both formats and flexible whitespace within angle brackets.
-fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
-    static RE_SEQ: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"<([^>]*)>\s*<([^>]*)>\s*<([^>]*)>").unwrap());
-    static RE_ARRAY: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"<([^>]*)>\s*<([^>]*)>\s*\[((?:\s*<[^>]+>\s*)+)\]").unwrap()
-    });
-
+fn bfrange_entries(line: &str) -> Option<Mappings> {
     // Try format 2 first (array format)
     // Example: <005F> <0061> [<00660066> <00660069> <00660066006C>]
     // Maps codes 0x5F, 0x60, 0x61 to "ff", "fi", "ffl" respectively
-    if let Some(caps) = RE_ARRAY.captures(line) {
-        let start_str = caps[1].trim().replace(char::is_whitespace, "");
-        let end_str = caps[2].trim().replace(char::is_whitespace, "");
+    if let Some((start, end, texts)) = array(line) {
+        let (start_str, end_str) = (digits(start), digits(end));
         if start_str.len().div_ceil(2) != end_str.len().div_ceil(2) {
             return None;
         }
@@ -954,28 +1165,10 @@ fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
         if start > end {
             return None;
         }
-        let array_str = &caps[3];
 
-        // Extract all destination hex strings from array
         // Each can be a single Unicode code point OR multiple code points (for ligatures)
-        static RE_HEX: std::sync::LazyLock<Regex> =
-            std::sync::LazyLock::new(|| Regex::new(r"<([^>]*)>").unwrap());
-        let dst_hexes: Vec<String> = RE_HEX
-            .captures_iter(array_str)
-            .filter_map(|cap| {
-                let s = cap
-                    .get(1)
-                    .unwrap()
-                    .as_str()
-                    .trim()
-                    .replace(char::is_whitespace, "");
-                if !s.is_empty() {
-                    Some(s)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let dst_hexes = texts.into_iter().map(digits);
+        let dst_hexes: Vec<_> = dst_hexes.filter(|hex| !hex.is_empty()).collect();
 
         let mut result = Vec::new();
         let range_size = usize::try_from(end.checked_sub(start)?)
@@ -1064,14 +1257,13 @@ fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
 
             result.push((src, dst));
         }
-        return Some(result);
+        return Some(Mappings::Texts(result));
     }
 
     // Try format 1 (sequential format)
-    if let Some(caps) = RE_SEQ.captures(line) {
-        let start_str = caps[1].trim().replace(char::is_whitespace, "");
-        let end_str = caps[2].trim().replace(char::is_whitespace, "");
-        let dst_start_str = caps[3].trim().replace(char::is_whitespace, "");
+    if let Some(([start, end, first], _)) = brackets(line) {
+        let (start_str, end_str) = (digits(start), digits(end));
+        let dst_start_str = digits(first);
         if start_str.len().div_ceil(2) != end_str.len().div_ceil(2) {
             return None;
         }
@@ -1080,42 +1272,28 @@ fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
         if start > end {
             return None;
         }
-        let mut result = Vec::new();
         let range_size = end.saturating_sub(start).min(10000); // Safety limit
         if dst_start_str.len() > MAX_DESTINATION_DIGITS {
-            return Some(
+            return Some(Mappings::Texts(
                 (start..=end.min(start.saturating_add(range_size)))
                     .map(|src| (src, "\u{fffd}".to_owned()))
                     .collect(),
-            );
+            ));
         }
         let dst_start = u32::from_str_radix(&dst_start_str, 16).ok()?;
 
         // For surrogate pair destinations (8 hex digits), decode to Unicode code point
         // first, then increment the code point. Naively incrementing the raw u32 would
         // overflow across the low surrogate boundary (0xDFFF → 0xE000).
-        let base_codepoint = if dst_start > 0xFFFF {
-            if let Some(decoded) = decode_utf16_surrogate_pair(dst_start) {
-                // It's a surrogate pair — use decoded code point as base
-                decoded.chars().next().map(|c| c as u32)
-            } else {
-                // Not a surrogate pair but > 0xFFFF — use as direct code point
-                Some(dst_start)
-            }
-        } else {
-            Some(dst_start)
-        };
-
-        if let Some(base_cp) = base_codepoint {
-            for i in 0..=range_size {
-                let src = start.wrapping_add(i);
-                let cp = base_cp.wrapping_add(i);
-                if let Some(ch) = char::from_u32(cp) {
-                    result.push((src, ch.to_string()));
-                }
-            }
-        }
-        return Some(result);
+        let decoded = Some(dst_start).filter(|first| *first > 0xFFFF);
+        let decoded = decoded.and_then(decode_utf16_surrogate_pair);
+        // Not a surrogate pair — use as direct code point
+        let base_cp = decoded.and_then(|text| text.chars().next());
+        return Some(Mappings::Run(RangeEntry {
+            start,
+            end: start + range_size,
+            target: base_cp.map_or(dst_start, u32::from),
+        }));
     }
 
     None
@@ -1131,13 +1309,8 @@ fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
 /// Unlike bfrange, notdefrange only supports the sequential format (not arrays).
 /// Notdefrange mappings are applied only to codes not already mapped by bfchar/bfrange.
 fn parse_notdefrange_line(line: &str) -> Option<Vec<(u32, String)>> {
-    static RE_SEQ: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"<([^>]*)>\s*<([^>]*)>\s*<([^>]*)>").unwrap());
-
-    if let Some(caps) = RE_SEQ.captures(line) {
-        let start_str = caps[1].trim().replace(char::is_whitespace, "");
-        let end_str = caps[2].trim().replace(char::is_whitespace, "");
-        let dst_str = caps[3].trim();
+    if let Some(([start, end, target], _)) = brackets(line) {
+        let (start_str, end_str) = (digits(start), digits(end));
 
         if start_str.len().div_ceil(2) != end_str.len().div_ceil(2) {
             return None;
@@ -1149,10 +1322,10 @@ fn parse_notdefrange_line(line: &str) -> Option<Vec<(u32, String)>> {
         }
 
         // Parse destination - try escape sequence first, then hex
-        let dst = if let Some(escape) = parse_escape_sequence(&format!("<{}>", dst_str)) {
+        let dst = if let Some(escape) = parse_escape_sequence(target) {
             escape
         } else {
-            let dst_hex = dst_str.replace(char::is_whitespace, "");
+            let dst_hex = digits(target);
             let dst_code = u32::from_str_radix(&dst_hex, 16).ok()?;
             if dst_code > 0xFFFF {
                 // Try surrogate pair decoding first, then direct code point
@@ -1178,6 +1351,99 @@ fn parse_notdefrange_line(line: &str) -> Option<Vec<(u32, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_map_is_looked_at_in_its_place() {
+        let map = "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+                   1 beginbfchar\n<41> <0042>\nendbfchar";
+        let lazy = LazyCMap::new(map.into());
+        let copy = lazy.clone();
+        let known = lazy.get().unwrap();
+        assert_eq!(known.get(&0x41).as_deref(), Some("B"));
+        assert!(std::ptr::eq(known, lazy.get().unwrap()));
+        assert!(std::ptr::eq(known, copy.get().unwrap()));
+    }
+
+    /// Fonts that hold all of Unicode have a map like this one.
+    #[test]
+    fn a_map_of_all_codes_is_two_ranges_from_the_start() {
+        let line = |n| format!("<{n:02x}00> <{n:02x}ff> <{n:02x}00>\n");
+        let lines: String = (0..256).map(line).collect();
+        let map = format!("beginbfrange\n{lines}endbfrange");
+        let cmap = parse_tounicode_cmap(map.as_bytes()).unwrap();
+        // No code has had a text of its own, not even for a moment.
+        assert_eq!((cmap.ranges.len(), cmap.chars.capacity()), (2, 0));
+        for code in [
+            0, 0x41, 0x5D0, 0xD7FF, 0xD800, 0xDFFF, 0xE000, 0xFD3E, 0xFFFF,
+        ] {
+            let text = char::from_u32(code).map(String::from);
+            assert_eq!(cmap.get(&code).as_deref(), text.as_deref(), "{code:x}");
+        }
+        assert_eq!(cmap.get(&0x10000), None);
+    }
+
+    /// Ranges, single codes and codes without a text in any order give what a
+    /// map with a text for each code gives.
+    #[test]
+    fn the_last_line_for_a_code_counts() {
+        let mut seed = 7_u32;
+        let mut next = move |below: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) % below
+        };
+        for round in 0..200 {
+            let mut map = "begincodespacerange\n<0000> <ffff>\nendcodespacerange\n".to_owned();
+            let (mut texts, mut empty) = (HashMap::new(), std::collections::HashSet::new());
+            for _ in 0..1 + next(12) {
+                let start = next(6_000);
+                let length = [1, 3, 255, 256, 257, 2_000][next(6) as usize];
+                // Letters, the halves of pairs, and the ornate parentheses.
+                let target = [0x41, 0x4E00, 0xD700, 0xFD3E, 0xF900][next(5) as usize] + next(90);
+                let kind = next(4);
+                if kind == 0 {
+                    map += &format!("beginbfchar\n<{start:04x}> <>\nendbfchar\n");
+                    if !texts.contains_key(&start) {
+                        empty.insert((start, 2));
+                    }
+                    continue;
+                }
+                let length = if kind == 1 { 1 } else { length };
+                map += &match kind {
+                    1 => format!("beginbfchar\n<{start:04x}> <{target:04X}>\nendbfchar\n"),
+                    _ => {
+                        let end = start + length - 1;
+                        format!(
+                            "beginbfrange\n<{start:04x}><{end:04x}> <{target:04x}>\nendbfrange\n"
+                        )
+                    }
+                };
+                for i in 0..length {
+                    if let Some(c) = char::from_u32(target + i) {
+                        texts.insert(start + i, c);
+                        empty.remove(&(start + i, 2));
+                    }
+                }
+            }
+            let letters = || texts.values().filter(|c| c.is_alphabetic());
+            let plain =
+                letters().next().is_some() && !letters().any(|c| crate::text::bidi::rtl_letter(*c));
+            let cmap = parse_tounicode_cmap(map.as_bytes()).unwrap();
+            for code in 0..9_000 {
+                let text = texts.get(&code).map(|c| match c {
+                    '\u{fd3e}' if plain => '(',
+                    '\u{fd3f}' if plain => ')',
+                    c => *c,
+                });
+                let text = text.map(String::from);
+                assert_eq!(
+                    cmap.get(&code),
+                    text.map(Cow::Owned),
+                    "{round}: {code:x} in\n{map}"
+                );
+            }
+            assert_eq!(cmap.empty_sources, empty, "{round}: {map}");
+        }
+    }
 
     #[test]
     fn test_parse_bfchar_single() {

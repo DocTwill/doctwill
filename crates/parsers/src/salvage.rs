@@ -1,5 +1,9 @@
 //! Keep literal source lines when a data parser can no longer give them structure.
-use doctwill_core::{Builder, Kind, Result, Source, invalid};
+use crate::room;
+use doctwill_core::{
+    Builder, Kind, Result, Source, invalid,
+    marks::{Place, markdown},
+};
 use std::borrow::Cow;
 
 fn position(prefix: &[u8]) -> (usize, usize) {
@@ -34,17 +38,23 @@ pub(super) fn utf8<'a>(out: &mut Builder, bytes: &'a [u8], first_line: usize) ->
 /// string. The spans share a physical line, without separators in the text.
 pub(super) fn line(out: &mut Builder, mut body: &str, first: usize) -> Result<()> {
     const WINDOW: usize = 8192;
+    let mut place = Place::Lines;
     while !body.is_empty() {
         let start = out.start_block()?;
         let end = body.floor_char_boundary(WINDOW);
         let (part, rest) = body.split_at(end);
-        out.append(part)?;
+        // The blanks before its first words are those of the file.
+        let lead = part.len() - part.trim_start().len();
+        out.append(&part[..lead])?;
+        out.append(&markdown(&part[lead..], place))?;
+        place = Place::Inside;
         out.finish_block(
             start,
             Kind::Text,
             Source::Lines { first, last: first },
             None,
         )?;
+        out.escaped();
         body = rest;
     }
     Ok(())
@@ -52,13 +62,17 @@ pub(super) fn line(out: &mut Builder, mut body: &str, first: usize) -> Result<()
 
 fn lines(out: &mut Builder, text: &str, first: usize) -> Result<()> {
     for (i, body) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.append("\n")?;
-        }
-        if body.trim().is_empty() {
-            out.append(body)?;
-        } else {
-            line(out, body.strip_suffix('\r').unwrap_or(body), first + i)?;
+        let full = room::whole(out, |out| {
+            if i > 0 {
+                out.append("\n")?;
+            }
+            if body.trim().is_empty() {
+                return out.append(body);
+            }
+            line(out, body.strip_suffix('\r').unwrap_or(body), first + i)
+        })?;
+        if let Some(limit) = full {
+            return room::ends_after(out, "line", first + i - 1, limit);
         }
     }
     Ok(())

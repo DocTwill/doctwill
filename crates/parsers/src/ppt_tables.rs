@@ -14,7 +14,9 @@
 //! `office_oxide`'s rich formatting, lists, and hyperlinks) into `Element::Table`.
 use crate::{
     office::bullets::is_label,
-    ppt_pictures::{DeckStreams, records},
+    picture_signs::Picture,
+    ppt_charts::Charts,
+    ppt_pictures::{DeckStreams, properties, records},
 };
 use office_oxide::{
     DocumentIR,
@@ -44,6 +46,9 @@ const CLIENT_TEXTBOX: u16 = 0xF00D;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const TERTIARY_FOPT: u16 = 0xF122;
 const IS_TABLE: u16 = 0x039F;
+/// `[MS-ODRAW]` `fillColor`, and the flags that say whether it is used
+const FILL_COLOUR: u16 = 0x0181;
+const FILL_FLAGS: u16 = 0x01BF;
 /// `[MS-ODRAW]` §2.3.21.1 `gtextUNICODE` (WordArt UTF-16LE text) and §2.3.21.16 `fGtext` flags.
 const GTEXT_UNICODE: u16 = 0x00C0;
 const GTEXT_FLAGS: u16 = 0x00FF;
@@ -57,6 +62,7 @@ struct CellSpec {
     right: i32,
     bottom: i32,
     norm: String,
+    fill: Option<[u8; 3]>,
 }
 
 struct TableSpec {
@@ -64,30 +70,39 @@ struct TableSpec {
     cols: usize,
     /// Cells in exact stream shape order, each paired with its `(r0, c0, r1, c1)` grid rect.
     cells: Vec<(String, usize, usize, usize, usize)>,
+    /// The colour behind each of them
+    fills: Vec<Option<[u8; 3]>>,
 }
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
 /// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts and of its
-/// notes, if `spoken` has them.
+/// notes, if `spoken` has them. A chart gets its mark for a name, see [`Charts`]. Gives the pictures of
+/// the shapes of each slide, if the slides are known.
 pub(crate) fn apply(
+    out: &mut doctwill_core::Builder,
     streams: &DeckStreams,
     deck: Option<&PptDocument>,
     ir: &mut DocumentIR,
     spoken: &mut [Rc<str>],
-) {
+    charts: &mut Charts<'_>,
+) -> Vec<Vec<Picture>> {
     let (main, current_user) = (&streams.main, streams.current_user.as_deref());
     if streams.encrypted() {
-        return;
-    }
-    let live = Live::read(main, current_user);
-    if let (Some(live), Some(deck)) = (&live, deck) {
-        crate::ppt_lists::apply(live, deck, ir, spoken);
+        return Vec::new();
     }
     let has_tables = memchr::memmem::find(main, &[0x9F, 0x03]).is_some();
-    let has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()
+    let mut has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()
         || memchr::memmem::find(main, &[0xC0, 0x80]).is_some();
+    let live = Live::read(main, current_user);
+    let mut pictures = Vec::new();
+    if let (Some(live), Some(deck)) = (&live, deck) {
+        pictures = crate::ppt_lists::apply(live, deck, ir, spoken, has_wordart, charts);
+        crate::ppt_feet::apply(out, live, ir);
+        // It has come to its place.
+        has_wordart = false;
+    }
     if !has_tables && !has_wordart {
-        return;
+        return pictures;
     }
     // A minimal deck without an edit chain holds its slides at the top of the stream.
     let slides = match &live {
@@ -101,11 +116,8 @@ pub(crate) fn apply(
             continue;
         }
         let (specs, wordart) = slide_extras(slide_body, has_tables, has_wordart);
-        let mut cursor = 0usize;
-        for spec in specs {
-            if let Some(next) = apply_table(section, cursor, &spec) {
-                cursor = next;
-            }
+        if !specs.is_empty() {
+            apply_tables(&mut section.elements, &specs);
         }
         if !wordart.is_empty() {
             let insert_at = section
@@ -117,6 +129,7 @@ pub(crate) fn apply(
             section.elements.splice(insert_at..insert_at, extra);
         }
     }
+    pictures
 }
 
 pub(crate) fn read_u16(b: &[u8], at: usize) -> Option<u16> {
@@ -127,7 +140,7 @@ pub(crate) fn read_u32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn read_i32(b: &[u8], at: usize) -> Option<i32> {
+pub(crate) fn read_i32(b: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -230,6 +243,12 @@ impl<'a> Live<'a> {
         })
     }
 
+    /// What stands under a number in the deck: the type of its record, the instance and the body.
+    pub(crate) fn saved(&self, number: u32) -> Option<(u16, u16, &'a [u8])> {
+        let (_, instance, kind, body, _) = next_record(self.stream, *self.places.get(&number)?)?;
+        Some((kind, instance, body))
+    }
+
     /// The entries of the list of slides (instance 0) or of masters (instance 1).
     pub(crate) fn list(&self, instance: u16) -> Vec<Listed<'a>> {
         let mut found: Vec<Listed<'a>> = Vec::new();
@@ -280,7 +299,7 @@ fn shape_is_hidden(body: &[u8]) -> bool {
     crate::ppt_pictures::shape(body).1
 }
 
-fn shape_is_table(body: &[u8]) -> bool {
+pub(crate) fn shape_is_table(body: &[u8]) -> bool {
     let mut at = 0;
     while let Some((_, inst, kind, data, next)) = next_record(body, at) {
         at = next;
@@ -377,16 +396,48 @@ fn parse_cell_shape(body: &[u8]) -> Option<CellSpec> {
         right,
         bottom,
         norm: extract_shape_norm(body),
+        fill: fill(body),
     })
 }
 
-fn cluster_edges(mut values: Vec<i32>) -> Vec<i32> {
+/// The colour that fills a shape. A colour of the slide's scheme has a number there, which stands for it
+/// here: cells are only compared with each other. The first one is that of the background.
+fn fill(body: &[u8]) -> Option<[u8; 3]> {
+    let tables = records(body).filter(|record| matches!(record.2, FOPT | 0xF121 | TERTIARY_FOPT));
+    let (mut colour, mut filled) = (None, true);
+    for (property, complex, value) in properties(tables) {
+        match property {
+            FILL_COLOUR if !complex => colour = Some(value),
+            FILL_FLAGS if value & 0x0010_0000 != 0 => filled = value & 0x10 != 0,
+            _ => {}
+        }
+    }
+    let [red, green, blue, kind] = colour.filter(|_| filled)?.to_le_bytes();
+    if kind & 0x08 != 0 {
+        return (red != 0).then_some([red, 0, 0]);
+    }
+    Some([red, green, blue])
+}
+
+/// The edges of cells that begin and end at `sides`. Edges that lie a little apart are one: up to a
+/// hundredth of the table, or, if it has `thin` cells, up to a third of the thinnest.
+fn cluster_edges(sides: impl Iterator<Item = (i32, i32)> + Clone, thin: bool) -> Vec<i32> {
+    let least = sides
+        .clone()
+        .map(|(from, to)| i64::from(to) - i64::from(from));
+    let least = least.min().unwrap_or(0);
+    let mut values: Vec<i32> = sides.flat_map(|(from, to)| [from, to]).collect();
     if values.is_empty() {
         return Vec::new();
     }
     values.sort_unstable();
     let span = i64::from(*values.last().unwrap()) - i64::from(values[0]);
-    let tol = (span / 100).max(1);
+    let tol = if thin {
+        (span / 100).min(least / 3)
+    } else {
+        span / 100
+    };
+    let tol = tol.max(1);
     let mut clusters: Vec<Vec<i32>> = vec![vec![values[0]]];
     for &v in &values[1..] {
         let last = clusters.last_mut().unwrap();
@@ -405,13 +456,14 @@ fn cluster_edges(mut values: Vec<i32>) -> Vec<i32> {
         .collect()
 }
 
+/// The place of the edge that lies nearest to `v`, the first of two.
 fn nearest_edge(edges: &[i32], v: i32) -> usize {
-    edges
-        .iter()
-        .enumerate()
-        .min_by_key(|&(_, &e)| (i64::from(e) - i64::from(v)).abs())
-        .map(|(i, _)| i)
-        .unwrap_or(0)
+    let after = edges.partition_point(|&edge| edge < v);
+    let far = |at: usize| (edges.get(at)).map(|&edge| (i64::from(edge) - i64::from(v)).abs());
+    match after.checked_sub(1) {
+        Some(before) if far(after).is_none_or(|far_after| far(before) <= Some(far_after)) => before,
+        _ => after,
+    }
 }
 
 fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
@@ -421,8 +473,29 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
     if cells.iter().all(|c| c.norm.is_empty()) {
         return None;
     }
-    let xs = cluster_edges(cells.iter().flat_map(|c| [c.left, c.right]).collect());
-    let ys = cluster_edges(cells.iter().flat_map(|c| [c.top, c.bottom]).collect());
+    // In a table of more than a hundred rows each one is as thin as the usual distance.
+    let (rows, cols, places) = grid_of(&cells, false).or_else(|| grid_of(&cells, true))?;
+    let fills = cells.iter().map(|cell| cell.fill).collect();
+    let cells = (cells.into_iter().zip(places))
+        .map(|(cell, (r0, c0, r1, c1))| (cell.norm, r0, c0, r1, c1))
+        .collect();
+    Some(TableSpec {
+        rows,
+        cols,
+        cells,
+        fills,
+    })
+}
+
+/// How many rows and columns the cells of a table make, and where each of them begins and ends.
+/// Nothing if a cell takes no room in the grid or two take the same.
+#[allow(clippy::type_complexity)]
+fn grid_of(
+    cells: &[CellSpec],
+    thin: bool,
+) -> Option<(usize, usize, Vec<(usize, usize, usize, usize)>)> {
+    let xs = cluster_edges(cells.iter().map(|cell| (cell.left, cell.right)), thin);
+    let ys = cluster_edges(cells.iter().map(|cell| (cell.top, cell.bottom)), thin);
     let cols = xs.len().checked_sub(1)?;
     let rows = ys.len().checked_sub(1)?;
     if cols == 0 || rows == 0 || rows.checked_mul(cols)? < 2 || rows * cols > MAX_GRID_CELLS {
@@ -447,19 +520,15 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
                 occupied[slot] = true;
             }
         }
-        placed.push((cell.norm, r0, c0, r1, c1));
+        placed.push((r0, c0, r1, c1));
     }
-    Some(TableSpec {
-        rows,
-        cols,
-        cells: placed,
-    })
+    Some((rows, cols, placed))
 }
 
 /// Extract visible `[MS-ODRAW]` `gtextUNICODE` (`0x00C0`) WordArt text from a shape,
 /// skipping hidden/zero-size shapes, shapes with `fGtext = 0`, and shapes that already
 /// carry `ClientTextbox` prose.
-fn shape_wordart(body: &[u8]) -> Option<String> {
+pub(crate) fn shape_wordart(body: &[u8]) -> Option<String> {
     if shape_is_hidden(body) || crate::ppt_pictures::shape_zero_size(body) {
         return None;
     }
@@ -526,7 +595,7 @@ fn shape_wordart(body: &[u8]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-fn wordart_paragraph(text: String) -> Element {
+pub(crate) fn wordart_paragraph(text: String) -> Element {
     let mut content = Vec::new();
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -642,113 +711,99 @@ fn element_norm(el: &Element) -> Option<String> {
     Some(out)
 }
 
-/// Match `spec`'s cells against a contiguous slice of `section.elements[cursor..]` and replace
-/// that slice with a structured `Element::Table` preserving all original cell elements.
-fn apply_table(
-    section: &mut office_oxide::ir::Section,
-    cursor: usize,
-    spec: &TableSpec,
-) -> Option<usize> {
-    let norms: Vec<Option<String>> = section.elements.iter().map(element_norm).collect();
-    let first_non_empty = spec.cells.iter().find(|c| !c.0.is_empty())?.0.as_str();
+/// How many comparisons a slide may take to find its tables. No real one comes near.
+const LOOKS: usize = 1 << 20;
 
-    for start in cursor..section.elements.len() {
-        // Quick reject on the first element.
-        let Some(first_el) = norms[start].as_deref() else {
+/// Which elements from `start` on hold the words of the cells of `spec`, one cell after the other.
+fn cells_at(
+    norms: &[Option<String>],
+    start: usize,
+    spec: &TableSpec,
+    looks: &mut usize,
+) -> Option<Vec<(usize, usize)>> {
+    let mut at = start;
+    let mut spans = Vec::new();
+    for (words, ..) in &spec.cells {
+        let (from, mut rest) = (at, words.as_str());
+        while !rest.is_empty() {
+            let part = norms.get(at)?.as_deref()?;
+            *looks = looks.checked_sub(1 + part.len() / 16)?;
+            rest = rest.strip_prefix(part)?;
+            at += 1;
+        }
+        spans.push((from, at));
+    }
+    (at > start).then_some(spans)
+}
+
+/// Make tables of the elements of a slide that hold the words of the cells of `specs`. The tables stand
+/// in the order of the file, the elements where one reads them.
+fn apply_tables(elements: &mut Vec<Element>, specs: &[TableSpec]) {
+    let mut norms: Vec<Option<String>> = elements.iter().map(element_norm).collect();
+    let mut parts: Vec<Option<Element>> = elements.drain(..).map(Some).collect();
+    let (mut next, mut looks) = (0, LOOKS);
+    for spec in specs {
+        let mut starts = (next..parts.len()).chain(0..next);
+        let found = starts.find_map(|start| {
+            looks = looks.checked_sub(1)?;
+            Some((start, cells_at(&norms, start, spec, &mut looks)?))
+        });
+        let Some((start, spans)) = found else {
             continue;
         };
-        if !first_non_empty.starts_with(first_el) {
-            continue;
+        next = spans.last().map_or(start, |span| span.1);
+        norms[start..next].fill(None);
+        let table = grid(spec, spans, &mut parts);
+        parts[start] = Some(table);
+    }
+    elements.extend(parts.into_iter().flatten());
+}
+
+/// The table of `spec`, whose cells hold the elements in `spans` of `parts`.
+fn grid(spec: &TableSpec, spans: Vec<(usize, usize)>, parts: &mut [Option<Element>]) -> Element {
+    let mut grid_cells = HashMap::with_capacity(spec.cells.len());
+    let mut covered = vec![false; spec.rows * spec.cols];
+    let cells = spec.cells.iter().zip(&spec.fills).zip(spans);
+    for (((_, r0, c0, r1, c1), fill), (start, end)) in cells {
+        let content = parts[start..end].iter_mut().filter_map(Option::take);
+        for r in *r0..*r1 {
+            for c in *c0..*c1 {
+                if r != *r0 || c != *c0 {
+                    covered[r * spec.cols + c] = true;
+                }
+            }
         }
-        // Try matching every cell in stream order starting at `start`.
-        let mut pos = start;
-        let mut spans: Vec<(usize, usize)> = Vec::with_capacity(spec.cells.len());
-        let mut ok = true;
-        for (expected, _, _, _, _) in &spec.cells {
-            if expected.is_empty() {
-                spans.push((pos, pos));
+        let cell = TableCell {
+            content: content.collect(),
+            col_span: (*c1 - *c0) as u32,
+            row_span: (*r1 - *r0) as u32,
+            background_color: *fill,
+            ..Default::default()
+        };
+        grid_cells.insert((*r0, *c0), cell);
+    }
+    let mut rows = Vec::with_capacity(spec.rows);
+    for r in 0..spec.rows {
+        let mut row_cells = Vec::new();
+        for c in 0..spec.cols {
+            if covered[r * spec.cols + c] {
                 continue;
             }
-            let cell_start = pos;
-            let mut acc = String::new();
-            while acc.len() < expected.len() && pos < norms.len() {
-                let Some(part) = norms[pos].as_deref() else {
-                    break;
-                };
-                acc.push_str(part);
-                pos += 1;
-                if !expected.starts_with(&acc) {
-                    break;
-                }
-            }
-            if acc != *expected {
-                ok = false;
-                break;
-            }
-            spans.push((cell_start, pos));
-        }
-        if !ok || pos <= start {
-            continue;
-        }
-        // Extract the matched elements out of `section.elements[start..pos]` into each cell.
-        let mut drained: Vec<Option<Element>> =
-            section.elements.drain(start..pos).map(Some).collect();
-        let mut grid_cells: HashMap<(usize, usize), (usize, usize, Vec<Element>)> =
-            HashMap::with_capacity(spec.cells.len());
-        let mut covered = vec![false; spec.rows * spec.cols];
-        for ((_, r0, c0, r1, c1), (s, e)) in spec.cells.iter().zip(spans) {
-            let mut content = Vec::with_capacity(e - s);
-            for slot in &mut drained[(s - start)..(e - start)] {
-                if let Some(el) = slot.take() {
-                    content.push(el);
-                }
-            }
-            for r in *r0..*r1 {
-                for c in *c0..*c1 {
-                    if r != *r0 || c != *c0 {
-                        covered[r * spec.cols + c] = true;
-                    }
-                }
-            }
-            grid_cells.insert((*r0, *c0), (*r1 - *r0, *c1 - *c0, content));
-        }
-        let mut rows = Vec::with_capacity(spec.rows);
-        for r in 0..spec.rows {
-            let mut row_cells = Vec::new();
-            for c in 0..spec.cols {
-                if covered[r * spec.cols + c] {
-                    continue;
-                }
-                if let Some((rowspan, colspan, content)) = grid_cells.remove(&(r, c)) {
-                    row_cells.push(TableCell {
-                        content,
-                        col_span: colspan as u32,
-                        row_span: rowspan as u32,
-                        ..Default::default()
-                    });
-                } else {
-                    row_cells.push(TableCell {
-                        content: Vec::new(),
-                        col_span: 1,
-                        row_span: 1,
-                        ..Default::default()
-                    });
-                }
-            }
-            rows.push(TableRow {
-                cells: row_cells,
-                is_header: r == 0,
+            let cell = grid_cells.remove(&(r, c)).unwrap_or_else(|| TableCell {
+                col_span: 1,
+                row_span: 1,
                 ..Default::default()
             });
+            row_cells.push(cell);
         }
-        section.elements.insert(
-            start,
-            Element::Table(Table {
-                rows,
-                ..Default::default()
-            }),
-        );
-        return Some(start + 1);
+        // The file does not say whether the first row names the columns: it shows in how that looks.
+        rows.push(TableRow {
+            cells: row_cells,
+            ..Default::default()
+        });
     }
-    None
+    Element::Table(Table {
+        rows,
+        ..Default::default()
+    })
 }

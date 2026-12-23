@@ -3,15 +3,29 @@
 //! Columns of running text follow the paint order, which is the only witness
 //! for the next column. Without parallel columns the position decides, as on
 //! a form: from top to bottom, and from left to right where blocks share a band.
-use doctwill_pdf::geometry::Rect;
+use super::paint::{Cell, Group, Piece, Row};
+use doctwill_pdf::{extractors::forms::begins_with_box, geometry::Rect};
 
 pub(super) struct Unit {
     pub rect: Rect,
     pub lines: usize,
     pub chars: usize,
+    /// It begins with a box to tick: the words of all its lines are one item.
+    pub item: bool,
 }
 
 impl Unit {
+    /// The block of a group that covers a place.
+    pub fn of(g: &Group, rect: Rect) -> Self {
+        let cells = || g.rows.iter().flat_map(|r| &r.cells);
+        let first = cells().next().and_then(|cell| cell.lines.first());
+        Self {
+            rect,
+            lines: g.rows.len(),
+            chars: cells().map(Cell::length).sum(),
+            item: first.is_some_and(|line| begins_with_box(line.bits[0].text)),
+        }
+    }
     fn top(&self) -> f32 {
         self.rect.y + self.rect.height
     }
@@ -19,7 +33,7 @@ impl Unit {
         self.rect.x + self.rect.width
     }
     fn prose(&self) -> bool {
-        self.lines >= 3 && self.chars / 25 >= self.lines
+        self.lines >= 3 && (self.item || self.chars / 25 >= self.lines)
     }
     /// How far two blocks stand beside each other.
     fn beside(&self, other: &Unit) -> f32 {
@@ -28,6 +42,318 @@ impl Unit {
         }
         self.top().min(other.top()) - self.rect.y.max(other.rect.y)
     }
+}
+
+/// Blocks looked at inside another one. More of them are a drawing.
+const INSIDE: usize = 64;
+
+/// The printed lines of a block between its lowest baseline and the height that its first line reaches.
+struct Block {
+    low: f32,
+    top: f32,
+    lines: usize,
+    /// Its place among the blocks of the page.
+    at: usize,
+}
+
+/// Whether the rows of a block are further ones of a table with others above and below them, which have
+/// several fields: they stand as close as the rows of one block do, in type of the same size. A line
+/// without letters is a rule. Lines of a text stand as close to those around them as its lines do.
+fn joins((above, rows, below): (&[Row], &[Row], &[Row])) -> bool {
+    let next = |a: Option<&Row>, b: Option<&Row>, reach: f32| {
+        a.zip(b).is_some_and(|(a, b)| {
+            let em = a.em().max(b.em());
+            a.low() - b.top() < reach * em && (a.em() - b.em()).abs() < 0.1 * em
+        })
+    };
+    let near =
+        |reach| next(above.last(), rows.first(), reach) && next(rows.last(), below.first(), reach);
+    let fields = |row: Option<&Row>| row.is_some_and(|row| row.cells.len() > 1);
+    let mut lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+    (fields(above.last()) && fields(below.first()) && near(4.5) || near(1.7))
+        && lines.any(|line| line.text().contains(char::is_alphanumeric))
+}
+
+/// Puts blocks that stand in the gaps between the rows of another one between these rows, whenever they
+/// were painted. A title and the list far below it can be one block, and the text between the two is
+/// painted after them. In a table they are rows of it. Nothing else stands there, and no two of the
+/// blocks stand beside each other: `heights` has the baselines of all pieces of the page, the lowest
+/// first. A line beside the row above it and the one below it, as in a saying next to a paragraph, does
+/// not stand between them, although full lines further up and down reach over it. A page with columns
+/// of running text follows the paint order.
+pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'a>> {
+    let (mut blocks, mut units) = (Vec::new(), Vec::new());
+    for (at, g) in groups.iter().enumerate().filter(|(_, g)| g.axis == 0) {
+        let (Some(first), Some(last)) = (g.rows.first(), g.rows.last()) else {
+            continue;
+        };
+        let (low, top) = (last.low(), first.top() + 0.6 * first.em());
+        units.push(Unit::of(g, Rect::new(g.x0, low, g.x1 - g.x0, top - low)));
+        let cells = g.rows.iter().flat_map(|r| &r.cells);
+        let lines = cells.map(|c| c.lines.len()).sum();
+        blocks.push(Block {
+            low,
+            top,
+            lines,
+            at,
+        });
+    }
+    if parallel(&units) {
+        return groups;
+    }
+    blocks.sort_by(|a, b| a.low.total_cmp(&b.low));
+    // The rows of a block that stand above the text between two heights, if that stands in a gap
+    // between them. `ends` are the left and the right end of the text.
+    let gap = |g: &Group, ends: (f32, f32), top: f32, low: f32| {
+        let row = g.rows.partition_point(|r| r.low() >= top);
+        let down = g.rows.get(row).filter(|_| row > 0)?;
+        let between = low >= down.top() + 0.6 * down.em();
+        let shares = |r: &Row| ends.0.max(r.x0()) < ends.1.min(r.x1());
+        (between && (shares(&g.rows[row - 1]) || shares(down))).then_some(row)
+    };
+    // Where another block stands in this one: whole in one gap, or each of its rows in a gap of its own.
+    let places = |block: &Block, other: &Block| {
+        let (g, h) = (&groups[block.at], &groups[other.at]);
+        let shared = g.x1.min(h.x1) - g.x0.max(h.x0);
+        if shared < 0.5 * (g.x1 - g.x0).min(h.x1 - h.x0) {
+            return None;
+        }
+        if let Some(row) = gap(g, (h.x0, h.x1), other.top, other.low) {
+            return Some(vec![(row, other.at, None)]);
+        }
+        let rows = h
+            .rows
+            .iter()
+            .enumerate()
+            .take(if h.head == 0 { INSIDE } else { 0 });
+        let rows = rows.map(|(at, r)| {
+            let row = gap(g, (r.x0(), r.x1()), r.top() + 0.6 * r.em(), r.low())?;
+            Some((row, other.at, Some(at)))
+        });
+        let rows = rows.collect::<Option<Vec<_>>>()?;
+        (rows.len() == h.rows.len()).then_some(rows)
+    };
+    let mut into: Vec<Vec<(usize, usize, Option<usize>)>> = vec![Vec::new(); groups.len()];
+    let mut held = vec![false; groups.len()];
+    for block in &blocks {
+        let within = |y: f32| heights.partition_point(|height| *height < y);
+        let others = (within(block.top) - within(block.low)).saturating_sub(block.lines);
+        let from = blocks.partition_point(|other| other.low <= block.low);
+        let to = blocks.partition_point(|other| other.low < block.top);
+        // Lines were found above the rows of this table that are its head.
+        let table = groups[block.at].head > 0;
+        if others == 0 || table || held[block.at] || to - from > INSIDE {
+            continue;
+        }
+        let inside = &blocks[from..to];
+        let beside = inside.windows(2).any(|pair| pair[0].top > pair[1].low);
+        if beside || inside.iter().map(|other| other.lines).sum::<usize>() != others {
+            continue;
+        }
+        let rows = inside.iter().rev().map(|other| places(block, other));
+        if let Some(rows) = rows.collect::<Option<Vec<_>>>() {
+            into[block.at] = rows.concat();
+            into[block.at].iter().for_each(|late| held[late.1] = true);
+        }
+    }
+    if !held.contains(&true) {
+        return groups;
+    }
+    let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(groups.len());
+    for at in (0..groups.len()).filter(|at| !held[*at]) {
+        let Some(mut g) = groups[at].take() else {
+            continue;
+        };
+        if into[at].is_empty() {
+            out.push(g);
+            continue;
+        }
+        let mut rest = std::mem::take(&mut g.rows).into_iter();
+        let (mut rows, mut from) = (Vec::new(), 0);
+        for &(row, other, only) in &into[at] {
+            rows.extend(rest.by_ref().take(row - from));
+            from = row;
+            let late = match only {
+                None => groups[other].take(),
+                Some(only) => groups[other].as_mut().map(|g| {
+                    let cells = std::mem::take(&mut g.rows[only].cells);
+                    Group::of(g.axis, vec![Row { cells }])
+                }),
+            };
+            let Some(late) = late else {
+                continue;
+            };
+            if joins((&rows, &late.rows, rest.as_slice())) {
+                rows.extend(late.rows);
+                continue;
+            }
+            if !rows.is_empty() {
+                out.push(Group::of(g.axis, std::mem::take(&mut rows)));
+            }
+            out.push(late);
+        }
+        rows.extend(rest);
+        out.push(Group::of(g.axis, rows));
+    }
+    out
+}
+
+/// How many lines of text stand beside another column of text. A page has few
+/// blocks of text, and the first ones say enough of one with more.
+pub(super) fn beside(units: &[Unit]) -> usize {
+    let columns: Vec<&Unit> = units.iter().filter(|u| u.prose()).take(256).collect();
+    let lines = columns.iter().map(|u| {
+        let next = columns.iter().map(|v| u.beside(v)).fold(0., f32::max);
+        (u.lines as f32 * (next / u.rect.height).min(1.)) as usize
+    });
+    lines.sum::<usize>() / 2
+}
+
+/// Puts the last rows of a block between the first ones of the next block, if the pen went up again and
+/// they stand there: a producer can paint the first lines of all items before their other lines.
+pub(super) fn threaded(groups: Vec<Group>) -> Vec<Group> {
+    /// Rows of the first block that the pen can have painted too early.
+    const EARLY: usize = 8;
+    let mut out: Vec<Group> = Vec::with_capacity(groups.len());
+    for mut below in groups {
+        let Some(above) = out.last_mut() else {
+            out.push(below);
+            continue;
+        };
+        if let Some((from, rows)) = thread(above, &mut below, EARLY) {
+            let mut all = std::mem::take(&mut above.rows);
+            all.truncate(from);
+            all.extend(rows);
+            *above = Group::of(above.axis, all);
+        } else {
+            out.push(below);
+        }
+    }
+    out
+}
+
+/// Whether a row begins with the number or the sign of an item.
+fn names_item(row: &Row) -> bool {
+    let text = row
+        .cells
+        .first()
+        .and_then(|cell| cell.lines.first())
+        .map(Piece::text);
+    text.is_some_and(|text| {
+        text.split_whitespace()
+            .next()
+            .is_some_and(super::columns::enumerator)
+    })
+}
+
+/// The rows of two blocks from the height on where the second one begins, one below the other, and the
+/// place of the first of them in the first block. None if they do not stand between each other.
+fn thread<'a>(a: &mut Group<'a>, b: &mut Group<'a>, most: usize) -> Option<(usize, Vec<Row<'a>>)> {
+    let (last, first) = (a.rows.last()?, b.rows.first()?);
+    let em = last.em().max(first.em());
+    let shared = a.x1.min(b.x1) - a.x0.max(b.x0);
+    if a.axis != b.axis
+        || a.head + b.head > 0
+        || (last.em() - first.em()).abs() > 0.1 * em
+        || first.top() < last.low() + 0.8 * em
+        || shared < 0.5 * (a.x1 - a.x0).min(b.x1 - b.x0)
+    {
+        return None;
+    }
+    let level = |r: &Row, s: &Row| (r.top() - s.top()).abs() < 0.2 * em;
+    let from = (a.rows).partition_point(|r| r.top() > first.top() && !level(r, first));
+    let early = &a.rows[from..];
+    if from == 0 || early.len() > most || !early.iter().all(names_item) {
+        return None;
+    }
+    // The order of all rows, and whether each one goes on in the line of the row before it.
+    let (mut i, mut j) = (from, 0);
+    let mut order: Vec<(bool, usize, bool)> = Vec::with_capacity(most + b.rows.len());
+    let mut between = 0;
+    while i < a.rows.len() || j < b.rows.len() {
+        let (r, s) = (a.rows.get(i), b.rows.get(j));
+        if let (Some(r), Some(s)) = (r, s)
+            && level(r, s)
+        {
+            let (r1, s0) = (r.cells.last()?.x1, s.cells.first()?.x0);
+            if r1 > s0 {
+                return None;
+            }
+            order.extend([(true, i, false), (false, j, true)]);
+            (i, j) = (i + 1, j + 1);
+            continue;
+        }
+        let upper = s.is_none_or(|s| r.is_some_and(|r| r.top() > s.top()));
+        order.push((upper, if upper { i } else { j }, false));
+        between += usize::from(upper && j > 0 && s.is_some());
+        (i, j) = (i + usize::from(upper), j + usize::from(!upper));
+    }
+    let mut low = f32::MAX;
+    let clear = order.iter().all(|&(of_a, at, goes_on)| {
+        let row = if of_a { &a.rows[at] } else { &b.rows[at] };
+        let clear = goes_on || low - row.top() >= 0.8 * em;
+        low = row.low().min(if goes_on { low } else { f32::MAX });
+        clear
+    });
+    if !clear || between == 0 {
+        return None;
+    }
+    let mut rows: Vec<Row> = Vec::with_capacity(order.len());
+    for (of_a, at, goes_on) in order {
+        let cells = std::mem::take(
+            &mut if of_a {
+                &mut a.rows[at]
+            } else {
+                &mut b.rows[at]
+            }
+            .cells,
+        );
+        match rows.last_mut().filter(|_| goes_on) {
+            Some(row) => row.cells.extend(cells),
+            None => rows.push(Row { cells }),
+        }
+    }
+    Some((from, rows))
+}
+
+/// Joins the rows of a table that stand far from each other, each painted as a block of its own: they
+/// have the same fields, three or more, and each field stands at one place in all of them.
+pub(super) fn spread(groups: Vec<Group>) -> Vec<Group> {
+    const FAR: f32 = 10.;
+    let next = |above: &Group, below: &Group| {
+        let (Some(a), Some(b)) = (above.rows.last(), below.rows.first()) else {
+            return false;
+        };
+        let em = a.em().max(b.em());
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5 * em;
+        let same = |(a, b): (&Cell, &Cell)| {
+            near(a.x0, b.x0) || near(a.x1, b.x1) || near((a.x0 + a.x1) / 2., (b.x0 + b.x1) / 2.)
+        };
+        above.axis == below.axis
+            && a.cells.len() >= 3
+            && a.cells.len() == b.cells.len()
+            && (0.45 * em..FAR * em).contains(&(a.low() - b.top()))
+            && a.cells.iter().zip(&b.cells).all(same)
+    };
+    let mut runs: Vec<Vec<Group>> = Vec::with_capacity(groups.len());
+    for g in groups {
+        match runs.last_mut() {
+            Some(run) if run.last().is_some_and(|last| next(last, &g)) => run.push(g),
+            _ => runs.push(vec![g]),
+        }
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    for run in runs {
+        if run.len() > 1 {
+            let axis = run[0].axis;
+            let rows = run.into_iter().flat_map(|g| g.rows);
+            out.push(Group::of(axis, rows.collect()));
+        } else {
+            out.extend(run);
+        }
+    }
+    out
 }
 
 fn parallel(units: &[Unit]) -> bool {
@@ -159,6 +485,7 @@ mod tests {
             },
             lines,
             chars,
+            item: false,
         };
         let units = [
             unit(50., 400., 240., 200., 18, 900),
@@ -170,5 +497,30 @@ mod tests {
         assert!(!units[2].prose());
         // Only the title, painted last, moves to the top.
         assert_eq!(order(&units), [3, 0, 1, 2]);
+    }
+
+    /// Items with a box of three lines or more are running text, however few letters a line of a narrow
+    /// column has. A number that is painted last and stands across both columns puts no line of one
+    /// between those of the other.
+    #[test]
+    fn items_with_a_box_stand_in_columns() {
+        let page = |item| {
+            let unit = |x: f32, right: f32, low: f32, top: f32, lines, chars| Unit {
+                rect: Rect::new(x, low, right - x, top - low),
+                lines,
+                chars,
+                item,
+            };
+            order(&[
+                unit(28., 150., 476., 646., 4, 50),
+                unit(28., 159., 433., 491., 4, 59),
+                unit(28., 147., 371., 448., 5, 73),
+                unit(177., 312., 511., 624., 4, 58),
+                unit(177., 310., 383., 524., 3, 60),
+                unit(28., 462., 360., 575., 1, 2),
+            ])
+        };
+        assert_eq!(page(true), [0, 1, 2, 3, 4, 5]);
+        assert_ne!(page(false), [0, 1, 2, 3, 4, 5]);
     }
 }

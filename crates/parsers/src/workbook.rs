@@ -5,6 +5,7 @@
 //! passage after the other. Each says where it comes from. Nothing is calculated or run, and
 //! nothing that the workbook hides is read out.
 mod calculations;
+pub(crate) mod commands;
 mod drawn;
 mod expression;
 mod formatting;
@@ -25,15 +26,51 @@ mod rules;
 mod structured;
 mod tally;
 mod words;
-pub(crate) use formula::translated;
+pub(crate) use formula::Template;
+pub(crate) use labels::{Name, label};
 pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
+pub(crate) use words::plain;
 
-use crate::spreadsheet::address;
-use doctwill_core::{Document, Result};
+use crate::{spreadsheet::address, threads::Crew};
+use doctwill_core::{Document, Result, callback};
 use packet::{Maker, node};
 use serde_json::json;
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Mutex};
+
+/// How many units of a limit a text takes, such as tokens.
+pub type Count<'m> = dyn Fn(&str) -> usize + 'm;
+
+/// Where that function comes from.
+#[derive(Clone, Copy)]
+pub(crate) enum Measure<'m> {
+    /// The caller has one for all texts.
+    Own(&'m Count<'m>),
+    /// The caller makes one for each thread.
+    Each(&'m (dyn Fn() -> Box<Count<'static>> + Sync)),
+}
+
+impl<'m> Measure<'m> {
+    fn count(self) -> Rc<Count<'m>> {
+        match self {
+            Self::Own(count) => Rc::new(move |text: &str| callback(|| count(text))),
+            Self::Each(make) => {
+                let count = make();
+                Rc::new(move |text: &str| callback(|| count(text)))
+            }
+        }
+    }
+}
+
+/// A formula as passages print it: a local file has lost its folders.
+pub fn formula_text(formula: &str) -> Cow<'_, str> {
+    crate::folders::formula(formula)
+}
+
+/// The same for what a cell shows, in words about it.
+pub fn value_text(value: &str) -> Cow<'_, str> {
+    crate::folders::text(value)
+}
 
 /// The notes of the cells of a workbook, for its text: Excel shows a note when somebody points at
 /// its cell, so the text of a sheet leaves notes out and says how many. Its passages hold them.
@@ -116,25 +153,59 @@ pub(crate) fn describe(
     book: Book,
     bytes: &[u8],
     size: usize,
-    measure: &dyn Fn(&str) -> usize,
+    measure: Measure<'_>,
 ) -> Result<Workbook> {
-    let mut maker = Maker::new(size, measure);
     let mut structured = structured::Tables::default();
     let marks = marks::read(&book, bytes, &mut structured);
     let sheets = book.sheets.iter().zip(&marks);
     let tables: Vec<_> = sheets
         .map(|(sheet, marks)| layout::tables(&book, sheet, marks))
         .collect();
+    let told: Vec<_> = tables.iter().map(|_| Mutex::default()).collect();
+    let (packets, lost) = packet::crew(size, measure, |crew| {
+        let mut maker = Maker::new(size, measure);
+        maker.tagged = book.tagged;
+        let lost = tell(
+            &mut maker,
+            crew,
+            &mut document,
+            &book,
+            bytes,
+            &tables,
+            &told,
+            &structured,
+        );
+        (maker.packets, lost)
+    });
+    Ok(Workbook {
+        packets,
+        document,
+        lost,
+        book,
+    })
+}
+
+/// Fills in the passages, and says what they lack.
+#[allow(clippy::too_many_arguments)]
+fn tell<'a, 'm>(
+    maker: &mut Maker<'m>,
+    crew: &Crew<'_, 'a, Maker<'m>>,
+    document: &mut Document,
+    book: &'a Book,
+    bytes: &[u8],
+    tables: &'a [Vec<layout::Table<'a>>],
+    told: &'a [Mutex<rows::Told>],
+    structured: &structured::Tables,
+) -> Vec<String> {
     let mut ids = HashMap::new();
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = maker.id();
         let first = maker.packets.len();
-        let told = Default::default();
         for table in &tables[index] {
-            rows::passages(&mut maker, &book, index, &id, table, &told);
+            rows::passages(maker, crew, book, index, &id, table, &told[index]);
         }
         maker.join(first);
-        drawn::texts(&mut maker, sheet, &id);
+        drawn::texts(maker, sheet, &id);
         if maker.packets.len() == first && sheet.drawn.is_empty() {
             // The name is all that the sheet says.
             maker.packets.push(Packet {
@@ -155,10 +226,10 @@ pub(crate) fn describe(
         }
         ids.insert(sheet.name.as_str(), id);
     }
-    drawn::passages(&mut maker, &document, &ids);
+    drawn::passages(maker, document, &ids);
     let mut package = package::Package::open(bytes);
     let parts = package.as_mut().map(parts::read).unwrap_or_default();
-    let labels = labels::Labels::new(&book, &tables);
+    let labels = labels::Labels::new(book, tables);
     crate::workflows::name(&mut document.metadata.fields, Some(&labels));
     let dxfs = if book.sheets.iter().any(|s| {
         book.hidden
@@ -175,32 +246,32 @@ pub(crate) fn describe(
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = &ids[sheet.name.as_str()];
         if let Some(package) = &mut package {
-            notes::passages(&mut maker, &labels, package, index, id);
+            notes::passages(maker, &labels, package, index, id);
         }
-        drawn::controls(&mut maker, &labels, &parts, index, id);
-        rules::passages(&mut maker, &labels, &parts, &structured, index, id);
-        formatting::passages(&mut maker, &labels, &parts, &structured, &dxfs, index, id);
+        drawn::controls(maker, &labels, &parts, index, id);
+        rules::passages(maker, &labels, &parts, structured, index, id);
+        formatting::passages(maker, &labels, &parts, structured, &dxfs, index, id);
     }
     let mut untold = 0;
     let mut bytes = book.description_limit;
     if book.sheets.iter().any(|sheet| !sheet.formulas.is_empty()) {
-        let calculations = calculations::Calculations::new(&labels, &parts, &structured);
+        let calculations = calculations::Calculations::new(&labels, &parts, structured);
         crate::workflows::used(&mut document.metadata.fields, |functions| {
             calculations.callers(functions)
         });
         let mut room = calculations::MOST;
         for (index, sheet) in book.sheets.iter().enumerate() {
             let id = &ids[sheet.name.as_str()];
-            untold += calculations.passages(&mut maker, index, id, &mut room, &mut bytes);
+            untold += calculations.passages(maker, index, id, &mut room, &mut bytes);
         }
     }
     let mut query_lost = Vec::new();
     let queries = match &mut package {
         Some(package) => queries::passages(
-            &mut maker,
+            maker,
             &labels,
             &parts,
-            &structured,
+            structured,
             package,
             &ids,
             &mut query_lost,
@@ -208,21 +279,19 @@ pub(crate) fn describe(
         None => Vec::new(),
     };
     overview::passage(
-        &mut maker,
-        &labels,
-        &parts,
-        &document,
-        &tables,
-        &structured,
-        &queries,
+        maker, &labels, &parts, document, tables, structured, &queries,
     );
-    maker.finish();
-    if document.metadata.fields.contains_key("package_recovered") {
+    maker.finish(crew);
+    let fields = &document.metadata.fields;
+    if ["package_recovered", "incomplete"]
+        .iter()
+        .any(|key| fields.contains_key(*key))
+    {
         for packet in &mut maker.packets {
             packet.limitations.push("partial document".into());
         }
     }
-    let mut lost = lost(&document, &book);
+    let mut lost = lost(document, book);
     let unread = package.into_iter().flat_map(|package| package.lost);
     lost.extend(unread.map(|part| format!("{part} cannot be read.")));
     lost.extend(query_lost);
@@ -239,12 +308,7 @@ pub(crate) fn describe(
             "{untold} formula groups lack descriptions because this workbook reached the limit of {reason}. See the source rows."
         ));
     }
-    Ok(Workbook {
-        packets: maker.packets,
-        document,
-        lost,
-        book,
-    })
+    lost
 }
 
 /// What the passages lack of the things that Excel would show.

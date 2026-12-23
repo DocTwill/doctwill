@@ -1,6 +1,7 @@
 """A long passage carries small search units, each with its own index text, citations and place."""
 
 import itertools
+import random
 import re
 import time
 
@@ -102,6 +103,148 @@ def test_a_heading_never_ends_a_unit_apart_from_its_text():
     assert stretches[0] == "Manual\n" + blocks[0]
     assert stretches[1].startswith("Valves\n" + blocks[1])
     assert "\n".join(stretches) == packet["text"]
+
+
+@pytest.mark.parametrize(
+    "heads", [["Pumps of the north"], ["Pumps of the north", "Spare parts, and who has them"]]
+)
+def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(heads):
+    # From some length on, the text fits in a unit but not below its heading.
+    for more in range(16):
+        blocks = [" ".join([*(_sentence(i + k, 6) for k in range(11)), _sentence(i, more)]) for i in (0, 50)]
+        packet = _packet("Plant", [*heads, *blocks])
+        packet["evidence"] = packet["evidence"][-2:]
+        text = packet["text"]
+        found = units(packet)
+        assert all("valve" in text[a:b] for _, a, b, *_ in found), (
+            more,
+            [text[a:b] for _, a, b, *_ in found],
+        )
+        # No word is lost, and no unit is longer than before.
+        assert "".join("".join(text[a:b] for _, a, b, *_ in found).split()) == "".join(text.split())
+        assert all(count_tokens(index) <= UNIT for index, *_ in found)
+
+
+def test_a_list_of_headings_is_not_cut_inside_one():
+    parts = "seals and filters, valves and hoses, belts and bearings, "
+    blocks = [
+        f"## Pump {i} of the north yard: {parts[: i % 7 * 9]}all of them spare| {i}"
+        for i in range(1700, 1800)
+    ]
+    packet = _packet("Numbers", blocks)
+    text, borders = packet["text"], {0, len(packet["text"]) + 1}
+    borders |= {i + 1 for i, c in enumerate(text) if c == "\n"}
+    found = units(packet)
+    assert len(found) > 3
+    assert all(a in borders and b + 1 in borders for _, a, b, *_ in found), [
+        text[a:b][-30:] for _, a, b, *_ in found
+    ]
+
+
+def test_a_long_text_that_the_file_holds_in_its_heading_is_no_title():
+    # The first paragraph belongs to the heading, so the passage cites no block for it.
+    title = "# Work of the year › Pumps of the north"
+    packet = _packet(
+        f"{title}\n{' '.join(_sentence(i, 8) for i in range(15))}", [_sentence(i) for i in range(20, 26)]
+    )
+    text = packet["text"]
+    (_, _, first, *_), *others = units(packet)
+    assert "valve" in text[:first], text[:first]
+    assert others and all(names.startswith(title) and "valve" not in names for *_, names in others)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "**Valves**",
+        "***Valves*, 2019**",
+        "**3.** **Valves**",
+        "The valves need these parts:",
+        "**阀门**",
+        "下表列出阀门：",
+    ],
+)
+def test_a_title_in_the_text_never_ends_a_unit_apart_from_what_it_announces(title):
+    # A bold line, or one with a colon at its end, is a title that the document does not mark as a heading.
+    blocks = [_sentence(0), title, _sentence(1, 60), _sentence(2)]
+    packet = _packet("Manual", blocks)
+    first, second, *rest = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert first == f"Manual\n{blocks[0]}"
+    assert second.startswith(f"{title}\n{blocks[2]}")
+    assert "\n".join([first, second, *rest]) == packet["text"]
+
+
+@pytest.mark.parametrize("size", [300, 700])
+def test_a_paragraph_longer_than_a_passage_is_cut_where_sentences_end(tmp_path, size):
+    said = " ".join(f"Cart {n} left the yard before noon." for n in range(150))
+    path = tmp_path / "carts.md"
+    path.write_text(f"# Carts\n\n{said}\n")
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    parts = [chunk["text"].removeprefix("# Carts\n").strip() for chunk in item.chunks]
+    assert len(parts) > 1 and " ".join(parts) == said
+    assert all(part.endswith("noon.") for part in parts)
+
+
+@pytest.mark.parametrize(("words", "goes"), [(15, True), (30, True), (48, False)])
+def test_a_paragraph_that_introduces_the_next_one_goes_with_it(words, goes):
+    # A colon at the end says that the next paragraph is what this one speaks of. One that takes more than half of a
+    # unit stays: it says enough by itself, and what it introduces would have little room beside it.
+    introduction = f"{_sentence(1, words)[:-1]}:"
+    assert (UNIT // 8 < count_tokens(introduction) < UNIT // 2) == goes
+    blocks = [_sentence(0), introduction, _sentence(2, 60), _sentence(3)]
+    packet = _packet("Manual", blocks)
+    first, second, *rest = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert "\n".join([first, second, *rest]) == packet["text"]
+    assert first.endswith(blocks[0] if goes else introduction)
+
+
+@pytest.mark.parametrize("line", ["**The valves are closed.**", "Valves", "**Valve** 7 is closed", "|", "**"])
+def test_a_line_that_announces_nothing_stays_in_the_unit_above(line):
+    blocks = [_sentence(0), line, _sentence(1, 60), _sentence(2)]
+    packet = _packet("Manual", blocks)
+    first, second, *_ = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert first == f"Manual\n{blocks[0]}\n{line}" and second.startswith(blocks[2])
+
+
+def test_an_excerpt_never_ends_with_the_title_of_the_text_below_it():
+    def given(*lines, size=40):
+        """What an excerpt of `size` words gives for the first of these lines."""
+        text = "\n".join(lines)
+        a, b, _ = _units.widen(text, 0, len(lines[0]), size=size, measure=lambda text: len(text.split()))
+        return text[a:b]
+
+    above, title, below = _sentence(0, 28), "**Valves**", _sentence(1, 28)
+    # The title has room, the text that it announces has none.
+    assert given(above, title, below) == given(above, title, title, below) == above
+    # A piece of that text comes with its title, and so does the last line of the passage.
+    assert given(above, title, below, size=50).startswith(f"{above}\n{title}\nPump P-1 ")
+    assert given(above, title) == f"{above}\n{title}"
+
+
+def test_a_title_above_a_heading_goes_with_the_section_that_it_opens():
+    # The unit is half full, so that the heading starts another one.
+    blocks = [_sentence(0, 50), "**Part two**", _sentence(1, 20), _sentence(2)]
+    assert count_tokens(blocks[0]) > UNIT // 2 > count_tokens(blocks[2])
+    packet = _packet("Manual", blocks)
+    packet["text"] = packet["text"].replace(blocks[2], f"Valves\n{blocks[2]}")
+    for entry in packet["evidence"]:
+        del entry["span"]
+    assert place(packet, {f"g{i}": b for i, b in enumerate(blocks)})
+    first, second, *_ = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert first == f"Manual\n{blocks[0]}" and second.startswith(f"**Part two**\nValves\n{blocks[2]}")
+
+
+def test_a_unit_that_begins_with_a_title_stands_below_what_stood_above_it():
+    # The unit is not half full where the title and the heading come, and has no room for the text below them.
+    blocks = [_sentence(0), "**Part two**", _sentence(1, 60)]
+    packet = _packet("Manual", blocks)
+    packet["text"] = packet["text"].replace(blocks[2], f"Valves\n{blocks[2]}")
+    for entry in packet["evidence"]:
+        del entry["span"]
+    assert place(packet, {f"g{i}": b for i, b in enumerate(blocks)})
+    _, (text, start, _, _, names) = units(packet)
+    assert packet["text"].startswith("**Part two**\nValves\n", start)
+    assert text == f"Manual\nPart two\nValves\n{blocks[2]}" and names == "Manual"
 
 
 def _deck(where):
@@ -218,6 +361,14 @@ def test_an_excerpt_widens_the_unit_with_whole_lines_around_it_up_to_one_unit():
     )
 
 
+def test_a_hit_in_a_passage_that_one_excerpt_can_hold_gives_all_of_it():
+    # A deck of short slides in one passage: a hit on the last one gives those before it too, more than half of the room.
+    text = "\n".join(f"Dia {k}: la planta {k} produjo {k * 13} toneladas en marzo." for k in range(1, 19))
+    assert UNIT // 2 < count_tokens(text) <= _units.EXCERPT
+    start = text.index("Dia 18:")
+    assert _units.widen(text, start, len(text), "Informe anual") == (0, len(text), "")
+
+
 def test_the_lines_above_leave_half_of_the_room_to_the_text_that_follows():
     # Short Finnish notes above the found line, a long paragraph below it, one line of thousands of tokens.
     above = [f"Rivi {k}: lyhyt huomautus numero {k}." for k in range(60)]
@@ -275,6 +426,21 @@ def test_an_excerpt_ends_in_a_long_line_at_a_sentence_end():
     a, b, _ = _units.widen(text, start, end, "")
     assert a == 0 and end < b < len(text) and text[b - 1] == "." and text[b] == " "
     assert count_tokens(text[a:b]) <= _units.EXCERPT
+
+
+def test_an_excerpt_that_reaches_up_to_the_row_that_opens_its_group_says_it_once():
+    """The names say with a sign that its text is merged, where the row has it in each column. Above it other rows
+    begin."""
+    question = "Who carries the lantern to the gate?"
+    text = "| Number | Letter | Text |\n| --- | --- | --- |\n"
+    text += "".join(f"| 1.{n} | a | The kettle number {n} stands on the quay |\n" for n in range(40))
+    text += f"| 2. | {question} | {question} |\n"
+    text += "".join(f"|  | {letter} | The master of the yard {letter} |\n" for letter in "ABCDEFGH")
+    text += "".join(f"| 3.{n} | a | The kettle number {n} stands on the quay |\n" for n in range(40))
+    start, end = text.index("|  | F |"), text.index("\n| 3.0 |")
+    names = "| Number | Letter | Text |"
+    a, _, kept = _units.widen(text, start, end, f"{names}\n| 2. | {question} | ← |")
+    assert text.startswith("| 2. |", a) and kept == names
 
 
 def test_pages_and_unplaced_slides_share_a_unit_while_it_fits():
@@ -413,13 +579,19 @@ def test_a_unit_inside_a_group_of_rows_names_the_group(size, titled):
         assert count_tokens(unit["text"]) <= UNIT and count_tokens(unit["excerpt"]) <= UNIT + UNIT // 8
 
 
-def test_rows_of_sums_and_tables_without_names_repeat_no_label():
+def test_rows_of_sums_repeat_no_label():
     rows = [["", "", f"2024-{i % 12 + 1:02}-{i % 28 + 1:02}", f"{i * 3}"] for i in range(400)]
-    named = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
-    bare = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
-    for packet in (named, bare):
-        assert len(packet.units) > 3
-        assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
+    packet = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
+    assert len(packet.units) > 3
+    assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
+
+
+def test_a_table_without_names_repeats_the_label_of_its_rows():
+    packet = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
+    assert len(packet.units) > 3
+    for unit in packet.units[1:]:
+        # The label, and not the values beside it, which are those of another row.
+        assert "Ulm" in unit["text"] and "pumps" not in unit["text"] + unit["excerpt"], unit["text"][:200]
 
 
 def test_a_line_of_names_keeps_every_column_or_none():
@@ -487,6 +659,69 @@ def test_one_long_line_is_cut_between_words_into_units_that_fit():
     for index_text, start, end, *_ in found:
         assert count_tokens(index_text) <= UNIT
         assert end == len(line) or line[end - 1] == " "
+
+
+def test_a_sentence_ends_where_the_plain_pattern_finds_it():
+    from doctwill._units import sentence_end
+
+    # The same rule read from left to right: what stands before a point, the sign, what closes behind it.
+    plain = re.compile(r"(?:(?<!\b\w)(?<!\b\d\d)\.|[!?…])[\"'”’»)\]*_]*\s+(?=(\S))|[。！？][”’」』）]*")
+
+    def last(text, start, end):
+        found = None
+        for m in plain.finditer(text, start, end + 1):
+            if m.end() <= end and not (m[1] and (m[1].islower() or m[1].isnumeric())):
+                found = m.end()
+        return found
+
+    pick = random.Random(1223)
+    signs, words = (
+        ".!?…。！？\"'”’»)]*_」』） \n\u00a07Aaéß水",
+        ["12", " No", "Dr", ". ", "! ", "? ", "。」", "ab.", " J.", " 2."],
+    )
+    ends = 0
+    for _ in range(20_000):
+        text = "".join(pick.choices([*signs, *words], k=pick.randrange(1, 24)))
+        start = pick.randrange(len(text) + 1)
+        end = pick.randrange(start, len(text) + 1)
+        assert sentence_end(text, start, end) == last(text, start, end), (text, start, end)
+        ends += sentence_end(text, start, end) is not None
+    assert ends > 5_000
+
+
+@pytest.mark.parametrize(
+    ("sentence", "ends"),
+    [
+        # No sentence ends before a number or a small letter.
+        (
+            "De pomp Nr. {k} levert ca. 3.5 liter (zie blz. 4) aan het bekken van Aldby.",
+            ("bekken van Aldby.",),
+        ),
+        ("Is pump {k} safe? “It is,” says the report of the third year.", ("third year.", "safe?")),
+        ("第{k}台水泵每天向水池供水十二升，并在夜间停止运行。", ("夜间停止运行。",)),
+    ],
+)
+def test_one_long_line_is_cut_where_a_sentence_ends(sentence, ends):
+    space = " " if sentence.isascii() or "“" in sentence else ""
+    line = space.join(sentence.format(k=k) for k in range(1, 120))
+    packet = {"kind": "text", "text": line, "evidence": [{"id": "g1"}]}
+    found = units(packet)
+    assert len(found) > 3 and "".join(line[a:b] for _, a, b, *_ in found) == line
+    for index_text, start, end, *_ in found:
+        assert count_tokens(index_text) <= UNIT and line[start:end].rstrip().endswith(ends)
+    # Each unit is filled with as many sentences as it can hold.
+    assert all(count_tokens(text) > UNIT - 40 for text, *_ in found[:-1])
+
+
+def test_the_rest_of_a_long_line_shares_a_unit_with_the_lines_below_it():
+    paragraph = " ".join(f"De pomp {k} levert twaalf liter per seconde aan het bekken." for k in range(32))
+    below = ["Het bekken ligt in het noorden.", "Het is in 1998 gebouwd."]
+    packet = _packet("Pompen", [paragraph, *below])
+    text = packet["text"]
+    found = units(packet)
+    assert UNIT < count_tokens(paragraph) < 2 * UNIT and len(found) == 2
+    assert text[found[1][1] :].startswith("De pomp") and found[1][2] == len(text)
+    assert found[1][3] == ["g0", "g1", "g2"]
 
 
 def test_short_lines_with_repeated_and_distinct_owners_keep_exact_unit_boundaries():
@@ -646,11 +881,11 @@ def test_each_table_of_a_passage_names_its_own_rows_and_prose_after_a_table_name
         part = "prose" if a >= after else "fees" if a >= second else "flows"
         seen.add(part)
         # The heading of the passage, then the column names of the table that the unit's rows belong to. A unit
-        # that starts with the column names of its table repeats nothing.
+        # that starts with the column names of its table has them already.
         if part == "flows":
             assert names == "Planta de agua\n| Bomba | Caudal |" and "Cliente" not in unit["text"]
         elif a == second:
-            assert names == "" and "Bomba" not in unit["text"]
+            assert names == "Planta de agua" and "Bomba" not in unit["text"]
         elif part == "fees":
             assert names == "Planta de agua\n| Cliente | Tarifa |" and "Bomba  Caudal" not in unit["text"]
         else:
@@ -801,6 +1036,41 @@ def test_rows_are_also_cut_where_only_the_names_are_too_long_for_a_unit():
             for told in (unit["text"], unit["excerpt"]):
                 assert towns[value[0]] in told and f"Reading {int(value[1:])} of the main valve" in told, unit
     assert len(seen) == 240
+
+
+@pytest.mark.parametrize(
+    "labels", [("Westfield", "Steel"), ("7", "Westfield", "Steel"), ("Westfield", "Steel", "Rolled")]
+)
+def test_a_part_of_a_row_gives_all_the_labels_at_its_left(labels):
+    names = [
+        *(f"Key {k}" for k in range(len(labels))),
+        *(f"Reading {c} of the main valve" for c in range(80)),
+    ]
+    rows = [
+        [*labels, *(f"1{c:03}" for c in range(80))],
+        ["8", "Kiel", "Brass", "Cast"][-len(labels) :] + ["2"] * 80,
+    ]
+    lines = [f"| {' | '.join(row)} |" for row in (names, *rows)]
+    text = "\n".join([lines[0], "| --- " * len(names) + "|", *lines[1:]])
+    seen = 0
+    for unit in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units:
+        assert count_tokens(unit["text"]) <= UNIT
+        if found := re.findall(r"\b1\d{3}\b", text[slice(*unit["span"])]):
+            seen += len(found)
+            assert all(label in unit[told] for label in labels for told in ("text", "excerpt")), unit
+    assert seen == 80
+
+
+def test_a_word_behind_an_amount_is_no_label_of_its_row():
+    names = ["Yard", "Year", "Goods", *(f"Reading {c} of the main valve" for c in range(80))]
+    row = ["Westfield", "12.5", "Steel", *(f"1{c:03}" for c in range(80))]
+    text = f"| {' | '.join(names)} |\n{'| --- ' * len(names)}|\n| {' | '.join(row)} |"
+    parts = [
+        u
+        for u in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units
+        if "Westfield" in u["text"]
+    ]
+    assert len(parts) > 2 and sum("Steel" in unit["text"] for unit in parts) == 1
 
 
 def test_a_row_of_many_columns_is_cut_in_linear_time():

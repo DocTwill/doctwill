@@ -44,14 +44,15 @@ def test_nested_tables_and_presentation_wrappers(tmp_path):
     p = tmp_path / "notice.htm"
     p.write_text("""<table role="presentation"><tr><td>Memo
     <table><tr><td>quoted &amp; billed<table><tr><td colspan=2>SKU|14</td></tr>
-    <tr><td>A<br>B</td><td>4 &lt; 5</td></tr></table></td><td hidden>skip</td><td>paid</td></tr></table>
+    <tr><td>A<br>B</td><td>4 &lt; 5</td></tr><tr><td>C</td><td>6</td></tr></table></td><td hidden>skip</td>
+    <td>paid</td></tr></table>
     </td></tr></table>""")
     d = doctwill.load(p, include_table_cells=True)
     assert len(d.tables) == 2
     assert d.tables[1]["parent_cell"] == {"table_index": 0, "row": 1, "column": 1}
     assert d.content.count("SKU|14") == 1 and "skip" not in d.content
     assert d.tables[1]["cells"][1]["text"] == "A\nB"
-    assert "4 &lt; 5" in d.content
+    assert ">4 < 5</t" in d.content and "| quoted & billed | paid |" in d.content
     assert any(r["type"] == "inside" for r in doctwill.read_layout(p).relations)
 
 
@@ -85,7 +86,7 @@ def test_namespaced_cals_math_and_claim_scope(tmp_path):
     <tbody><row><entry morerows="1">Line</entry><entry spanname="wide">Limits</entry></row>
     <row><entry>0.006</entry><entry>0.009</entry></row></tbody></tgroup></table></filing>""")
     doc = doctwill.load(p)
-    assert "C_{2}H_{4}" in doc.content and "x^{2}" in doc.content
+    assert "C<sub>2</sub>H<sub>4</sub>" in doc.content and "x^{2}" in doc.content
     assert len(doc.tables[0]["merges"]) == 2
     chunks = doctwill.read_layout(p).chunks(150)
     (selected,) = [c for c in chunks if "arrangement" in c.text]

@@ -5,8 +5,12 @@
 //! writer knows which signs it added. One that escapes text says so with [`Builder::escaped`]. Text
 //! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
 //! as its own words, and they stay.
-use crate::{Builder, Document, Format, Kind};
-use std::{borrow::Cow, collections::HashMap};
+use crate::{Builder, Document, Format, Kind, Result, Source, marks::parts};
+use serde_json::Value;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 impl Builder {
     /// Says that the last block was written with the escapes of Markdown.
@@ -20,10 +24,69 @@ impl Builder {
         }
     }
 
+    /// Writes the sign of a picture whose content the text does not have: `<!-- picture -->`, with what
+    /// somebody wrote about it inside: `<!-- picture: … -->`. No page of the file shows that sentence, so
+    /// it does not stand among its words. `shown` is what a passage gets of it, with its
+    /// [marks](crate::marks), or nothing.
+    pub fn picture(&mut self, description: &str, shown: &str, source: Source) -> Result<()> {
+        let words = description.split_whitespace().collect::<Vec<_>>();
+        // What would end the sign.
+        let words = words
+            .join(" ")
+            .replace("-->", "-- >")
+            .replace("--!>", "-- !>");
+        let sign = match words.as_str() {
+            "" => "<!-- picture -->".into(),
+            words => format!("<!-- picture: {words} -->"),
+        };
+        self.block(&sign, Kind::Image, source, None)?;
+        let plain = parts(shown).0.into_owned();
+        self.doc.unescaped.insert(self.doc.blocks.len() - 1, plain);
+        Ok(())
+    }
+
+    /// Whether the text is nothing but signs of pictures that nobody described. Then none is left: a
+    /// file without words has no text.
+    pub fn unsign(&mut self) -> bool {
+        let doc = &mut self.doc;
+        let bare = |(at, block): (usize, &crate::Block)| {
+            block.kind == Kind::Image && doc.unescaped.get(&at).is_some_and(String::is_empty)
+        };
+        if doc.blocks.is_empty() || !doc.blocks.iter().enumerate().all(bare) {
+            return false;
+        }
+        let mut at = 0;
+        let mut pieces = Vec::new();
+        for block in std::mem::take(&mut doc.blocks) {
+            pieces.push(doc.content.get(at..block.start).unwrap_or_default().trim());
+            at = block.end;
+        }
+        pieces.push(doc.content.get(at..).unwrap_or_default().trim());
+        pieces.retain(|piece| !piece.is_empty());
+        doc.content = pieces.join("\n\n");
+        doc.unescaped.clear();
+        true
+    }
+
     /// Drops the blocks from `count` on.
     pub fn truncate_blocks(&mut self, count: usize) {
         self.doc.blocks.truncate(count);
         self.doc.unescaped.split_off(&count);
+    }
+}
+
+/// The description in the sign of a picture, which is empty when nobody wrote one. `None` for any other
+/// text.
+pub fn described(sign: &str) -> Option<&str> {
+    let inside = sign
+        .trim()
+        .strip_prefix("<!-- picture")?
+        .strip_suffix("-->")?;
+    let inside = inside.trim_end();
+    if inside.is_empty() {
+        Some(inside)
+    } else {
+        inside.strip_prefix(": ")
     }
 }
 
@@ -51,6 +114,18 @@ impl Document {
         })
     }
 
+    /// The blocks that passages leave out: the number that only says which slide this is, and the words of
+    /// a foot that an earlier slide has said. `metadata["page_furniture"]` names them.
+    #[doc(hidden)]
+    pub fn aside(&self) -> HashSet<usize> {
+        let lines = self.metadata.fields.get("page_furniture");
+        let lines = lines.and_then(Value::as_array).into_iter().flatten();
+        let place = |line: &Value, key: &str| usize::try_from(line.get(key)?.as_u64()?).ok();
+        let blocks =
+            lines.filter_map(|line| Some(place(line, "start_block")?..place(line, "end_block")?));
+        blocks.flatten().take(self.blocks.len()).collect()
+    }
+
     /// Table rows of this document as the file has them. Those of a Markdown file are the lines of
     /// their author, and each sign in them stays.
     #[doc(hidden)]
@@ -66,7 +141,7 @@ impl Document {
 /// something stay. A bar inside a cell keeps its backslash: without it the row would have one cell
 /// more. `<br>` is a line break of the cell. Rows in HTML, and the lines around them, stay as they are.
 fn rows(text: &str) -> Cow<'_, str> {
-    if !text.contains(['\\', '&', '<']) {
+    if !text.contains('\\') {
         return text.into();
     }
     let mut out = String::with_capacity(text.len());
@@ -87,29 +162,22 @@ fn rows(text: &str) -> Cow<'_, str> {
 
 fn row(line: &str, out: &mut String) {
     let mut rest = line;
-    while let Some(at) = rest.find(['\\', '&', '<']) {
+    while let Some(at) = rest.find('\\') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        // What `cell` of the table writer put in.
-        let found = [
-            ("\\\\", "\\"),
-            ("\\|", "\\|"),
-            ("&lt;", "<"),
-            ("&amp;", "&"),
-        ];
-        if let Some((from, to)) = found.iter().find(|(from, _)| rest.starts_with(from)) {
-            out.push_str(to);
-            rest = &rest[from.len()..];
-        } else {
-            out.push_str(&rest[..1]);
-            rest = &rest[1..];
-        }
+        let (from, to) = match rest.as_bytes().get(1) {
+            Some(b'|') => (0, 2),
+            Some(sign) if sign.is_ascii_punctuation() => (1, 2),
+            _ => (0, 1),
+        };
+        out.push_str(&rest[from..to]);
+        rest = &rest[to..];
     }
     out.push_str(rest);
 }
 
-/// Text without its escapes, or None where it has none.
-fn unescape(text: &str) -> Option<String> {
+/// `text` without the backslashes of Markdown, or None where it has none.
+pub fn unescape(text: &str) -> Option<String> {
     let escapes = escapes(text);
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -121,11 +189,14 @@ fn unescape(text: &str) -> Option<String> {
     (!escapes.is_empty()).then_some(out)
 }
 
-/// Where the backslashes stand that Markdown needs in front of punctuation. In code and in the
-/// address of a link, a backslash is a sign of its own.
-pub fn escapes(text: &str) -> Vec<usize> {
+/// Where the backslashes stand that Markdown needs in front of punctuation. In code a backslash is a
+/// sign of its own.
+fn escapes(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
+    if !text.contains('\\') {
+        return found;
+    }
     let escape = |at: usize| {
         bytes[at] == b'\\'
             && bytes
@@ -159,8 +230,14 @@ pub fn escapes(text: &str) -> Vec<usize> {
                 at = ends.get(&at).copied().unwrap_or(at + length);
             }
             b']' if bytes.get(at + 1) == Some(&b'(') => {
-                let address = bytes[at + 2..].iter();
-                at += 2 + address.take_while(|b| !matches!(b, b' ' | b')')).count();
+                at += 2;
+                while at < bytes.len() && !matches!(bytes[at], b' ' | b')') {
+                    if escape(at) {
+                        found.push(at);
+                        at += 1;
+                    }
+                    at += 1;
+                }
             }
             _ => at += 1,
         }
@@ -215,8 +292,8 @@ mod tests {
             ),
             (r"\`no\* code\`", "`no* code`"),
             (
-                r#"[a \[1\]](file:///c:\_x\_y "see \*") \_"#,
-                r#"[a [1]](file:///c:\_x\_y "see *") _"#,
+                r#"[a \[1\]](file:///c:\\_x\\_y?a\&amp;b "see \*") \_"#,
+                r#"[a [1]](file:///c:\_x\_y?a&amp;b "see *") _"#,
             ),
             (r"end\", r"end\"),
             (r"line\ break", r"line\ break"),
@@ -233,20 +310,14 @@ mod tests {
     #[test]
     fn rows_give_each_cell_as_the_file_has_it() {
         for (markdown, text) in [
-            (
-                r"| R&amp;D \| x | p &lt; 0.05 |",
-                r"| R&D \| x | p < 0.05 |",
-            ),
+            (r"| R&D \| x | 2\*3\*4 |", r"| R&D \| x | 2*3*4 |"),
             // What the file itself writes as `&amp;` and `\\` stays so.
-            (r"| AT&amp;amp;T | \\\\server |", r"| AT&amp;T | \\server |"),
-            (r"| a\\ | `c` *x* |", r"| a\ | `c` *x* |"),
+            (r"| AT\&amp;T | \\\server |", r"| AT&amp;T | \\server |"),
+            (r"| C:\new\ | `c` *x* |", r"| C:\new\ | `c` *x* |"),
+            (r"| one<br>two < 3 | \<br> |", "| one<br>two < 3 | <br> |"),
             (
-                "| one<br>two &lt; 3 | &lt;br> |",
-                "| one<br>two < 3 | <br> |",
-            ),
-            (
-                "| a | b |\n| --- | --- |\n| &lt;n/a> |  |",
-                "| a | b |\n| --- | --- |\n| <n/a> |  |",
+                "| a | b |\n| --- | --- |\n| \\<b> |  |",
+                "| a | b |\n| --- | --- |\n| <b> |  |",
             ),
             (
                 "<table>\n<tr><td>R&amp;D</td></tr>",

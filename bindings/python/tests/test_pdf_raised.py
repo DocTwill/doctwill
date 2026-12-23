@@ -1,0 +1,389 @@
+"""Raised and lowered runs of a PDF keep their height as `<sup>` and `<sub>`.
+
+"10" with a small 3 above the line is no 103, and 1,234 with the mark of a note
+is no 1,2342. A run is marked where the page leaves no doubt: it is smaller than
+the word it touches or raised by the file itself (`Ts`, ISO 32000-1, 9.3.7), and
+stands off its line. Fractions, ordinals, small capitals, labels and letters
+that the page also shows on the line stay as they are.
+"""
+
+import doctwill
+import pytest
+import test_raised_text as common
+from test_pdf_paint import canvas
+from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
+
+BODY = 12
+
+
+def runs(x, y, *parts, size=BODY):
+    """One line from left to right. A part is a text, or (text, size, rise), or
+    (text, size, rise, gap) with an empty space before it."""
+    out = []
+    for part in parts:
+        text, own, rise, gap = (*part, 0) if len(part) == 3 else part
+        x += gap
+        out.append(b"BT /F1 %g Tf 1 0 0 1 %.3f %.3f Tm (%s) Tj ET" % (own, x, y + rise, text))
+        x += w(text.replace(b"\\", b""), own)
+    return b"\n".join(out)
+
+
+def body(text):
+    return (text, BODY, 0)
+
+
+def up(text, size=7, rise=4, gap=0):
+    return (text, size, rise, gap)
+
+
+def down(text, size=7, rise=-2, gap=0):
+    return (text, size, rise, gap)
+
+
+LINK = b"<</Type/Annot/Subtype/Link/Rect[%g %g %g %g]/Border[0 0 0]/A<</S/URI/URI(%s)>>>>"
+
+
+def load(tmp_path, *content, links=(), **options):
+    """A page with these runs. Each link is (x0, y0, x1, y1, address)."""
+    notes = {7 + k: LINK % link for k, link in enumerate(links)}
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>/Annots[%s]>>" % b" ".join(b"%d 0 R" % n for n in notes),
+        4: stream(b"\n".join(content)),
+        5: FONT,
+        6: DESCRIPTOR,
+        **notes,
+    }
+    return doctwill.load(str(write(tmp_path / "raised.pdf", objects)), **options)
+
+
+def read(tmp_path, *content, **options):
+    return " ".join(load(tmp_path, *content, **options).content.split())
+
+
+@pytest.mark.parametrize(
+    ("line", "wanted"),
+    [
+        ([body(b"about 10"), up(b"3"), body(b" cells")], "about 10<sup>3</sup> cells"),
+        ([body(b"a field of 25 m"), up(b"2"), body(b" of sand")], "25 m<sup>2</sup> of sand"),
+        ([body(b"at 1650 cm"), up(b"-1"), body(b" there")], "1650 cm<sup>-1</sup> there"),
+        (
+            [body(b"with CO"), down(b"2"), body(b" and H"), down(b"2"), body(b"O")],
+            "with CO<sub>2</sub> and H<sub>2</sub>O",
+        ),
+        (
+            [body(b"of biomolecules."), up(b"147"), body(b" Their form")],
+            "biomolecules.<sup>147</sup> Their form",
+        ),
+        ([body(b"a sum of 1,234"), up(b"2"), body(b" dollars")], "1,234<sup>2</sup> dollars"),
+        (
+            [body(b"John Miller"), up(b"1,2,*"), body(b" and Ann Lee"), up(b"1")],
+            "John Miller<sup>1,2,*</sup> and Ann Lee<sup>1</sup>",
+        ),
+        ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup> Department of History"),
+        ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
+        ([body(b"the loss V"), down(b"out"), body(b" is")], "the loss V<sub>out</sub> is"),
+        (
+            [body(b"the tRNA"), up(b"His"), body(b" and Kup"), down(b"DMR_40"), body(b" of")],
+            "the tRNA<sup>His</sup> and Kup<sub>DMR_40</sub> of",
+        ),
+        # a word of its own keeps its blank
+        ([body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of")], "Ann Smith <sup>Director</sup> of"),
+    ],
+    ids=[
+        "power",
+        "unit",
+        "negative",
+        "formula",
+        "note",
+        "amount",
+        "authors",
+        "before",
+        "apart",
+        "index",
+        "words",
+        "title",
+    ],
+)
+def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
+    text = read(tmp_path, runs(72, 700, *line))
+    assert wanted in text, text
+
+
+def test_an_index_behind_a_letter_with_an_accent_of_its_own(tmp_path):
+    """TeX draws the accent by itself over its letter. The index belongs to the letter, and what follows in the line
+    is found again only if none before it is left out."""
+    tilde = (b"\x98", BODY, 0, -w(b"z", BODY) + 1)
+    rest = (body(b" = z"), down(b"0"), body(b"/w"), down(b"s"))
+    text = read(tmp_path, runs(72, 700, body(b"defined as z"), tilde, down(b"0"), *rest))
+    assert text.count("<sub>0</sub>") == 2 and text.endswith("= z<sub>0</sub>/w<sub>s</sub>"), text
+
+
+@pytest.mark.parametrize(
+    ("short", "wanted"),
+    [
+        ((body(b"H"), down(b"2"), body(b"O")), "H<sub>2</sub>O"),
+        ((body(b"3"), up(b"1"), body(b"/"), down(b"2", 7, 0)), "3 1/2"),
+    ],
+    ids=["index", "fraction"],
+)
+def test_a_short_line_is_marked_alone_and_beside_other_words(tmp_path, short, wanted):
+    """It is too short to be told by its letters. One that stands alone was found, and then none was looked for that
+    stands beside others: 3 1/2 in one line and 31/2 in the next."""
+    alone, beside = runs(72, 700, *short), runs(72, 640, *short)
+    text = read(tmp_path, alone, beside, runs(112, 640, body(b"4 and 5 for the longer ones")))
+    assert text == f"{wanted} {wanted} 4 and 5 for the longer ones"
+
+
+def test_a_rise_that_the_file_sets_is_marked_at_any_size(tmp_path):
+    for size in (7, 12):
+        text = read(
+            tmp_path,
+            b"BT /F1 12 Tf 72 700 Td (about 10) Tj /F1 %d Tf 4 Ts (3) Tj "
+            b"/F1 12 Tf 0 Ts ( cells were seen) Tj ET" % size,
+        )
+        assert "about 10<sup>3</sup> cells" in text, text
+
+
+def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
+    # ReportLab changes only the rise between them.
+    text = read(
+        tmp_path,
+        b"BT /F1 12 Tf 72 700 Td (the ion SO) Tj -2 Ts /F1 8 Tf (4) Tj 4 Ts (2-) Tj "
+        b"0 Ts /F1 12 Tf ( was found) Tj ET",
+    )
+    assert "SO<sub>4</sub><sup>2-</sup> was" in text, text
+
+
+@pytest.mark.parametrize(
+    "part, wanted",
+    [
+        (0, "[Anna One](https://example.org/a)<sup>1</sup>, Berta Two<sup>2</sup> and more"),
+        (1, "Anna One[<sup>1</sup>](https://example.org/a), Berta Two<sup>2</sup> and more"),
+        (2, "Anna One<sup>1</sup>[, Berta Two](https://example.org/a)<sup>2</sup> and more"),
+    ],
+)
+def test_a_run_beside_or_in_a_link(tmp_path, part, wanted):
+    """The address of a link stands between a name and its number in the text, and not
+    on the page."""
+    line = [body(b"Anna One"), up(b"1"), body(b", Berta Two"), up(b"2"), body(b" and more")]
+    start = [72 + sum(w(text, size) for text, size, *_ in line[:n]) for n in (part, part + 1)]
+    link = (start[0] + 0.5, 717, start[1] - 0.5, 731, b"https://example.org/a")
+    text = read(tmp_path, runs(72, 720, *line), links=[link])
+    assert wanted in text, text
+
+
+def test_a_mark_in_a_cell(tmp_path):
+    rules = b"".join(
+        b"%d %d m %d %d l S\n" % at
+        for at in [(72, y, 372, y) for y in (600, 630, 660, 690)] + [(x, 600, x, 690) for x in (72, 222, 372)]
+    )
+    doc = load(
+        tmp_path,
+        rules,
+        runs(80, 670, body(b"Area")),
+        runs(230, 670, body(b"Size in m"), up(b"2")),
+        runs(80, 640, body(b"North")),
+        runs(230, 640, body(b"12.3"), up(b"a")),
+        runs(80, 610, body(b"South")),
+        runs(230, 610, body(b"45.6")),
+    )
+    text = doc.content
+    assert "Size in m<sup>2</sup>" in text and "12.3<sup>a</sup>" in text, text
+    for block in doc.blocks:
+        own = text.encode()[block["start"] : block["end"]].decode()
+        assert own.count("<su") == own.count("</su") and own == own.strip(), text
+
+
+def ruled(tmp_path, rows, edges=(72, 262, 432), **options):
+    """A table with lines around its cells: `^3^` stands raised and `~2~` lowered. A text that is
+    alone in its row has all columns."""
+    top, height = 700, 24
+    ys = [top - height * n for n in range(len(rows) + 1)]
+    lines = [(edges[0], y, edges[-1], y) for y in ys]
+    for y, row in zip(ys, rows, strict=False):
+        inner = edges if len(row) > 1 else (edges[0], edges[-1])
+        lines += [(x, y - height, x, y) for x in inner]
+    rules = b"".join(b"%d %d m %d %d l S\n" % line for line in lines)
+    kinds = {"sup": up, "sub": down, None: body}
+    cells = [
+        runs(x + 6, y - 16, *(kinds[kind](part.encode()) for part, kind in common.pieces(text)))
+        for y, row in zip(ys, rows, strict=False)
+        for x, text in zip(edges, row, strict=False)
+    ]
+    return load(tmp_path, rules, *cells, **options)
+
+
+def test_a_table_gives_what_it_gives_in_every_other_format(tmp_path):
+    doc = ruled(tmp_path, common.ROWS, include_table_cells=True)
+    assert common.MARKDOWN in doc.content, doc.content
+    [table] = doc.tables
+    assert table["headers"] == common.VALUES[0]
+    assert [cell["text"] for cell in table["cells"]] == [text for row in common.VALUES for text in row]
+
+
+def test_the_stars_of_two_cells_are_no_emphasis(tmp_path):
+    rows = [
+        ["Factors of the model"],
+        ["Age", "1.04 [1.02-1.06]^*^", "-0.32^**^", "0.51^**^"],
+        ["Height", "2.68 [1.41-5.09]^*^", "-0.17^**^", "0.48"],
+        ["Mass", "1.75 [1.01-3.04]", "0.21", "0.06"],
+    ]
+    content = ruled(tmp_path, rows, (72, 162, 292, 362, 432)).content
+    assert (
+        "<td>1.04 [1.02-1.06]<sup>*</sup></td><td>-0.32<sup>**</sup></td><td>0.51<sup>**</sup></td>"
+        in content
+    ), content
+    assert "<td>-0.17<sup>**</sup></td><td>0.48</td>" in content, content
+
+
+def test_passages_and_search_text_of_a_table(tmp_path):
+    ruled(tmp_path, common.ROWS)
+    [result] = doctwill.ingest(str(tmp_path / "raised.pdf"))
+    text = "\n".join(packet["text"] for packet in result.chunks)
+    assert common.MARKDOWN in text, text
+    search = "\n".join(unit["text"] for packet in result.chunks for unit in packet.units)
+    assert "<" not in search and "Area, m2" in search and "CO2 in air  10^3" in search, search
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # an ordinal
+        [body(b"on the 7"), up(b"th"), body(b" of May in 1")],
+        # fractions, with a slash and without
+        [body(b"add 2 "), up(b"1"), body(b"/"), down(b"2", rise=-1), body(b" cups of milk")],
+        [
+            body(b"add 2"),
+            up(b"1", rise=4, gap=1.5),
+            down(b"2", rise=-4, gap=-w(b"1", 7)),
+            body(b" cups of milk"),
+        ],
+        # small capitals stand on the line
+        [body(b"by J"), up(b"OHN", 9, 0), body(b" and S"), up(b"MITH", 9, 0)],
+        # a label beside a word, not at it
+        [body(b"Total sum"), up(b"net", 7, 4, 6), body(b" of the year")],
+        # a line of small print behind a large word
+        [body(b"Total"), up(b"all sums in thousands of dollars", 7, 4)],
+    ],
+    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line"],
+)
+def test_other_small_runs_stay_plain(tmp_path, line):
+    text = read(tmp_path, runs(72, 700, *line))
+    assert "<su" not in text, text
+
+
+@pytest.mark.parametrize("size", [BODY, 7])
+def test_a_fraction_is_parted_from_the_whole_number_before_it(tmp_path, size):
+    """33⅓ % is no 331/3 %."""
+
+    def number(whole, high, low):
+        return [body(whole), up(high), (b"/", size, 0), (low, 7, 0)]
+
+    text = read(
+        tmp_path,
+        runs(72, 700, *number(b"It may not exceed 33", b"1", b"3"), body(b"% of the sum")),
+        runs(72, 660, *number(b"A pipe of 2", b"7", b"16"), body(b" inches, or 7/16 of them")),
+    )
+    assert "exceed 33 1/3% of the sum" in text and "of 2 7/16 inches, or 7/16 of" in text, text
+
+
+def test_a_fraction_behind_a_whole_number_in_a_cell(tmp_path):
+    rows = [["Size", "Name"], ["19^1^/~2~", "small"], ["23", "large"]]
+    doc = ruled(tmp_path, rows, include_table_cells=True)
+    assert "| 19 1/2 | small |" in doc.content, doc.content
+    assert "19 1/2" in [cell["text"] for cell in doc.tables[0]["cells"]]
+
+
+def test_a_raised_sign_is_no_ornament(tmp_path):
+    """The mark of a note at the end of its line, before its note, and behind a number that bears it."""
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Open from 8 to 19"), up(b"*")),
+        runs(72, 640, body(b"John Miller"), up(b"1"), up(b","), up(b"*")),
+        runs(72, 580, body(b"The members of the board, all of them")),
+        runs(72, 520, body(b"The table is made of Corian"), up(b"\xae")),
+        runs(72, 120, up(b"*", 6, 3), (b"Corresponding author. Tel.: 251", 9, 0, 3)),
+        runs(72, 100, up(b"#", 6, 3), (b"Both of them did the same work", 9, 0, 0)),
+    )
+    assert "8 to 19<sup>*</sup>" in text and "John Miller<sup>1,*</sup>" in text, text
+    assert "<sup>*</sup> Corresponding author" in text and "<sup>#</sup>Both of them" in text, text
+    # The sign of a trade mark is raised by custom.
+    assert "made of Corian\xae" in text, text
+
+
+@pytest.mark.parametrize("size, rise, star", [(11, 8, "<sup>*</sup>"), (20, 0, "*")])
+def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path, size, rise, star):
+    path = tmp_path / "heading.pdf"
+    page = canvas(path)
+    text = page.beginText(72, 700)
+    # Two looks in one line: the second run begins with a blank.
+    for font, points, off, part in [
+        ("Helvetica-BoldOblique", 20, 0, "The Summer Book"),
+        ("Helvetica-Bold", 20, 0, " by Ann Lee"),
+        ("Helvetica-Bold", size, rise, "*"),
+    ]:
+        text.setFont(font, points)
+        text.setRise(off)
+        text.textOut(part)
+    text.setRise(0)
+    page.drawText(text)
+    page.setFont("Helvetica", 11)
+    for n in range(6):
+        page.drawString(
+            72, 660 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour."
+        )
+    page.save()
+    content = doctwill.load(path).content
+    assert content.startswith(f"# The Summer Book by Ann Lee{star}\n"), content
+
+
+@pytest.mark.parametrize("mark", ["", "*", "\u2020"])
+def test_the_end_of_a_sentence_in_large_type_is_no_heading(tmp_path, mark):
+    """The mark of a note can stand behind its full stop."""
+    path = tmp_path / "piece.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 20)
+    page.drawString(72, 700, f"members of the community.{mark}")
+    page.setFont("Helvetica", 11)
+    for n in range(6):
+        page.drawString(
+            72, 640 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour."
+        )
+    page.save()
+    content = doctwill.load(path).content
+    assert content.startswith(f"members of the community.{mark}\n"), content
+
+
+@pytest.mark.parametrize(
+    ("price", "words"),
+    [
+        ([(b"$", 16, 9), (b"49", 27, 0), (b".99", 16, 9)], "$49"),
+        ([(b"94,-", 30, 0), (b" $", 12, 0)], "94,- $"),
+    ],
+)
+def test_a_price_keeps_its_small_sign_of_money(tmp_path, price, words):
+    """On a poster the sign is much smaller than the number, and no word stands beside them."""
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Brushes for the carpet")),
+        runs(72, 660, *price),
+        runs(72, 620, body(b"In stores of the town from the first of May")),
+    )
+    assert words in text.replace("*", ""), text
+
+
+def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
+    raised = [body(b"we saw 10"), up(b"3"), body(b" cells")]
+    text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"we saw 103 cells")))
+    assert "<su" not in text, text
+    # What stands beside them tells them apart.
+    text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"they took 103 mice")))
+    assert "we saw 10<sup>3</sup> cells" in text and "took 103 mice" in text, text
+
+
+def test_stars_of_emphasis_are_no_marks(tmp_path):
+    text = read(tmp_path, runs(72, 700, body(b"a value of 0.45"), up(b"***"), body(b" here")))
+    assert "0.45<sup>***</sup> here" in text, text

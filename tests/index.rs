@@ -38,6 +38,10 @@ fn table_rows_become_their_cells() {
             r"| C:\\tmp | a \| b | 5 &lt; 6 &amp; 7 | one<br>two |",
             r"C:\tmp  a | b  5 < 6 & 7  one two",
         ),
+        (
+            r"| R&D | p < 0.05 | a > b | &lt;b> | &amp;copy |",
+            "R&D  p < 0.05  a > b  <b>  &copy",
+        ),
         ("| **Total** | `a \\| b` |", "Total  `a \\| b`"),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
@@ -147,11 +151,22 @@ fn rows_of_merged_tables_become_their_cells() {
     let table = "<table>\n<tr><th rowspan=\"2\">Item</th><th colspan=\"2\">A &amp; B</th></tr>\n\
                  <tr><td>1 &lt; 2</td><td></td></tr>\n</table>\n<!-- Merged: R1C1:R2C1 -->";
     assert_eq!(index_text(table), "Item  A & B\n1 < 2");
+    let bare = "<tr><td>1 < 2 & 3 > 2</td><td><</td><td>&lt;b> <<br>&lt;/td></td></tr>";
+    assert_eq!(index_text(bare), "1 < 2 & 3 > 2  <  <b> < </td>");
     // Both ends can be cut, also inside a tag.
-    assert_eq!(
-        index_text("wspan=\"2\">Item</td><td>B</td></tr>\n<tr><td>C</td><td cols"),
-        "Item  B\nC"
-    );
+    for (cut, rest) in [
+        (
+            "wspan=\"2\">Item</td><td>B</td></tr>\n<tr><td>C</td><td cols",
+            "Item  B\nC",
+        ),
+        ("d>Item</td><td>B</td></tr>\n<tr><td>C</td><", "Item  B\nC"),
+        (
+            "and y > 3</td><td>B</td></tr>\n<tr><td>x < 5",
+            "and y > 3  B\nx < 5",
+        ),
+    ] {
+        assert_eq!(index_text(cut), rest);
+    }
     for foreign in [
         "<td>loose</td>",
         "<tr><td class=\"x\">a</td></tr>",
@@ -171,8 +186,53 @@ fn strong_marks_go_only_where_they_are_emphasis() {
             "Total 12, -5 °C and (a).",
         ),
         ("***Note:*** use **C++**", "Note: use C++"),
+        ("*one, **two*** three", "*one, two* three"),
+        ("***one,** two* three", "*one, two* three"),
+        (
+            "The **Gender  \nAppraisal** of",
+            "The Gender  \nAppraisal of",
+        ),
         ("共**十二**個，**總計**：12", "共十二個，總計：12"),
         ("**kw: `**kwargs`** and **x**", "**kw: `**kwargs`** and x"),
+    ] {
+        assert_eq!(index_text(text), expected, "{text}");
+    }
+}
+
+/// `103` for 10³ is another number, and nobody looks for `m<sup>2</sup>`.
+#[test]
+fn raised_and_lowered_text_stands_as_people_type_it() {
+    for (text, expected) in [
+        (
+            "10<sup>3</sup> m<sup>2</sup> of **H<sub>2</sub>O**, see note<sup>4</sup>",
+            "10^3 m2 of H2O, see note^4",
+        ),
+        (
+            "| Area, m<sup>2</sup> | CO<sub>2</sub> |\n| --- | --- |\n| Hall<sup>a</sup> | 10<sup>-6</sup> |",
+            "Area, m2  CO2\nHall^a  10^-6",
+        ),
+        (
+            "<tr><td>x<sub>i</sub> &lt; 5</td><td colspan=\"2\">R<sup>2</sup></td></tr>",
+            "xi < 5  R2",
+        ),
+        // The mark of a note does not make a word of an amount. A power is one.
+        (
+            "| Item | EUR | Germs |\n| --- | --- | --- |\n| Net | 1,234<sup>2</sup> | 10<sup>3</sup> |",
+            "Item  EUR  Germs\nNet  10^3",
+        ),
+        // In code a tag is text.
+        (
+            "`<sup>` raises, as in 10<sup>3</sup>, `a<sup>b</sup>`",
+            "`<sup>` raises, as in 10^3, `a<sup>b</sup>`",
+        ),
+        // Backticks that never close open none.
+        ("O`ahu, 1837<sup>9</sup> m<sup>2</sup>", "O`ahu, 1837^9 m2"),
+        ("1<sup>`2</sup>, 3", "1^`2, 3"),
+        (
+            "2011`/12<sup>p</sup>, ``a<sup>b</sup>`` and 10<sup>3</sup>```",
+            "2011`/12^p, ``a<sup>b</sup>`` and 10^3```",
+        ),
+        ("x<sup>2 and 5<sub>", "x<sup>2 and 5<sub>"),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
     }
@@ -196,6 +256,7 @@ fn syntax_that_only_looks_like_layout_is_returned_unchanged() {
         "src/**/test/**/*.py",
         "/** @param x **/",
         "int **p, **q;",
+        "int **p,  \nint **q;",
         // Mathematics and significance marks.
         "|x| + |y| >= |x + y|",
         "P(A | B) = P(B | A) P(A) / P(B)",
@@ -382,6 +443,7 @@ fn projection_is_stable_and_never_blank() {
         "ump | 5 |\n| Valve | 6 |\n| Se",
         "|x|\n| a | b |\n| c | d |",
         "<table>\n<tr><th>A &amp; B</th></tr>\n<tr><td>1 &lt; 2</td></tr>\n</table>",
+        "<table>\n<tr><th>A & B</th></tr>\n<tr><td>1 < 2 > 0</td></tr>\n</table>",
         "wspan=\"2\">Item</td><td>B</td></tr>\n<tr><td>1</td><td cols",
         "**Total** 12, **-5 °C** and (**a**).",
         "***Note:*** use **C++**",
@@ -453,6 +515,10 @@ fn hostile_marks_take_linear_time() {
         "```a\n",
         "\n",
         "é**",
+        "<sup>",
+        "</sub>",
+        "`<sup>",
+        "10<sup>10<sup>3</sup></sup>",
     ] {
         let text = unit.repeat((1 << 20) / unit.len());
         index_text(&text);
@@ -498,9 +564,10 @@ fn a_row_that_is_cut_repeats_its_label_and_its_column_names() {
         &format!("id,note\n7,{}\n8,-9\n", "word ".repeat(30)),
     );
     let all = passages(&doc, 60, 60, 0).unwrap();
-    assert_eq!(all[0].text, "| id | note |\n| --- | --- |");
-    let cut = &all[1..all.len() - 1];
+    // The names stand before the values, so no passage shows them alone, and the first one cites them.
+    let cut = &all[..all.len() - 1];
     assert!(cut.len() > 2);
+    assert_eq!((cut[0].block_ids.len(), cut[1].block_ids.len()), (2, 1));
     let mut words = 0;
     for p in cut {
         assert!(p.text.starts_with("id: 7\nnote: word"), "{}", p.text);

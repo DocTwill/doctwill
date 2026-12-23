@@ -85,7 +85,7 @@ def test_agent_envelope_has_distinct_scope_and_evidence(tmp_path):
     linked = list(doc.chunks(graph_aided=True, max_size=2048, max_text_size=160))
     assert linked and len(layout["outline"]) == 2
     c = linked[-1]
-    assert "220–250" in c["text"] and c["text"] == c["index_text"]
+    assert "220–250" in c["text"] and c["text"] == f"## {c['index_text']}"
     ids = {n["id"] for n in layout["nodes"]}
     assert all(n["id"] in ids for n in c["context_nodes"])
     assert c["context_nodes"][-1]["title"] == "輪胎"
@@ -181,8 +181,8 @@ def test_json_array_is_citable_by_record_and_rendered_as_one_document(tmp_path):
     assert [p["evidence"][0]["element"] for p in packets] == [1, 2, 3]
     assert [p["data"] for p in packets] == data
     assert "B02" not in packets[0]["text"]
-    with pytest.raises(doctwill.LimitError):
-        doctwill.load(f, max_blocks=2)
+    short = doctwill.load(f, max_blocks=2)
+    assert "B02" in short.content and "Left out the records from record 3 on" in short.warnings[0]
 
 
 def test_a_running_header_read_as_a_heading_leaves_the_index_text_but_not_the_text():

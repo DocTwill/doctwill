@@ -16,6 +16,12 @@ const MAX_LINES: usize = 2_000;
 const MAX_SCAN: usize = 4_096;
 /// Borders to look at while the words of one page are joined to cells.
 const MAX_BORDERS: usize = 4_000_000;
+/// A box of this width or less is a line, in points.
+const THIN: f32 = 2.5;
+/// Degrees from which on a run is not level. A scanned page can be turned by a few.
+const ASLANT: i32 = 10;
+/// Runs of that kind to look at in one place of a page.
+const MAX_ASLANT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
@@ -48,6 +54,8 @@ pub struct Cell {
     pub x1: f32,
     /// The size of its longest piece of text.
     pub size: f32,
+    /// The font of that piece: the same number for the same name.
+    pub face: u32,
     pub text: String,
     pub bold: bool,
     /// Marked-content number in the page stream, if the PDF is tagged.
@@ -126,6 +134,18 @@ pub struct Sheet {
     pub frames: Vec<Frame>,
     /// The glyphs without text of the page, as `Blank::of` gives them.
     pub blanks: Vec<Blank>,
+    /// The runs that are not level, from the bottom up. None where most of the page is set so.
+    aslant: Vec<Aslant>,
+}
+
+/// A run that is set sideways or aslant.
+#[derive(Debug)]
+pub struct Aslant {
+    /// Where it begins.
+    x: f32,
+    y: f32,
+    pub size: f32,
+    pub words: String,
 }
 
 struct Piece<'a> {
@@ -187,7 +207,7 @@ fn drawn(paths: &[PathContent]) -> Vec<Area> {
 fn borders(boxes: &[Area]) -> Vec<Area> {
     let mut out = Vec::new();
     for b in boxes.iter().filter(|b| b.height() >= 6.) {
-        if b.width() <= 2.5 {
+        if b.width() <= THIN {
             out.push(Area { x1: b.x0, ..*b });
         } else if b.width() >= 12. && b.height() >= 14. {
             out.push(Area { x1: b.x0, ..*b });
@@ -291,6 +311,7 @@ fn lines(mut pieces: Vec<Piece>, borders: &[Area], blanks: &[Blank]) -> Vec<Line
                     last.x1 = last.x1.max(end);
                     if text.len() > longest {
                         (last.size, longest) = (size, text.len());
+                        last.face = face(&p.span.font_name);
                     }
                     last.bold &= p.span.font_weight.is_bold();
                     last.mark = last.mark.or(mark);
@@ -302,6 +323,7 @@ fn lines(mut pieces: Vec<Piece>, borders: &[Area], blanks: &[Blank]) -> Vec<Line
                 x0: p.x,
                 x1: end,
                 size,
+                face: face(&p.span.font_name),
                 text: text.to_owned(),
                 bold: p.span.font_weight.is_bold(),
                 mark,
@@ -314,6 +336,13 @@ fn lines(mut pieces: Vec<Piece>, borders: &[Area], blanks: &[Blank]) -> Vec<Line
         out.clear();
     }
     out
+}
+
+/// A number for the name of a font, without the letters that name a part of it.
+fn face(name: &str) -> u32 {
+    let name = name.split_once('+').map_or(name, |(_, name)| name);
+    let next = |hash: u32, byte: u8| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    name.bytes().fold(0x811c_9dc5, next)
 }
 
 fn quarter(span: &TextSpan, turned: bool) -> i32 {
@@ -406,6 +435,27 @@ impl Frame {
     }
 }
 
+/// The runs of a page of level text that are not level, from the bottom up.
+fn aslant(spans: &[TextSpan], turned: bool) -> Vec<Aslant> {
+    let tilted = |s: &&TextSpan| (ASLANT..=360 - ASLANT).contains(&quarter(s, turned));
+    let count = |s: &TextSpan| s.text.trim().len();
+    let some: usize = spans.iter().filter(tilted).map(count).sum();
+    if some == 0 || 2 * some > spans.iter().map(count).sum() {
+        return Vec::new();
+    }
+    let runs = spans.iter().filter(tilted).map(|s| Aslant {
+        x: s.bbox.x,
+        y: s.bbox.y,
+        size: s.font_size,
+        words: s.text.clone(),
+    });
+    let mut runs: Vec<_> = runs
+        .filter(|run| run.x.is_finite() && run.y.is_finite())
+        .collect();
+    runs.sort_by(|a, b| a.y.total_cmp(&b.y));
+    runs
+}
+
 impl Sheet {
     pub fn new(
         page: usize,
@@ -415,8 +465,9 @@ impl Sheet {
         paths: &[PathContent],
         turned: bool,
     ) -> Self {
-        let mut frames = Vec::new();
+        let (mut frames, mut tilted) = (Vec::new(), Vec::new());
         if spans.len() <= MAX_SPANS && width.is_finite() && height.is_finite() {
+            tilted = aslant(spans, turned);
             let boxes = drawn(paths);
             for turn in [0, 90, 270] {
                 let count = spans.iter().filter(|s| quarter(s, turned) == turn).count();
@@ -433,7 +484,45 @@ impl Sheet {
             height,
             frames,
             blanks: blanks.to_vec(),
+            aslant: tilted,
         }
+    }
+
+    /// The runs that are not level on a page of level text and begin in a place, measured from the bottom
+    /// of the page.
+    pub fn aslant(&self, place: Area) -> impl Iterator<Item = &Aslant> {
+        let from = self.aslant.partition_point(|run| run.y < place.y0 - 1.);
+        let runs = self.aslant[from..].iter().take(MAX_ASLANT);
+        let runs = runs.take_while(move |run| run.y <= place.y1);
+        runs.filter(move |run| (place.x0 - 1.5..=place.x1 + 1.5).contains(&run.x))
+    }
+
+    /// The upright lines and boxes of the page, as the file draws them.
+    pub fn boxes(&self) -> &[Area] {
+        let level = self.frames.iter().find(|f| f.turn == 0);
+        level.map_or(&[], |f| &f.boxes)
+    }
+
+    /// Drawn edges from the top to the bottom of the upright page, from the
+    /// left: those of `lines` alone, or of boxes too. The sides of cells below
+    /// each other make one edge, as do the pieces of a line, with up to `gap`
+    /// points between them.
+    pub fn sides(&self, gap: f32, lines: bool) -> Vec<Area> {
+        let mut out = Vec::new();
+        let drawn = self.boxes().iter().filter(|b| !lines || b.width() <= THIN);
+        let drawn: Vec<Area> = drawn.copied().collect();
+        for level in borders(&drawn).chunk_by_mut(|a, b| b.x0 - a.x0 < 1.5) {
+            level.sort_by(|a, b| b.y1.total_cmp(&a.y1));
+            let mut side: Option<Area> = None;
+            for b in level {
+                match &mut side {
+                    Some(s) if s.y0 - b.y1 <= gap => s.y0 = s.y0.min(b.y0),
+                    _ => out.extend(side.replace(*b)),
+                }
+            }
+            out.extend(side);
+        }
+        out
     }
 
     /// A box in points from the top left corner of the page, like a block box.

@@ -40,3 +40,18 @@ def test_hebrew_letters_and_spaces_are_ordered_once(tmp_path, placement, size):
 
 def test_a_hebrew_line_with_repeated_letters_and_punctuation(tmp_path):
     assert read(tmp_path, "חלון פתוח!", "string", 12) == "חלון פתוח!"
+
+
+@pytest.mark.parametrize("line", ["הוראות לנבחן ", "בשאלון זה שש שאלות. ", "בין לקוחות המשרד: "])
+@pytest.mark.parametrize("back", [450, 500, 590])
+def test_a_blank_that_is_taken_back_does_not_turn_a_hebrew_line(tmp_path, line, back):
+    """Word steps back over the blank at the end of a line, so that it lies under the last letter."""
+    visual, signs = line[::-1], "".join(sorted(set(line)))
+    parts = [codes(part, signs=signs, width=2) for part in (visual[:1], visual[1:])]
+    font, mapping = (
+        composite(extra=b"/ToUnicode 7 0 R"),
+        to_unicode(array(b" ", signs=signs, width=2), width=2),
+    )
+    ops = b"/Ink 12 Tf [%s %d %s] TJ" % (parts[0], back, parts[1])
+    path = page(tmp_path / "back.pdf", font, ops, {7: stream(mapping)})
+    assert doctwill.load(path).content.lstrip("# ").split() == line.split()

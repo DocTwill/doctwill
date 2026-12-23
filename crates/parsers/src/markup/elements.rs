@@ -4,7 +4,11 @@ use super::{
     html::{hashes, marks, plain},
     lists, row_groups,
 };
-use doctwill_core::Result;
+use doctwill_core::{
+    Result,
+    marks::{address, guarded},
+    scripts::{self, Script},
+};
 use htmd::{
     Element, HtmlToMarkdownBuilder,
     element_handler::{Context, HandlerResult, Handlers},
@@ -73,11 +77,13 @@ pub(super) fn attribute(node: &htmd::node::Node, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Signs around words that change what they say.
+/// Signs around words that change what they say. Those of raised and lowered text are the marks of
+/// [`scripts`](doctwill_core::scripts), as only the end of the text tells what it says and the cell
+/// of a table has its tags from its writer.
 pub(super) fn signs(tag: &str) -> (&'static str, &'static str) {
     match tag {
-        "sup" => ("^{", "}"),
-        "sub" => ("_{", "}"),
+        "sup" => Script::Raised.marks().into(),
+        "sub" => Script::Lowered.marks().into(),
         "del" | "s" | "strike" => ("~~", "~~"),
         "q" => ("“", "”"),
         "rt" => ("(", ")"),
@@ -285,7 +291,7 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
 }
 
 /// Where a link leads, unless only a script or this page knows.
-fn target(href: &str) -> Option<String> {
+pub(super) fn target(href: &str) -> Option<String> {
     let href: String = href
         .trim()
         .chars()
@@ -299,18 +305,7 @@ fn target(href: &str) -> Option<String> {
     {
         return None;
     }
-    let mut url = String::with_capacity(href.len());
-    for c in href.chars() {
-        match c {
-            ' ' => url.push_str("%20"),
-            '(' => url.push_str("%28"),
-            ')' => url.push_str("%29"),
-            '<' => url.push_str("%3C"),
-            '>' => url.push_str("%3E"),
-            _ => url.push(c),
-        }
-    }
-    Some(url)
+    Some(address(&href).into_owned())
 }
 
 fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
@@ -341,7 +336,7 @@ fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
             if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
                 words
             } else {
-                format!("[{escaped}]({url}{title})")
+                format!("[{escaped}]({}{title})", guarded(&url))
             }
         }
         None => words,
@@ -359,7 +354,7 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
         // Links that show only an icon say where they lead in an attribute.
         let label = attribute(el.node, "aria-label").or_else(|| attribute(el.node, "title"));
         return Some(match label {
-            Some(label) => format!("[{}]({url})", literal(&label)).into(),
+            Some(label) => format!("[{}]({})", literal(&label), guarded(&url)).into(),
             None => body.into(),
         });
     }
@@ -378,6 +373,7 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     }
     let begin = body.len() - body.trim_start().len() + begin;
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
+    let url = guarded(&url);
     Some(format!("{before}[{label}]({url}{title}){after}").into())
 }
 
@@ -417,6 +413,7 @@ pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     };
     let words = words.replace('[', "\\[").replace(']', "\\]");
     let title = title(el, alt.as_deref().unwrap_or_default());
+    let url = guarded(&url);
     Some(format!("![{words}]({url}{title})").into())
 }
 
@@ -580,10 +577,12 @@ fn labels<'a>(
 /// Headings, lists and tables inside of it stand on their own.
 fn preformatted(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if el.context.is_inline() || el.context.literal {
-        let text = Node::Html(el.node.clone()).value(&mut vec![]).ok()?;
+        let text = Node::Html(el.node.clone()).cell(&mut vec![]).ok()?;
+        let text = doctwill_core::marks::unmarked(&text);
         return Some(
             if el.context.literal {
-                text
+                // A tag is no markup in code.
+                scripts::plain(&text).into_owned()
             } else {
                 literal(&text)
             }

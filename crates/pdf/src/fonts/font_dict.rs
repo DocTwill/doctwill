@@ -22,6 +22,8 @@ pub(crate) struct NamedGlyphs {
     /// It has none: text recognition puts such a font under a scan.
     pub(crate) none: bool,
     pub(crate) monospace: bool,
+    /// They are the signs of this font of Office.
+    pub(crate) signs: Option<super::symbol_fonts::Font>,
 }
 
 const MONOSPACE_NAMES: [&str; 17] = [
@@ -499,11 +501,22 @@ pub struct FontInfo {
     /// The selected byte encoding is a substitute for a missing one.
     pub(crate) substituted: bool,
     /// Text slots identified in a TeX Type 3 bitmap font.
-    tex_slots: Option<HashMap<u8, String>>,
+    pub(super) tex_slots: Option<HashMap<u8, String>>,
     /// Width-proven OpenType `post` Format 1.0 GID mapping for unembedded
     /// Type0 Identity-H CIDFontType2 fonts without `/ToUnicode`.
     standard_tt_gids: StandardTrueTypeGids,
     pub(super) blank_procedures: Vec<u8>,
+    /// The forms of the glyphs of a Type 3 font that only numbers them.
+    pub(super) drawn_glyphs: HashMap<u8, super::glyph_likeness::Form>,
+    /// The order of the glyphs, if they prove one. It is looked for when a code
+    /// has no text by any other way.
+    pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
+    /// The signs of a Type 3 font that names its glyphs by their characters.
+    signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
+    /// The letters that the font tells, by their pictures.
+    pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
+    /// The steps that the document has left to look at the forms of glyphs.
+    pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
     /// Font weight from FontDescriptor (400 = normal, 700 = bold)
@@ -513,10 +526,6 @@ pub struct FontInfo {
     /// Bit 6: Nonsymbolic, Bit 7: Italic
     /// PDF Spec: ISO 32000-1:2008, Table 5.20
     pub flags: Option<i32>,
-    /// Stem thickness (vertical) from FontDescriptor (used for weight inference)
-    /// PDF Spec: ISO 32000-1:2008, Section 9.6.2
-    /// Typical values: <80 = light, 80-110 = normal/medium, >110 = bold
-    pub stem_v: Option<f32>,
     /// Ascent above the baseline (fraction of em, from FontDescriptor /Ascent).
     /// Converted from PDF's 1/1000-em units to a fraction of em (raw value ÷ 1000).
     /// Defaults to 0.95 when the font descriptor is absent (matching Poppler's fallback).
@@ -533,6 +542,9 @@ pub struct FontInfo {
     /// Initialized on first access via `truetype_cmap()` accessor to avoid
     /// the 10-25ms per-font extraction cost when ToUnicode resolves all chars.
     pub truetype_cmap: Arc<std::sync::OnceLock<Option<TrueTypeCMap>>>,
+    /// What the embedded program tells about the weight of the letters. The
+    /// fonts that share a program share this too.
+    pub(crate) program_weight: Arc<std::sync::OnceLock<super::weight::Told>>,
     /// Lazily-extracted embedded TrueType/CFF `post`-table glyph names,
     /// indexed by GID. `None` element = no name for that GID (post format 3,
     /// or the glyph name table is absent). Use it after the Unicode cmap.
@@ -620,6 +632,10 @@ pub struct FontInfo {
     /// is called per glyph and otherwise re-strips the subset prefix and
     /// re-scans a 15-name table every time.
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
+    /// See [`FontInfo::usual_blank`].
+    blank_memo: std::sync::OnceLock<Option<f32>>,
+    pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
+    pub(super) letter_codes_memo: std::sync::OnceLock<bool>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -861,9 +877,9 @@ fn dvips_slot(name: &str) -> Option<u8> {
 pub(crate) fn may_have_tex_slots(differences: &[Object]) -> bool {
     differences.iter().any(|item| {
         item.as_reference().is_some()
-            || item
-                .as_name()
-                .is_some_and(|name| tex_slot(name).is_some() || dvips_slot(name) == Some(b'a'))
+            || item.as_name().is_some_and(|name| {
+                super::shown_glyphs::is_numbered(name) || dvips_slot(name) == Some(b'a')
+            })
     })
 }
 
@@ -1222,13 +1238,12 @@ impl FontInfo {
             0.001
         };
 
-        let mut program_ref = None;
+        let (mut program_ref, mut cff_ref) = (None, None);
         // Parse FontDescriptor FIRST to get font flags (needed for encoding decision)
         // PDF Spec: ISO 32000-1:2008, Section 9.6.2 - Font Descriptor
         let (
             font_weight,
             flags,
-            stem_v,
             mut embedded_font_data,
             is_truetype_font,
             raw_ascent,
@@ -1259,13 +1274,6 @@ impl FontInfo {
                     .get("Flags")
                     .and_then(|flags_obj| flags_obj.as_integer())
                     .map(|f| f as i32);
-
-                let stem_v_value = descriptor_dict.get("StemV").and_then(|sv_obj| {
-                    sv_obj
-                        .as_real()
-                        .map(|r| r as f32)
-                        .or_else(|| sv_obj.as_integer().map(|i| i as f32))
-                });
 
                 let ascent_value = descriptor_dict.get("Ascent").and_then(|obj| {
                     obj.as_real()
@@ -1334,6 +1342,7 @@ impl FontInfo {
                             "Font '{}' has FontFile3 entry (CFF/OpenType - no TrueType cmap)",
                             base_font
                         );
+                        cff_ref = ff3_obj.as_reference();
                         let font_data = ff3_obj
                             .as_reference()
                             .and_then(|ff3_ref| {
@@ -1414,7 +1423,6 @@ impl FontInfo {
                 (
                     weight,
                     descriptor_flags,
-                    stem_v_value,
                     embedded_font,
                     is_truetype_font,
                     ascent_value,
@@ -1422,10 +1430,10 @@ impl FontInfo {
                     has_font_program,
                 )
             } else {
-                (None, None, None, None, false, None, None, false)
+                (None, None, None, false, None, None, false)
             }
         } else {
-            (None, None, None, None, false, None, None, false)
+            (None, None, None, false, None, None, false)
         };
 
         // TrueType cmap extraction is now LAZY — deferred until first access via
@@ -1944,6 +1952,11 @@ impl FontInfo {
             .or(descendant_program)
             .map(|id| doc.program_cmap(id))
             .unwrap_or_default();
+        let program_weight = program_ref
+            .or(cff_ref)
+            .or(descendant_program)
+            .map(|id| doc.program_weight(id))
+            .unwrap_or_default();
 
         // Parse CFF GID mapping ONLY for simple (non-Type0) fonts with embedded CFF data.
         // Type0/CID fonts use Identity-H encoding and CIDToGIDMap, not CFF Standard Encoding.
@@ -2147,6 +2160,11 @@ impl FontInfo {
         } else {
             Vec::new()
         };
+        let drawn_glyphs = if subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none() {
+            super::shown_glyphs::drawn_forms(doc, font_dict, &diff_glyph_names, &widths, first_char)
+        } else {
+            HashMap::new()
+        };
         substituted |= simple
             && !has_font_program
             && !symbolic
@@ -2165,6 +2183,11 @@ impl FontInfo {
         let mut info = FontInfo {
             type1_low_slots,
             blank_procedures,
+            drawn_glyphs,
+            glyph_order: std::sync::OnceLock::new(),
+            signs_by_name: std::sync::OnceLock::new(),
+            pictures: std::sync::OnceLock::new(),
+            glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
             substituted,
@@ -2178,11 +2201,11 @@ impl FontInfo {
             inherited_space,
             font_weight,
             flags,
-            stem_v,
             ascent,
             descent,
             embedded_font_data,
             truetype_cmap: truetype_cmap_lock,
+            program_weight,
             embedded_glyph_names: std::sync::OnceLock::new(),
             is_truetype_font: is_truetype_font || cid_font_type.as_deref() == Some("CIDFontType2"),
             cid_to_gid_map,
@@ -2207,6 +2230,9 @@ impl FontInfo {
             italic_memo: std::sync::OnceLock::new(),
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
+            blank_memo: std::sync::OnceLock::new(),
+            letter_scale_memo: std::sync::OnceLock::new(),
+            letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -2704,6 +2730,25 @@ impl FontInfo {
             }
         }
         (has_font_program, None)
+    }
+}
+
+/// Put the list of the tables of a TrueType or OpenType program in the order of
+/// their names. The format asks for this order (OpenType 1.9, "Table Directory"),
+/// and a reader that looks for a table by halving the list finds none without it.
+/// Some writers leave the tables as they come.
+pub(crate) fn sort_tables(program: &mut [u8]) {
+    let is_font = |start: &[u8]| matches!(start, [0, 1, 0, 0] | b"true" | b"OTTO");
+    let Some((start, rest)) = program.split_at_mut_checked(12) else {
+        return;
+    };
+    let count = usize::from(u16::from_be_bytes([start[4], start[5]]));
+    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_font(&start[..4])) else {
+        return;
+    };
+    let (records, _) = list.as_chunks_mut::<16>();
+    if !records.is_sorted_by_key(|record| [record[0], record[1], record[2], record[3]]) {
+        records.sort_by_key(|record| [record[0], record[1], record[2], record[3]]);
     }
 }
 
@@ -3674,6 +3719,11 @@ impl FontInfo {
                 self.std14_width(std14, is_times, is_bold, code)
             }
             Encoding::Standard(name) => {
+                // Only the encoding of Adobe has curly quotes in these two places.
+                let straight = ["WinAnsiEncoding", "MacRomanEncoding", "PDFDocEncoding"];
+                if matches!(code, 39 | 96) && straight.contains(&name.as_str()) {
+                    return self.std14_unicode_width(std14, is_times, is_bold, char::from(code));
+                }
                 if (32..=126).contains(&code) {
                     return self.std14_width(std14, is_times, is_bold, code);
                 }
@@ -3687,18 +3737,32 @@ impl FontInfo {
         }
     }
 
+    /// Modified by DocTwill: the width of the straight quote, about half that of a curly one.
+    fn straight_quote_width(std14: Std14Flags) -> f32 {
+        match (std14.is_times, std14.is_bold, std14.is_italic) {
+            (true, true, _) => 278.0,
+            (true, false, true) => 214.0,
+            (true, false, false) => 180.0,
+            (false, true, _) => 238.0,
+            (false, false, _) => 191.0,
+        }
+    }
+
     /// Adobe Core-14 AFM widths for any Unicode character reachable via
     /// WinAnsiEncoding, MacRomanEncoding, StandardEncoding, PDFDocEncoding,
     /// or `/Encoding /Differences` (ISO 32000-1:2008 §9.6.2.2, Annex D).
-    fn std14_unicode_width(
+    pub(super) fn std14_unicode_width(
         &self,
         std14: Std14Flags,
         is_times: bool,
         is_bold: bool,
         ch: char,
     ) -> Option<f32> {
-        if ch.is_ascii() {
-            return self.std14_width(std14, is_times, is_bold, ch as u8);
+        match ch {
+            '\'' => return Some(Self::straight_quote_width(std14)),
+            '`' => return Some(333.0),
+            _ if ch.is_ascii() => return self.std14_width(std14, is_times, is_bold, ch as u8),
+            _ => {}
         }
         // In Adobe Core-14 AFM, all accented Latin letters share their ASCII
         // base letter's exact width except lowercase accented `i` (`ì í î ï`),
@@ -4563,7 +4627,13 @@ impl FontInfo {
                 None => return 250.0,
             }
         };
-        let w = self.get_glyph_width(code);
+        // Modified by DocTwill: a list of widths that begins behind the blank says
+        // nothing about it, and the width for codes without one is that of a letter.
+        let listed = self
+            .listed_width(code)
+            .or_else(|| self.get_standard_font_width(code))
+            .or_else(|| *self.blank_memo.get_or_init(|| self.usual_blank()));
+        let w = listed.unwrap_or(self.default_width);
         // Many simple subset fonts (notably shaped Arabic from Chrome /
         // browser print) omit a glyph for code 0x20 entirely, so this returns
         // ~0. A zero width collapses the threshold to 0, so *every* inter-glyph
@@ -4576,6 +4646,34 @@ impl FontInfo {
         } else {
             w
         }
+    }
+
+    /// The width that a simple font lists for a code.
+    fn listed_width(&self, code: u16) -> Option<f32> {
+        let at = usize::from(code).checked_sub(self.first_char? as usize)?;
+        self.widths.as_ref()?.get(at).copied()
+    }
+
+    /// The blank of a font that does not state its width. A typeface makes it half
+    /// as wide as its small letters or its digits, and 0.4 as wide as its capitals:
+    /// 0.53, 0.50 and 0.41 in the middle of 11,600 fonts that state both. Where all
+    /// letters are equally wide, the blank is too.
+    fn usual_blank(&self) -> Option<f32> {
+        let table = self.get_byte_to_char_table();
+        let of = |kind: fn(&char) -> bool, share: f32| {
+            let listed = |(code, c)| {
+                self.listed_width(code as u16)
+                    .filter(|w| kind(c) && *w > 0.0)
+            };
+            let widths: Vec<f32> = table.iter().enumerate().filter_map(listed).collect();
+            let mean = widths.iter().sum::<f32>() / widths.len() as f32;
+            let equal = widths.len() > 2 && widths.iter().all(|w| (w - mean).abs() < 1.0);
+            let share = if equal { 1.0 } else { share };
+            (!widths.is_empty()).then(|| (mean * share).clamp(200.0, 600.0))
+        };
+        of(char::is_ascii_lowercase, 0.5)
+            .or_else(|| of(char::is_ascii_uppercase, 0.4))
+            .or_else(|| of(char::is_ascii_digit, 0.5))
     }
 
     /// Map a Glyph ID (GID) to a standard PostScript glyph name.
@@ -4944,10 +5042,21 @@ impl FontInfo {
                 return cached.clone();
             }
         }
-        let result = self
-            .char_to_unicode_uncached(char_code, width)
-            .or_else(|| self.blank_for_width(char_code, width))
-            .map(|s| normalize_cjk_radical_forms(&s));
+        let result = match self.char_to_unicode_uncached(char_code, width) {
+            // A list can also tell that it knows no letter for a glyph.
+            Some(none) if none == "\u{fffd}" => {
+                self.text_by_picture(char_code, width).or(Some(none))
+            }
+            Some(text) => Some(text),
+            None => self
+                .blank_for_width(char_code, width)
+                .or_else(|| self.text_by_order(char_code, width))
+                .or_else(|| self.text_by_picture(char_code, width)),
+        };
+        let result = result
+            .map(|s| normalize_cjk_radical_forms(&s))
+            .map(one_hyphen)
+            .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
         }
@@ -4965,8 +5074,103 @@ impl FontInfo {
         self.known_texts.text(char_code, width, ask)
     }
 
+    /// Added by DocTwill: the sign that a symbol font draws where the file names only its
+    /// code in the font, U+F0B7 for the bullet of Symbol. A font without letters draws none
+    /// where the file has a letter either: an "o" of Wingdings is the key of an empty box.
+    fn sign_drawn(&self, code: u32, text: String) -> String {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return text;
+        };
+        if let Some(sign) = super::symbol_fonts::right(c) {
+            // Symbol is the only font of signs with letters.
+            let font = self.named_glyphs().signs;
+            let symbol = font.is_some_and(|font| !font.signs_only());
+            let slot = u8::try_from(code).ok();
+            let name = slot.and_then(|code| self.diff_glyph_names.get(&code));
+            let list = &super::adobe_glyph_list::ADOBE_GLYPH_LIST;
+            let named = name.is_some_and(|name| list.get(name.as_str()) == Some(&c));
+            return if symbol || named {
+                sign.to_string()
+            } else {
+                text
+            };
+        }
+        let private = super::symbol_fonts::is_code(c);
+        if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
+            return text;
+        }
+        let Some(font) = self.named_glyphs().signs else {
+            let letter = if private { self.letter_at(c) } else { None };
+            return letter.unwrap_or(text);
+        };
+        let key = if private {
+            Some(u32::from(c) - 0xF000)
+        } else if font.signs_only() {
+            // The letter is the one that an encoding for letters has for the byte.
+            let byte = u8::try_from(code).ok().filter(|_| self.subtype != "Type0");
+            let letters = ["WinAnsiEncoding", "MacRomanEncoding", "StandardEncoding"];
+            let own = |byte: &u8| {
+                let of = |name| standard_encoding_lookup(name, *byte);
+                letters.into_iter().filter_map(of).any(|own| own == text)
+            };
+            // A point and a cross are also what such a font can draw.
+            let key = (!matches!(c, '·' | '×' | '+')).then_some(u32::from(c));
+            byte.filter(own).map(u32::from).or(key)
+        } else {
+            None
+        };
+        let sign = key.and_then(|key| font.sign(key));
+        sign.map_or(text, String::from)
+    }
+
+    /// Added by DocTwill: the sign of a formula that a glyph of a Type 1 font is by its
+    /// name, where the table of the file has a letter, a digit, a control code or a key of
+    /// a keyboard for it. No such glyph is one: the table was written from the number of
+    /// the glyph in its font, "6" for the stroke of "≠" and "P" for a sum.
+    fn sign_by_name(&self, code: u32, text: &str) -> Option<char> {
+        let Encoding::Custom(names) = &self.encoding else {
+            return None;
+        };
+        let sign = *names.get(&u8::try_from(code).ok()?)?;
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return None;
+        };
+        let type1 = matches!(self.subtype.as_str(), "Type1" | "MMType1");
+        (type1 && c != sign && is_formula_sign(sign) && !can_stand_for(c, sign)).then_some(sign)
+    }
+
+    /// Added by DocTwill: the letters that a glyph of a Type 1 font is by its name, as
+    /// `ff` and `T_h`, where the table of the file has other text for it: a blank, "k" or
+    /// "↵" inside of a word, or only one of its letters. Fonts name no other glyph so.
+    fn letters_by_name(&self, code: u32, text: &str) -> Option<String> {
+        let Encoding::Custom(names) = &self.encoding else {
+            return None;
+        };
+        if !matches!(self.subtype.as_str(), "Type1" | "MMType1") {
+            return None;
+        }
+        let code = u8::try_from(code).ok()?;
+        let letters = match self.multi_char_map.get(&code) {
+            Some(letters) => letters.as_str(),
+            None => expand_ligature_char(*names.get(&code)?)?,
+        };
+        // The table can spell them as one sign, as capitals of a small size, or
+        // with a mark between them that forbids to join them.
+        use unicode_normalization::UnicodeNormalization;
+        let shown = text
+            .nfkc()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace());
+        let same = shown
+            .flat_map(char::to_lowercase)
+            .eq(letters.chars().flat_map(char::to_lowercase));
+        let latin = letters.chars().all(|c| c.is_ascii_alphabetic());
+        (latin && !same).then(|| letters.to_owned())
+    }
+
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
-    fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
+    pub(super) fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
         // map does not invalidate the encoding of the remaining codes.
         if self.unicode_identity {
@@ -4981,6 +5185,12 @@ impl FontInfo {
                 return None;
             }
             if let Some(text) = cmap.get_with_width(code, width) {
+                if let Some(sign) = self.sign_by_name(code, &text) {
+                    return Some(sign.to_string());
+                }
+                if let Some(letters) = self.letters_by_name(code, &text) {
+                    return Some(letters);
+                }
                 if !text.is_empty()
                     && text.chars().all(|c| {
                         matches!(c, '\u{fffd}'..='\u{ffff}') || c.is_control() && !c.is_whitespace()
@@ -5018,7 +5228,15 @@ impl FontInfo {
             // Type 3 CharProcs may have arbitrary names. The TeX-specific
             // aliases used for Type 1 maths fonts have no meaning here.
             if let Some(name) = self.diff_glyph_names.get(&byte) {
-                return super::character_mapper::glyph_name_to_unicode(name);
+                let signs = || {
+                    let width = |code: u8| {
+                        let place = u32::from(code).checked_sub(self.first_char?)?;
+                        self.widths.as_ref()?.get(place as usize).copied()
+                    };
+                    super::tex::signs_by_name(&self.diff_glyph_names, width)
+                };
+                return super::character_mapper::glyph_name_to_unicode(name)
+                    .or_else(|| self.signs_by_name.get_or_init(signs).get(&byte).cloned());
             }
         }
         match &self.encoding {
@@ -5243,23 +5461,14 @@ impl FontInfo {
         super::character_mapper::glyph_name_to_unicode(self.embedded_glyph_name(gid)?)
     }
 
-    /// Determine the font weight using a comprehensive cascade of PDF spec methods.
-    ///
-    /// Priority order per PDF Spec ISO 32000-1:2008:
-    /// 1. FontWeight field from FontDescriptor (Table 122) - MOST RELIABLE
-    /// 2. ForceBold flag (bit 19) from Flags field (Table 123)
-    /// 3. Font name heuristics (fallback for legacy PDFs)
-    /// 4. StemV analysis (stem thickness correlates with weight)
-    ///
-    /// # Returns
-    ///
-    /// FontWeight enum value (Thin to Black scale)
-    ///
-    /// # PDF Spec References
-    ///
-    /// - Table 122 (page 456): FontWeight values 100-900
-    /// - Table 123 (page 457): ForceBold flag at bit 19 (0x80000)
-    /// - Section 9.6.2: StemV field interpretation
+    /// The weight of the letters, by the first of these that states one:
+    /// 1. the name, where it says bold. /FontWeight is often 400 for the only
+    ///    face of a family, such as Arial Rounded MT Bold.
+    /// 2. /FontWeight of the descriptor (ISO 32000-1:2008, table 122)
+    /// 3. its ForceBold flag, bit 19 (table 123)
+    /// 4. the name, where it says another weight
+    /// 5. the embedded font program
+    /// 6. the strokes of its letters
     pub fn get_font_weight(&self) -> FontWeight {
         *self.weight_memo.get_or_init(|| self.compute_font_weight())
     }
@@ -5267,94 +5476,21 @@ impl FontInfo {
     /// Uncached [`Self::get_font_weight`] body. Everything it reads is fixed at
     /// font-load time, so `weight_memo` can hold the answer for the font's life.
     fn compute_font_weight(&self) -> FontWeight {
-        // ==================================================================================
-        // PRIORITY 1: FontWeight Field (PDF Spec Table 122)
-        // ==================================================================================
-        // Most reliable method. If present, use directly.
-        if let Some(weight_value) = self.font_weight {
-            return FontWeight::from_pdf_value(weight_value);
-        }
-
-        // ==================================================================================
-        // PRIORITY 2: ForceBold Flag (PDF Spec Table 123, Bit 19)
-        // ==================================================================================
-        // If ForceBold flag is set, font is explicitly bold.
-        // Bit 19 = 0x80000 (524288 decimal)
-        if let Some(flags_value) = self.flags {
-            const FORCE_BOLD_BIT: i32 = 0x80000; // Bit 19 = 524288
-            if (flags_value & FORCE_BOLD_BIT) != 0 {
-                log::debug!(
-                    "Font '{}': ForceBold flag set (bit 19) → Bold",
-                    self.base_font
-                );
-                return FontWeight::Bold;
-            }
-        }
-
-        // ==================================================================================
-        // PRIORITY 3: Font Name Heuristics
-        // ==================================================================================
-        // Fallback for fonts without FontDescriptor or with missing fields.
-        // Checks for bold-indicating keywords in the font name.
-        let name_lower = self.base_font.to_lowercase();
-
-        // Check for explicit weight keywords in order of strength
-        if name_lower.contains("black") || name_lower.contains("heavy") {
-            return FontWeight::Black; // 900
-        }
-        if name_lower.contains("extrabold") || name_lower.contains("ultrabold") {
-            return FontWeight::ExtraBold; // 800
-        }
-        if name_lower.contains("bold") {
-            // Distinguish between "SemiBold" and "Bold"
-            if name_lower.contains("semibold") || name_lower.contains("demibold") {
-                return FontWeight::SemiBold; // 600
-            }
-            return FontWeight::Bold; // 700
-        }
-        if name_lower.contains("medium") {
-            return FontWeight::Medium; // 500
-        }
-        if name_lower.contains("light") {
-            if name_lower.contains("extralight") || name_lower.contains("ultralight") {
-                return FontWeight::ExtraLight; // 200
-            }
-            return FontWeight::Light; // 300
-        }
-        if name_lower.contains("thin") {
-            return FontWeight::Thin; // 100
-        }
-
-        // ==================================================================================
-        // PRIORITY 4: StemV Analysis (EXPERIMENTAL)
-        // ==================================================================================
-        // StemV measures vertical stem thickness. Empirically:
-        // - StemV > 110: Usually bold (700+)
-        // - StemV 80-110: Medium (500-600)
-        // - StemV < 80: Normal or lighter (400-)
-        //
-        // NOTE: This is a heuristic and may not be reliable for all fonts.
-        // PDF spec does not mandate this correlation.
-        if let Some(stem_v) = self.stem_v {
-            log::debug!(
-                "Font '{}': Using StemV analysis (StemV={})",
-                self.base_font,
-                stem_v
-            );
-
-            if stem_v > 110.0 {
-                return FontWeight::Bold; // 700
-            } else if stem_v >= 80.0 {
-                return FontWeight::Medium; // 500
-            }
-            // If StemV < 80, continue to default (Normal)
-        }
-
-        // ==================================================================================
-        // DEFAULT: Normal Weight (400)
-        // ==================================================================================
-        // If no other method yields a weight, assume normal.
-        FontWeight::Normal
+        const FORCE_BOLD: i32 = 1 << 18; // The lowest bit is number 1.
+        let name = super::weight::by_name(&self.base_font);
+        let forced = self.flags.is_some_and(|flags| flags & FORCE_BOLD != 0);
+        name.filter(FontWeight::is_bold)
+            .or(self.font_weight.map(FontWeight::from_pdf_value))
+            .or(forced.then_some(FontWeight::Bold))
+            .or(name)
+            .or_else(|| {
+                let program = self.embedded_font_data.as_deref()?;
+                match *(self.program_weight).get_or_init(|| super::weight::told(program)) {
+                    Ok(weight) => Some(weight),
+                    Err(strokes) => super::weight::by_strokes(&self.base_font, strokes?),
+                }
+            })
+            .unwrap_or_default()
     }
 
     /// Check if this font is bold (convenience method).
@@ -5405,6 +5541,7 @@ impl FontInfo {
             NamedGlyphs {
                 none: has(&"GLYPHLESS"),
                 monospace: MONOSPACE_NAMES.iter().any(has),
+                signs: super::symbol_fonts::Font::in_pdf(&self.base_font),
             }
         })
     }
@@ -5615,6 +5752,279 @@ static TEX_MATH_GLYPH_NAMES: phf::Map<&'static str, char> = phf::phf_map! {
     "natural" => '\u{266E}',          // MUSIC NATURAL SIGN
     "flat" => '\u{266D}',             // MUSIC FLAT SIGN
     "sharp" => '\u{266F}',            // MUSIC SHARP SIGN
+    // Signs, relations and arrows of the same fonts, and of those that keep
+    // their names (stmary, wasy, Fourier, TX and PX), as unicode-math has them.
+    "anticlockwise" => '\u{21BA}', // \circlearrowleft
+    "approxorequal" => '\u{224A}', // \approxeq
+    "archleftdown" => '\u{21B6}', // \curvearrowleft
+    "archrightdown" => '\u{21B7}', // \curvearrowright
+    "arrowbothv" => '\u{2195}', // \updownarrow
+    "arrowdblbothv" => '\u{21D5}', // \Updownarrow
+    "arrowleftbothalf" => '\u{21BD}', // \leftharpoondown
+    "arrowlefttophalf" => '\u{21BC}', // \leftharpoonup
+    "arrownortheast" => '\u{2197}', // \nearrow
+    "arrownorthwest" => '\u{2196}', // \nwarrow
+    "arrowparrleftright" => '\u{21C6}', // \leftrightarrows
+    "arrowparrrightleft" => '\u{21C4}', // \rightleftarrows
+    "arrowrightbothalf" => '\u{21C1}', // \rightharpoondown
+    "arrowrighttophalf" => '\u{21C0}', // \rightharpoonup
+    "arrowsoutheast" => '\u{2198}', // \searrow
+    "arrowsouthwest" => '\u{2199}', // \swarrow
+    "arrowtailleft" => '\u{21A2}', // \leftarrowtail
+    "arrowtailright" => '\u{21A3}', // \rightarrowtail
+    "arrowtripleleft" => '\u{21DA}', // \Lleftarrow
+    "arrowtripleright" => '\u{21DB}', // \Rrightarrow
+    "barshort" => '\u{2223}', // \shortmid
+    "beth" => '\u{2136}', // \beth
+    "between" => '\u{226C}', // \between
+    "bigtriangledown" => '\u{25BD}', // \bigtriangledown
+    "bot" => '\u{22A5}', // \bot
+    "Box" => '\u{25A1}', // \square
+    "boxdot" => '\u{22A1}', // \boxdot
+    "bracketdoubleleft" => '\u{27E6}', // \llbracket
+    "bracketdoubleright" => '\u{27E7}', // \rrbracket
+    "ceilingleft" => '\u{2308}', // \lceil
+    "ceilingright" => '\u{2309}', // \rceil
+    "check" => '\u{2713}', // \checkmark
+    "circleasterisk" => '\u{229B}', // \circledast
+    "circledivide" => '\u{2298}', // \oslash
+    "circledot" => '\u{2299}', // \odot
+    "circledotdisplay" => '\u{2A00}', // \bigodot
+    "circledottext" => '\u{2A00}', // \bigodot
+    "circleequal" => '\u{2257}', // \circeq
+    "circleminus" => '\u{2296}', // \ominus
+    "circleR" => '\u{00AE}', // \circledR
+    "circlering" => '\u{229A}', // \circledcirc
+    "circleS" => '\u{24C8}', // \circledS
+    "clockwise" => '\u{21BB}', // \circlearrowright
+    "colonequal" => '\u{2254}', // \coloneqq
+    "complement" => '\u{2201}', // \complement
+    "coproduct" => '\u{2A3F}', // \amalg
+    "curlyleft" => '\u{21AB}', // \looparrowleft
+    "curlyright" => '\u{21AC}', // \looparrowright
+    "curvearrowleft" => '\u{21B6}', // \curvearrowleft
+    "curvearrowright" => '\u{21B7}', // \curvearrowright
+    "daleth" => '\u{2138}', // \daleth
+    "dblarrowheadleft" => '\u{219E}', // \twoheadleftarrow
+    "dblarrowheadright" => '\u{21A0}', // \twoheadrightarrow
+    "dblbracketleft" => '\u{27E6}', // \llbracket
+    "dblbracketright" => '\u{27E7}', // \rrbracket
+    "defines" => '\u{225C}', // \triangleq
+    "Diamond" => '\u{25C7}', // \Diamond
+    "diamondmath" => '\u{22C4}', // \diamond
+    "diamondsolid" => '\u{29EB}', // \blacklozenge
+    "difference" => '\u{224F}', // \bumpeq
+    "Digamma" => '\u{03DC}', // \Digamma
+    "digamma" => '\u{03DD}', // \digamma
+    "dispiiint" => '\u{222D}', // \iiint
+    "dispiint" => '\u{222C}', // \iint
+    "dividemultiply" => '\u{22C7}', // \divideontimes
+    "doteq" => '\u{2250}', // \doteq
+    "dotplus" => '\u{2214}', // \dotplus
+    "downfall" => '\u{22CE}', // \curlyvee
+    "downslope" => '\u{2572}', // \diagdown
+    "emptysetstress" => '\u{2205}', // \emptyset
+    "epsiloninv" => '\u{03F6}', // \backepsilon
+    "equalcolon" => '\u{2255}', // \eqqcolon
+    "equaldotleftright" => '\u{2252}', // \fallingdotseq
+    "equaldotrightleft" => '\u{2253}', // \risingdotseq
+    "equalorfollows" => '\u{22DF}', // \curlyeqsucc
+    "equalorgreater" => '\u{2A96}', // \eqslantgtr
+    "equalorless" => '\u{2A95}', // \eqslantless
+    "equalorprecedes" => '\u{22DE}', // \curlyeqprec
+    "equalorsimilar" => '\u{2242}', // \eqsim
+    "equalsdots" => '\u{2251}', // \doteqdot
+    "equivasymptotic" => '\u{224D}', // \asymp
+    "Finv" => '\u{2132}', // \Finv
+    "floorleft" => '\u{230A}', // \lfloor
+    "floorright" => '\u{230B}', // \rfloor
+    "follownotdbleqv" => '\u{2ABA}', // \succnapprox
+    "follownotslnteql" => '\u{2AB6}', // \succneqq
+    "followornoteqvlnt" => '\u{22E9}', // \succnsim
+    "follows" => '\u{227B}', // \succ
+    "followsequal" => '\u{2AB0}', // \succeq
+    "followsorcurly" => '\u{227D}', // \succcurlyeq
+    "followsorsimilar" => '\u{227F}', // \succsim
+    "forces" => '\u{22A9}', // \Vdash
+    "forcesbar" => '\u{22AA}', // \Vvdash
+    "fork" => '\u{22D4}', // \pitchfork
+    "frown" => '\u{2322}', // \frown
+    "geomequivalent" => '\u{224E}', // \Bumpeq
+    "geqslant" => '\u{2A7E}', // \geqslant
+    "Gmir" => '\u{2141}', // \Game
+    "greaterdbleqlless" => '\u{2A8C}', // \gtreqqless
+    "greaterdot" => '\u{22D7}', // \gtrdot
+    "greaterlessequal" => '\u{22DB}', // \gtreqless
+    "greatermuch" => '\u{226B}', // \gg
+    "greaternotdblequal" => '\u{2A8A}', // \gnapprox
+    "greaternotequal" => '\u{2A88}', // \gneq
+    "greaterorapproxeql" => '\u{2A86}', // \gtrapprox
+    "greaterornotdbleql" => '\u{2269}', // \gneqq
+    "greaterornotequal" => '\u{2269}', // \gvertneqq
+    "greaterornotsimilar" => '\u{22E7}', // \gnsim
+    "harpoondownleft" => '\u{21C3}', // \downharpoonleft
+    "harpoondownright" => '\u{21C2}', // \downharpoonright
+    "harpoonleftdown" => '\u{21BD}', // \leftharpoondown
+    "harpoonleftup" => '\u{21BC}', // \leftharpoonup
+    "harpoonrightdown" => '\u{21C1}', // \rightharpoondown
+    "harpoonrightup" => '\u{21C0}', // \rightharpoonup
+    "harpoonupleft" => '\u{21BF}', // \upharpoonleft
+    "harpoonupright" => '\u{21BE}', // \upharpoonright
+    "hslash" => '\u{210F}', // \hslash
+    "hugetriangledown" => '\u{25BD}', // \bigtriangledown
+    "iiint" => '\u{222D}', // \iiint
+    "iint" => '\u{222C}', // \iint
+    "integerdivide" => '\u{2216}', // \smallsetminus
+    "integraldisplaydouble" => '\u{222C}', // \iint
+    "integraldisplaytriple" => '\u{222D}', // \iiint
+    "integraltextdouble" => '\u{222C}', // \iint
+    "integraltexttriple" => '\u{222D}', // \iiint
+    "intercal" => '\u{22BA}', // \intercal
+    "intersectiondbl" => '\u{22D2}', // \Cap
+    "intersectionsq" => '\u{2293}', // \sqcap
+    "intersectionsqdisplay" => '\u{2A05}', // \bigsqcap
+    "intersectionsqtext" => '\u{2A05}', // \bigsqcap
+    "kappa1" => '\u{03F0}', // \varkappa
+    "latticetop" => '\u{22A4}', // \top
+    "leadsto" => '\u{21DD}', // \rightsquigarrow
+    "leftleftarrows" => '\u{21C7}', // \leftleftarrows
+    "leqslant" => '\u{2A7D}', // \leqslant
+    "lessdbleqlgreater" => '\u{2A8B}', // \lesseqqgtr
+    "lessdot" => '\u{22D6}', // \lessdot
+    "lessequalgreater" => '\u{22DA}', // \lesseqgtr
+    "lessmuch" => '\u{226A}', // \ll
+    "lessnotdblequal" => '\u{2A89}', // \lnapprox
+    "lessnotequal" => '\u{2A87}', // \lneq
+    "lessorapproxeql" => '\u{2A85}', // \lessapprox
+    "lessornotdbleql" => '\u{2268}', // \lneqq
+    "lessornotequal" => '\u{2268}', // \lvertneqq
+    "lessornotsimilar" => '\u{22E6}', // \lnsim
+    "lhd" => '\u{22B2}', // \vartriangleleft
+    "llbracket" => '\u{27E6}', // \llbracket
+    "lscript" => '\u{2113}', // \ell
+    "maltesecross" => '\u{2720}', // \maltese
+    "measuredangle" => '\u{2221}', // \measuredangle
+    "multicloseleft" => '\u{22C9}', // \ltimes
+    "multicloseright" => '\u{22CA}', // \rtimes
+    "multimap" => '\u{22B8}', // \multimap
+    "multiopenleft" => '\u{22CB}', // \leftthreetimes
+    "multiopenright" => '\u{22CC}', // \rightthreetimes
+    "nand" => '\u{22BC}', // \barwedge
+    "nelement" => '\u{2209}', // \notin
+    "nequal" => '\u{2260}', // \neq
+    "neswline" => '\u{2571}', // \diagup
+    "nexists" => '\u{2204}', // \nexists
+    "notapproxequal" => '\u{2247}', // \ncong
+    "notarrowboth" => '\u{21AE}', // \nleftrightarrow
+    "notarrowleft" => '\u{219A}', // \nleftarrow
+    "notarrowright" => '\u{219B}', // \nrightarrow
+    "notbar" => '\u{2224}', // \nmid
+    "notdblarrowboth" => '\u{21CE}', // \nLeftrightarrow
+    "notdblarrowleft" => '\u{21CD}', // \nLeftarrow
+    "notdblarrowright" => '\u{21CF}', // \nRightarrow
+    "notexists" => '\u{2204}', // \nexists
+    "notfollows" => '\u{2281}', // \nsucc
+    "notfollowsoreql" => '\u{22E1}', // \nsucceq
+    "notforces" => '\u{22AE}', // \nVdash
+    "notforcesextra" => '\u{22AF}', // \nVDash
+    "notgreaterdblequal" => '\u{2271}', // \ngeqq
+    "notgreaterequal" => '\u{2271}', // \ngeq
+    "notgreaterorslnteql" => '\u{2271}', // \ngeqslant
+    "notlessdblequal" => '\u{2270}', // \nleqq
+    "notlessequal" => '\u{2270}', // \nleq
+    "notlessorslnteql" => '\u{2270}', // \nleqslant
+    "notprecedesoreql" => '\u{22E0}', // \npreceq
+    "notsatisfies" => '\u{22AD}', // \nvDash
+    "notshortbar" => '\u{2224}', // \nshortmid
+    "notshortparallel" => '\u{2226}', // \nshortparallel
+    "notsimequal" => '\u{2247}', // \ncong
+    "notsimilar" => '\u{2241}', // \nsim
+    "notsubseteql" => '\u{2288}', // \nsubseteq
+    "notsubsetordbleql" => '\u{2288}', // \nsubseteqq
+    "notsubsetoreql" => '\u{228A}', // \varsubsetneq
+    "notsuperseteql" => '\u{2289}', // \nsupseteq
+    "notsupersetordbleql" => '\u{2289}', // \nsupseteqq
+    "notsupersetoreql" => '\u{228B}', // \varsupsetneq
+    "nottriangeqlleft" => '\u{22EC}', // \ntrianglelefteq
+    "nottriangeqlright" => '\u{22ED}', // \ntrianglerighteq
+    "nottriangleleft" => '\u{22EA}', // \ntriangleleft
+    "nottriangleright" => '\u{22EB}', // \ntriangleright
+    "notturnstile" => '\u{22AC}', // \nvdash
+    "notvDash" => '\u{22AD}', // \nvDash
+    "nsimilar" => '\u{2241}', // \nsim
+    "nwseline" => '\u{2572}', // \diagdown
+    "Omegainv" => '\u{2127}', // \mho
+    "orunderscore" => '\u{22BB}', // \veebar
+    "parallelshort" => '\u{2225}', // \shortparallel
+    "perpcorrespond" => '\u{2A5E}', // \doublebarwedge
+    "planckover2pi" => '\u{210F}', // \hslash
+    "planckover2pi1" => '\u{210F}', // \hbar
+    "precedenotdbleqv" => '\u{2AB9}', // \precnapprox
+    "precedenotslnteql" => '\u{2AB5}', // \precneqq
+    "precedeornoteqvlnt" => '\u{22E8}', // \precnsim
+    "precedesequal" => '\u{2AAF}', // \preceq
+    "precedesorcurly" => '\u{227C}', // \preccurlyeq
+    "precedesorsimilar" => '\u{227E}', // \precsim
+    "primereverse" => '\u{2035}', // \backprime
+    "revasymptequal" => '\u{22CD}', // \backsimeq
+    "revsimilar" => '\u{223D}', // \backsim
+    "rhd" => '\u{22B3}', // \vartriangleright
+    "rightanglene" => '\u{231D}', // \urcorner
+    "rightanglenw" => '\u{231C}', // \ulcorner
+    "rightanglese" => '\u{231F}', // \lrcorner
+    "rightanglesw" => '\u{231E}', // \llcorner
+    "rightrightarrows" => '\u{21C9}', // \rightrightarrows
+    "ringinequal" => '\u{2256}', // \eqcirc
+    "rrbracket" => '\u{27E7}', // \rrbracket
+    "satisfies" => '\u{22A8}', // \vDash
+    "shiftleft" => '\u{21B0}', // \Lsh
+    "shiftright" => '\u{21B1}', // \Rsh
+    "simequal" => '\u{2245}', // \cong
+    "similarequal" => '\u{2243}', // \simeq
+    "smallsetminus" => '\u{2216}', // \smallsetminus
+    "smile" => '\u{2323}', // \smile
+    "sphericalangle" => '\u{2222}', // \sphericalangle
+    "sqsubset" => '\u{228F}', // \sqsubset
+    "sqsupset" => '\u{2290}', // \sqsupset
+    "squareimage" => '\u{228F}', // \sqsubset
+    "squareminus" => '\u{229F}', // \boxminus
+    "squaremultiply" => '\u{22A0}', // \boxtimes
+    "squareoriginal" => '\u{2290}', // \sqsupset
+    "squareplus" => '\u{229E}', // \boxplus
+    "squaresmallsolid" => '\u{25AA}', // \centerdot
+    "squiggleleftright" => '\u{21AD}', // \leftrightsquigarrow
+    "squiggleright" => '\u{21DD}', // \rightsquigarrow
+    "subsetdbl" => '\u{22D0}', // \Subset
+    "subsetdblequal" => '\u{2AC5}', // \subseteqq
+    "subsetneqq" => '\u{2ACB}', // \subsetneqq
+    "subsetnoteql" => '\u{228A}', // \subsetneq
+    "subsetsqequal" => '\u{2291}', // \sqsubseteq
+    "supersetdbl" => '\u{22D1}', // \Supset
+    "supersetdblequal" => '\u{2AC6}', // \supseteqq
+    "supersetnoteql" => '\u{228B}', // \supsetneq
+    "supersetsqequal" => '\u{2292}', // \sqsupseteq
+    "triangledownsld" => '\u{25BE}', // \blacktriangledown
+    "triangleinv" => '\u{25BD}', // \triangledown
+    "triangleleftequal" => '\u{22B4}', // \trianglelefteq
+    "triangleleftsld" => '\u{25C0}', // \blacktriangleleft
+    "trianglerightequal" => '\u{22B5}', // \trianglerighteq
+    "trianglerightsld" => '\u{25B6}', // \blacktriangleright
+    "trianglesolid" => '\u{25B4}', // \blacktriangle
+    "turnstileleft" => '\u{22A2}', // \vdash
+    "turnstileright" => '\u{22A3}', // \dashv
+    "uniondbl" => '\u{22D3}', // \Cup
+    "unionmulti" => '\u{228E}', // \uplus
+    "unionmultidisplay" => '\u{2A04}', // \biguplus
+    "unionmultitext" => '\u{2A04}', // \biguplus
+    "unionsq" => '\u{2294}', // \sqcup
+    "unionsqdisplay" => '\u{2A06}', // \bigsqcup
+    "unionsqtext" => '\u{2A06}', // \bigsqcup
+    "unlhd" => '\u{22B4}', // \trianglelefteq
+    "unrhd" => '\u{22B5}', // \trianglerighteq
+    "uprise" => '\u{22CF}', // \curlywedge
+    "upslope" => '\u{2571}', // \diagup
+    "vDash" => '\u{22A8}', // \vDash
+    "wreathproduct" => '\u{2240}', // \wr
 };
 
 /// Convert a Shift-JIS encoded byte sequence (1 or 2 bytes) to a Unicode character.
@@ -5669,6 +6079,19 @@ fn normalize_cjk_radical_forms(s: &str) -> String {
         .collect()
 }
 
+/// Added by DocTwill: a glyph is one sign, also where the file names it by all kinds
+/// of hyphen: `<41> <002D 00AD 2010 2011>`, as the printing system of a Mac writes it.
+fn one_hyphen(text: String) -> String {
+    let kinds: Vec<char> = text.chars().take(5).collect();
+    let hyphen = |c: &char| matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}');
+    let once = (1..kinds.len()).all(|n| !kinds[..n].contains(&kinds[n]));
+    if kinds.len() > 1 && once && kinds.iter().all(hyphen) {
+        "-".into()
+    } else {
+        text
+    }
+}
+
 pub(super) fn program_name(
     chars: &mut HashMap<u8, char>,
     strings: &mut HashMap<u8, String>,
@@ -5691,6 +6114,49 @@ pub(super) fn program_name(
     }
 }
 
+/// Whether a character is a sign that only formulas have.
+fn is_formula_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{338}' | '×' | '′'..='‴' | '‖' | '←'..='⋿' | '⌈'..='⌋' | '⌢' | '⌣' | '⟂'..='⧿' | '⨀'..='⫿'
+    )
+}
+
+/// Whether a file can mean this sign by the other character: another sign, or
+/// the letter or mark of a keyboard that looks like it.
+fn can_stand_for(c: char, sign: char) -> bool {
+    match c {
+        // The keys of a Mac, which has them at the numbers below 32.
+        '⇠'..='⇪' | '⌃' | '⌘' | '⌤'..='⌦' | '⌫' | '⎋' => false,
+        'Δ' => sign == '∆',
+        'Σ' => sign == '∑',
+        'Π' => sign == '∏',
+        'Ø' | 'ø' => sign == '∅',
+        'x' | 'X' => sign == '×',
+        'o' => sign == '∘',
+        'v' => sign == '∨',
+        '-' => sign == '−',
+        '*' => sign == '∗',
+        '|' => matches!(sign, '∣' | '‖' | '∥'),
+        '~' => sign == '∼',
+        '/' => sign == '∕',
+        '\\' => sign == '∖',
+        '<' => sign == '⟨',
+        '>' => sign == '⟩',
+        '.' => sign == '⋅',
+        '\'' => sign == '′',
+        '"' => sign == '″',
+        _ => {
+            let mark = matches!(c, '\u{300}'..='\u{36f}' | '\u{591}'..='\u{5bd}' | '\u{20d0}'..='\u{20ff}');
+            let unknown =
+                matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fff0}'..='\u{ffff}') || c >= '\u{f0000}';
+            !(c.is_ascii() || c.is_control() || c.is_whitespace() || c.is_alphanumeric())
+                && !mark
+                && !unknown
+        }
+    }
+}
+
 pub(crate) fn glyph_name_to_unicode_string(glyph_name: &str) -> Option<String> {
     // The TeX T1 (Cork) encoding distinguishes the uppercase SS ligature
     // from the lowercase sharp s, whose AGL name starts with a lowercase g.
@@ -5709,7 +6175,8 @@ pub(crate) fn glyph_name_to_unicode_string(glyph_name: &str) -> Option<String> {
             match stem {
                 "parenleft" | "parenright" | "bracketleft" | "bracketright" | "braceleft"
                 | "braceright" | "radical" | "slash" | "backslash" | "floorleft" | "floorright"
-                | "ceilingleft" | "ceilingright" | "angbracketleft" | "angbracketright" => {
+                | "ceilingleft" | "ceilingright" | "angbracketleft" | "angbracketright"
+                | "dblbracketleft" | "dblbracketright" => {
                     super::character_mapper::glyph_name_to_unicode(stem)
                         .or_else(|| TEX_MATH_GLYPH_NAMES.get(stem).map(char::to_string))
                 }
@@ -5769,7 +6236,7 @@ fn is_ligature_char(c: char) -> bool {
 /// assert_eq!(expand_ligature_char('ﬂ'), Some("fl"));
 /// assert_eq!(expand_ligature_char('A'), None);
 /// ```ignore
-fn expand_ligature_char(c: char) -> Option<&'static str> {
+pub(super) fn expand_ligature_char(c: char) -> Option<&'static str> {
     match c {
         'ﬀ' => Some("ff"),  // U+FB00
         'ﬁ' => Some("fi"),  // U+FB01
@@ -6001,7 +6468,7 @@ fn symbol_encoding_lookup(code: u8) -> Option<char> {
 /// # References
 ///
 /// - PDF 32000-1:2008, Appendix D.5 - ZapfDingbats Encoding
-fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
+pub(super) fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
     match code {
         0x20 => Some(' '), // space
         0x21 => Some('✁'), // scissors
@@ -6087,22 +6554,25 @@ fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
         0x6A => Some('❊'), // eight teardrop-spoked propeller asterisk
         0x6B => Some('❋'), // heavy eight teardrop-spoked propeller asterisk
 
-        // Arrows
-        0x6C => Some('●'), // black circle
-        0x6D => Some('○'), // white circle
-        0x6E => Some('❍'), // shadowed white circle
-        0x6F => Some('■'), // black square
-        0x70 => Some('□'), // white square
-        0x71 => Some('▢'), // white square with rounded corners
-        0x72 => Some('▣'), // white square containing black small square
-        0x73 => Some('▤'), // square with horizontal fill
-        0x74 => Some('▥'), // square with vertical fill
-        0x75 => Some('▦'), // square with orthogonal crosshatch fill
-        0x76 => Some('▧'), // square with upper left to lower right fill
-        0x77 => Some('▨'), // square with upper right to lower left fill
-        0x78 => Some('▩'), // square with diagonal crosshatch fill
-        0x79 => Some('▪'), // black small square
-        0x7A => Some('▫'), // white small square
+        // Shapes, with the names that Adobe gives to their glyphs.
+        0x6C => Some('●'),                                            // a71
+        0x6D => Some('❍'),                                            // a72
+        0x6E => Some('■'),                                            // a73
+        0x6F..=0x72 => char::from_u32(0x274F + (code as u32 - 0x6F)), // ❏ ❒  a74 a203 a75 a204
+        0x73 => Some('▲'),                                            // a76
+        0x74 => Some('▼'),                                            // a77
+        0x75 => Some('◆'),                                            // a78
+        0x76 => Some('❖'),                                            // a79
+        0x77 => Some('◗'),                                            // a81
+        0x78..=0x7E => char::from_u32(0x2758 + (code as u32 - 0x78)), // ❘ ❞  a82 … a100
+
+        // Brackets, then ornaments and the suits of cards.
+        0x80..=0x8D => char::from_u32(0x2768 + (code as u32 - 0x80)), // ❨ ❵  a89 … a96
+        0xA1..=0xA7 => char::from_u32(0x2761 + (code as u32 - 0xA1)), // ❡ ❧  a101 … a108
+        0xA8 => Some('♣'),                                            // a112
+        0xA9 => Some('♦'),                                            // a111
+        0xAA => Some('♥'),                                            // a110
+        0xAB => Some('♠'),                                            // a109
 
         // Circled digits (Annex D.6, octal 254–323), previously dropped. Codes
         // are the spec's octal CODE in hex; each range is contiguous in Unicode.

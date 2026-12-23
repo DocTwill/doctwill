@@ -9,9 +9,14 @@
 //! deletions, and field instruction text.
 use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
-use doctwill_core::{Builder, Error, Kind, Merge, ParentCell, Result, Source};
+use doctwill_core::{
+    Builder, Error, Kind, Merge, ParentCell, Result, Source,
+    emphasis::{self, Look, Part},
+    marks,
+    scripts::Script,
+};
 use roxmltree::Node;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const WORDML_NS: &str = "http://schemas.microsoft.com/office/word/2003/wordml";
 const MAX_XML_DEPTH: usize = 128;
@@ -48,7 +53,7 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
     // Word prints endnotes at the end.
     let endnotes = std::mem::take(&mut reader.endnotes);
     for text in endnotes {
-        out.block(&text, Kind::Text, Source::Document, None)?;
+        out.prose(&text, Kind::Text, Source::Document, None)?;
     }
 
     // Emit active footers once (deduplicated, suppressing page-number-only margins).
@@ -57,6 +62,9 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
     }
 
     crate::visibility::left_out(out, "text", reader.hidden_stretches);
+    if let Some(said) = symbol_fonts::left_out(&reader.unknown) {
+        out.warn(said);
+    }
     Ok(())
 }
 
@@ -79,8 +87,7 @@ struct RunStyle {
     bold: bool,
     italic: bool,
     strike: bool,
-    sup: bool,
-    sub: bool,
+    script: Option<Script>,
 }
 
 struct Piece {
@@ -102,6 +109,9 @@ struct WordMl {
     aside: Vec<String>,
     endnotes: Vec<String>,
     fields: Vec<FieldState>,
+    /// Whether the fonts hold symbols, as the font table says, and those whose signs are left out.
+    fonts: HashMap<String, bool>,
+    unknown: BTreeSet<String>,
 }
 
 impl WordMl {
@@ -146,7 +156,17 @@ impl WordMl {
         let even_headers = child(root, "docPr")
             .and_then(|dp| child(dp, "evenAndOddHeaders"))
             .is_some_and(flag_on);
+        // The character set of symbols has the number 2.
+        let set = |font: Node<'_, '_>| {
+            let set = child(font, "charset").and_then(|set| attr(set, "val"))?;
+            u8::from_str_radix(set.trim(), 16).ok()
+        };
+        let fonts = child(root, "fonts").into_iter().flat_map(|n| n.children());
+        let fonts = fonts.filter(|n| n.is_element());
+        let fonts = fonts.filter_map(|n| Some((attr(n, "name")?.to_owned(), set(n)? == 2)));
         Self {
+            fonts: fonts.collect(),
+            unknown: BTreeSet::new(),
             styles,
             default,
             even_headers,
@@ -371,7 +391,7 @@ impl WordMl {
     /// Word shows footnotes and comments beside the text that refers to them.
     fn write_aside(&mut self, out: &mut Builder) -> Result<()> {
         for text in std::mem::take(&mut self.aside) {
-            out.block(&text, Kind::Text, Source::Document, None)?;
+            out.prose(&text, Kind::Text, Source::Document, None)?;
         }
         Ok(())
     }
@@ -638,11 +658,20 @@ impl WordMl {
                     let link = outer_link
                         .map(str::to_owned)
                         .or_else(|| self.fields.iter().rev().find_map(|f| f.hyperlink.clone()));
-                    pieces.push(Piece {
-                        text: text.to_owned(),
-                        style,
-                        link,
-                    });
+                    // A symbol font draws signs for letters.
+                    let font = rpr.and_then(|rpr| child(rpr, "rFonts"));
+                    let name = font
+                        .and_then(|font| attr(font, "ascii"))
+                        .unwrap_or_default();
+                    let text = match Font::named(name) {
+                        None => text.to_owned(),
+                        signs => {
+                            let symbols = || self.fonts.get(name) == Some(&true);
+                            let draws = symbol_fonts::exists(name) || symbols();
+                            symbol_fonts::drawn(text, signs.filter(|_| draws), signs)
+                        }
+                    };
+                    pieces.push(Piece { text, style, link });
                 }
                 "tab" | "ptab" if !vanished && !self.fields.iter().any(|f| f.in_instr) => {
                     pieces.push(Piece {
@@ -666,11 +695,11 @@ impl WordMl {
                     });
                 }
                 "sym" if !vanished && !self.fields.iter().any(|f| f.in_instr) => {
-                    let font = attr(ch, "font").and_then(Font::named);
+                    let name = attr(ch, "font").unwrap_or_default();
                     let code = attr(ch, "char").and_then(|c| u32::from_str_radix(c, 16).ok());
-                    if let Some(sign) = code.and_then(char::from_u32) {
+                    if let Some(sign) = code.and_then(|code| self.sign(name, code)) {
                         pieces.push(Piece {
-                            text: symbol_fonts::drawn(&sign.to_string(), font, font),
+                            text: sign,
                             style,
                             link: outer_link.map(str::to_owned),
                         });
@@ -697,7 +726,7 @@ impl WordMl {
                             self.aside.push(note);
                         }
                         pieces.push(Piece {
-                            text: format!("[^{id}]"),
+                            text: marks::own(&format!("[^{id}]")),
                             style: RunStyle::default(),
                             link: None,
                         });
@@ -707,6 +736,22 @@ impl WordMl {
                 _ => {}
             }
         }
+    }
+
+    /// What a symbol shows. The code of a font of letters is that of a letter, and nothing is known
+    /// of the signs of a symbol font that is not listed.
+    fn sign(&mut self, name: &str, code: u32) -> Option<String> {
+        let sign = char::from_u32(code)?;
+        let font = Font::named(name);
+        let byte = code.checked_sub(0xF000).and_then(|c| u8::try_from(c).ok());
+        let Some(byte) = byte.filter(|_| font.is_none()) else {
+            return Some(symbol_fonts::drawn(&sign.to_string(), font, font));
+        };
+        let sign = symbol_fonts::unlisted(byte, self.fonts.get(name) == Some(&false));
+        if sign.is_none() {
+            self.unknown.insert(name.to_owned());
+        }
+        sign.map(String::from)
     }
 
     fn record_comment(&mut self, ann: Node<'_, '_>) {
@@ -792,12 +837,12 @@ impl WordMl {
         let source = Source::Element {
             element: element_id,
         };
-        let text = format!("{}{trimmed}", list_prefix.unwrap_or_default());
+        let text = marks::own(list_prefix.unwrap_or_default()) + trimmed;
         if let Some(level) = heading {
-            let hashes = "#".repeat(usize::from(level.clamp(1, 6)));
-            out.block(&format!("{hashes} {text}"), Kind::Heading, source, None)?;
+            let hashes = "#".repeat(usize::from(level.clamp(1, 6))) + " ";
+            out.prose(&(marks::own(&hashes) + &text), Kind::Heading, source, None)?;
         } else {
-            out.block(&text, Kind::Text, source, None)?;
+            out.prose(&text, Kind::Text, source, None)?;
         }
         Ok(true)
     }
@@ -1118,8 +1163,11 @@ fn parse_run_style(rpr: Node<'_, '_>) -> RunStyle {
         bold,
         italic,
         strike,
-        sup: valign == Some("superscript"),
-        sub: valign == Some("subscript"),
+        script: match valign {
+            Some("superscript") => Some(Script::Raised),
+            Some("subscript") => Some(Script::Lowered),
+            _ => None,
+        },
     }
 }
 
@@ -1239,63 +1287,33 @@ fn collect_sect_margins<'a>(
     }
 }
 
+/// The text of a paragraph with its marks.
 fn format_pieces(pieces: &[Piece]) -> String {
-    // Merge adjacent pieces with identical style and hyperlink before wrapping.
-    let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
-    for p in pieces {
-        if p.text.is_empty() {
-            continue;
+    let mut parts = Vec::with_capacity(pieces.len());
+    for group in pieces.chunk_by(|one, two| one.link == two.link) {
+        let before = parts.len();
+        for piece in group {
+            if marks::marked(&piece.text) {
+                parts.push(Part::Mark(marks::parts(&piece.text).0));
+                continue;
+            }
+            let from = parts.len();
+            let look = Look {
+                bold: piece.style.bold,
+                italic: piece.style.italic,
+                strike: piece.style.strike,
+            };
+            parts.push(Part::Words(piece.text.as_str().into(), look));
+            if let Some([open, close]) = piece.style.script.map(Script::tags) {
+                emphasis::wrap(&mut parts, from, open, close);
+            }
         }
-        if let Some(last) = merged.last_mut()
-            && last.style == p.style
-            && last.link == p.link
-        {
-            last.text.push_str(&p.text);
-        } else {
-            merged.push(Piece {
-                text: p.text.clone(),
-                style: p.style,
-                link: p.link.clone(),
-            });
+        if let Some(url) = &group[0].link {
+            let label: String = group.iter().map(|piece| piece.text.as_str()).collect();
+            if label.trim() != url.trim() {
+                emphasis::wrap(&mut parts, before, "[", format!("]({url})"));
+            }
         }
     }
-    let mut out = String::new();
-    for p in merged {
-        let mut s = p.text;
-        let leading = s.len() - s.trim_start().len();
-        let trailing = s.trim_end().len();
-        if leading >= trailing {
-            out.push_str(&s);
-            continue;
-        }
-        let pre = &s[..leading];
-        let post = &s[trailing..];
-        let core = s[leading..trailing].to_owned();
-        let mut wrapped = core;
-        if p.style.sup {
-            wrapped = format!("<sup>{wrapped}</sup>");
-        } else if p.style.sub {
-            wrapped = format!("<sub>{wrapped}</sub>");
-        }
-        if p.style.strike {
-            wrapped = format!("~~{wrapped}~~");
-        }
-        if p.style.bold && p.style.italic {
-            wrapped = format!("***{wrapped}***");
-        } else if p.style.bold {
-            wrapped = format!("**{wrapped}**");
-        } else if p.style.italic {
-            wrapped = format!("*{wrapped}*");
-        }
-        if let Some(url) = &p.link
-            && wrapped.trim() != url.trim()
-        {
-            wrapped = format!("[{wrapped}]({url})");
-        }
-        out.push_str(pre);
-        out.push_str(&wrapped);
-        out.push_str(post);
-        s.clear();
-    }
-    out
+    emphasis::join(parts)
 }

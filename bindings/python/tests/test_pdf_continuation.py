@@ -2,6 +2,7 @@
 
 from collections import Counter
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import doctwill
 import pytest
@@ -46,6 +47,12 @@ def test_pdf_continuation_preserves_physical_coordinates_and_all_rows(tmp_path):
     doc = doctwill.load(path, include_table_cells=True)
     links = doc.metadata["table_continuations"]
     assert [(m["page"], m["header_page"]) for m in links] == [(2, 1), (3, 1)]
+    # Each part shows the names first, and only they are a header.
+    root = ElementTree.fromstring(doctwill.convert(path, to="xml").encode())
+    for table in list(root.iter("table"))[:3]:
+        rows = [([cell.text for cell in row], row.get("header")) for row in table]
+        assert rows[0] == (HEADER, "true") and len(rows) == 7
+        assert not any(header for _, header in rows[1:])
     for i in (1, 2):
         t = doc.tables[i]
         assert t["source"]["page"] == i + 1
@@ -60,12 +67,12 @@ def test_pdf_continuation_preserves_physical_coordinates_and_all_rows(tmp_path):
             for r in graph.relations
             if r["type"] == "continues"
         ] == [(2, 1), (3, 2)]
-        chunks = graph.chunks(130, graph_aided=True)
+        chunks = graph.chunks(144, graph_aided=True)
         for n in range(6):
             (hit,) = [c for c in chunks if f"LN1R{n}" in c.text]
             assert hit.sources[0]["page"] == 2 and hit.sources[0]["header_page"] == 1
             assert "Rate" in hit.text and "LN0" not in hit.text
-            assert len(hit.text) <= 130
+            assert len(hit.text) <= 144
 
 
 @pytest.mark.parametrize(
@@ -161,6 +168,36 @@ def test_a_later_part_of_a_table_names_the_columns_of_the_part_that_it_continues
     assert names == {"LN1": "| Line | Quantity | Rate |", "LN2": "| Line | Quantity | Rate |"}
 
 
+def test_only_the_names_of_an_earlier_page_have_the_line_of_a_header_below_them(tmp_path):
+    # Markdown has no table without a header, so in the text of a file the first row of a later part has that line
+    # below it. In a passage the names of the first part stand above, and it would stand between two rows.
+    path = tmp_path / "machines.pdf"
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792))
+    from reportlab.lib import colors
+    from reportlab.platypus import Table, TableStyle
+
+    for page in range(3):
+        rows = [["ROWAN", "COPIER", f"M{page}{n} and N{page}{n}"] for n in range(30)]
+        names = [["Maker", "Machine", "Model"]] if page == 0 else []
+        table = Table(names + rows, colWidths=[120, 80, 120], rowHeights=20)
+        table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.8, colors.black)]))
+        table.wrap(465, 675)
+        table.drawOn(canvas, 52, 720 - 20 * len(names + rows))
+        canvas.showPage()
+    canvas.save()
+    assert "\n\n| ROWAN | COPIER | M10 and N10 |\n| --- | --- | --- |\n" in doctwill.load(path).content
+    (doc,) = doctwill.ingest(path)
+    shown = [
+        text for packet in doc.chunks for text in (packet["text"], *(u["excerpt"] for u in packet.units))
+    ]
+    for page in (1, 2):
+        first, second = (f"| ROWAN | COPIER | M{page}{n} and N{page}{n} |" for n in (0, 1))
+        texts = [text for text in shown if first in text]
+        assert texts
+        for text in texts:
+            assert f"| Maker | Machine | Model |\n| --- | --- | --- |\n{first}\n{second}" in text
+
+
 def test_a_table_over_many_pages_reads_each_of_its_parts_once():
     # A Swedish ledger that goes on over 2,000 pages: every later part names the columns of the first page, and
     # finding them reads each part once, not once for every part after it. A second table without names over three
@@ -171,7 +208,7 @@ def test_a_table_over_many_pages_reads_each_of_its_parts_once():
         kind = "table"
 
         def __init__(self, key, page, text):
-            self.id, self.source, self.body = key, {"page": page}, text
+            self.id, self.source, self.body, self.attributes = key, {"page": page}, text, {}
 
         @property
         def text(self):

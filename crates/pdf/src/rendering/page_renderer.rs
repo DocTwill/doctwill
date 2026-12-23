@@ -3259,7 +3259,7 @@ impl PageRenderer {
                             .map(|o| matches!(o, Object::Boolean(true)))
                             .unwrap_or(false);
                         let synthetic = Object::Stream {
-                            dict: expanded,
+                            dict: expanded.into(),
                             data: bytes::Bytes::from(data.clone()),
                         };
                         if is_image_mask {
@@ -3352,7 +3352,7 @@ impl PageRenderer {
                 }
                 Operator::Tf { font, size } => {
                     let gs = gs_stack.current_mut();
-                    gs.font = self.fonts.get(font).cloned();
+                    gs.font = self.fonts.get(font).cloned().map(Into::into);
                     gs.text_wmode = gs.font.as_ref().map_or(0, |f| f.wmode);
                     // Resolve CharProcs in the stream that selected the
                     // font, before Do can change the meaning of this name.
@@ -8915,7 +8915,7 @@ impl PageRenderer {
                                     annot_transform,
                                     doc,
                                     page_num,
-                                    &Object::Dictionary(std::collections::HashMap::new()),
+                                    &Object::Dictionary(Default::default()),
                                     // Do not clip the appearance to its own
                                     // /BBox. Table 95 says those boundaries
                                     // "shall be used to clip the form XObject",

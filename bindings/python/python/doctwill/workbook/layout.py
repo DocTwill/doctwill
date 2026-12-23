@@ -76,6 +76,7 @@ class Grid:
         self.merges: list[
             Merge
         ] = []  # ranges whose first cell has content, top to bottom; they do not overlap
+        self.centered: set[Merge] = set()  # those that are no merged cells: a text centered over blank ones
         self._merge_rows: list[int] = []
         self._decoded: dict[int, array] = {}  # recently decoded patterns
 
@@ -129,13 +130,25 @@ class Grid:
         index = bisect.bisect_left(self.rows, number)
         return index if index < len(self.rows) and self.rows[index] == number else -1
 
-    def set_merges(self, ranges: Iterable[tuple[int, int, int, int]], check: Callable[[], None]) -> None:
-        """Keep the merged ranges that matter: of more than one cell, with a value, not over an earlier one."""
+    def set_merges(
+        self,
+        ranges: Iterable[tuple[int, int, int, int]],
+        check: Callable[[], None],
+        across: Iterable[tuple[int, int, int]] = (),
+    ) -> None:
+        """Keep the merged ranges that matter: of more than one cell, with a value, not over an earlier one.
+
+        ``across`` are the texts centered over the blank cells after them, by row, first and last column. They
+        head those cells as a merged one does.
+        """
+        ranges = {Merge(*item) for item in ranges}
+        self.centered = {Merge(row, first, row, last) for row, first, last in across} - ranges
+        ranges |= self.centered
         kept: list[Merge] = []
         starts: list[int] = []  # first columns of the kept ranges that reach the current row, left to right
         reaching: dict[int, Merge] = {}  # the same ranges, by first column
         ending: list[tuple[int, int]] = []  # heap of their (last row, first column)
-        for count, merge in enumerate(sorted(Merge(*item) for item in ranges)):
+        for count, merge in enumerate(sorted(ranges)):
             if count % 256 == 0:
                 check()
             if merge[:2] == merge[2:]:
@@ -406,12 +419,13 @@ class _Finder:
             if not self._can_be_title(rows[position - 1], low, high):
                 return 0
             if len(header) >= 2 and _header_like(header):
-                above = rows[:position]
-                return (
-                    position
-                    if all(self._is_title_above(index, rows[position], low, high) for index in above)
-                    else 0
-                )
+                titles = 0
+                while titles < position and self._is_title_above(rows[titles], rows[position], low, high):
+                    titles += 1
+                # Labels over a few columns each begin the header, and what stands above them is a title
+                if titles == position or self._ties_header(rows[titles:position], rows[position], low, high):
+                    return titles
+                return 0
         return 0
 
     def _can_be_title(self, index: int, low: int, high: int) -> bool:
@@ -423,6 +437,8 @@ class _Finder:
         columns = [column for column, _ in self.grid.cells(header, low, high)]
         if len(cells) == 1:
             merge = self._wide_merge(index, cells[0][0])
+            if merge in self.grid.centered and self.grid.rows[header] > merge.last_row + 1:
+                return True  # a text centered above other titles is one itself
             # A merged cell over a few columns in the middle is the label of those columns
             return (
                 merge is None
@@ -515,6 +531,8 @@ class _Finder:
             plan.first_row, plan.last_row = grid.rows[data[0]], grid.rows[data[-1]]
             plan.sample_rows = [grid.rows[index] for index in data[:3]]
         merges = grid.merges_from(plan.first_row, plan.last_row, low, high) if len(data) else []
+        # A blank cell among the data stays blank under a centered text
+        merges = [merge for merge in merges if merge not in grid.centered]
         plan.summary_rows = self._summary_rows(plan, merges, len(data))
         counts: Counter = Counter()  # (column << 4 | kind) -> cells, summary rows left out
         for shape, count in grid.shapes(

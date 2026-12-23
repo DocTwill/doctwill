@@ -1,7 +1,8 @@
 //! Preserve independent digit glyphs which a layout converter can mistake
 //! for a double-painted character. A page-wide recall score cannot protect
 //! a value that differs by one digit.
-use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::layout::{TextSpan, runs_on};
+use std::cell::LazyCell;
 use std::collections::HashMap;
 
 fn horizontal(a: &TextSpan, b: &TextSpan) -> bool {
@@ -210,10 +211,13 @@ pub fn join_fragments(a: &TextSpan, b: &TextSpan) -> Option<&'static str> {
     }
     let left = a.text.as_str();
     let right = b.text.as_str();
-    if left.ends_with(char::is_whitespace)
-        || right.starts_with(char::is_whitespace)
-        || !adjacent(a, b)
-    {
+    if left.ends_with(char::is_whitespace) || right.starts_with(char::is_whitespace) {
+        return Some(" ");
+    }
+    if let Some(on) = runs_on(a, b) {
+        return Some(if on { "" } else { " " });
+    }
+    if !adjacent(a, b) {
         return Some(" ");
     }
     let number = left.ends_with(|c: char| c.is_ascii_digit() || "-.,".contains(c))
@@ -227,11 +231,8 @@ pub fn join_fragments(a: &TextSpan, b: &TextSpan) -> Option<&'static str> {
         == 2
         && right.starts_with(|c: char| c.is_ascii_uppercase())
         && right.chars().nth(1).is_none_or(|c| !c.is_alphabetic());
-    let ideographs = left.ends_with(|c: char| matches!(c, '一'..='鿿'))
-        && right.starts_with(|c: char| matches!(c, '一'..='鿿'));
     if number
         || acronym
-        || ideographs
         || split_word(left, right)
         || right.starts_with(['。', '，', '、', '）', ')'])
     {
@@ -272,10 +273,28 @@ static VALUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
 ).unwrap()
 });
 
+/// Whether a text may hold one: a sign of money, of a share or of a year, seven
+/// digits, or a dash behind four. The others need no pattern.
+fn may_hold_value(text: &str) -> bool {
+    let mut digits = 0;
+    text.chars().any(|c| {
+        let before = digits;
+        digits = if c.is_ascii_digit() { digits + 1 } else { 0 };
+        match c {
+            '$' | '£' | '€' | '¥' | '%' | '％' | '年' | '\u{F98E}' => true,
+            '-' | '/' => before >= 4,
+            _ => digits >= 7,
+        }
+    })
+}
+
 #[derive(Default)]
 pub struct Values(HashMap<String, usize>);
 impl Values {
     fn collect(&mut self, text: &str) {
+        if !may_hold_value(text) {
+            return;
+        }
         for m in VALUE.find_iter(text) {
             let value = key(m.as_str()).replace('年', "年").replace('％', "%");
             *self.0.entry(value).or_default() += 1;
@@ -337,20 +356,46 @@ impl Values {
     pub fn missing(&self, rendered: &str) -> usize {
         self.absent(rendered).map(|(_, n)| n).sum()
     }
-    /// Values which a rendering shows less often than the page.
+    /// Values which a rendering shows less often than the page. The digits of
+    /// one can also stand in a cell of a table each.
     pub fn absent(&self, rendered: &str) -> impl Iterator<Item = (&str, usize)> {
+        let plain = if self.0.is_empty() {
+            String::new()
+        } else {
+            rendered.replace("**", "")
+        };
         let mut extracted = Self::default();
-        if !self.0.is_empty() {
-            extracted.collect(&rendered.replace("**", ""));
-        }
+        extracted.collect(&plain);
+        let single = LazyCell::new(move || single_digits(&plain));
         self.0
             .iter()
             .map(move |(k, n)| {
-                let shown = extracted.0.get(k).unwrap_or(&0);
-                (k.as_str(), n.saturating_sub(*shown))
+                let mut shown = extracted.0.get(k).copied().unwrap_or(0);
+                if shown < *n {
+                    shown += single.get(k).copied().unwrap_or(0);
+                }
+                (k.as_str(), n.saturating_sub(shown))
             })
             .filter(|(_, n)| *n > 0)
     }
+}
+
+/// The digits that follow each other in the rows of tables, one in each cell,
+/// and how often.
+fn single_digits(rendered: &str) -> HashMap<String, usize> {
+    let mut found = HashMap::new();
+    for row in rendered.lines().filter(|line| line.starts_with('|')) {
+        let mut run = String::new();
+        // Behind the last bar stands an empty cell, which ends the run.
+        for cell in row.split('|') {
+            match cell.trim().as_bytes() {
+                [digit @ b'0'..=b'9'] => run.push(char::from(*digit)),
+                _ if run.len() > 1 => *found.entry(std::mem::take(&mut run)).or_default() += 1,
+                _ => run.clear(),
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -369,6 +414,29 @@ mod tests {
             },
             font_size: 10.,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_value_is_asked_for() {
+        for text in [
+            "2024年 3 月 5日",
+            "98\u{F98E}3月5日",
+            "2024-03-05",
+            "on 2024/3/5",
+            "1234567",
+            "x12345678",
+            "$ 5",
+            "£1,200.50",
+            "€3",
+            "¥7",
+            "12 %",
+            "3.5％",
+        ] {
+            assert!(may_hold_value(text) && VALUE.is_match(text), "{text}");
+        }
+        for text in ["", "Table 3", "12-04", "123456", "3.14", "２０２４", "a/b"] {
+            assert!(!may_hold_value(text) && !VALUE.is_match(text), "{text}");
         }
     }
 

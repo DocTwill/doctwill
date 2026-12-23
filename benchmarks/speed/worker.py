@@ -32,11 +32,20 @@ TIKA_JAR_SHA256 = "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27
 SETTINGS = {
     "doctwill": {
         "call": "doctwill.Loader().load(path).content",
-        "threads": "PDFs of 4 or more pages on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs); every other file on one thread",
+        "threads": "PDFs of 2 or more pages and larger Office files on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs, threads.rs, digest.rs); every other file on one thread",
     },
     "doctwill-ingest": {
         "call": "doctwill.ingest(path), every passage",
-        "threads": "PDFs of 4 or more pages on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs); every other file on one thread",
+        "threads": "PDFs of 2 or more pages and larger Office files on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs, threads.rs, digest.rs); every other file on one thread",
+    },
+    # The release before, for the changelog: the same calls, in an environment of its own that holds its published wheel.
+    "doctwill-before": {
+        "call": "doctwill.Loader().load(path).content",
+        "threads": "as that release sets them (0.3.2: PDFs of 4 or more pages on up to 4 threads, every other file on one)",
+    },
+    "doctwill-ingest-before": {
+        "call": "doctwill.ingest(path), every passage",
+        "threads": "as that release sets them (0.3.2: PDFs of 4 or more pages on up to 4 threads, every other file on one)",
     },
     "tika": {
         "call": "AutoDetectParser.parse, BodyContentHandler(-1)",
@@ -367,12 +376,12 @@ def doctwill_ingest():
 
 def converter(engine, device):
     """Return (convert, batch) for one engine. batch is the engine's own interface for a folder, or None."""
-    if engine == "doctwill":
+    if engine in ("doctwill", "doctwill-before"):
         from doctwill import Loader
 
         loader = Loader()
         return (lambda path: loader.load(path).content), "doctwill"
-    if engine == "doctwill-ingest":
+    if engine in ("doctwill-ingest", "doctwill-ingest-before"):
         return doctwill_ingest(), None
     if engine == "tika":
         return tika(), None

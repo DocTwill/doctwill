@@ -162,11 +162,19 @@ def test_placeholders_and_hidden_workbook_objects_withhold_text(mode):
     assert "secret" not in str(doc.to_dict())
 
 
-def test_a_cell_comment_is_not_a_second_text_box():
-    data = book(box(1, "once", kind=25), box(2, "twice"), note(1, 1, 1, "once")[-1:])
-    doc = doctwill.load_bytes("note.xls", data)
-    assert doc.content.count("once") == 1 and "twice" in doc.content
+def noted(path):
+    """The notes in the passages of a file."""
+    (given,) = doctwill.ingest(path)
+    return [chunk["text"] for chunk in given.chunks if chunk["kind"] == "note"]
+
+
+def test_a_cell_comment_is_not_a_second_text_box(tmp_path):
+    path = tmp_path / "note.xls"
+    path.write_bytes(book(box(1, "once", kind=25), box(2, "twice"), note(1, 1, 1, "once")[-1:]))
+    doc = doctwill.load(path)
+    assert "once" not in doc.content and doc.metadata["hidden_content"]["notes"] == 1
     assert texts(doc) == [(2, 2, "twice")] and not doc.warnings
+    assert noted(path) == ["Löhne › Notes\nPerson 1 · Level (B2, Ann): once"]
 
 
 @pytest.mark.parametrize(
@@ -227,17 +235,20 @@ def test_a_broken_drawing_costs_only_its_shape(damage):
     assert "drawing records" in doc.warnings[0] and "Löhne" in doc.warnings[0]
 
 
-def test_a_note_cannot_publish_a_hidden_shape_with_the_same_id():
+def test_a_note_cannot_publish_a_hidden_shape_with_the_same_id(tmp_path):
     data = book(
         box(1, "secret", props=[(0x3BF, 0x20002)]),
         note(1, 1, 1, "ignored")[-1:],
         box(2, "visible"),
         note(2, 1, 3, "normal note"),
     )
-    doc = doctwill.load_bytes("conflict.xls", data)
+    path = tmp_path / "conflict.xls"
+    path.write_bytes(data)
+    doc = doctwill.load(path)
     assert "secret" not in str(doc.to_dict())
-    assert "visible" in doc.content and doc.content.count("normal note") == 1
+    assert "visible" in doc.content and "normal note" not in doc.content
     assert len(doc.warnings) == 1 and "drawing records" in doc.warnings[0]
+    assert noted(path) == ["Löhne › Notes\nPerson 2 · Level (B3, Ann): normal note"]
 
 
 def test_each_chart_has_its_own_ids_and_coordinates():
@@ -299,8 +310,9 @@ def test_a_short_description_cannot_take_bytes_from_the_caption_or_next_shape():
 
 def test_drawing_text_obeys_the_output_budget():
     data = book(box(1, "x" * 3000))
-    with pytest.raises(doctwill.LimitError, match="max_output_bytes"):
-        doctwill.load_bytes("long.xls", data, max_output_bytes=1024)
+    doc = doctwill.load_bytes("long.xls", data, max_output_bytes=1024)
+    assert "Tainan" in doc.content and "xxx" not in doc.content and doc.metadata["incomplete"]
+    assert doc.warnings == ["Left out a text box of sheet Löhne: max_output_bytes (1024) is reached."]
 
 
 @pytest.mark.parametrize("index", [1, 2, 3])

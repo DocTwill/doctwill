@@ -18,7 +18,7 @@ SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
 XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
-def load(fmt, body, styles="", common=None, **options):
+def package(fmt, body, styles="", common=None):
     root = "office:document-content"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
@@ -31,7 +31,11 @@ def load(fmt, body, styles="", common=None, **options):
             archive.writestr(
                 "styles.xml", f"<office:document-styles {SPACES}>{common}</office:document-styles>"
             )
-    return doctwill.load_bytes(f"file.{fmt}", data.getvalue(), **options)
+    return data.getvalue()
+
+
+def load(fmt, body, styles="", common=None, **options):
+    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common), **options)
 
 
 def tag(name, content="", /, **attributes):
@@ -190,7 +194,7 @@ LISTS = "".join(
             + entries(entry("d"), style="Steps")
             + entries(entry("e"), style="Dots", continue_numbering="true")
             + entries(entry("f"), style="Steps", continue_numbering="true"),
-            "1. a\n2. b\n\nwords\n\n3. c\n1. d\n- e\n2. f",
+            "1. a\n2. b\n\nwords\n\n3. c\n\n1\\. d\n- e\n2. f",
         ),
         (
             entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
@@ -201,7 +205,7 @@ LISTS = "".join(
         (
             entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
             + entries(entry("d"), style="Late"),
-            "5. a\n6. b\n9. c\n3. d",
+            "5. a\n6. b\n\n9\\. c\n\n3. d",
         ),
         # The second list of an entry counts from its start, and an empty entry counts too.
         (
@@ -226,7 +230,7 @@ LISTS = "".join(
                 entry("d"),
                 style="Steps",
             ),
-            "1. a\n2 b\n    a) c\n3. d",
+            "1. a\n2 b\n    a) c\n\n3\\. d",
         ),
         (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
         (
@@ -482,14 +486,15 @@ def test_cells_under_a_merge_may_be_left_out():
         row(cell("a", number_columns_spanned=2, number_rows_spanned=2), "b"), row("c"), row("d", "e", "f")
     )
     doc = load("odt", short)
-    assert '<th rowspan="2" colspan="2">a</th><th>b</th>' in doc.content
+    assert '<td rowspan="2" colspan="2">a</td><td>b</td>' in doc.content
     assert doc.content == load("odt", complete).content
 
 
 def test_nested_table_follows_its_own():
-    inner = table(row("in", "ner"), is_sub_table="true")
+    inner = table(row("in", "ner"), row("1", "2"), is_sub_table="true")
     doc = load("odt", table(row("k", "v"), row("a", tag("table-cell", p("text") + inner))) + p("After"))
-    assert doc.content == ("| k | v |\n| --- | --- |\n| a | text |\n\n| in | ner |\n| --- | --- |\n\nAfter")
+    tables = "| k | v |\n| --- | --- |\n| a | text |", "| in | ner |\n| --- | --- |\n| 1 | 2 |"
+    assert doc.content == "\n\n".join([*tables, "After"])
     assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 2, "column": 2}
 
 
@@ -718,7 +723,7 @@ def test_merges_of_a_sheet():
     )
     doc = load("ods", grid)
     assert '<th colspan="3">Report</th>' in doc.content and "stale" not in doc.content
-    assert '<td rowspan="2">Area</td>' in doc.content
+    assert '<th rowspan="2">Area</th>' in doc.content
     assert [len(t["merges"]) for t in doc.tables] == [2]
     assert any("merge" in warning for warning in doc.warnings)
 
@@ -863,9 +868,12 @@ def test_long_values_of_repeated_cells_stay_within_the_output_limit():
     keys = (
         f'office:value-type="time" office:time-value="PT{hours}H00M00S" table:number-columns-repeated="9000"'
     )
-    sheet = table(row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
-    with pytest.raises(doctwill.DocumentError, match="max_output_bytes"):
-        load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+    sheet = table(row("a"), row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
+    doc = load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+    assert doc.warnings == [
+        "Left out the rows of sheet Data from row 2 on: max_output_bytes (1048576) is reached."
+    ]
+    assert doc.content.endswith("| a |\n| --- |") and hours not in str(doc.to_dict())
 
 
 def test_divided_cell_stays_in_its_cell():
@@ -887,7 +895,7 @@ def test_overlapping_merges_keep_the_document(fmt):
         row(cell("e", number_columns_spanned=4)),
     )
     doc = load(fmt, grid)
-    assert '<th rowspan="3"' in doc.content and len(doc.tables) == 1
+    assert ' rowspan="3" colspan="3">a</t' in doc.content and len(doc.tables) == 1
 
 
 @pytest.mark.parametrize("fmt", ["ods", "odt"])
@@ -907,8 +915,12 @@ def test_overlapping_merges_keep_the_document(fmt):
     ],
 )
 def test_huge_claims_fail_cleanly(fmt, grid):
-    with pytest.raises(doctwill.LimitError):
-        load(fmt, grid)
+    try:
+        doc = load(fmt, grid)
+    except doctwill.LimitError:
+        return
+    # The rows of a worksheet are told up to the limit.
+    assert fmt == "ods" and doc.metadata["incomplete"] and any("is reached" in w for w in doc.warnings)
 
 
 def test_excess_sheet_repeats_leave_the_stored_values_and_next_rows():
@@ -959,11 +971,14 @@ def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
 
     ranges = "&apos;Table A&apos;.B3:B4 " * 200_000
     setting = f'<table:consolidation table:source-cell-range-addresses="{ranges}"/>'
-    doc = doctwill.load_bytes("range.ods", packaged(setting))
+    # Packed once: an archive holds the time, and with it another hash.
+    data = packaged(setting)
+    doc = doctwill.load_bytes("range.ods", data)
     assert "There" in doc.content and "Last" in doc.content
     assert "Table A" not in doc.content
-    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
-        doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=1 << 20)
+    # Nobody reads the ranges, so they do not count.
+    short = doctwill.load_bytes("range.ods", data, max_archive_bytes=2 << 20)
+    assert short.to_dict() == doc.to_dict() and not doc.warnings
     with pytest.raises(doctwill.LimitError, match="xml_part_bytes"):
         doctwill.load_bytes("range.ods", packaged(setting.replace("consolidation", "other")))
     doc = doctwill.load_bytes("blank.ods", packaged("", "<table:table-cell/>" * 260_000))
@@ -975,10 +990,10 @@ def test_empty_repeats_keep_their_position_and_populated_repeats_are_bounded():
     doc = load("ods", table(empty, row("Anchor")), max_blocks=3, max_cells=2)
     assert "Anchor" in doc.content
     assert doc.tables[0]["range"].startswith("A700001")
-    with pytest.raises(doctwill.LimitError, match="max_blocks"):
-        load(
-            "ods", table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50)), max_blocks=10
-        )
+    grid = table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50))
+    doc = load("ods", grid, max_blocks=10)
+    assert doc.warnings == ["Left out the rows of sheet Data from row 10 on: max_blocks (10) is reached."]
+    assert doc.tables[0]["range"] == "A1:C9" and len(doc.blocks) == 10
 
 
 def test_empty_claims_cost_nothing():
@@ -1268,7 +1283,17 @@ def test_odp_slide_footer_declarations_and_static_master_frames():
     assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
     assert "StaticBrandBanner" in by_slide[1]
     assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
-    assert "FOSDEM 2026" not in by_slide[2] and "MasterHeader" in by_slide[2]
+    # What stands at the edge of a slide comes behind its text. Passages leave out what the first slide has said.
+    assert by_slide[1][0] == "SlideOne"
+    assert by_slide[2] == ["SlideTwo", "MasterHeader", "StaticBrandBanner"]
+    first = len(by_slide[1]) + 1
+    assert doc.metadata["page_furniture"] == [
+        {"slide": 2, "place": place, "text": text, "start_block": block, "end_block": block + 1}
+        for block, place, text in [
+            (first, "header", "MasterHeader"),
+            (first + 1, "footer", "StaticBrandBanner"),
+        ]
+    ]
     assert by_slide[3] == ["SlideThree"]
     assert "Click to edit Master title style" not in doc.content
     assert "PlaceholderFooter" not in doc.content

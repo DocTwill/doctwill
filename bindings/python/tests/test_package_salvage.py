@@ -126,14 +126,15 @@ def test_a_lost_directory_does_not_reset_the_inflation_limit():
 
 @pytest.mark.parametrize("fmt", ["xlsx", "xlsm"])
 @pytest.mark.parametrize("damage", ["stored", "cut part", "deflate"])
-def test_cut_inside_a_cell_preserves_complete_cells_of_the_same_row(tmp_path, fmt, damage):
+@pytest.mark.parametrize("mark", [b"", b"\xef\xbb\xbf"])
+def test_cut_inside_a_cell_preserves_complete_cells_of_the_same_row(tmp_path, fmt, damage, mark):
     rows = (
         '<row r="1"><c r="A1" t="inlineStr"><is><t>Value</t></is></c></row>'
         '<row r="2" hidden="1"><c r="A2"><v>888</v></c></row>'
         '<row r="3"><c r="A3"><v>412</v></c><c r="B3"><v>65129</v></c></row>'
     )
     files = parts(book(rows=rows, fmt=fmt))
-    tail = files.pop(SHEET)
+    tail = mark + files.pop(SHEET)
     raw = pack({**files, SHEET: tail}, zipfile.ZIP_STORED)
     cut = raw[: raw.index(b"65129") + 3]
     if damage == "cut part":
@@ -157,8 +158,8 @@ def test_cut_inside_a_cell_preserves_complete_cells_of_the_same_row(tmp_path, fm
     assert all("partial document" in chunk["limitations"] for chunk in item.chunks)
     with doctwill.read_workbook(path) as typed:
         assert typed.incomplete and typed.sheets[0].hidden_rows == (2,)
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load_bytes(path.name, cut, max_cells=1)
+    short = doctwill.load_bytes(path.name, cut, max_cells=1)
+    assert any("Left out" in warning and "max_cells (1) is reached" in warning for warning in short.warnings)
 
 
 def test_sheet_visibility_is_never_reconstructed_from_filenames():

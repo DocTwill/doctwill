@@ -146,6 +146,24 @@ pub struct TextSpan {
     /// order as well as the order inside each of them.
     #[serde(skip)]
     pub rtl_keep_order: bool,
+    /// The text of a right-to-left run as it is painted, from the left, while
+    /// its line has not been put in order: the run alone cannot tell where its
+    /// numbers, signs and Latin words belong.
+    #[serde(skip)]
+    pub rtl_painted: Option<Box<crate::text::rtl_line::Painted>>,
+    /// The stretch of a line without a wide gap that this run belongs to, and
+    /// how many characters of it are read before this run. Stretches are counted
+    /// as the page is read. Only lines with right-to-left letters have them.
+    #[serde(skip)]
+    pub rtl_place: Option<(u32, u32)>,
+    /// Where each character of such a run begins and how wide it is.
+    #[serde(skip)]
+    pub rtl_glyphs: Option<Box<[(f32, f32)]>>,
+    /// Whether the page shows a blank between this run and the one before it on
+    /// its line, where the gaps of the whole line had to tell: both runs meet with
+    /// a Chinese or Japanese character. [`crate::layout::runs_on`] asks for it.
+    #[serde(skip)]
+    pub blank_before: Option<bool>,
     /// True when the composed text rendering matrix has a negative
     /// determinant — the run is mirrored, so its glyph-up axis is the writing
     /// axis *reflected*, not rotated (`snap_run_rotation` likewise refuses to
@@ -228,6 +246,10 @@ impl Default for TextSpan {
             text_rise: 0.0,
             rtl_draw_logical: false,
             rtl_keep_order: false,
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
+            blank_before: None,
             mirrored: false,
             page_rotation_applied: 0,
             is_invisible: false,
@@ -315,11 +337,30 @@ impl TextSpan {
         Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
     }
 
+    /// The places of the characters, if the line of this run was put in reading
+    /// order as a whole.
+    pub(crate) fn glyphs_as_read(&self) -> Option<&[(f32, f32)]> {
+        let glyphs = self.rtl_glyphs.as_deref();
+        glyphs.filter(|glyphs| glyphs.len() == self.text.chars().count())
+    }
+
     /// Decompose the span into individual characters.
     pub fn to_chars(&self) -> Vec<TextChar> {
         let char_count = self.text.chars().count();
         if char_count == 0 {
             return Vec::new();
+        }
+        if let Some(glyphs) = self.glyphs_as_read() {
+            let letter = |(char, &(x, width)): (char, &(f32, f32))| TextChar {
+                char,
+                bbox: Rect::new(x, self.bbox.y, width, self.bbox.height),
+                font_size: self.font_size,
+                origin_x: x,
+                origin_y: self.bbox.y,
+                rotation_degrees: self.rotation_degrees,
+                advance_width: width,
+            };
+            return self.text.chars().zip(glyphs).map(letter).collect();
         }
 
         // Preferred path: accurate per-glyph x-origins captured from the
@@ -607,6 +648,9 @@ pub struct TextBlock {
     /// reading frame instead of guessing from bbox aspect.
     #[serde(skip_serializing_if = "is_zero_f32", default)]
     pub rotation_degrees: f32,
+    /// See the field of that name in [`TextSpan`].
+    #[serde(skip)]
+    pub(crate) rtl_place: Option<(u32, u32)>,
 }
 
 impl TextBlock {
@@ -636,7 +680,18 @@ impl TextBlock {
             mcid: span.mcid,
             sequence: span.sequence,
             rotation_degrees: span.rotation_degrees,
+            rtl_place: None,
         }
+    }
+
+    /// Whether `other` is read right behind this block, without a blank, if a
+    /// line that was put in reading order tells. Of two stretches of one line
+    /// only one may have a place, and no word goes on from the one to the other.
+    pub(crate) fn goes_on_in(&self, other: &TextBlock) -> Option<bool> {
+        let end = |p: (u32, u32)| (p.0, p.1 as usize + self.glyph_count);
+        let start = |p: (u32, u32)| (p.0, p.1 as usize);
+        (self.rtl_place.is_some() || other.rtl_place.is_some())
+            .then(|| self.rtl_place.map(end) == other.rtl_place.map(start))
     }
 
     /// Append `other`'s glyphs to this block, growing the bbox to their union
@@ -749,5 +804,30 @@ mod tests {
         assert!(word.is_bold && word.is_italic);
         assert_eq!((word.text.as_str(), word.avg_font_size), ("六百plus", 10.0));
         assert!(!std::mem::needs_drop::<TextChar>());
+    }
+
+    #[test]
+    fn a_word_goes_on_only_in_its_own_stretch_of_the_line() {
+        let word = |text: &str, place| {
+            let span = TextSpan {
+                text: text.into(),
+                ..Default::default()
+            };
+            let mut word = Word::from_span(&span, &span.to_chars());
+            word.rtl_place = place;
+            word
+        };
+        let name = word("שנתון", Some((0, 9)));
+        for (next, goes_on) in [
+            (word("ים", Some((0, 14))), Some(true)),
+            (word("חדש", Some((0, 15))), Some(false)),
+            (word("ים", Some((1, 14))), Some(false)),
+            // The number of the journal, at the other end of the line.
+            (word("ISSN", None), Some(false)),
+        ] {
+            assert_eq!(name.goes_on_in(&next), goes_on);
+        }
+        // Without a place on either side the gap between the two tells.
+        assert_eq!(word("Vol", None).goes_on_in(&word("ume", None)), None);
     }
 }

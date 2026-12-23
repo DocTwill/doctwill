@@ -84,14 +84,17 @@ def test_line_breaks_keep_words_apart(tmp_path):
     assert any("| North region | 12 | a<br>b |" in passage["text"] for passage in doc.passages(400))
 
 
-def test_covered_expansion_respects_limits(tmp_path):
+def test_an_area_past_the_limit_is_left_out_of_the_table(tmp_path):
     xlsxwriter = pytest.importorskip("xlsxwriter")
     path = tmp_path / "large.xlsx"
     with xlsxwriter.Workbook(path) as book:
         sheet = book.add_worksheet()
         sheet.merge_range("A1:F30", "Activity")
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load(path, max_cells=100, include_table_cells=True)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert [(m["rowspan"], m["colspan"]) for m in doc.tables[0]["merges"]] == [(30, 6)] and not doc.warnings
+    doc = doctwill.load(path, max_cells=100, include_table_cells=True)
+    assert "Activity" in doc.content and not doc.tables[0]["merges"]
+    assert doc.warnings == ["The tables show a merged area as single cells: max_cells (100) is reached."]
 
 
 def test_replay_long_merged_value_repeats_range():
@@ -128,7 +131,8 @@ def test_nested_word_grid_keeps_parent_cell(tmp_path):
     box.text = "Figures"
     child = box.add_table(rows=3, cols=3)
     child.cell(0, 0).merge(child.cell(1, 1)).text = "Revenue"
-    child.cell(2, 2).text = "128"
+    for row, column, text in ((0, 2, "2024"), (1, 2, "net"), (2, 1, "4"), (2, 2, "128")):
+        child.cell(row, column).text = text
     path = tmp_path / "figures.docx"
     document.save(path)
     d = doctwill.load(path, include_table_cells=True)
@@ -146,6 +150,7 @@ def test_empty_worksheet_ranges_are_metadata_only(tmp_path):
         sheet.merge_range("B5:F7", "", book.add_format({"border": 1}))
         sheet.merge_range("A10:B11", "Do not include")
         sheet.set_row(9, None, None, {"hidden": True})
+        sheet.set_row(10, None, None, {"hidden": True})
     doc = doctwill.load(path, include_table_cells=True)
     assert doc.metadata["worksheet_merges"] == {"Plan": ["B5:F7"]}
     assert len(doc.tables) == 1 and doc.tables[0]["range"] == "A1:A1"
@@ -161,3 +166,78 @@ def test_oversized_pipe_label_does_not_break_other_merged_tables():
     assert parts[0] == "R1C1:R1C2=SKU"
     assert "qty" in "".join(parts)
     assert sum(t.count("x") for t in parts) == 110
+
+
+def rows_of(page):
+    rows = re.findall(r"<tr>(.*?)</tr>", page, re.DOTALL)
+    return [re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.DOTALL) for row in rows]
+
+
+def test_the_rule_of_a_grid_is_no_row():
+    page = b'<table><tr><td colspan="2">Ways</td></tr><tr><td>-</td><td>---</td></tr></table>'
+    for style in ("markdown_grid", "minimal_html"):
+        doc = doctwill.load_bytes("ways.html", page, table_style=style)
+        assert rows_of(doc.render("html")) == [["Ways"], ["-", "---"]]
+        assert doc.render("text") == "Ways\n-\t---\n"
+
+
+ARROWS = [
+    ["Key", "Meaning", "Note"],
+    ["←", "back one", "a"],
+    ["→", "forward", "b"],
+    ["↓", "down", "→"],
+    ["Sum ⊕", "↓", "→"],
+]
+
+
+@pytest.mark.parametrize("ext", ("html", "csv", "md", "docx", "pptx", "xlsx"))
+def test_arrows_of_the_file_stay_in_their_cells(tmp_path, ext):
+    """The Markdown grid style has the same signs in the places that a merged cell covers."""
+    path = tmp_path / f"keys.{ext}"
+    if ext == "html":
+        rows = ("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in ARROWS)
+        path.write_text(f"<table>{''.join(rows)}</table>", encoding="utf-8")
+    elif ext == "csv":
+        path.write_text("\n".join(",".join(row) for row in ARROWS), encoding="utf-8")
+    elif ext == "md":
+        lines = [f"| {' | '.join(row)} |" for row in ARROWS]
+        path.write_text("\n".join([lines[0], "| --- | --- | --- |", *lines[1:]]), encoding="utf-8")
+    elif ext == "xlsx":
+        with pytest.importorskip("xlsxwriter").Workbook(path) as book:
+            sheet = book.add_worksheet()
+            for r, row in enumerate(ARROWS):
+                sheet.write_row(r, 0, row)
+    elif ext == "docx":
+        doc = pytest.importorskip("docx").Document()
+        table = doc.add_table(len(ARROWS), 3)
+        for r, row in enumerate(ARROWS):
+            for c, cell in enumerate(row):
+                table.cell(r, c).text = cell
+        doc.save(path)
+    else:
+        deck = pytest.importorskip("pptx").Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        table = slide.shapes.add_table(len(ARROWS), 3, 0, 0, 6000000, 3000000).table
+        for r, row in enumerate(ARROWS):
+            for c, cell in enumerate(row):
+                table.cell(r, c).text = cell
+        deck.save(path)
+    doc = doctwill.load(path)
+    assert rows_of(doc.render("html")) == ARROWS
+    assert [line.split("\t") for line in doc.render("text").split("\n") if "\t" in line] == ARROWS
+    cells = re.findall(r"<cell[^>]*>(.*?)</cell>", doc.render("xml"))
+    assert cells == [cell for row in ARROWS for cell in row]
+
+
+def test_signs_of_merged_cells_beside_arrows_of_the_file():
+    page = (
+        '<table><tr><td colspan="2">Ways</td><td>→</td><td>Key</td></tr>'
+        '<tr><td rowspan="2"></td><td>→</td><td>↓</td><td>Up ⊕</td></tr>'
+        '<tr><td>↓</td><td rowspan="1" colspan="2">↓</td></tr></table>'
+    )
+    doc = doctwill.load_bytes("keys.html", page.encode(), table_style="markdown_grid")
+    assert "| Ways ⊕ | → | → | Key |" in doc.content
+    assert "| ↓ | ↓ | ↓ ⊕ | → |" in doc.content
+    assert rows_of(doc.render("html")) == [["Ways", "→", "Key"], ["", "→", "↓", "Up ⊕"], ["↓", "↓"]]
+    styled = doctwill.load_bytes("keys.html", page.encode())
+    assert rows_of(styled.render("html")) == rows_of(doc.render("html"))

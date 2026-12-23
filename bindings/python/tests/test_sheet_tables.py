@@ -77,6 +77,10 @@ def book(path, rows, *, bold=(), hide_rows=(), hide_columns=(), then=None):
         (-2.5, "[Red][<0]0.00;[Blue]0.00", "-2.50"),
         (1.5, "# ?/?", "1 1/2"),
         (7, "000", "007"),
+        # A slash in quotes or behind a backslash is text, not the bar of a fraction.
+        (20260314, "0000\\/00\\/00", "2026/03/14"),
+        (20260314, '0000"/"00"/"00', "2026/03/14"),
+        (-1234, '00\\/00_);(00"/"00)', "(12/34)"),
     ],
 )
 def test_displayed_number(tmp_path, value, code, shown):
@@ -862,7 +866,7 @@ def test_filtered_rows_do_not_split_a_table(tmp_path):
     assert sources == [1, 2, 6, 7, 9, 10, 11]
 
 
-def test_empty_hidden_rows_still_separate(tmp_path):
+def test_empty_hidden_rows_separate_a_table_with_names_of_its_own(tmp_path):
     rows = {1: ["Item", "Sum"], 2: ["a", 3000], 5: ["Team", "Score"], 6: ["b", 4000]}
     doc = book(tmp_path / "t.xlsx", rows, hide_rows=(3, 4))
     assert ranges(doc) == ["A1:B2", "A5:B6"]
@@ -875,10 +879,14 @@ def test_hidden_columns_with_data_do_not_split_a_table(tmp_path):
     assert (table["range"], table["rows"], table["columns"]) == ("A1:D5", 5, 2)
     assert "800" not in doc.content and "900" not in doc.content
     assert cells(doc)[3, 2] == "7.5"
-    # An empty hidden column is the gap between two lists
+    # Without data it does not show either, so that both columns stand side by side.
     for n, row in rows.items():
         row[2:] = [None, f"other-{n}" if n < 4 else None]
     doc = book(tmp_path / "u.xlsx", rows, hide_columns="BC")
+    assert ranges(doc) == ["A1:D5"]
+    assert cells(doc)[3, 2] == "other-3"
+    # An empty column that a person sees is the gap between two lists.
+    doc = book(tmp_path / "v.xlsx", rows, hide_columns="B")
     assert ranges(doc) == ["A1:A5", "D1:D3"]
 
 
@@ -886,7 +894,7 @@ def test_merges_count_only_what_shows(tmp_path):
     def merge(wb, s):
         s.merge_range("A1:E1", "Title")
         s.merge_range("A2:A6", "Group")
-        s.merge_range("C7:E7", "behind a hidden origin")
+        s.merge_range("C7:E7", "from a hidden column on")
 
     rows = {n: [None, f"b{n}", f"c{n}", f"d{n}", f"e{n}"] for n in range(2, 7)} | {7: ["end"]}
     doc = book(tmp_path / "t.xlsx", rows, hide_rows=(4,), hide_columns="C", then=merge)
@@ -895,9 +903,10 @@ def test_merges_count_only_what_shows(tmp_path):
     assert table["merges"] == [
         {"row": 1, "column": 1, "rowspan": 1, "colspan": 4},
         {"row": 2, "column": 1, "rowspan": 4, "colspan": 1},
+        {"row": 6, "column": 3, "rowspan": 1, "colspan": 2},
     ]
-    assert "c2" not in doc.content and "b4" not in doc.content and "behind" not in doc.content
-    assert cells(doc)[2, 3] == "d2"
+    assert "c2" not in doc.content and "b4" not in doc.content
+    assert cells(doc)[2, 3] == "d2" and cells(doc)[6, 3] == "from a hidden column on"
 
 
 # ---------------------------------------------------------------- tables beside each other

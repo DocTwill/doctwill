@@ -102,10 +102,16 @@ pub(super) fn header<'a>(line: &'a str, below: &str) -> Option<Vec<&'a str>> {
     (rule.len() == names.len() && rule.iter().all(dashes)).then_some(names)
 }
 
-/// Whether a line below a table goes on with it.
+/// Whether a line below a table goes on with it. A heading, a quote and a block of code end it, but
+/// not a cell that begins with `code`, `~5` or `#5`.
 fn is_row(line: &str) -> bool {
     let text = line.trim_start();
-    text.contains('|') && !text.starts_with(['#', '>', '`', '~'])
+    let level = text.len() - text.trim_start_matches('#').len();
+    let heading = (1..=6).contains(&level) && text[level..].starts_with([' ', '\t']);
+    let other = [">", "```", "~~~"]
+        .iter()
+        .any(|sign| text.starts_with(sign));
+    text.contains('|') && !heading && !other
 }
 
 /// Append a table, from its line `at`. Returns how many lines it has below that one.
@@ -146,13 +152,20 @@ pub(super) fn table(
     };
     let rule = rest.next().map(|(_, rule)| rule);
     block(out, line, rule, Kind::TableHeader, at + 1)?;
-    let (mut rows, mut end) = (1, at + 1);
+    let (mut rows, mut end, mut full) = (1, at + 1, None);
     while let Some((i, line)) = rest.next_if(|&(_, line)| is_row(line)) {
+        let place = out.place();
+        let written = out.append("\n");
+        let written = written.and_then(|()| block(out, line, None, Kind::TableRow, i + 1));
+        if let Err(error) = written {
+            // The rows above are still a table.
+            out.back(place);
+            full = Some(error);
+            break;
+        }
         rows += 1;
         end = i;
         list(rows, line);
-        out.append("\n")?;
-        block(out, line, None, Kind::TableRow, i + 1)?;
     }
     out.doc.tables.push(Table {
         source: Source::Lines {
@@ -176,5 +189,5 @@ pub(super) fn table(
         cells: listed,
         parent_cell: None,
     });
-    Ok(end - at)
+    full.map_or(Ok(end - at), Err)
 }

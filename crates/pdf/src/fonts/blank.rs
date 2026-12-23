@@ -1,9 +1,10 @@
 //! Proof that an unmapped glyph draws nothing. A missing program, an
 //! invalid index or an outline we cannot parse is not such proof.
+use super::cff_encoding::{cff_table, glyph_program};
 use super::font_dict::{Encoding, FontInfo};
 use crate::{document::PdfDocument, object::Object};
 use std::collections::HashMap;
-use ttf_parser::{GlyphId, RawFace, Tag};
+use ttf_parser::{RawFace, Tag};
 
 /// TrueType 'loca' stores offsets into 'glyf'. Two equal successive
 /// offsets represent an empty glyph, including a space in a subset.
@@ -32,9 +33,32 @@ fn empty_glyf(data: &[u8], gid: u16) -> Option<bool> {
     Some(a == b && offset <= table(b"glyf")?.len())
 }
 
-// Only the parser's empty-box result counts. Errors in a charstring
-// cannot prove the glyph blank.
-struct Probe;
+/// The longest program of a blank. It tells the width and perhaps some stems.
+const LONGEST: usize = 128;
+
+/// Whether the program of a CFF glyph draws nothing: it has numbers, stems and moves alone.
+/// Subroutines are not followed, since a blank needs none and they can call others without end.
+fn draws_nothing(program: &[u8]) -> bool {
+    let (mut at, mut numbers) = (0, 0);
+    while let Some(&byte) = program.get(at).filter(|_| at < LONGEST) {
+        // The bytes that belong to a number.
+        at += match byte {
+            28 => 3,
+            247..=254 => 2,
+            255 => 5,
+            _ => 1,
+        };
+        match byte {
+            28 | 32..=255 => numbers += 1,
+            1 | 3 | 18 | 23 | 4 | 21 | 22 => numbers = 0,
+            // With four numbers, the end shows a letter and its accent.
+            14 => return numbers < 4,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn cff(data: &[u8]) -> Option<ttf_parser::cff::Table<'_>> {
     let bytes = if data.first() == Some(&1) {
         data
@@ -45,13 +69,6 @@ fn cff(data: &[u8]) -> Option<ttf_parser::cff::Table<'_>> {
     };
     ttf_parser::cff::Table::parse(bytes)
 }
-impl ttf_parser::OutlineBuilder for Probe {
-    fn move_to(&mut self, _: f32, _: f32) {}
-    fn line_to(&mut self, _: f32, _: f32) {}
-    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
-    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
-    fn close(&mut self) {}
-}
 
 impl FontInfo {
     // Control bytes in a simple font may just separate or terminate
@@ -61,9 +78,9 @@ impl FontInfo {
             return false;
         };
         if let Some(table) = cff(data) {
-            return table
-                .glyph_index(byte)
-                .is_some_and(|gid| gid.0 != 0 && table.outline(gid, &mut Probe).is_ok());
+            let glyph = table.glyph_index(byte).filter(|glyph| glyph.0 != 0);
+            let program = glyph.and_then(|glyph| glyph_program(cff_table(data)?, glyph.0));
+            return program.is_some_and(|program| !draws_nothing(program));
         }
         if self.is_truetype_font {
             let gid = self
@@ -123,7 +140,7 @@ impl FontInfo {
             } else {
                 return None;
             };
-            self.cid_gid(cid)?
+            self.glyph_place(cid)?
         } else if self.is_truetype_font {
             self.truetype_cmap()?.code_to_gid(cid)?
         } else {
@@ -135,16 +152,16 @@ impl FontInfo {
                 table.glyph_index(byte)?.0
             }
         };
-        if gid == 0 {
+        // Glyph 0 stands for any glyph that is missing. It proves a blank only
+        // where the file itself gives the code that name, as Ghostscript 8 does
+        // with the blank: then no other glyph was meant.
+        let named = |byte| self.diff_glyph_names.get(&byte).map(String::as_str);
+        if gid == 0 && (self.subtype == "Type0" || named(cid as u8) != Some(".notdef")) {
             return None;
         }
-        let blank = if let Some(table) = cff(data) {
-            matches!(
-                table.outline(GlyphId(gid), &mut Probe),
-                Err(ttf_parser::CFFError::ZeroBBox)
-            )
-        } else {
-            empty_glyf(data, gid)?
+        let blank = match cff_table(data) {
+            Some(cff) => glyph_program(cff, gid).is_some_and(draws_nothing),
+            None => empty_glyf(data, gid)?,
         };
         blank.then(|| self.blank_advance(cid, width))
     }

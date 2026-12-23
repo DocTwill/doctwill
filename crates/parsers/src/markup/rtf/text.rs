@@ -1,6 +1,11 @@
 //! Characters and runs of RTF text: code pages, symbol fonts, field
 //! instructions and the marks of a run.
-use super::super::elements::signs;
+use doctwill_core::{
+    emphasis::{self, Part},
+    marks,
+    scripts::Script,
+};
+use std::borrow::Cow;
 
 /// The Symbol font has signs where other fonts have letters, from 0x20 to
 /// 0x7E and from 0xA0 to 0xFE.
@@ -186,15 +191,6 @@ pub(super) fn target(instruction: &str) -> Option<String> {
     })
 }
 
-/// Raised or lowered text.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(super) enum Script {
-    #[default]
-    Base,
-    Raised,
-    Lowered,
-}
-
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Look {
     pub(super) bold: bool,
@@ -202,7 +198,7 @@ pub(super) struct Look {
     pub(super) strike: bool,
     pub(super) hidden: bool,
     pub(super) deleted: bool,
-    pub(super) script: Script,
+    pub(super) script: Option<Script>,
     /// The number of the link the text belongs to.
     pub(super) link: Option<usize>,
 }
@@ -218,9 +214,19 @@ pub(super) struct Run {
     pub(super) look: Look,
 }
 
-/// The text of runs without marks, as a cell or heading holds it.
+impl Run {
+    fn scripted(&self) -> Cow<'_, str> {
+        match self.look.script {
+            Some(script) if !self.text.trim().is_empty() => script.mark(&self.text).into(),
+            _ => self.text.as_str().into(),
+        }
+    }
+}
+
+/// The text of runs without emphasis, as a cell or heading holds it. Raised and lowered text has the
+/// marks of [`scripts`](doctwill_core::scripts), here and in [`prose`].
 pub(super) fn words_of(runs: &[Run]) -> String {
-    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+    let text: String = runs.iter().map(Run::scripted).collect();
     lines(&text)
 }
 
@@ -237,140 +243,90 @@ fn lines(text: &str) -> String {
     out
 }
 
-/// The text of runs as Markdown: emphasis, raised and lowered text, struck
-/// text and links. Marks never take the spaces at the edges of a run. None if
+/// The text of runs with its marks: emphasis, raised and lowered text, struck text and links. None if
 /// the text is longer than `room`.
 pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<String> {
-    let mut out = String::new();
-    let mut at = 0;
-    while at < runs.len() {
-        let link = runs[at].look.link;
-        let end = at
-            + runs[at..]
-                .iter()
-                .take_while(|run| run.look.link == link)
-                .count();
-        let mut label = String::new();
-        let mut i = at;
-        for group in runs[at..end].chunk_by(|one, two| one.look.weight() == two.look.weight()) {
-            let whole = combined(group);
-            let count = if whole.is_some() { group.len() } else { 1 };
-            for part in group.chunks(count) {
-                // Raised or lowered text next to a run keeps its own signs.
-                let near = |other: &Run, run: &Run| other.look.script == run.look.script;
-                let before = i.checked_sub(1).map(|i| &runs[i]);
-                let before = before.filter(|other| near(other, &part[0]));
-                i += count;
-                let after = runs.get(i).filter(|other| near(other, &part[count - 1]));
-                let before = before.and_then(|r| r.text.chars().last());
-                let after = after.and_then(|r| r.text.chars().next());
-                let run = whole.as_ref().unwrap_or(&part[0]);
-                marked(&mut label, run, before, after);
+    marked(runs, links, room, true)
+}
+
+/// The text of a heading, which needs no emphasis.
+pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<String> {
+    marked(runs, links, room, false)
+}
+
+fn marked(runs: &[Run], links: &[String], room: usize, emphasis: bool) -> Option<String> {
+    let mut parts = Vec::with_capacity(runs.len());
+    let (mut at, mut size) = (0, 0);
+    for group in runs.chunk_by(|one, two| one.look.link == two.look.link) {
+        let from = parts.len();
+        for (i, run) in group.iter().enumerate() {
+            size += run.text.len();
+            let inner = parts.len();
+            let look = match emphasis {
+                true => shown(runs, at + i),
+                false => emphasis::Look::default(),
+            };
+            parts.push(Part::Words(run.text.as_str().into(), look));
+            // Raised and lowered text keeps its signs, so that x² does not read x2.
+            if let Some([open, close]) = run.look.script.map(Script::tags) {
+                emphasis::wrap(&mut parts, inner, open, close);
             }
         }
-        match link.and_then(|link| links.get(link)) {
-            Some(target) if !label.trim().is_empty() => linked(&mut out, &label, target),
-            _ => out.push_str(&label),
+        at += group.len();
+        if let Some(target) = group[0].look.link.and_then(|link| links.get(link)) {
+            let label: String = group.iter().map(|run| run.text.as_str()).collect();
+            if leads(label.trim(), target) {
+                size += target.len();
+                if size > room {
+                    return None;
+                }
+                emphasis::wrap(
+                    &mut parts,
+                    from,
+                    "[",
+                    format!("]({})", marks::address(target)),
+                );
+            }
         }
-        if out.len() > room {
+        if size > room {
             return None;
         }
-        at = end;
     }
-    Some(lines(&out))
+    Some(lines(&emphasis::join(parts))).filter(|text| text.len() <= room)
 }
 
-/// Runs that are bold or italic alike as one, with the signs of the raised and lowered letters in it.
-fn combined(group: &[Run]) -> Option<Run> {
-    let look = group[0].look;
-    let lines = || group.iter().any(|run| run.text.contains('\n'));
-    if group.len() < 2 || look.weight() == (false, false, false) || lines() {
-        return None;
-    }
-    let mut whole = String::new();
-    for run in group {
-        let look = Look {
-            script: run.look.script,
-            ..Look::default()
-        };
-        let text = run.text.clone();
-        marked(&mut whole, &Run { text, look }, None, None);
-    }
-    let script = Script::Base;
-    Some(Run {
-        text: whole,
-        look: Look { script, ..look },
-    })
-}
-
-/// Append a run with its marks, unless they would split a word: `before`
-/// and `after` are the signs next to the run.
-fn marked(out: &mut String, run: &Run, before: Option<char>, after: Option<char>) {
+/// How a run looks, unless its marks would split a word.
+fn shown(runs: &[Run], at: usize) -> emphasis::Look {
+    let run = &runs[at];
     let look = run.look;
-    let text = run.text.as_str();
-    let core = text.trim();
-    if core.is_empty() || !core.chars().any(char::is_alphanumeric) || core.contains('\n') {
-        out.push_str(text);
-        return;
-    }
-    // Raised and lowered text keeps its signs, so that x² does not read x2.
-    let (open, close) = match look.script {
-        Script::Raised => signs("sup"),
-        Script::Lowered => signs("sub"),
-        Script::Base => ("", ""),
+    // Raised or lowered text next to a run keeps its own signs.
+    let next = |other: Option<&Run>, sign: fn(&str) -> Option<char>| {
+        let other = other.filter(|other| {
+            other.look.script == look.script && other.look.weight() != look.weight()
+        });
+        let sign = other.and_then(|other| sign(&other.text));
+        sign.is_some_and(char::is_alphanumeric)
     };
-    let joined = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let inside = joined(before) && text.starts_with(char::is_alphanumeric)
-        || joined(after) && text.ends_with(char::is_alphanumeric);
-    let emphasis = match (look.bold, look.italic) {
-        _ if inside => "",
-        (true, true) => "***",
-        (true, false) => "**",
-        (false, true) => "*",
-        (false, false) => "",
-    };
-    let strike = if look.strike && !inside { "~~" } else { "" };
-    let start = text.len() - text.trim_start().len();
-    out.push_str(&text[..start]);
-    for sign in [strike, emphasis, open] {
-        out.push_str(sign);
+    let before = next(at.checked_sub(1).map(|at| &runs[at]), |text| {
+        text.chars().next_back()
+    });
+    let after = next(runs.get(at + 1), |text| text.chars().next());
+    if before && run.text.starts_with(char::is_alphanumeric)
+        || after && run.text.ends_with(char::is_alphanumeric)
+    {
+        return emphasis::Look::default();
     }
-    out.push_str(core);
-    for sign in [close, emphasis, strike] {
-        out.push_str(sign);
+    emphasis::Look {
+        bold: look.bold,
+        italic: look.italic,
+        strike: look.strike,
     }
-    out.push_str(&text[start + core.len()..]);
 }
 
-/// A label with its target, or only the label when it shows the target.
-fn linked(out: &mut String, label: &str, target: &str) {
-    let shown = label.trim();
+/// Whether a target says more than the text that leads to it.
+fn leads(shown: &str, target: &str) -> bool {
     let bare = target.strip_prefix("mailto:").unwrap_or(target);
-    if shown == target || shown == bare || shown.contains('\n') {
-        out.push_str(label);
-        return;
-    }
-    let start = label.len() - label.trim_start().len();
-    out.push_str(&label[..start]);
-    out.push('[');
-    for c in shown.chars() {
-        if matches!(c, '[' | ']') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push_str("](");
-    for c in target.chars() {
-        match c {
-            ' ' => out.push_str("%20"),
-            '(' => out.push_str("%28"),
-            ')' => out.push_str("%29"),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out.push(')');
-    out.push_str(&label[start + shown.len()..]);
+    !shown.is_empty() && shown != target && shown != bare && !shown.contains('\n')
 }
 
 #[cfg(test)]

@@ -13,10 +13,11 @@ use super::{
     overview::concealed_expr,
     packet::{Maker, Packet, letters, node, range},
     parts::{self, Parts, unquoted},
-    rows::{clip, heading},
+    rows::{clip, heading, quote},
     structured::{self, Tables},
     words::{self, Namer, aside, brief, is_dynamic, plain, spoken, whole},
 };
+use crate::folders;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -143,6 +144,11 @@ impl Told {
             + json_bytes(&self.evidence)
             + self.nodes.iter().map(json_bytes).sum::<usize>()
     }
+}
+
+/// Whether an entry can have a value as it is: a long one is cut, and a local file loses its folders.
+fn exact(value: &str) -> bool {
+    value.len() <= VALUE && matches!(folders::text(value), Cow::Borrowed(_))
 }
 
 /// The name of a sheet in front of a cell.
@@ -921,7 +927,7 @@ impl Speaker<'_, '_> {
         let cell = sheet.at(row, column)?;
         Some(match cell.kind {
             Kind::Missing => "no stored result".into(),
-            _ => clip(sheet.shown(cell), VALUE).into(),
+            _ => quote(sheet.shown(cell), VALUE).into(),
         })
     }
 
@@ -1140,7 +1146,7 @@ impl<'a> Calculations<'a> {
                 nodes: vec![top.clone()],
             };
             if let Some(table) = table.map(|table| self.labels.get(sheet, table)) {
-                let (head, titles) = heading(maker, table);
+                let (head, titles) = heading(maker, table, quote);
                 frame.head = head;
                 let lines = (&table.lines[0], &table.lines[table.lines.len() - 1]);
                 let (left, right) = (table.columns[0], table.columns[table.columns.len() - 1]);
@@ -1409,10 +1415,10 @@ impl<'a> Calculations<'a> {
         if let Some(result) = sheet.at(first.0, first.1)
             && result.kind != Kind::Missing
         {
-            let (value, shown) = (sheet.value(result, book.dates), sheet.shown(result));
+            let (value, shown) = (sheet.value(result, book.dates), sheet.plain(result));
             // The rows retain the full cached value. Do not present a
             // shortened preview as the exact cached result.
-            if value.len() > VALUE || shown.len() > VALUE {
+            if !exact(&value) || !exact(shown) {
                 limits.push(VALUE_LIMIT);
             } else {
                 if value != shown {
@@ -1451,9 +1457,9 @@ impl<'a> Calculations<'a> {
                         node["field"] = json!(name);
                     }
                     if let Some(value) = value {
-                        let value = on.shown(value);
-                        if value.len() > VALUE {
-                            item["preview"] = json!(clip(value, VALUE));
+                        let value = on.plain(value);
+                        if !exact(value) {
+                            item["preview"] = json!(quote(value, VALUE));
                             limits.push(VALUE_LIMIT);
                         } else {
                             item["value"] = json!(value);

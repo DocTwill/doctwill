@@ -27,7 +27,7 @@ def test_office_tables_and_pixel_payloads(fixtures):
         doc = doctwill.load(fixtures / f"merged.{ext}", extract_images=True)
         assert "DRAFT-REMOVED" not in doc.content
         assert 'rowspan="2"' in doc.content and 'colspan="2"' in doc.content
-        assert "Area &amp; product" in doc.content
+        assert "Area & product" in doc.content
         assert len(doc.tables) == 1 and len(doc.tables[0]["merges"]) == 2
         assert len(doc.images) == 1
         assert base64.b64decode(doc.images[0]["data"]).startswith(b"\x89PNG")
@@ -72,7 +72,7 @@ def test_pdf_layout_and_spans(fixtures):
     expected += [(n, "footer", f"Page {n} of 3") for n in (1, 2, 3)]
     assert sorted(furniture) == sorted(expected)
     # The heading of each page is larger than the text: no running head, also where it repeats in place.
-    assert all(f"## Warehouse {n}" in report.content for n in (1, 2, 3))
+    assert all(f"# Warehouse {n}" in report.content.split("\n") for n in (1, 2, 3))
     assert report.metadata["page_routes"] == ["native"] * 3
     for i in range(1, 4):
         assert (

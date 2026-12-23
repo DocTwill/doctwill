@@ -1,12 +1,10 @@
 //! The web addresses to which the pages of a document lead.
 use super::super::pdf_upright::page_tree;
 use super::compose::Links;
-use doctwill_pdf::{
-    PdfDocument,
-    geometry::Rect,
-    object::{Object, ObjectRef},
-};
+use doctwill_core::marks;
+use doctwill_pdf::{PdfDocument, object::Object};
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -47,15 +45,30 @@ impl Annotations {
     pub fn links(&self, pdf: &PdfDocument, page: usize) -> Links {
         let mut links = Links::default();
         let list = self.0.get(page).and_then(Option::as_ref);
-        let list = list.and_then(|list| pdf.resolve_object(list).ok());
-        let list = list.as_ref().and_then(Object::as_array);
-        for id in list.into_iter().flatten().filter_map(Object::as_reference) {
-            if let Some((area, address)) = link(pdf, id) {
-                links.add(area, address);
-            }
+        for (area, address) in list.map_or_else(Vec::new, |list| pdf.web_links(list)) {
+            links.add(area, marks::address(&address).into_owned());
         }
         links
     }
+}
+
+/// A reading as the page shows it: its links without their addresses.
+pub fn shown(md: &str) -> Cow<'_, str> {
+    if md.contains("](") {
+        LINK.replace_all(md, "$1")
+    } else {
+        Cow::Borrowed(md)
+    }
+}
+
+/// A reading without the addresses of its links, and these addresses.
+pub(super) fn apart(md: &str) -> (Cow<'_, str>, HashSet<&str>) {
+    if !md.contains("](") {
+        return (Cow::Borrowed(md), HashSet::new());
+    }
+    let addresses = LINK.captures_iter(md).filter_map(|m| m.get(2));
+    let addresses = addresses.map(|address| address.as_str()).collect();
+    (shown(md), addresses)
 }
 
 /// One link for the words of a phrase that lead to one address. A file gives
@@ -64,6 +77,8 @@ impl Annotations {
 /// side by side, with at most a space or a line break between them, become
 /// one; a link without words adds none.
 pub(super) fn joined(md: &str) -> Option<String> {
+    // One link alone has none beside it.
+    md.match_indices("](").nth(1)?;
     let mut out = String::new();
     // The end of the last link, its address, and whether it has no words.
     let (mut at, mut last): (usize, Option<(usize, &str, bool)>) = (0, None);
@@ -104,47 +119,11 @@ pub(super) fn joined(md: &str) -> Option<String> {
     merged.then_some(out)
 }
 
-fn link(pdf: &PdfDocument, id: ObjectRef) -> Option<(Rect, String)> {
-    let note = pdf.load_object(id).ok()?;
-    let note = note.as_dict()?;
-    if note.get("Subtype")?.as_name()? != "Link" {
-        return None;
-    }
-    let action = pdf.resolve_object(note.get("A")?).ok()?;
-    let action = action.as_dict()?;
-    if action.get("S")?.as_name()? != "URI" {
-        return None;
-    }
-    let Object::String(uri) = action.get("URI")? else {
-        return None;
-    };
-    let uri = String::from_utf8_lossy(uri);
-    let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
-    if !["http", "https", "mailto", "tel", "ftp", "ftps"].contains(&scheme.as_str()) {
-        return None;
-    }
-    let sides = note.get("Rect")?.as_array().filter(|r| r.len() == 4)?;
-    let side = |at: usize| match sides[at] {
-        Object::Integer(value) => value as f64 as f32,
-        Object::Real(value) => value as f32,
-        _ => 0.,
-    };
-    let (x, y, x2, y2) = (side(0), side(1), side(2), side(3));
-    let area = Rect {
-        x: x.min(x2),
-        y: y.min(y2),
-        width: (x2 - x).abs(),
-        height: (y2 - y).abs(),
-    };
-    let uri = uri.replace(' ', "%20");
-    Some((area, uri.replace('(', "%28").replace(')', "%29")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pdf_update::{Update, sample::encrypted};
-    use doctwill_pdf::encryption::Algorithm;
+    use doctwill_pdf::{encryption::Algorithm, geometry::Rect, object::ObjectRef};
 
     fn entries<const N: usize>(entries: [(&str, Object); N]) -> Object {
         Object::Dictionary(entries.map(|(key, value)| (key.to_owned(), value)).into())

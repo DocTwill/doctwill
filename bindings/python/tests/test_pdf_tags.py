@@ -5,6 +5,7 @@ from pathlib import Path
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
+from test_pdf_page_titles import paragraph, tagged
 
 LINES = [
     "The board reviews the annual plan in spring",
@@ -187,6 +188,40 @@ def test_tagged_ordered_list_and_note_labels_do_not_get_bullet_prefix(tmp_path):
     assert "Footnote body text." in doc.content, doc.content
 
 
+def test_a_layer_of_blanks_does_not_cut_items_into_words(tmp_path: Path):
+    """Acrobat can write the blanks between the words of a page once more, in a layer of their own.
+
+    Long and short items in turn look like two columns, so that the page is read by its places."""
+    texts = [["Ask", "before you", "help the guests"], ["Ask them"]] * 5
+    layer, items = b"/Artifact<</Type/Layout>>BDC BT 3 Tr /F 10 Tf\n", b""
+    kids = b" ".join(b"%d 0 R" % (20 + 2 * n) for n in range(len(texts)))
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        # Every letter is half an em wide.
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding"
+        b"/FirstChar 32/LastChar 126/Widths[%s]>>" % b" ".join([b"500"] * 95),
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K 12 0 R>>",
+        12: b"<</Type/StructElem/S/L/P 11 0 R/K[%s]>>" % kids,
+    }
+    for n, words in enumerate(texts):
+        y = 676 - 16 * n
+        shown = b"-500".join(b"(%s)" % w.encode() for w in words)
+        items += b"/LBody<</MCID %d>>BDC BT 0 Tr /F 10 Tf 90 %d Td [%s] TJ ET EMC\n" % (n, y, shown)
+        gaps = [i for i, c in enumerate(" ".join(words)) if c == " "]
+        layer += b"".join(b"1 0 0 1 %d %d Tm ( ) Tj\n" % (90 + 5 * i, y) for i in gaps)
+        objects[20 + 2 * n] = b"<</Type/StructElem/S/LI/P 12 0 R/K %d 0 R>>" % (21 + 2 * n)
+        objects[21 + 2 * n] = b"<</Type/StructElem/S/LBody/P %d 0 R/Pg 3 0 R/K %d>>" % (20 + 2 * n, n)
+    objects[4] = stream(layer + b"ET EMC\n" + items)
+    text = doctwill.load(write(tmp_path / "blanks.pdf", dict(sorted(objects.items())))).content
+    assert text.strip() == "\n".join("- " + " ".join(words) for words in texts), text
+
+
 def test_scrambled_same_line_mcids_inside_one_tagged_block_read_left_to_right(tmp_path):
     """Acrobat's auto-tagger can list MCIDs of one single horizontal LTR line
     out of visual order inside one `<Span>` (e.g. `/K [ 4 2 0 1 3 5 ]`). When
@@ -316,3 +351,44 @@ def test_stale_struct_tree_nodes_for_deleted_pages_do_not_alias_onto_page_one(tm
     assert doc.content.count("North") == 1, doc.content
     assert doc.content.count("420") == 1, doc.content
     assert "Quarterly Summary" in doc.content, doc.content
+
+
+def lines_of(x, y, words, size=9, font="F"):
+    return "".join(
+        f"BT /{font} {size} Tf {x} {y - 12 * n} Td ({line}) Tj ET\n" for n, line in enumerate(words)
+    )
+
+
+def test_a_letterhead_without_a_place_in_the_tree_is_read_first(tmp_path):
+    # The tree names no headers and footers (ISO 32000-1, 14.8.2.2), but the page begins with one.
+    header, footer = (f"/Artifact <</Type/Pagination/Subtype/{kind}>>BDC\n" for kind in ("Header", "Footer"))
+    head = header + lines_of(45, 752, ["Harbour Supplies Ltd", "4 Quay Street, Port Town"]) + "EMC\n"
+    foot = footer + lines_of(45, 60, ["Registered in Port Town, number 20931"]) + "EMC\n"
+    body = [paragraph(690, 6), paragraph(600, 8, start=40)]
+    text = doctwill.load(tagged(tmp_path / "letter.pdf", [(foot + head, body)])).content
+    parts = ["Harbour Supplies Ltd", "4 Quay Street, Port Town", "the mine at the river", "Registered in"]
+    assert [text.count(parts[k]) for k in (0, 1, 3)] == [1, 1, 1]
+    assert sorted(parts, key=text.index) == parts
+
+
+def test_a_box_beside_the_tagged_text_is_read_after_it(tmp_path):
+    # It begins above the text and goes on beside it.
+    box = [f"Fact {n} of the box at the side" for n in range(9)]
+    body = [paragraph(690, 6, room=300), paragraph(600, 8, room=300, start=40)]
+    text = doctwill.load(tagged(tmp_path / "box.pdf", [(lines_of(400, 730, box), body)])).content
+    assert text.index("the mine at the river") < text.index(box[0])
+    assert sorted(box, key=text.index) == box
+
+
+def test_text_without_a_tag_does_not_go_on_in_tagged_text(tmp_path):
+    # The title of the slide, which the file calls a header, stands close above a title of the same size.
+    title = "/Artifact <</Type/Pagination/Subtype/Header>>BDC\n" + lines_of(
+        45, 752, ["Work is easier to find"], 20
+    )
+    body = [
+        ("P", [[45, 728, 20, False, "Share of people without work"]]),
+        ("P", [[45, 690, 10, False, "In all, 242"]]),
+    ]
+    text = doctwill.load(tagged(tmp_path / "slide.pdf", [(title + "EMC", body)])).content
+    lines = [line.strip("# ") for line in text.split("\n") if line.strip()]
+    assert lines == ["Work is easier to find", "Share of people without work", "In all, 242"]

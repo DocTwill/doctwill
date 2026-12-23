@@ -25,7 +25,7 @@ pub(crate) fn scan_area(width: u32, height: u32) -> Result<usize> {
     Ok(area as usize)
 }
 mod paint;
-pub(crate) use paint::{fax_rows, soft_mask};
+pub(crate) use paint::{colours, fax_rows, soft_mask};
 
 /// A PDF image with metadata and pixel data.
 ///
@@ -2966,7 +2966,7 @@ pub(crate) fn image_handle_from_inline<'doc>(
         .any(|key| stream_dict.contains_key(*key));
     let compressed_bytes = bytes::Bytes::from(data);
     let stream_object = Object::Stream {
-        dict: stream_dict,
+        dict: stream_dict.into(),
         data: compressed_bytes.clone(),
     };
 

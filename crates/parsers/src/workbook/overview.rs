@@ -12,7 +12,7 @@ use super::{
     model::{Kind, Sheet},
     packet::{CELL, Maker, Packet, range},
     parts::{Parts, moves, unquoted},
-    rows::clip,
+    rows::{clip, quote},
     structured::Tables,
 };
 use crate::{spreadsheet::address, workflows::CALCULATES};
@@ -105,9 +105,20 @@ fn sources(
 ) -> BTreeSet<usize> {
     let own = &labels.book.sheets[index];
     let mut found = BTreeSet::new();
+    // The columns whose last formula has a name or a table, which can stand for something else in
+    // the next row.
+    let mut named = HashSet::new();
     for formula in &own.formulas {
         let caller = (formula.row, formula.column);
+        // A copy reads the same sheets and files as the formula above.
+        if !named.contains(&caller.1) && own.repeats(formula) {
+            continue;
+        }
+        named.remove(&caller.1);
         for (token, _) in pieces(own.expression(formula)) {
+            if matches!(token, Token::Table(..) | Token::Name { .. }) {
+                named.insert(caller.1);
+            }
             let source = match token {
                 Token::Place { sheet, .. } => sheet,
                 Token::Table(qualifier, table) => {
@@ -163,7 +174,7 @@ fn title(tables: &[Table<'_>]) -> Option<String> {
     let alone = |line: &&Line<'_>| line.cells.len() == 1 && line.cells[0].kind == Kind::Text;
     let first = || table.lines.first().filter(alone).map(|line| &line.cells[0]);
     let cell = table.titles.first().copied().or_else(first)?;
-    let words = clip(table.sheet.shown(cell), WORDS);
+    let words = quote(table.sheet.shown(cell), WORDS);
     let own = words != table.sheet.name && words.contains(char::is_alphabetic);
     own.then_some(words)
 }
@@ -179,7 +190,7 @@ fn rows(tables: &[Table<'_>]) -> Option<String> {
     let table = named.max_by_key(|table| (values(table), Reverse(table.lines[0].row)))?;
     // A name that several columns share is told once.
     let mut told = HashSet::new();
-    let names = (0..table.columns.len()).map(|i| table.name(i, NAME));
+    let names = (0..table.columns.len()).map(|i| table.told(i, NAME));
     let names = names.filter(|name| !name.is_empty() && told.insert(name.clone()));
     let names: Vec<_> = names.collect();
     let rows = many(table.lines.len() - table.body, "row", "rows");
@@ -244,6 +255,11 @@ impl<'a> Speaker<'a> {
             ));
         }
         says.extend(self.charts(&sheet.name));
+        match sheet.end {
+            Some(0) => says.push("its rows are left out".into()),
+            Some(end) => says.push(format!("read only up to row {end}")),
+            None => {}
+        }
         let mut line = clip(&sheet.name, WORDS);
         if let Some(title) = title(tables) {
             line = format!("{line} › {title}");
@@ -258,7 +274,7 @@ impl<'a> Speaker<'a> {
         let charts = self.charts.get(sheet)?;
         let titles = charts.iter().map(|chart| text(chart, "title"));
         let titles = titles.filter(|title| !title.is_empty());
-        let titles: Vec<_> = titles.map(|title| clip(title, WORDS)).collect();
+        let titles: Vec<_> = titles.map(|title| quote(title, WORDS)).collect();
         let count = many(charts.len(), "chart", "charts");
         Some(match charts.len() - titles.len() {
             0 => format!("{count}: {}", some(&titles, THINGS)),
@@ -468,6 +484,8 @@ fn names(labels: &Labels<'_>, parts: &Parts) -> Option<Entry> {
     (!names.is_empty()).then_some(Entry { line, proof })
 }
 
+/// Writes the overview. Where it names all sheets, one of which the name is all that there is to say needs no passage of
+/// its own.
 pub(super) fn passage(
     maker: &mut Maker<'_>,
     labels: &Labels<'_>,
@@ -628,6 +646,7 @@ pub(super) fn passage(
     {
         return;
     }
+    maker.packets.retain(|packet| packet.kind != "sheet");
     write(maker, &head, entries);
 }
 

@@ -1,6 +1,9 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
-use super::{APART, BAND, END, FOLIO, PLACE, QUAD, Row, holds, label, plain, repeated};
+use super::{
+    APART, BAND, Margins, PLACE, QUAD, Row, Shown, alone, holds, label, plain, repeated, single,
+    squeeze, value,
+};
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 
 /// ISO 32000-1 §12.4.2. Use only explicit decimal ranges without prefixes.
@@ -57,6 +60,19 @@ impl Labels {
         Some(())
     }
 
+    #[cfg(test)]
+    pub fn of(pages: usize) -> Self {
+        Self {
+            pages,
+            ..Self::default()
+        }
+    }
+
+    /// The number of pages of the document.
+    pub fn pages(&self) -> usize {
+        self.pages
+    }
+
     fn number(&self, page: usize) -> Option<usize> {
         let end = self.ranges.partition_point(|&(i, _)| i <= page);
         let &(index, start) = self.ranges.get(end.checked_sub(1)?)?;
@@ -69,6 +85,7 @@ impl Labels {
 pub(super) struct Printed {
     pub header: bool,
     pub text: String,
+    pub size: f32,
     rect: Rect,
     row: Option<String>,
     count: bool,
@@ -101,7 +118,7 @@ impl Printed {
         pitch: f32,
         page: usize,
         labels: &Labels,
-        bands: &[Vec<(Rect, String)>],
+        margins: &Margins,
         header: bool,
     ) -> Option<Self> {
         let (row, next) = match rows {
@@ -121,11 +138,13 @@ impl Printed {
             return None;
         }
         let apart = (row.y - next.y).abs() > APART * pitch;
+        let bands = margins.runs.as_slice();
+        let middle = visible.y + visible.height / 2.;
         let first = *row.spans.first()?;
         let last = *row.spans.last()?;
         for run in [last, first] {
             let text = run.text.trim();
-            if !text.bytes().any(|b| b.is_ascii_digit()) || !END.is_match(text) {
+            if !text.bytes().any(|b| b.is_ascii_digit()) || !single(text) {
                 continue;
             }
             let end = std::ptr::eq(run, last);
@@ -175,20 +194,21 @@ impl Printed {
                 let running = || {
                     let prior = bands.get(..page).unwrap_or_default();
                     let continued = numeric.is_some_and(|n| advancing(prior, page, run, n));
-                    repeated(bands, page, &[])
+                    repeated(margins, page, &[], middle, APART * pitch)
                         .iter()
-                        .any(|(m, before)| m.under(row) && (*before || continued))
+                        .any(|c| c.mark.under(row) && (c.before || continued))
                 };
                 let split = named
                     || established
                         && (header
                             || row.spans.len() == 1
                             || row.marked()
-                            || FOLIO.is_match(&row.text)
+                            || alone(&row.text)
                             || running());
                 return Some(Self {
                     header,
                     text: text.to_owned(),
+                    size: run.font_size,
                     rect: run.bbox,
                     row: split.then(|| row.text.clone()),
                     count,
@@ -198,31 +218,95 @@ impl Printed {
         None
     }
 
+    /// The page number of a running line whose words stay: one that is the
+    /// number of this page, that has a word that says so, or that `counts` on
+    /// from page to page. Any other can be a value beside its label.
+    pub fn of(row: &Row, page: usize, header: bool, counts: bool) -> Option<Self> {
+        let folio = row.folio(page).filter(|f| f.apart)?;
+        let text = row.text.get(folio.at)?.to_owned();
+        let named = text.chars().filter(|c| c.is_alphabetic()).count() > 1;
+        (counts || named || value(&text) == Some(page + 1)).then(|| Self {
+            header,
+            text,
+            size: row.size,
+            rect: folio.rect,
+            row: Some(row.text.clone()),
+            count: false,
+        })
+    }
+
+    /// Whether it is a part of this line.
+    pub fn within(&self, line: &Rect) -> bool {
+        holds(line, &self.rect)
+    }
+
+    /// Both are the number at one place.
+    pub fn stands(&self, other: &Self) -> bool {
+        holds(&self.rect, &other.rect) || holds(&other.rect, &self.rect)
+    }
+
+    /// Take the number from the paragraph that has it, at `at`: alone, or at
+    /// the end of its line that closes the paragraph, or at the start of the
+    /// one that opens it.
     pub fn cut(&self, text: &str, at: Rect) -> Option<String> {
-        if !holds(&at, &self.rect) {
+        // The run of a number can have a space at its end.
+        let middle = Rect {
+            x: self.rect.x + self.rect.width / 2.,
+            width: 0.,
+            ..self.rect
+        };
+        if !holds(&at, &middle) {
             return None;
         }
         let shown = plain(text);
-        if shown == self.text {
+        let dash = |c: char| matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FF0D}');
+        let tight = |text: &str| {
+            let text = text.split_whitespace().collect::<String>();
+            text.trim_matches(dash).to_owned()
+        };
+        let number = tight(&self.text);
+        let whole = |text: &str| tight(&plain(text)) == number;
+        if whole(text) {
             return Some(String::new());
         }
-        if !self.count && self.row.as_ref() != Some(&shown) {
-            return None;
+        let (said, row) = (squeeze(&shown), self.row.as_ref().map(|r| squeeze(r)));
+        let shown = Shown::of(text);
+        let line = |ends: fn(&str, &str) -> bool| {
+            self.count || row.as_ref().is_some_and(|row| ends(&said, row))
+        };
+        // Consume a whole, possibly emphasized token, with the sign beside it.
+        // Do not split a reference, link, larger number, or the markup of a
+        // title.
+        let letters = squeeze(&number).chars().count();
+        let dashed = self.text.starts_with(dash);
+        let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·') || dashed && dash(c);
+        if line(|a, b| a.ends_with(b))
+            && let Some(cut) = shown.before(letters)
+            && whole(&text[cut..])
+        {
+            let (left, token) = (text[..cut].trim_end_matches(sign), &text[cut..]);
+            // The emphasis of the whole line closes behind the number.
+            let bare = token.trim_end_matches('*');
+            let close = &token[bare.len()..];
+            if close.is_empty() || bare.contains(close) {
+                return Some(left.to_owned());
+            }
+            let empty = left.strip_suffix(close).map(|l| l.trim_end().to_owned());
+            return Some(empty.unwrap_or_else(|| format!("{left}{close}")));
         }
-        // Consume a whole, possibly emphasized token. Do not split a
-        // reference, link, larger number, or the markup of a title.
-        for wrap in ["", "*", "**"] {
-            let token = format!("{wrap}{}{wrap}", self.text);
-            if let Some(left) = text.strip_suffix(&token)
-                && left.ends_with(char::is_whitespace)
-            {
-                return Some(left.trim_end().to_owned());
+        if line(|a, b| a.starts_with(b))
+            && !text.starts_with('#')
+            && let Some(cut) = shown.after(letters)
+            && whole(&text[..cut])
+        {
+            let (token, right) = (&text[..cut], text[cut..].trim_start_matches(sign));
+            let bare = token.trim_start_matches('*');
+            let open = &token[..token.len() - bare.len()];
+            if open.is_empty() || bare.contains(open) {
+                return Some(right.to_owned());
             }
-            if let Some(right) = text.strip_prefix(&token)
-                && right.starts_with(char::is_whitespace)
-            {
-                return Some(right.trim_start().to_owned());
-            }
+            let empty = right.strip_prefix(open).map(|r| r.trim_start().to_owned());
+            return Some(empty.unwrap_or_else(|| format!("{open}{right}")));
         }
         None
     }

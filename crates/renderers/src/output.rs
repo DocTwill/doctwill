@@ -1,7 +1,7 @@
 //! One document in the five outputs of `convert`: Markdown, plain text, HTML,
 //! XML and JSON. All of them say what the Markdown says; HTML and XML add the
 //! structure the blocks record, and JSON is the whole document model.
-use crate::inline::{self, Span};
+use crate::inline::{Span, plain};
 use crate::outline::{self, Cell, Entry, Grid, Item, Part, Place, Role};
 use doctwill_core::{Document, Error, Reading, Result};
 use serde_json::Value;
@@ -405,7 +405,7 @@ fn xml_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     });
     for entry in entries {
         w.raw("<item");
-        if let Some(number) = entry.number {
+        if let Some((number, ..)) = entry.number {
             w.number("number", number);
         }
         w.raw(">");
@@ -472,6 +472,13 @@ fn xml_cell(w: &mut Writer, cell: &Cell<'_>) {
     w.raw("</cell>");
 }
 
+/// The title of a link or a picture, which a page shows under the mouse.
+fn titled(w: &mut Writer, title: &str) {
+    if !title.is_empty() {
+        w.attribute("title", title);
+    }
+}
+
 fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
     for span in spans {
         match span {
@@ -486,21 +493,28 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
                 xml_spans(w, inner);
                 w.raw("</em>");
             }
+            Span::Struck(inner) => {
+                w.raw("<del>");
+                xml_spans(w, inner);
+                w.raw("</del>");
+            }
             Span::Code(t) => {
                 w.raw("<code>");
                 w.text(t);
                 w.raw("</code>");
             }
-            Span::Link { href, text } => {
+            Span::Link { href, title, text } => {
                 w.raw("<link");
                 w.attribute("href", href);
+                titled(w, title);
                 w.raw(">");
                 xml_spans(w, text);
                 w.raw("</link>");
             }
-            Span::Image { alt, src } => {
+            Span::Image { alt, src, title } => {
                 w.raw("<figure");
                 w.attribute("src", src);
+                titled(w, title);
                 w.raw(">");
                 w.text(alt);
                 w.raw("</figure>");
@@ -665,9 +679,13 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</code></pre>\n");
         }
         Item::Figure { spans, .. } => {
-            w.raw("<figure><figcaption>");
-            html_spans(w, spans, false);
-            w.raw("</figcaption></figure>\n");
+            w.raw("<figure>");
+            if !spans.is_empty() {
+                w.raw("<figcaption>");
+                html_spans(w, spans, false);
+                w.raw("</figcaption>");
+            }
+            w.raw("</figure>\n");
         }
     }
 }
@@ -679,7 +697,7 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     w.raw(">\n");
     for entry in entries {
         w.raw("<li");
-        if let (true, Some(number)) = (ordered, entry.number) {
+        if let Some((number, ..)) = entry.number {
             w.number("value", number);
         }
         w.raw(">");
@@ -728,21 +746,29 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 html_spans(w, inner, cell);
                 w.raw("</em>");
             }
+            Span::Struck(inner) => {
+                w.raw("<del>");
+                html_spans(w, inner, cell);
+                w.raw("</del>");
+            }
             Span::Code(t) => {
                 w.raw("<code>");
                 w.text(t);
                 w.raw("</code>");
             }
-            Span::Link { href, text } if safe(href) => {
+            Span::Link { href, title, text } if safe(href) => {
                 w.raw("<a");
                 w.attribute("href", href.trim());
+                titled(w, title);
                 w.raw(" rel=\"noopener noreferrer nofollow\">");
                 html_spans(w, text, cell);
                 w.raw("</a>");
             }
             Span::Link { text, .. } => html_spans(w, text, cell),
-            Span::Image { alt, .. } => {
-                w.raw("<span class=\"image\">");
+            Span::Image { alt, title, .. } => {
+                w.raw("<span class=\"image\"");
+                titled(w, title);
+                w.raw(">");
                 w.text(alt);
                 w.raw("</span>");
             }
@@ -766,31 +792,34 @@ fn text_part(w: &mut Writer, part: &Part<'_>) -> Result<()> {
     Ok(())
 }
 
-fn plain(spans: &[Span<'_>]) -> String {
-    let mut out = String::new();
-    inline::plain(spans, &mut out);
-    out
-}
-
 fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
     match item {
+        // A picture that nobody described has no words.
+        Item::Figure { spans, .. } if spans.is_empty() => (),
         Item::Heading { spans, .. }
         | Item::Paragraph { spans, .. }
         | Item::Figure { spans, .. } => {
             w.raw(plain(spans).trim_end());
             w.raw("\n\n");
         }
-        Item::List { ordered, entries } => {
+        Item::List { entries, .. } => {
             for entry in entries {
-                w.raw(&"  ".repeat(depth));
-                match (ordered, entry.number) {
-                    (true, Some(n)) => w.raw(&format!("{n}. ")),
-                    _ => w.raw("- "),
+                if !w.buf.ends_with(' ') {
+                    w.raw(&"  ".repeat(depth));
                 }
+                let (digits, sign) = entry
+                    .number
+                    .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
+                w.raw(digits);
+                w.raw(sign);
+                w.raw(" ");
                 let body = plain(&entry.spans);
                 let indent = format!("\n{}", "  ".repeat(depth + 1));
                 w.raw(&body.trim_end().replace('\n', &indent));
-                w.raw("\n");
+                // The list that an item begins with stands on its line: `- - one`.
+                if !body.trim_end().is_empty() || entry.lists.is_empty() {
+                    w.raw("\n");
+                }
                 for list in &entry.lists {
                     text_item(w, list, depth + 1);
                     // A nested list ends with a blank line of its own.
@@ -940,7 +969,7 @@ mod tests {
             "<p>\u{fffd}</p>",
             "<list ordered=\"true\">\n<item number=\"1\">first</item>\n<item number=\"2\">second</item>",
             "</section>\n</page>\n<page number=\"2\">",
-            "<row header=\"true\"><cell column=\"1\" colspan=\"2\">Cost</cell></row>",
+            "<row><cell column=\"1\" colspan=\"2\">Cost</cell></row>",
             "<cell column=\"1\">Valve | x</cell><cell column=\"2\">a\nb</cell>",
             "<pre language=\"rust\">fn main() {}</pre>",
             "<figure width=\"640\" height=\"480\">[Image 640 × 480]</figure>",
@@ -972,7 +1001,7 @@ mod tests {
     #[test]
     fn html_shows_spans_and_runs_nothing() {
         let html = render(&report(), Output::Html, usize::MAX).unwrap();
-        assert!(html.contains("<th colspan=\"2\">Cost</th>"), "{html}");
+        assert!(html.contains("<td colspan=\"2\">Cost</td>"), "{html}");
         assert!(html.contains("<td>a<br>b</td>"), "{html}");
         assert!(html.contains(
             "<a href=\"https://example.com\" rel=\"noopener noreferrer nofollow\">a link</a>"
@@ -987,7 +1016,7 @@ mod tests {
     #[test]
     fn text_has_no_markup_and_tabs_between_cells() {
         let text = render(&report(), Output::Text, usize::MAX).unwrap();
-        assert!(text.starts_with("Plant & <costs>\n\nSome bold and em text, a link (https://example.com) and bad (javascript:alert). Area m2, H2O."), "{text}");
+        assert!(text.starts_with("Plant & <costs>\n\nSome bold and em text, a link (https://example.com) and bad (javascript:alert). Area m², H₂O."), "{text}");
         assert!(text.contains("- one\n- two\n  - nested\n"), "{text}");
         assert!(
             text.contains("Cost\nPump\t1,200\nValve | x\ta b\n"),

@@ -10,11 +10,15 @@ mod shallow;
 mod sheets;
 mod spreadsheetml;
 mod unseen;
+pub mod workbooks;
 mod xhtml;
 pub(crate) mod xml;
+use crate::small_lists::Inner;
 pub(super) use charset::declared;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source};
-use doctwill_renderers::Grid;
+use doctwill_core::{
+    Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, marks, scripts,
+};
+use doctwill_renderers::{Grid, Header, Look, shows};
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
 pub(super) use rtf::rtf;
@@ -184,8 +188,13 @@ struct Words<'a> {
     text: String,
     /// Tables inside, which are rendered on their own.
     tables: Vec<Node<'a>>,
+    /// How long the text was at each of them
+    places: Vec<usize>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
+    /// Tell the signs around words that look different from the words of the file, for a writer that
+    /// escapes these.
+    marks: bool,
     /// Where the mark of the last entry of a list begins and ends
     mark: (usize, usize),
 }
@@ -194,7 +203,16 @@ impl Words<'_> {
     fn with_links() -> Self {
         Self {
             links: true,
+            marks: true,
             ..Self::default()
+        }
+    }
+
+    /// Adds a sign that says how the words beside it look. A blank is none, and folds with others.
+    fn sign(&mut self, sign: &str) {
+        match self.marks && !sign.trim().is_empty() {
+            true => marks::put(&mut self.text, sign),
+            false => self.text.push_str(sign),
         }
     }
 
@@ -253,13 +271,25 @@ impl Words<'_> {
     }
 
     fn finish(self) -> String {
-        self.text
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        match self.marks {
+            true => self.lines(),
+            false => scripts::tagged(&self.lines()).into_owned(),
+        }
     }
+
+    /// The text with the marks of [`scripts`] around what is raised and lowered in it.
+    fn lines(self) -> String {
+        tidy(&self.text)
+    }
+}
+
+/// The filled lines of a text, with one blank between their words.
+fn tidy(text: &str) -> String {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Clone)]
@@ -311,6 +341,21 @@ impl<'a> Node<'a> {
             Self::Xml(_) => {
                 let style = self.attr("style");
                 unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
+            }
+        }
+    }
+
+    /// Whether the page gives the element no place at all. One that is only invisible leaves its
+    /// place empty (CSS 2.2 §9.2.4 and §11.2).
+    fn absent(&self) -> bool {
+        match self {
+            Self::Html(n) => unseen::undisplayed(n),
+            Self::Xml(n) => {
+                n.tag_name().namespace() == Some(xhtml::NAMESPACE)
+                    && unseen::hiding(
+                        self.attr("hidden").as_deref(),
+                        self.attr("style").as_deref(),
+                    ) == Some(unseen::Hiding::Displayed)
             }
         }
     }
@@ -389,8 +434,8 @@ impl<'a> Node<'a> {
     }
 
     fn text(&self, words: &mut Words<'a>, depth: usize) -> Result<()> {
-        if depth > 160 {
-            return Err(Error::Limit("markup_depth", 160));
+        if depth > MAX_DEPTH {
+            return Err(Error::Limit("markup_depth", MAX_DEPTH));
         }
         match self {
             Node::Html(n) if n.text().is_some() => {
@@ -408,6 +453,7 @@ impl<'a> Node<'a> {
         }
         if self.table() {
             words.tables.push(self.clone());
+            words.places.push(words.text.len());
             return Ok(());
         }
         let tag = self.tag();
@@ -483,7 +529,8 @@ impl<'a> Node<'a> {
             _ if matches!(self, Self::Html(_)) => elements::signs(tag),
             _ => ("", ""),
         };
-        words.text.push_str(start);
+        words.sign(start);
+        let opened = words.text.len();
         let mut index = 0;
         // A list in the cell of a table has a mark for each line.
         let mut marks = lists::Marks::of(self).filter(|_| !words.links);
@@ -514,10 +561,10 @@ impl<'a> Node<'a> {
             words.text.push_str(close);
             index += 1;
         }
-        if !start.is_empty() && words.text.len() == begin + start.len() {
+        if !start.is_empty() && words.text.len() == opened {
             words.text.truncate(begin);
         } else {
-            words.text.push_str(end);
+            words.sign(end);
         }
         if let Self::Xml(n) = self
             && depth > 0
@@ -537,7 +584,115 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The text of a cell or caption. Tables inside go to `children`.
+    /// How a cell of a table and the first text in it look, where the vocabulary knows looks. A class
+    /// says nothing about them, but cells of another class look different. `around` is what the row
+    /// says, which is read once for all of its cells.
+    fn look(&self, around: &mut Around) -> Option<Look> {
+        let row = match self {
+            Self::Html(n) => n.parent().map(Self::Html),
+            Self::Xml(n) if n.tag_name().namespace() != Some(xhtml::NAMESPACE) => return None,
+            Self::Xml(n) => n.parent().map(Self::Xml),
+        }?;
+        let (labelled, around) = around.get_or_insert_with(|| {
+            let look = Look::new((row.fill(), row.attr("class")));
+            (row.labelled(), look)
+        });
+        // The file says itself what these are.
+        if *labelled {
+            return Some(Look::new(self.tag() == "th"));
+        }
+        let text = self.first_signs(0)?;
+        let text = text.map(|sign| sign.filter(|sign| !PLAIN.contains(&&**sign)));
+        let own = (self.tag() == "th", self.fill(), self.attr("class"));
+        Some(Look::new((text, own, around)))
+    }
+
+    /// Whether a row of a table is a label and its values: `<th>`, and then only `<td>`.
+    fn labelled(&self) -> bool {
+        let mut cells = self.children().filter_map(|cell| match cell.tag() {
+            "th" => Some(true),
+            "td" => Some(false),
+            _ => None,
+        });
+        cells.next() == Some(true) && cells.next() == Some(false) && !cells.any(|name| name)
+    }
+
+    /// What an element and those in it say about the first text that one can see.
+    fn first_signs(&self, depth: usize) -> Option<Signs> {
+        let first = |child: Self| match &child {
+            Self::Html(n) if n.text().is_some_and(|text| shows(&text)) => Some(Signs::default()),
+            Self::Xml(n) if n.is_text() => n.text().is_some_and(shows).then(Signs::default),
+            _ if child.tag().is_empty() || child.table() || depth == MAX_DEPTH => None,
+            _ if child.hidden() || child.copy() => None,
+            _ => child.first_signs(depth + 1),
+        };
+        let mut signs = self.children().find_map(first)?;
+        for (sign, own) in signs.iter_mut().zip(self.signs()) {
+            *sign = sign.take().or(own);
+        }
+        Some(signs)
+    }
+
+    /// What an element says about how its text looks. A link says where a text leads: in a list of
+    /// labels some are links and others are not.
+    fn signs(&self) -> Signs {
+        let given = |key: &str| self.attr(key).map(|value| sign(&value));
+        let mut signs = [None, None, None, None, given("align"), given("class")];
+        let [weight, slant, size, colour, place, _] = &mut signs;
+        match self.tag() {
+            "b" | "strong" => *weight = Some(sign("bold")),
+            "i" | "em" => *slant = Some(sign("italic")),
+            tag @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "small" | "big") => {
+                *size = Some(sign(tag));
+            }
+            "font" => (*size, *colour) = (given("size"), given("color")),
+            _ => {}
+        }
+        if let Some(style) = self.attr("style") {
+            unseen::rules_of(&style, |key, value| match key {
+                "font-weight" => *weight = Some(sign(value)),
+                "font-style" => *slant = Some(sign(value)),
+                "font-size" => *size = Some(sign(value)),
+                "color" => *colour = Some(sign(value)),
+                "text-align" => *place = Some(sign(value)),
+                _ => {}
+            });
+        }
+        signs
+    }
+
+    /// The colour behind an element, if it gives one that shows on white.
+    fn fill(&self) -> Option<String> {
+        let mut fill = self.attr("bgcolor").map(|colour| sign(&colour));
+        if let Some(style) = self.attr("style") {
+            unseen::rules_of(&style, |key, value| {
+                if matches!(key, "background" | "background-color") {
+                    fill = Some(sign(value));
+                }
+            });
+        }
+        fill.filter(|fill| !BLANK.contains(&&**fill))
+    }
+
+    /// The text of a cell or a caption, with the marks of [`scripts`] and [`marks`]. Tables inside go to
+    /// `children`.
+    fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
+        let mut words = self.words()?;
+        children.append(&mut words.tables);
+        Ok(words.lines())
+    }
+
+    /// The same as it was found, with the tables inside and their places in it.
+    fn words(&self) -> Result<Words<'a>> {
+        let mut words = Words {
+            marks: true,
+            ..Words::default()
+        };
+        self.text(&mut words, 0)?;
+        Ok(words)
+    }
+
+    /// The same as it is written, for a text that no writer escapes.
     fn value(&self, children: &mut Vec<Self>) -> Result<String> {
         let mut words = Words::default();
         self.text(&mut words, 0)?;
@@ -559,14 +714,39 @@ fn blank(text: &str) -> bool {
     sign.is_none_or(|sign| !sign.is_ascii() && text.trim().is_empty())
 }
 
+/// How deep the elements in a text may lie in each other.
+const MAX_DEPTH: usize = 160;
+
+/// Whether a row of a table is a label and its values, and how it looks, once a cell asked for it.
+type Around = Option<(bool, Look)>;
+
+/// What is said about how a text looks: its weight, slant, size, colour, place and class.
+type Signs = [Option<String>; 6];
+
+/// What says no more about a text, or about what is behind it, than nothing
+const PLAIN: [&str; 7] = ["normal", "400", "left", "start", "black", "#000", "#000000"];
+const BLANK: [&str; 5] = ["white", "#fff", "#ffffff", "transparent", "none"];
+
+/// A sign in one spelling.
+fn sign(value: &str) -> String {
+    match value.trim() {
+        "700" => "bold".to_owned(),
+        value => value.to_ascii_lowercase(),
+    }
+}
+
 #[derive(Default)]
-struct Plan {
+struct Plan<T = Option<Look>> {
     headers: usize,
     caption: String,
     rows: Vec<Vec<(usize, String)>>,
+    /// What else its reader asked of each cell in the rows, in their order
+    more: Vec<T>,
     columns: usize,
+    /// Where each of them ends, in a file that says it
+    ends: Vec<f64>,
     spans: Vec<Merge>,
-    nested: Vec<(usize, usize, Plan)>,
+    nested: Vec<(usize, usize, Plan<T>)>,
     repaired: bool,
     hidden_cols: usize,
 }
@@ -646,8 +826,33 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
     head
 }
 
-impl Plan {
-    fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
+/// What a reader asks of each cell beside its text.
+trait More: Default {
+    /// Whether a small list in a cell is a part of its text. A cell of a sheet has a single value.
+    const LISTS: bool;
+
+    /// How the cell and the first text in it look, where that was asked.
+    fn look(&self) -> Option<Look>;
+}
+
+impl More for Option<Look> {
+    const LISTS: bool = true;
+
+    fn look(&self) -> Option<Look> {
+        *self
+    }
+}
+
+impl<T: More> Plan<T> {
+    /// Places the cells of a table. `more` gets each cell that holds something, its text, and the number
+    /// of its row with the look of that, once it was read.
+    fn lay(
+        node: &Node,
+        left: &mut usize,
+        limits: Limits,
+        depth: usize,
+        more: &mut impl FnMut(&Node, &str, &mut (usize, Around)) -> T,
+    ) -> Result<Self> {
         if depth > 24 {
             return Err(Error::Limit("nested_tables", 24));
         }
@@ -656,7 +861,7 @@ impl Plan {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.value(&mut vec![])?;
+            plan.caption = label.cell(&mut vec![])?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -711,9 +916,14 @@ impl Plan {
             let end = plan.rows.len() + rows.len();
             for row in rows {
                 let r = plan.rows.len();
+                // Scripts that merge the cells of a table hide those that others cover.
+                let cells: Vec<Node> = row
+                    .children()
+                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry") && !n.absent())
+                    .collect();
                 if r == plan.headers
-                    && (row.children().any(|cell| cell.tag() == "th")
-                        && !row.children().any(|cell| cell.tag() == "td")
+                    && (cells.iter().any(|cell| cell.tag() == "th")
+                        && !cells.iter().any(|cell| cell.tag() == "td")
                         || match &row {
                             Node::Html(node) => {
                                 node.parent().is_some_and(|p| p.tag_name() == Some("thead"))
@@ -727,10 +937,8 @@ impl Plan {
                 }
                 let mut c = 0;
                 let mut values = vec![];
-                for cell in row
-                    .children()
-                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry"))
-                {
+                let mut at = (r, None);
+                for cell in cells {
                     let mut w = cell.number("colspan").unwrap_or(1).max(1);
                     let mut h = cell.number("rowspan").unwrap_or(1);
                     if cals {
@@ -786,16 +994,11 @@ impl Plan {
                                 colspan: w,
                             });
                         }
-                        let mut nested = vec![];
-                        let value = cell.value(&mut nested)?;
-                        for child in nested {
-                            plan.nested.push((
-                                r + 1,
-                                c + 1,
-                                Self::build(&child, left, limits, depth + 1)?,
-                            ));
-                        }
+                        let (value, nested) = Self::fill(&cell, left, limits, depth, more)?;
+                        let place = |child| (r + 1, c + 1, child);
+                        plan.nested.extend(nested.into_iter().map(place));
                         if !value.is_empty() {
+                            plan.more.push(more(&cell, &value, &mut at));
                             values.push((c, value))
                         }
                     } else {
@@ -811,22 +1014,17 @@ impl Plan {
                                     colspan: vis_w,
                                 });
                             }
-                            let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
-                            for child in nested {
-                                plan.nested.push((
-                                    r + 1,
-                                    new_c + 1,
-                                    Self::build(&child, left, limits, depth + 1)?,
-                                ));
-                            }
+                            let (value, nested) = Self::fill(&cell, left, limits, depth, more)?;
+                            let place = |child| (r + 1, new_c + 1, child);
+                            plan.nested.extend(nested.into_iter().map(place));
                             if !value.is_empty() {
+                                plan.more.push(more(&cell, &value, &mut at));
                                 values.push((new_c, value));
                             }
                             plan.columns = plan.columns.max(new_c + vis_w);
                         } else {
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             if !value.is_empty() || !nested.is_empty() {
                                 for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
                                     *had = true;
@@ -849,6 +1047,87 @@ impl Plan {
         Ok(plan)
     }
 
+    /// The text of a cell and the tables in it. A small list among these gives lines of the text, at its
+    /// place: behind the end of the table around it nobody could tell which row it belongs to.
+    fn fill(
+        cell: &Node,
+        left: &mut usize,
+        limits: Limits,
+        depth: usize,
+        more: &mut impl FnMut(&Node, &str, &mut (usize, Around)) -> T,
+    ) -> Result<(String, Vec<Self>)> {
+        let words = cell.words()?;
+        if words.tables.is_empty() {
+            return Ok((words.lines(), vec![]));
+        }
+        let (mut parts, mut nested, mut from) = (vec![], vec![], 0);
+        for (table, &place) in words.tables.iter().zip(&words.places) {
+            let child = Self::lay(table, left, limits, depth + 1, more)?;
+            match T::LISTS.then(|| child.list()).flatten() {
+                Some(list) => {
+                    parts.extend([tidy(&words.text[from..place]), list]);
+                    from = place;
+                }
+                None => nested.push(child),
+            }
+        }
+        parts.push(tidy(&words.text[from..]));
+        parts.retain(|part| !part.is_empty());
+        Ok((parts.join("\n"), nested))
+    }
+
+    /// The lines of a small list in a cell. A table with a caption or with tables inside is none.
+    fn list(&self) -> Option<String> {
+        if !self.caption.is_empty() || !self.nested.is_empty() || self.hidden_cols > 0 {
+            return None;
+        }
+        self.inner().lines(&mut |row| self.looks(row))
+    }
+
+    /// Whether a row at the top names the columns by its look.
+    fn is_named(&self) -> bool {
+        self.inner().named(&mut |row| self.looks(row))
+    }
+
+    /// How the cells of a row look.
+    fn looks(&self, row: usize) -> Vec<(usize, Look)> {
+        let before: usize = self.rows[..row].iter().map(Vec::len).sum();
+        let cells = self.rows[row].iter().zip(&self.more[before..]);
+        let looks = cells.map(|(cell, more)| Some((cell.0, more.look()?)));
+        looks.flatten().collect()
+    }
+
+    /// Whether the places of the values say what they are.
+    fn places(&self) -> bool {
+        self.inner().places()
+    }
+
+    fn inner(&self) -> Inner<'_> {
+        Inner {
+            rows: &self.rows,
+            columns: self.columns,
+            spans: &self.spans,
+            headers: self.headers,
+        }
+    }
+}
+
+impl Plan {
+    fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
+        Self::lay(node, left, limits, depth, &mut |cell, _, (row, around)| {
+            (*row < Header::LOOKS).then(|| cell.look(around))?
+        })
+    }
+
+    /// Gives every text in the table and in those inside.
+    fn texts(&self, give: &mut impl FnMut(&str)) {
+        give(&self.caption);
+        self.rows.iter().flatten().for_each(|(_, text)| give(text));
+        for (.., child) in &self.nested {
+            child.texts(give);
+        }
+    }
+
     fn emit(self, out: &mut Builder, parent: Option<ParentCell>) -> Result<()> {
         html::note_hidden(out, &[("columns", self.hidden_cols)]);
         let index = out.doc.tables.len();
@@ -856,7 +1135,7 @@ impl Plan {
             element: out.doc.blocks.len() + 1,
         };
         if !self.caption.is_empty() {
-            out.block(&self.caption, Kind::Caption, source.clone(), None)?;
+            out.prose(&self.caption, Kind::Caption, source.clone(), None)?;
         }
         if self.rows.is_empty() || self.columns == 0 {
             return Ok(());
@@ -877,7 +1156,13 @@ impl Plan {
         )?;
         grid.set_header_rows(self.headers);
         let mut fields = vec![String::new(); self.columns];
+        let (mut looks, mut more) = (Vec::new(), self.more.into_iter());
         for row in self.rows {
+            if looks.len() < Header::LOOKS {
+                let cells = row.iter().map(|cell| cell.0).zip(more.by_ref());
+                let cells = cells.filter_map(|(column, look)| Some((column, look?)));
+                looks.push(cells.collect());
+            }
             for (c, value) in row {
                 fields[c] = value;
             }
@@ -886,7 +1171,8 @@ impl Plan {
                 field.clear()
             }
         }
-        grid.finish(out)?;
+        let mut looks = |row: usize| looks.get_mut(row).map(std::mem::take).unwrap_or_default();
+        grid.finish_shown(out, &mut looks)?;
         out.doc.tables[index].parent_cell = parent;
         for (row, column, child) in self.nested {
             child.emit(

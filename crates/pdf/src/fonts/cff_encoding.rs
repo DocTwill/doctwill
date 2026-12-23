@@ -491,6 +491,68 @@ fn parse_index(data: &[u8], offset: usize) -> Option<(Vec<&[u8]>, usize)> {
     Some((entries, next_offset))
 }
 
+/// An INDEX of a CFF program whose entries are looked up one by one.
+struct Index<'a> {
+    data: &'a [u8],
+    /// Where the list of places begins, how many bytes a place has, and how many entries there are.
+    list: usize,
+    size: usize,
+    count: usize,
+}
+
+impl<'a> Index<'a> {
+    fn new(data: &'a [u8], offset: usize) -> Option<Self> {
+        let count = usize::try_from(read_index_count(data, offset)?).ok()?;
+        // An empty INDEX has nothing but its count.
+        let size = if count == 0 {
+            0
+        } else {
+            usize::from(*data.get(offset + 2)?)
+        };
+        (size <= 4).then_some(Self {
+            data,
+            list: offset + 3,
+            size,
+            count,
+        })
+    }
+
+    /// Where an entry begins. The one behind the last begins at the end.
+    fn place(&self, entry: usize) -> Option<usize> {
+        if self.size == 0 {
+            return (self.count == 0).then_some(self.list - 1);
+        }
+        let at = self.list + entry * self.size;
+        let bytes = self.data.get(at..at + self.size)?;
+        let place = bytes.iter().fold(0, |sum, b| sum << 8 | usize::from(*b));
+        // Places are counted from the byte before the first entry.
+        (self.list + (self.count + 1) * self.size - 1).checked_add(place)
+    }
+
+    fn get(&self, entry: usize) -> Option<&'a [u8]> {
+        (entry < self.count).then_some(())?;
+        self.data.get(self.place(entry)?..self.place(entry + 1)?)
+    }
+
+    fn end(&self) -> Option<usize> {
+        self.place(self.count)
+    }
+}
+
+/// The longest Top DICT that is read again for each glyph. One has about 100 bytes.
+const TOP_DICT: usize = 4096;
+
+/// The bytes that draw a glyph of a CFF program (operator 17 tells where they are). The
+/// others are not looked at.
+pub(super) fn glyph_program(cff: &[u8], glyph: u16) -> Option<&[u8]> {
+    let names = Index::new(cff, usize::from(*cff.get(2)?))?;
+    let top = Index::new(cff, names.end()?)?.get(0)?;
+    let entries = dict_entries(top.get(..TOP_DICT).unwrap_or(top))?;
+    let (_, numbers) = entries.iter().find(|(operator, _)| *operator == 17)?;
+    let glyphs = Index::new(cff, usize::try_from(*numbers.first()?).ok()?)?;
+    glyphs.get(glyph.into())
+}
+
 /// Parse a CFF DICT operand (integer or real).
 /// Returns (value, bytes consumed).
 fn parse_dict_operand(data: &[u8], pos: usize) -> Option<(i32, usize)> {
@@ -763,6 +825,163 @@ pub fn custom_codes_without_charset(font_data: &[u8]) -> Option<Vec<u8>> {
         .collect();
     codes.sort_unstable();
     Some(codes)
+}
+
+/// The CFF program itself, bare or in an OpenType wrapper.
+pub(crate) fn cff_table(font_data: &[u8]) -> Option<&[u8]> {
+    let cff = extract_cff_from_opentype(font_data).unwrap_or(font_data);
+    (cff.len() >= 4 && cff[0] == 1).then_some(cff)
+}
+
+/// The operators of a DICT, each with the numbers before it. An operator of
+/// two bytes, 12 and another one, is 0x0c00 and more.
+fn dict_entries(dict: &[u8]) -> Option<Vec<(u16, Vec<i32>)>> {
+    let (mut pos, mut numbers, mut entries) = (0, Vec::new(), Vec::new());
+    while let Some(&byte) = dict.get(pos) {
+        if byte > 21 {
+            let (value, used) = parse_dict_operand(dict, pos)?;
+            numbers.push(value);
+            pos += used;
+            continue;
+        }
+        let mut operator = u16::from(byte);
+        pos += 1;
+        if byte == 12 {
+            operator = 0x0c00 | u16::from(*dict.get(pos)?);
+            pos += 1;
+        }
+        entries.push((operator, std::mem::take(&mut numbers)));
+    }
+    Some(entries)
+}
+
+/// What the Top DICT gives as /Weight (operator 4), such as "Bold".
+pub(crate) fn parse_cff_weight(font_data: &[u8]) -> Option<String> {
+    let cff = cff_table(font_data)?;
+    let (_, after_name) = parse_index(cff, cff[2] as usize)?;
+    let (top_dicts, after_top) = parse_index(cff, after_name)?;
+    let entries = dict_entries(top_dicts.first()?)?;
+    let (_, numbers) = entries.iter().find(|(operator, _)| *operator == 4)?;
+    let (strings, _) = parse_index(cff, after_top)?;
+    resolve_glyph_name(u16::try_from(*numbers.last()?).ok()?, &strings)
+}
+
+/// The glyphs of a CFF program, each with the bytes that draw it (operator 17).
+/// None if they can call subroutines: global ones, or those of a Private DICT
+/// (operator 18 gives its size and place, and 19 in it the subroutines). The
+/// fonts of a CID-keyed program (operator 12 36) have a Private DICT each.
+pub(crate) fn glyphs_without_subroutines(cff: &[u8]) -> Option<Vec<&[u8]>> {
+    let index = |at: i32| parse_index(cff, usize::try_from(at).ok()?);
+    let (_, after_name) = parse_index(cff, cff[2] as usize)?;
+    let (top_dicts, after_top) = parse_index(cff, after_name)?;
+    let (_, after_strings) = parse_index(cff, after_top)?;
+    if read_index_count(cff, after_strings)? > 0 {
+        return None;
+    }
+    // Private DICTs do not overlap, so together they are no longer than the
+    // program. A few bytes can say that 65,000 fonts all have the same large one.
+    let mut left = cff.len();
+    let (mut dicts, mut glyphs, mut at) = (top_dicts, None, 0);
+    while let Some(&dict) = dicts.get(at) {
+        for (operator, numbers) in dict_entries(dict)? {
+            match (operator, numbers.as_slice()) {
+                (17, &[start]) if at == 0 && glyphs.is_none() => glyphs = Some(index(start)?.0),
+                (0x0c24, &[fonts]) if dicts.len() == 1 => dicts.extend(index(fonts)?.0),
+                (18, &[size, start]) => {
+                    let size = usize::try_from(size).ok()?;
+                    let start = usize::try_from(start).ok()?;
+                    left = left.checked_sub(size)?;
+                    let private = dict_entries(cff.get(start..start.checked_add(size)?)?)?;
+                    if private.iter().any(|(operator, _)| *operator == 19) {
+                        return None;
+                    }
+                }
+                (17 | 18 | 0x0c24, _) => return None,
+                _ => {}
+            }
+        }
+        at += 1;
+    }
+    glyphs
+}
+
+/// The charstrings of a CFF program, and the subroutines that they call.
+pub(crate) struct CffOutlines<'a> {
+    pub glyphs: Vec<&'a [u8]>,
+    pub global: Vec<&'a [u8]>,
+    /// The subroutines of each part of the font.
+    parts: Vec<Vec<&'a [u8]>>,
+    /// Where the glyphs of a part begin, and which part it is. A font without
+    /// parts has none.
+    selected: Vec<(u16, u8)>,
+}
+
+impl<'a> CffOutlines<'a> {
+    /// The subroutines of the part that a glyph belongs to.
+    pub fn local(&self, glyph: u16) -> &[&'a [u8]] {
+        let after = self.selected.partition_point(|(first, _)| *first <= glyph);
+        let part = after.checked_sub(1).map_or(0, |at| self.selected[at].1);
+        self.parts.get(usize::from(part)).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The outlines of a bare CFF program or of the one in an OpenType font.
+pub(crate) fn cff_outlines(font_data: &[u8]) -> Option<CffOutlines<'_>> {
+    let cff = cff_table(font_data)?;
+    let at = |offset: i32| usize::try_from(offset).ok();
+    let index = |offset: i32| Some(parse_index(cff, at(offset)?)?.0);
+    let (_, after_name) = parse_index(cff, cff[2] as usize)?;
+    let (top_dicts, after_top) = parse_index(cff, after_name)?;
+    let (_, after_strings) = parse_index(cff, after_top)?;
+    let (global, _) = parse_index(cff, after_strings)?;
+    let top = dict_entries(top_dicts.first()?)?;
+    let find = |entries: &[(u16, Vec<i32>)], wanted: u16| {
+        let entry = entries.iter().find(|(operator, _)| *operator == wanted);
+        entry.map(|(_, numbers)| numbers.clone())
+    };
+    let first = |entries: &[_], wanted| find(entries, wanted)?.first().copied();
+    // The Private DICT of a part tells its subroutines, counted from itself.
+    let subroutines = |entries: &[(u16, Vec<i32>)]| {
+        let &[size, start] = find(entries, 18)?.as_slice() else {
+            return None;
+        };
+        let start = at(start)?;
+        let private = dict_entries(cff.get(start..start.checked_add(at(size)?)?)?)?;
+        let place = start.checked_add(at(first(&private, 19)?)?)?;
+        Some(parse_index(cff, place)?.0)
+    };
+    let glyphs = index(first(&top, 17)?)?;
+    let (mut parts, mut selected) = (Vec::new(), Vec::new());
+    match first(&top, 0x0c24) {
+        None => parts.push(subroutines(&top).unwrap_or_default()),
+        Some(fonts) => {
+            for dict in index(fonts)? {
+                parts.push(subroutines(&dict_entries(dict)?).unwrap_or_default());
+            }
+            let select = cff.get(at(first(&top, 0x0c25)?)?..)?;
+            let (format, select) = select.split_first()?;
+            match format {
+                0 => {
+                    let part = select.get(..glyphs.len())?.iter();
+                    selected.extend((0u16..).zip(part.copied()));
+                }
+                3 => {
+                    let (count, ranges) = select.split_first_chunk()?;
+                    let ranges = ranges.as_chunks::<3>().0;
+                    let ranges = ranges.get(..usize::from(u16::from_be_bytes(*count)))?;
+                    let ranges = ranges.iter();
+                    selected.extend(ranges.map(|&[a, b, part]| (u16::from_be_bytes([a, b]), part)));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(CffOutlines {
+        glyphs,
+        global,
+        parts,
+        selected,
+    })
 }
 
 /// Whether a DICT holds the one-byte operator `op` (operands skipped).

@@ -7,12 +7,12 @@ use super::{
 };
 use crate::{
     office::{pictures::written, sheet_title},
+    room,
     sheet_media::{attribute, corner, links, moves_with_cells},
     spreadsheet::address,
     visibility::{Folds, Hidden, away, hides},
 };
 use doctwill_core::{Builder, Result, Source, invalid};
-use office_oxide::core::markdown::escape_text;
 use ooxml_numfmt::DateSystem;
 use roxmltree::Node;
 use std::{
@@ -44,13 +44,23 @@ struct Frame {
 }
 
 impl Frame {
+    /// Writes a chart in this place of a sheet. Gives the limit that leaves no room for it.
+    fn write(&self, out: &mut Builder, sheet: &str, chart: &Chart) -> Result<Option<room::Limit>> {
+        let source = Source::Sheet {
+            sheet: sheet.into(),
+            row: self.from.map(|(row, _)| row as usize + 1),
+        };
+        let place = self.place(sheet);
+        room::whole(out, |out| chart.emit(out, &source, Some(&place), None))
+    }
+
     /// The drawing and its cells in one phrase, such as `Chart 1, Sales!B2:H17.`
     fn place(&self, sheet: &str) -> String {
         let plain = sheet.starts_with(|c: char| c.is_ascii_alphabetic())
             && sheet
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        let mut place = escape_text(&self.name);
+        let mut place = self.name.clone();
         place += &if plain {
             format!(", {sheet}")
         } else {
@@ -65,7 +75,7 @@ impl Frame {
         place.push('.');
         if !self.text.is_empty() {
             place += " Alt text: ";
-            place += &sentence(escape_text(&self.text));
+            place += &sentence(self.text.clone());
         }
         place
     }
@@ -104,6 +114,40 @@ fn frame(
         from: corner(anchor, "from"),
         to: corner(anchor, "to"),
     })
+}
+
+/// A chart of a workbook from before 2007 that shows.
+pub(crate) struct Old<'a> {
+    /// What was read of the part that was made of its records
+    pub chart: Result<Chart>,
+    /// The texts that somebody put on it.
+    pub notes: Vec<String>,
+    /// The cells of its upper left and its lower right corner.
+    pub corners: [Option<(u32, u32)>; 2],
+    pub description: Option<&'a str>,
+}
+
+/// Writes such a chart. Gives the limit that leaves no room for it.
+pub(crate) fn old(out: &mut Builder, sheet: &str, old: Old<'_>) -> Result<Option<room::Limit>> {
+    let mut chart = match old.chart {
+        Ok(chart) => chart,
+        Err(error) => {
+            out.warn(format!("A chart on sheet {sheet} skipped: {error}"));
+            return Ok(None);
+        }
+    };
+    chart.notes.extend(old.notes);
+    chart.blocks_told = true;
+    let frame = Frame {
+        part: String::new(),
+        name: "Chart".into(),
+        text: (old.description.filter(|text| written(text)))
+            .map(one_line)
+            .unwrap_or_default(),
+        from: old.corners[0],
+        to: old.corners[1],
+    };
+    frame.write(out, sheet, &chart)
 }
 
 impl<'a> Sheets<'a> {
@@ -170,6 +214,7 @@ impl<'a> Sheets<'a> {
             out.warn(format!("Charts on sheet {sheet} skipped: {error}"));
             Vec::new()
         });
+        let mut lost = None;
         for frame in frames {
             if !self.charts.contains_key(&frame.part) {
                 let chart = load(&mut self.zip, &frame.part, self.dates, &mut self.book)
@@ -186,11 +231,12 @@ impl<'a> Sheets<'a> {
             let Some(Some(chart)) = self.charts.get(&frame.part) else {
                 continue;
             };
-            let source = Source::Sheet {
-                sheet: sheet.into(),
-                row: frame.from.map(|(row, _)| row as usize + 1),
-            };
-            chart.emit(out, &source, Some(&frame.place(sheet)), None)?;
+            if let Some(limit) = frame.write(out, sheet, chart)? {
+                lost.get_or_insert((0, limit)).0 += 1;
+            }
+        }
+        if let Some((count, limit)) = lost {
+            room::missing(out, "chart", &format!("sheet {sheet}"), count, limit);
         }
         Ok(())
     }
@@ -226,13 +272,22 @@ impl<'a> Sheets<'a> {
             Vec::new()
         });
         let mut names = Vec::new();
+        let mut lost = None;
         for (name, part) in sheets {
+            let begin = out.place();
             if markers {
                 out.mark("sheet", worksheets + names.len() + 1);
             }
-            sheet_title(out, &name, markers)?;
+            if let Some(limit) = room::whole(out, |out| sheet_title(out, &name, markers))? {
+                out.back(begin);
+                lost.get_or_insert((name, 0, limit)).1 += 1;
+                continue;
+            }
             self.emit(out, &name, &part, None)?;
             names.push(name);
+        }
+        if let Some((first, count, limit)) = lost {
+            room::left_out(out, &first, count, limit);
         }
         Ok(names)
     }

@@ -1,0 +1,348 @@
+"""A table or chart that is smaller than one search unit shares its passage with the text beside it.
+
+Alone, such a table tells its reader little: what it shows, for which time and in which unit stands in the lines beside
+it, and those lines lack the table that they speak of. The table takes whole paragraphs while the passage fits in one
+search unit, the nearest ones above and below it in turn. Text of another section or slide joins only when all of it
+fits, so that no section loses some of its lines to a table that it does not speak of.
+
+A few words that are left between two tables introduce the table below them, however large it is. Where no table
+follows, they go to the one above.
+
+A title that the document does not mark as a heading, such as a bold line, goes with the text or the table below it: no
+table takes it without them, and a table that takes a text also takes the titles right above that text.
+
+A chart is read as its names and values are, in rows, so all this holds for it too.
+
+The passage stays that of its table, with the table's kind, rows and cells. `places` tells where each block stands.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from ._index import FIGURES
+from ._native import count_tokens
+from ._units import FEW, UNIT, _announces, find
+
+
+class _Text:
+    """Text that moves as a whole, such as a paragraph: the heading line above it, the slide that shows it, and its
+    blocks with their sources and their places in the text."""
+
+    __slots__ = ("head", "ids", "places", "slide", "sources", "text")
+
+    def __init__(self, head, slide, text, ids, sources, places):
+        self.head, self.slide, self.text = head, slide, text
+        self.ids, self.sources, self.places = ids, sources, places
+
+    @property
+    def first(self):
+        """Its heading line, its slide and its first block."""
+        return self.head, self.slide, self.ids[0]
+
+    @property
+    def last(self):
+        return self.head, self.slide, self.ids[-1]
+
+    def announces(self):
+        """Whether it is a title of what stands below it."""
+        return "\n" not in self.text and _announces(self.text, count_tokens)
+
+
+def beside(parts, lookup, max_size, measure):
+    """The parts of a document, each as (chunk, area, heading line), after each small table took the text beside it."""
+    found = [
+        (i, area)
+        for i, (_, area, _) in enumerate(parts)
+        if area and area[0] == "part" and lookup[area[1]].kind in FIGURES
+    ]
+    if not found:
+        return parts
+    # The prose of the sheet, layout or layer that holds each table. A table in several parts is a large one.
+    areas = Counter(area for _, area in found)
+    places = {}
+    for i, area in found:
+        source = parts[i][0].sources[0]
+        place = ("prose", source.get("sheet"), source.get("layout"), source.get("layer"))
+        if areas[area] == 1 and any(
+            part[1] == place for part in (*parts[max(i - 1, 0) : i], *parts[i + 1 : i + 2])
+        ):
+            places[i] = place
+    if not places:
+        return parts
+    tables = {i: ([], []) for i in places}
+    # Tokens line by line, so that the texts of a passage add up. Any other measure needs the whole text.
+    count = getattr(measure, "_line_tokens", None)
+    adds_up = count is not None
+    if not adds_up:
+        from .ingestion import _Tokens
+
+        count = _Tokens().lines
+    texts = {}
+    sizes = {i: count(parts[i][0].text) for i in tables}
+    small = [i for i in tables if sizes[i] < UNIT]
+
+    def near(i, step):
+        """The parts with text left above (-1) or below (1) table i, up to the next part that is no text of its place."""
+        j = i + step
+        while 0 <= j < len(parts) and parts[j][1] == places[i]:
+            if j not in texts:
+                texts[j] = paragraphs(lookup, *parts[j])
+            if texts[j]:
+                yield texts[j]
+            j += step
+
+    def goes_on(i, left):
+        """Whether more of the same place and slide stands below these texts, which stand below table i."""
+        j = next(j for j in range(i + 1, len(parts)) if texts.get(j) is left) + 1
+        if j == len(parts) or parts[j][1] is None:
+            return False
+        source = parts[j][0].sources[0]
+        return left[-1].slide == source.get("slide") and places[i][1:] == (
+            source.get("sheet"),
+            source.get("layout"),
+            source.get("layer"),
+        )
+
+    def take(i, step, chosen, limit):
+        """Whether table i took these texts, which it does where its passage then has at most `limit` tokens."""
+        side = tables[i][step > 0]
+        shown = parts[i][2], parts[i][0].sources[0].get("slide"), parts[i][0].block_ids[0]
+        if side:
+            shown = side[0].first if step < 0 else side[-1].last
+        size, last = sizes[i], side[-1].text if side else parts[i][0].text
+        for text in chosen[::step]:
+            above, below = (text.last, shown) if step < 0 else (shown, text.first)
+            size += parted(text.text if step < 0 else last, above, below)
+            last = text.text
+            if text.head is not None and not stands(lookup, above, below):
+                size += count(text.head) + 1
+            shown = text.first if step < 0 else text.last
+            size += count(text.text) + 1
+        if size > limit or (adds_up and size > max_size):
+            return False
+        before = side[:]
+        side[:] = [*chosen, *side] if step < 0 else [*side, *chosen]
+        if not adds_up and measure(_shared(lookup, *parts[i], *tables[i]).text) > max_size:
+            side[:] = before
+            return False
+        sizes[i] = size
+        return True
+
+    def nearest(i, step):
+        """Whether table i took the nearest text above or below it: a paragraph of its own section and slide, or all
+        that stands there of another one."""
+        left = next(near(i, step), None)
+        if left is None:
+            return False
+        chunk, _, head = parts[i]
+        whole = (left[0].head, left[0].slide) != (head, chunk.sources[0].get("slide"))
+        if step < 0:
+            chosen = slice(0 if whole else len(left) - 1 - titles(left[:-1]), None)
+        else:
+            end = len(left) if whole else 1
+            while end < len(left) and left[end - 1].announces():
+                end += 1
+            if end == len(left) and goes_on(i, left):
+                end -= titles(left)
+            chosen = slice(end)
+        if not left[chosen] or not take(i, step, left[chosen], UNIT):
+            return False
+        del left[chosen]
+        return True
+
+    # In turns, so that each table gets what stands right above it and right below it before any gets more.
+    turns = [(i, step) for step in (-1, 1) for i in small]
+    while turns:
+        turns = [turn for turn in turns if nearest(*turn)]
+    # A few words that are left between two tables introduce the one below, or else belong to the one above.
+    for step in (-1, 1):
+        for i in tables:
+            left, size = [], 0
+            for part in near(i, step):
+                left.append(part)
+                size += sum(count(text.text) + 1 for text in part)
+                if size >= FEW:
+                    break
+            chosen = [text for part in (left[::-1] if step < 0 else left) for text in part]
+            if 0 < size < FEW and take(i, step, chosen, max_size):
+                for part in left:
+                    part.clear()
+    # Titles that are left right above a table announce it, whatever its size.
+    for i in tables:
+        left = next(near(i, -1), None)
+        if left and left[-1].slide == parts[i][0].sources[0].get("slide"):
+            chosen = left[len(left) - titles(left) :]
+            if chosen and take(i, -1, chosen, max_size):
+                del left[-len(chosen) :]
+
+    out = []
+    for i, (chunk, area, head) in enumerate(parts):
+        if i in tables and any(tables[i]):
+            chunk = _shared(lookup, chunk, area, head, *tables[i])
+        elif i in texts:
+            if not texts[i]:
+                continue
+            if sum(len(text.ids) for text in texts[i]) < len(chunk.block_ids):
+                chunk = cut(chunk, head, texts[i])
+        out.append((chunk, area, head))
+    return out
+
+
+def titles(texts):
+    """How many of the last texts announce what stands below them."""
+    return next((n for n, text in enumerate(reversed(texts)) if not text.announces()), len(texts))
+
+
+def stands(lookup, above, below):
+    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block): it
+    does in one section. Each slide begins with its title. The same words can name another section, such as two evenings of
+    a programme with the same title, or one room of a house after the other."""
+    return above[:2] == below[:2] and _section(lookup, above[2]) == _section(lookup, below[2])
+
+
+def parted(text, above, below):
+    """Whether an empty line stands below a text: where another slide begins, both given as (heading line, slide, block),
+    and below a row of a table. Markdown reads a line right below a row as one more row, whatever it says."""
+    return above[1] != below[1] or text.startswith("|", text.rfind("\n") + 1)
+
+
+def _section(lookup, key):
+    """The heading above a block, or None."""
+    seen = {key}
+    while (key := lookup[key].parent) and key not in seen:
+        if lookup[key].text:
+            return key
+        seen.add(key)
+    return None
+
+
+def cut(chunk, head, texts):
+    """A chunk with only these of its texts below its heading line."""
+    lines = [text.text for text in texts]
+    ids = [key for text in texts for key in text.ids]
+    sources = [source for text in texts for source in text.sources]
+    body = "\n".join(lines if head is None else [head, *lines])
+    return type(chunk)(body, ids, sources, chunk.parent, chunk.index)
+
+
+def paragraphs(lookup, chunk, _, head):
+    """The paragraphs of a chunk: its blocks, where they stand in it one below the other, else all of it as one."""
+    body, slide = headless(chunk.text, head), chunk.sources[0].get("slide")
+    pieces = [lookup[key].line for key in chunk.block_ids]
+    if "\n".join(pieces) != body or len(set(chunk.block_ids)) < len(pieces):
+        return [
+            _Text(head, slide, body, chunk.block_ids, chunk.sources, _places(lookup, chunk.block_ids, body))
+        ]
+    return [
+        _Text(head, slide, text, [key], [source], [(0, len(text))])
+        for key, source, text in zip(chunk.block_ids, chunk.sources, pieces, strict=True)
+    ]
+
+
+def headless(text, head):
+    """The text of a chunk below its heading, which is None where it has none."""
+    return text if head is None else text[len(head) + 1 :]
+
+
+def _places(lookup, keys, body):
+    """Where each block stands in a text: on its own lines, on the line above the rows of a table that joins it with
+    others, such as the two lines of a caption, or in all of it where the text words it otherwise."""
+    out, at = [], 0
+    for key in keys:
+        text = lookup[key].line
+        start = find(body, text, at) if text else -1
+        end = start + len(text)
+        if start < 0:
+            start, end = _line_with(body, text) if text and "\n" not in text else (0, len(body))
+        else:
+            at = max(at, end)
+        out.append((start, end))
+    return out
+
+
+def _line_with(body, text):
+    """The place of the line above the first row of a table that holds a text, or of all lines."""
+    at = 0
+    for line in body.split("\n"):
+        if line.startswith(("|", "<")):
+            break
+        if text in line:
+            return at, at + len(line)
+        at += len(line) + 1
+    return 0, len(body)
+
+
+def _shared(lookup, chunk, _, head, above, below):
+    """The chunk of a table with the texts above and below it, each under its own heading line."""
+    own = headless(chunk.text, head)
+    # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there. Several
+    # charts of a slide stand in one chunk: the first one ends where the next begins.
+    others = chunk.block_ids[1:]
+    places = _places(lookup, others, own)
+    charts = (a for key, (a, _) in zip(others, places, strict=True) if a and lookup[key].kind in FIGURES)
+    end = len(own[: min(charts, default=len(own))].rstrip("\n"))
+    slide = chunk.sources[0].get("slide")
+    table = _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
+    lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
+    for text in (*above, table, *below):
+        if lines and parted(lines[-1], shown, text.first):
+            lines.append("")
+            at += 1
+        if text.head is not None and not stands(lookup, shown, text.first):
+            lines.append(text.head)
+            at += len(text.head) + 1
+        shown = text.last
+        for key, source, (a, b) in zip(text.ids, text.sources, text.places, strict=True):
+            if key not in places:
+                places[key] = (at + a, at + b)
+                sources.append(source)
+        lines.append(text.text)
+        at += len(text.text) + 1
+    return type(chunk)(
+        "\n".join(lines),
+        list(places),
+        sources,
+        chunk.parent,
+        chunk.index,
+        rows=chunk.rows,
+        columns=chunk.columns,
+        places=places,
+    )
+
+
+def apart(chunk, table):
+    """The text above the table, the table and the text below it as chunks of their own, each with the heading line
+    that stands above it."""
+    from .layout import LayoutChunk
+
+    start, end = chunk.places[table]
+    sides = {}
+    for key, source in zip(chunk.block_ids, chunk.sources, strict=True):
+        at = chunk.places[key][0]
+        sides.setdefault((at >= start) + (at > end), []).append((key, source))
+    at, head = 0, ""
+    for side, cited in sides.items():
+        lines = []
+        for key, _ in cited:
+            a, b = chunk.places[key]
+            # What stands between two blocks: an empty line, a heading line, or one below the other.
+            gap = chunk.text[at:a]
+            named = gap.strip("\n")
+            head = named or head
+            if lines and gap.startswith("\n"):
+                lines.append("")
+            if head and (named or not lines):
+                lines.append(head)
+            if a >= at:
+                lines.append(chunk.text[a:b])
+                at = b + 1
+        yield LayoutChunk(
+            "\n".join(lines),
+            [key for key, _ in cited],
+            [source for _, source in cited],
+            chunk.parent,
+            chunk.index,
+            rows=chunk.rows if side == 1 else None,
+            columns=chunk.columns if side == 1 else None,
+        )

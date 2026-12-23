@@ -16,6 +16,7 @@
 use crate::annotation_types::{AnnotationFlags, AnnotationSubtype, WidgetFieldType};
 use crate::document::PdfDocument;
 use crate::error::Result;
+use crate::geometry::Rect;
 use crate::object::Object;
 
 /// A PDF annotation.
@@ -151,6 +152,26 @@ pub enum LinkAction {
     },
 }
 
+/// Modified by DocTwill: whether a web address can lead anywhere. Some programs
+/// make a link of all that looks like an address to them, as of the amount
+/// "$4,205.00". The last part of the name of a host has a letter, and a host
+/// without a name has four numbers.
+fn can_have_host(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return true;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or("");
+    let name = host.split(':').next().unwrap_or("").trim_end_matches('.');
+    let last = name.rsplit('.').next().unwrap_or("");
+    host.starts_with('[')
+        || last.contains(|c: char| c.is_alphabetic() || c == '%')
+        || name.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
 impl PdfDocument {
     /// Get all annotations for a specific page.
     ///
@@ -199,6 +220,58 @@ impl PdfDocument {
         }
 
         Ok(result)
+    }
+
+    /// Modified by DocTwill: the web addresses to which the annotations of a
+    /// page lead, each with its area. An annotation can stand in the list of
+    /// the page itself, and each of its values behind a reference (ISO 32000-1
+    /// §7.3.10, §12.5.6.5, §12.6.4.7). Each run of the page is held against each
+    /// of them, so their number has a limit.
+    pub fn web_links(&self, annots: &Object) -> Vec<(Rect, String)> {
+        const MAX_LINKS: usize = 2000;
+        let list = self.resolve_object(annots).ok();
+        let list = list.as_ref().and_then(Object::as_array);
+        let notes = list.into_iter().flatten();
+        let links = notes.filter_map(|note| self.web_link(note));
+        links.take(MAX_LINKS).collect()
+    }
+
+    fn web_link(&self, note: &Object) -> Option<(Rect, String)> {
+        let note = self.resolve_object(note).ok()?;
+        let of = |object: &Object, key: &str| {
+            let value = object.as_dict()?.get(key)?;
+            self.resolve_object(value).ok()
+        };
+        if of(&note, "Subtype")?.as_name() != Some("Link") {
+            return None;
+        }
+        let action = of(&note, "A")?;
+        if of(&action, "S")?.as_name() != Some("URI") {
+            return None;
+        }
+        let address = of(&action, "URI")?;
+        let address = String::from_utf8_lossy(address.as_string()?);
+        // A browser takes an address without line breaks and the blanks at its ends.
+        let mut address: String = address.trim().chars().filter(|c| !c.is_control()).collect();
+        let first = address.get(..4);
+        if first.is_some_and(|first| first.eq_ignore_ascii_case("www.")) {
+            address.insert_str(0, "http://");
+        }
+        if !crate::pipeline::converters::is_safe_link_uri(&address) || !can_have_host(&address) {
+            return None;
+        }
+        let sides = of(&note, "Rect")?;
+        let side = |side: &Object| match self.resolve_object(side) {
+            Ok(Object::Integer(side)) => side as f32,
+            Ok(Object::Real(side)) => side as f32,
+            _ => 0.,
+        };
+        let sides: Vec<f32> = sides.as_array()?.iter().take(5).map(side).collect();
+        let [x, y, x2, y2] = sides[..] else {
+            return None;
+        };
+        let area = Rect::new(x.min(x2), y.min(y2), (x2 - x).abs(), (y2 - y).abs());
+        Some((area, address))
     }
 
     /// Parse a single annotation object.
@@ -422,7 +495,8 @@ impl PdfDocument {
                     break;
                 }
                 depth += 1;
-                if let Ok(parent_obj) = self.load_object(pref) {
+                // Modified by DocTwill: not copied, for the parent of thousands of buttons names them all.
+                if let Ok(parent_obj) = self.shared_object(pref) {
                     if let Some(parent_dict) = parent_obj.as_dict() {
                         if ft.is_none() {
                             ft = parent_dict

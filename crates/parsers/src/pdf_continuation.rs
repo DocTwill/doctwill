@@ -1,17 +1,27 @@
 //! Carry a header between physical grids only when the page boundary,
 //! column rules and row profiles agree. Never insert synthetic data cells.
-use super::{PAGE, ruled};
-use doctwill_core::{Builder, Result, Source};
-use regex::Regex;
+use super::{counts_pages, ruled, titled};
+use doctwill_core::{Builder, Kind, Result, Source};
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-pub(super) static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+static LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:table|tab\.|表)\s*([a-z]?\d+(?:[.-]\d+)*[a-z]?)\b").unwrap()
 });
 static RESUME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^[\s.:–—-]*[（(]?\s*(?:cont(?:inued|inuation|['’]?d)?\b|續|续)").unwrap()
 });
+
+/// The word for a table and its number at the start of a text. Few texts begin
+/// so, and the pattern is built for the first that does.
+pub(super) fn label(text: &str) -> Option<Captures<'_>> {
+    let start = text.trim_start();
+    let word = start.get(..3);
+    let named =
+        word.is_some_and(|word| word.eq_ignore_ascii_case("tab")) || start.starts_with('表');
+    named.then(|| LABEL.captures(text)).flatten()
+}
 
 struct Tail {
     page: usize,
@@ -44,10 +54,10 @@ fn profile(row: &[String]) -> Vec<u8> {
 impl Tracker {
     pub fn text(&mut self, text: &str) {
         let text = text.trim();
-        if PAGE.is_match(text) {
+        if counts_pages(text) {
             return;
         }
-        let id = LABEL.captures(text);
+        let id = label(text);
         self.label = id.as_ref().map(|m| m[1].to_ascii_lowercase());
         if let Some(t) = &self.tail {
             let matching = id
@@ -62,10 +72,14 @@ impl Tracker {
     pub fn emit(
         &mut self,
         out: &mut Builder,
-        r: ruled::Region,
+        mut r: ruled::Region,
         page: usize,
         height: f32,
     ) -> Result<()> {
+        if let Some(caption) = titled::lift(&mut r.fields, &mut r.merges) {
+            self.text(&caption);
+            out.prose(&caption, Kind::Caption, Source::Page { page }, None)?;
+        }
         let prev = self.tail.take();
         let label = self.label.take();
         let table = out.doc.tables.len();
@@ -170,5 +184,29 @@ impl Tracker {
             parent_cell: None,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_is_read_as_the_pattern_reads_it() {
+        for text in [
+            "Table 3",
+            " \u{a0}TABLE 4.2a costs",
+            "tab. 7",
+            "Tab.7-1:",
+            "表 5",
+            "\n表5a ",
+        ] {
+            let found = label(text).map(|found| found[0].to_owned());
+            assert!(found.is_some(), "{text}");
+            assert_eq!(found, LABEL.captures(text).map(|found| found[0].to_owned()));
+        }
+        for text in ["", "ta", "tä 5", "Tablet 5", "The table 3", "tab 7", "圖 5"] {
+            assert!(label(text).is_none() && !LABEL.is_match(text), "{text}");
+        }
     }
 }

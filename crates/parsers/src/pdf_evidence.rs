@@ -1,9 +1,11 @@
 //! Recover text on complex pages where layout analysis discarded painted labels.
 //! This path has no dependency on a CLI, the evaluation corpus or a Python parser.
 use super::{
+    pdf::{links, paint},
     pdf_held::{Prepared, prepare},
     pdf_second::Reader,
 };
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
@@ -80,8 +82,8 @@ fn numeric_recovery(md: &str, candidate: &str) -> bool {
     if (!fragmented && !added) || !keeps_words(md, candidate) {
         return false;
     }
-    let mut letters = std::collections::HashMap::new();
-    for c in md.chars().filter(|c| c.is_alphabetic()) {
+    let mut letters = HashMap::new();
+    for c in md.chars().filter(|c| c.is_letter()) {
         *letters.entry(c).or_insert(0usize) += 1;
     }
     let total: usize = letters.values().sum();
@@ -98,7 +100,55 @@ fn numeric_recovery(md: &str, candidate: &str) -> bool {
 }
 
 use doctwill_core::quietly;
-use std::collections::HashSet;
+use regex::Regex;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
+
+/// What speaks for a second reading of a page.
+pub struct Doubt {
+    /// The page has many numbers.
+    numeric: bool,
+    /// It has much ink for its text, or shows it in many fragments.
+    complex: bool,
+    fragmented: bool,
+}
+
+impl Doubt {
+    /// None if the first reading of the page is taken as it is.
+    pub fn of(spans: &[TextSpan], md: &str, stream: &[u8]) -> Option<Self> {
+        let long = stream.len() >= 30_000;
+        let chinese = md.chars().any(|c| matches!(c, '一'..='鿿'));
+        if !long && !chinese {
+            return None;
+        }
+        let numbers = NumberShape::of(md);
+        let numeric = chinese && numbers.digits >= 28 && numbers.isolated >= 10
+            || long && numbers.digits >= 80 && numbers.runs >= 20;
+        if !numeric && !long {
+            return None;
+        }
+        let ops = memchr::memchr_iter(b'T', stream)
+            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
+            .count();
+        let fragmented = ops > spans.len() * 4;
+        let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
+        if !numeric && !complex {
+            return None;
+        }
+        // Most of these pages have lost nothing. Then the file is not loaded
+        // and the page not read again for an answer that nobody can take. As
+        // each operator shows a letter or more, a page with more than two for
+        // each letter that was read may still have lost most of them.
+        let letters = md.chars().filter(|c| c.is_letter_or_digit()).count();
+        (ops > letters * 2 || !whole(spans, md)).then_some(Self {
+            numeric,
+            complex,
+            fragmented,
+        })
+    }
+}
 
 #[derive(Default)]
 pub struct Secondary {
@@ -109,16 +159,37 @@ pub struct Secondary {
     pub large: bool,
 }
 
-/// Whether two texts have the same characters of one kind equally often.
-fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
-    let mut left = std::collections::HashMap::new();
+/// How much more often each character of one kind stands in one text than in
+/// another.
+fn surplus(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> HashMap<char, isize> {
+    let mut left = HashMap::new();
     for c in a.chars().filter(&kind) {
-        *left.entry(c).or_insert(0isize) += 1;
+        *left.entry(c).or_insert(0) += 1;
     }
     for c in b.chars().filter(&kind) {
         *left.entry(c).or_insert(0) -= 1;
     }
-    left.values().all(|count| *count == 0)
+    left
+}
+
+/// Whether two texts have the same characters of one kind equally often.
+fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
+    surplus(a, b, kind).values().all(|count| *count == 0)
+}
+
+/// Whether a text has every letter and digit of another. It may have more, and in
+/// another order. A reading that lacks some takes a font for another alphabet or
+/// drops letters.
+fn has_letters_of(text: &str, primary: &str) -> bool {
+    let spelled = |s: &str| {
+        let mut s = s.to_owned();
+        super::pdf_ligatures::expand(&mut s);
+        s
+    };
+    let lacking = surplus(&spelled(primary), &spelled(text), |c| {
+        c.is_letter_or_digit()
+    });
+    lacking.values().all(|count| *count <= 0)
 }
 
 fn vocabulary(text: &str) -> HashSet<String> {
@@ -130,9 +201,9 @@ fn vocabulary(text: &str) -> HashSet<String> {
     for token in text.split(|c: char| !c.is_alphanumeric()) {
         let mut rest = token;
         while let Some(first) = rest.chars().next() {
-            let n = rest
-                .find(|c: char| c.is_numeric() != first.is_numeric())
-                .unwrap_or(rest.len());
+            let ends = |c: char| c.is_numeric() != first.is_numeric() || paint::cjk(c);
+            let next = (rest.char_indices().skip(1)).find(|&(_, c)| paint::cjk(first) || ends(c));
+            let n = next.map_or(rest.len(), |(at, _)| at);
             let mut key = rest[..n].to_lowercase();
             super::pdf_ligatures::expand(&mut key);
             words.insert(key);
@@ -142,16 +213,138 @@ fn vocabulary(text: &str) -> HashSet<String> {
     words
 }
 
+/// Write a letter in lower case. Those of ASCII, which are most of them, need no table.
+pub(super) fn lower(out: &mut String, c: char) {
+    match c.is_ascii() {
+        true => out.push(c.to_ascii_lowercase()),
+        false => out.extend(c.to_lowercase()),
+    }
+}
+
+/// The words of a text in small letters. An ideograph is one by itself, as no blank parts it from
+/// the next one, and a reader can take the room between two of them for a blank.
+fn words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = vec![];
+    let mut open = false;
+    for c in text.chars() {
+        let alone = paint::cjk(c);
+        if !c.is_letter_or_digit() {
+            open = false;
+            continue;
+        }
+        if !open || alone {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut() {
+            lower(word, c);
+        }
+        open = !alone;
+    }
+    words
+}
+
+/// The words of a text with the letters of their ligatures.
+fn tokens(text: &str) -> Vec<String> {
+    let mut words = words(text);
+    words.iter_mut().for_each(super::pdf_ligatures::expand);
+    words
+}
+
+/// Each word of a line, and each two words that stand next to each other.
+fn neighbours(line: &[String]) -> impl Iterator<Item = (&str, &str)> {
+    let words = line.iter().map(|word| (word.as_str(), ""));
+    words.chain(line.windows(2).map(|pair| (&*pair[0], &*pair[1])))
+}
+
+/// What a reading of a page lacks of its printed lines, and what it has beside them.
+struct Faults {
+    /// Words of the lines, and words that no longer stand beside the same next one.
+    lost: usize,
+    /// Words that the lines do not have. They are torn, joined, said twice or hidden.
+    foreign: usize,
+}
+
+impl Faults {
+    /// None if the lines are not known or have no words.
+    fn of(spans: &[TextSpan], reading: &str) -> Option<Self> {
+        let lines = paint::pieces(spans)?;
+        let lines: Vec<_> = lines.iter().map(|line| tokens(&line.text())).collect();
+        let words = tokens(reading);
+        // What the reading has and no line has claimed yet.
+        let mut left = HashMap::<_, usize>::new();
+        for key in neighbours(&words) {
+            *left.entry(key).or_default() += 1;
+        }
+        let (mut lost, mut foreign) = (0, words.len());
+        for key in lines.iter().flat_map(|line| neighbours(line)) {
+            match left.get_mut(&key) {
+                Some(n @ 1..) => {
+                    *n -= 1;
+                    foreign -= usize::from(key.1.is_empty());
+                }
+                _ => lost += 1,
+            }
+        }
+        let known = lines.iter().any(|line| !line.is_empty());
+        known.then_some(Self { lost, foreign })
+    }
+}
+
+/// The words of a reading as the page shows them, without the marks of tables in HTML and without
+/// the addresses of links.
+fn plain(reading: &str) -> String {
+    TAGS.replace_all(&links::shown(reading), " ").into_owned()
+}
+
+/// What a page loses with its first reading beside the words: each heading, each link and each row
+/// of a table, as much as a word. A single word that is torn or moved, with the pairs on both sides
+/// of it, is never worth the paragraphs of a page.
+fn price(first: &str) -> usize {
+    let marked = |line: &&str| line.trim_start().starts_with(['#', '|']);
+    let lines = first.lines().filter(marked).count();
+    4 + lines + first.matches("<tr").count() + first.matches("](").count()
+}
+
+/// Whether a reading has lost so little of the printed lines that no other one is [better]: it could
+/// only have more letters, and those are said twice or hidden.
+fn whole(spans: &[TextSpan], reading: &str) -> bool {
+    let faults = Faults::of(spans, &plain(reading));
+    faults.is_some_and(|faults| faults.lost <= price(reading))
+}
+
+/// Whether a second reading of a page is better than the first one.
+///
+/// The second reader knows no columns, headings, tables or shadows. It has to earn its place: either
+/// the first reading has lost most letters of the page, or the second one keeps more words of the
+/// printed lines, each beside the same next one, than the first one is worth beside its words, and
+/// has no more words that the lines do not have.
+fn better(spans: &[TextSpan], first: &str, second: &str) -> bool {
+    let price = price(first);
+    let first = &plain(first);
+    let count = |s: &str| s.chars().filter(|c| c.is_letter_or_digit()).count();
+    if count(first) * 2 < count(second) {
+        return true;
+    }
+    let faults = |reading: &str| Faults::of(spans, reading);
+    faults(first)
+        .zip(faults(second))
+        .is_some_and(|(first, second)| {
+            second.lost + price < first.lost && second.foreign <= first.foreign
+        })
+}
+
+/// The marks of a table in HTML.
+static TAGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"</?(?:table|t[rdh]|br)\b[^<>]*>").unwrap());
+
 fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
-    if extra.contains('\u{fffd}') || extra.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+    if extra.contains('\u{fffd}')
+        || extra.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || !has_letters_of(extra, primary)
+    {
         return false;
     }
-    let words = |s: &str| {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect::<HashSet<_>>()
-    };
+    let words = |s: &str| words(s).into_iter().collect::<HashSet<_>>();
     let before = words(primary);
     let after = words(extra);
     let shared = before.intersection(&after).count();
@@ -171,7 +364,7 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
             .filter(|w| w.len() <= 2 && w.bytes().all(|b| b.is_ascii_alphabetic()))
             .count()
     };
-    let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    let count = |s: &str| s.chars().filter(|c| c.is_letter_or_digit()).count();
     // Shattering intact words or numbers into short fragments/isolated digits
     // inflates the distinct-token count (`added > lost * 2`) without recovering
     // any new characters (`count(extra) <= count(primary)`). Reject `richer`
@@ -236,7 +429,7 @@ impl Secondary {
         let source = self
             .source
             .get_or_insert_with(|| match quietly(|| prepare(bytes)) {
-                Ok(Some(Prepared::Read(file))) => quietly(|| Reader::new(&file)).ok().flatten(),
+                Ok(Some(Prepared::Read(doc))) => quietly(|| Reader::of(*doc)).ok().flatten(),
                 Ok(Some(Prepared::Large)) => {
                     *large = true;
                     None
@@ -292,8 +485,8 @@ impl Secondary {
                 && a.bbox.x + a.bbox.width > b.bbox.x + 0.18 * em
                 && b.bbox.x + b.bbox.width > a.bbox.x + 0.18 * em
         });
-        static BROKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(
+        static BROKEN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
             r"(?:[0-9]+\.[0-9]\s*年|[0-9]{4,}\.[0-9]\s+[0-9]|[0-9]\s*年\s*月|月\s*日|[0-9]\s+[0-9]{6,}|[0-9]\s*[,，]\s*[$€¥£]|約[0-9]+\.[0-9]+\s*\n)"
         ).unwrap()
         });
@@ -376,26 +569,8 @@ impl Secondary {
         spans: &[TextSpan],
         md: &str,
         stream: &[u8],
+        doubt: &Doubt,
     ) -> Option<String> {
-        if pdf.is_encrypted() || md.is_empty() || md.len() > 24_000 {
-            return None;
-        }
-        let numbers = NumberShape::of(md);
-        let numeric = (numbers.digits >= 28
-            && numbers.isolated >= 10
-            && md.chars().any(|c| matches!(c, '一'..='鿿')))
-            || (numbers.digits >= 80 && numbers.runs >= 20 && stream.len() >= 30_000);
-        if !numeric && stream.len() < 30_000 {
-            return None;
-        }
-        let ops = memchr::memchr_iter(b'T', stream)
-            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
-            .count();
-        let fragmented = ops > spans.len() * 4;
-        let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
-        if !numeric && !complex {
-            return None;
-        }
         let surface = spans
             .iter()
             .map(|s| s.text.as_str())
@@ -405,9 +580,10 @@ impl Secondary {
         // run, but it must never put the unsupported glyph numbers back.
         let unmapped = pdf.unmapped_glyphs(index).0 != 0;
         let passes = |candidate: &str| {
-            (complex && credible(&surface, candidate, fragmented)
-                || numeric && numeric_recovery(md, candidate))
+            (doubt.complex && credible(&surface, candidate, doubt.fragmented)
+                || doubt.numeric && numeric_recovery(md, candidate))
                 && (!unmapped || same_characters(&surface, candidate, |c| !c.is_whitespace()))
+                && better(spans, md, candidate)
         };
         let candidate = self.read_page(pdf, index, stream, passes)?;
         Some(candidate.trim().to_string())
@@ -458,6 +634,108 @@ mod tests {
             original,
             "Appendix corporate forecast page six 2022 2023 2024 imports corn oil"
         ));
+    }
+
+    #[test]
+    fn a_second_reading_must_keep_more_of_the_printed_lines() {
+        use crate::pdf::paint::tests::run;
+        // Two columns of text, whose lines are painted across the page.
+        let lines = [
+            ("Bees need a dry box", "Mice come in the cold"),
+            ("and enough honey", "through a wide door"),
+            ("The lid is tight", "Look at it in spring"),
+        ];
+        let spans: Vec<_> = lines
+            .iter()
+            .zip(0..)
+            .flat_map(|(&(left, right), n)| {
+                let y = 700. - 12. * n as f32;
+                [
+                    run(left, 50., y, 5., 2 * n),
+                    run(right, 300., y, 5., 2 * n + 1),
+                ]
+            })
+            .collect();
+        let better = |first: &str, second: &str| super::better(&spans, first, second);
+        let column = |left: bool| {
+            lines
+                .map(|line| if left { line.0 } else { line.1 })
+                .join(" ")
+        };
+        let down = format!("{}\n\n{}", column(true), column(false));
+        let across = lines
+            .map(|line| format!("{} {}", line.0, line.1))
+            .join("\n");
+        // The gap between the columns says nothing about the order.
+        assert!(!better(&down, &across) && !better(&across, &down));
+        // Words that are torn, joined or said twice, and words that the lines do not have.
+        let torn = down.replace("enough", "en ough").replace("wide", "wi de");
+        assert!(better(&torn, &across));
+        assert!(!better(&down, &across.replace("dry box", "drybox")));
+        assert!(!better(
+            &torn,
+            &across.replace("tight", "tight with five more hidden words")
+        ));
+        assert!(!better(&down, &format!("{across}\n{across}")));
+        // A table in HTML has the same words.
+        let table = format!("<table>\n<tr><td colspan=\"2\">{down}</td></tr>\n</table>");
+        assert!(!better(&table, &across));
+        // A heading, a link and a row of a table are worth a word each, and an address is no word
+        // of the page.
+        let marked = [
+            format!("## {torn}"),
+            torn.replace("tight", "[tight](https://example.org/hives/lid?in=spring)"),
+            format!("| {} |", torn.replace("\n\n", " ")),
+            format!("<table>\n<tr><td>{torn}</td></tr>\n</table>"),
+        ];
+        for (marks, reading) in marked.iter().enumerate() {
+            assert!(better(reading, &across), "{reading}");
+            assert!(!better(&format!("# A\n\n{reading}"), &across), "{marks}");
+        }
+        assert!(better(
+            &format!("# A\n\n{}", marked[0].replace("dry", "d ry")),
+            &across
+        ));
+        assert!(!better(
+            &marked[1],
+            &across.replace("tight", "tight with five more hidden words")
+        ));
+        // Nobody asks for another reading of a page that has lost next to nothing.
+        let whole = |text: &str| super::whole(&spans, text);
+        assert!(whole(&down) && whole(&across) && whole(&table));
+        assert!(!whole(&torn) && !whole(&column(true)));
+        assert!(whole(&down.replace("enough", "en ough")));
+        assert!(whole(&down.replace("Look at it", "Look it at")));
+        assert!(!whole(&marked[0]) && whole(&format!("# A\n\n{}", marked[0])));
+        // What is left of a page whose reading failed.
+        assert!(better("Bees need honey", &across));
+        // A page without lines of its own, as one written from right to left.
+        let hebrew = [run("שלום עולם", 50., 700., 5., 0)];
+        assert!(!super::better(&hebrew, "םולש שלום עולם", "שלום עולם"));
+        assert!(!super::whole(&hebrew, "שלום עולם"));
+        // One of which only a sign was read.
+        assert!(!super::whole(&[run("•", 50., 700., 5., 0)], "•"));
+    }
+
+    #[test]
+    fn another_reading_has_every_letter_of_the_first() {
+        let credible = |a: &str, b: &str| super::credible(a, b, false);
+        let page = "Annual report of the harbour office for the fiscal year 2021";
+        let more = format!("{page} Imports of grain and coal by month");
+        assert!(credible(page, &more));
+        assert!(credible(&page.replace("ffi", "ﬃ"), &more));
+        // A font read by another alphabet, and an initial that is lost.
+        assert!(!credible(page, &more.replace('r', "3")));
+        assert!(!credible(page, &more.replace("Annual", "nnual")));
+    }
+
+    #[test]
+    fn blanks_between_ideographs_are_no_other_words() {
+        let first = "联用方法用于检测校园河水中的目标物，以探究其实际应用性能";
+        let second: String = first.chars().flat_map(|c| [c, ' ']).collect();
+        assert!(!super::credible(first, &second, false));
+        let more = format!("{second} 说明该方法的准确度与精密度足以满足分析");
+        assert!(super::credible(first, &more, false));
     }
 
     #[test]

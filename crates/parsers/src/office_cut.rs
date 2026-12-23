@@ -3,8 +3,8 @@
 //! the text of the part that is left, or none where that part cannot be told.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Cursor;
 
+use crate::office::{held::Drawings, joined::View};
 use roxmltree::Node;
 use zip::ZipArchive;
 
@@ -51,9 +51,9 @@ pub(crate) fn both(a: Option<Crop>, b: Option<Crop>) -> Option<Crop> {
 
 /// The metafiles that some place of the package crops or draws at no size. `None` when a
 /// part that shows pictures, or such a picture, cannot be read: then the file cannot say,
-/// and no metafile of it gives its text.
-pub(crate) fn cut(package: &[u8]) -> Option<Cut> {
-    let mut zip = ZipArchive::new(Cursor::new(package)).ok()?;
+/// and no metafile of it gives its text. Few bytes are left in the package of those `drawings`.
+pub(crate) fn cut(package: View<'_>, drawings: Option<&Drawings>) -> Option<Cut> {
+    let mut zip = ZipArchive::new(package).ok()?;
     let mut parts = Vec::new();
     for name in zip.file_names() {
         let name = name.ok()?;
@@ -92,7 +92,12 @@ pub(crate) fn cut(package: &[u8]) -> Option<Cut> {
     let mut found = Cut::default();
     for (part, crop) in pictures {
         let bytes = crate::tree::bytes(&mut zip, &part).ok()?;
-        if crate::pictures::may_say(&bytes) {
+        if let Some(drawing) = drawings.and_then(|drawings| drawings.find(&bytes)) {
+            // Nobody asks for one without words.
+            if let Some(words) = drawing.words() {
+                found.add(words.sha256.clone(), crop);
+            }
+        } else if crate::pictures::may_say(&bytes) {
             found.add(doctwill_core::sha256(&bytes), crop);
         }
     }

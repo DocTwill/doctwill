@@ -18,7 +18,7 @@ pub(crate) const COLOR_SCHEME: u16 = 0x07F0;
 const ROUND_TRIP_PLACEHOLDER: u16 = 0x0420;
 const OBJECT_REFERENCE: u16 = 0x0BC1;
 const PLACEHOLDER: u16 = 0x0BC3;
-const OUTLINE_REFERENCE: u16 = 0x0F9E;
+pub(crate) const OUTLINE_REFERENCE: u16 = 0x0F9E;
 pub(crate) const TEXT_CHARS: u16 = 0x0FA0;
 pub(crate) const TEXT_BYTES: u16 = 0x0FA8;
 const GROUP: u16 = 0xF003;
@@ -166,7 +166,7 @@ fn placeholder(shape: &[u8]) -> bool {
         .any(|record| matches!(record.2, PLACEHOLDER | ROUND_TRIP_PLACEHOLDER))
 }
 
-fn decode(kind: u16, body: &[u8]) -> String {
+pub(crate) fn decode(kind: u16, body: &[u8]) -> String {
     if kind == TEXT_BYTES {
         return body.iter().map(|&byte| char::from(byte)).collect();
     }

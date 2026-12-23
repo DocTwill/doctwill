@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import difflib
 import errno
 import operator
 import os
 import re
 import stat
+import sys
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +38,17 @@ DEFAULT_SIZE = 4096
 # One UTF-8 character is at most four bytes, and o200k has a token for every byte:
 # four tokens hold any character, and a smaller passage cannot hold some.
 MIN_SIZE = 4
+# The reading limits that a caller can change, by the names that Loader gives them.
+LIMITS = (
+    "max_input_bytes",
+    "max_output_bytes",
+    "max_archive_bytes",
+    "max_entries",
+    "max_blocks",
+    "max_cells",
+    "max_media_bytes",
+    "max_pixels",
+)
 _URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _ARCHIVE = re.compile(r"(.*) is an? (\S+) archive of other files")
 
@@ -126,6 +137,13 @@ class Converted:
 # ------------------------------------------------------------------ arguments
 
 
+def _alike(name: str, names: Iterable[str]) -> list[str]:
+    """The one of these names that a wrong one looks most like, if any does."""
+    import difflib
+
+    return difflib.get_close_matches(name, names, n=1, cutoff=0.6)
+
+
 def _output(to: object) -> str:
     if not isinstance(to, str):
         raise TypeError(f"to must be a string such as 'markdown', not {type(to).__name__}.")
@@ -133,9 +151,17 @@ def _output(to: object) -> str:
     key = _ALIASES.get(key, key)
     if key in OUTPUTS:
         return key
-    close = difflib.get_close_matches(key, OUTPUTS + tuple(_ALIASES), n=1, cutoff=0.6)
+    close = _alike(key, OUTPUTS + tuple(_ALIASES))
     hint = f" Did you mean {_ALIASES.get(close[0], close[0])!r}?" if close else ""
     raise ValueError(f"Unknown output {to!r}.{hint} Choose one of: {', '.join(OUTPUTS)}.")
+
+
+def _whole(value: object) -> int | None:
+    """Any whole number as an int (an int, or a NumPy integer), or None. A bool or a float is none."""
+    try:
+        return None if isinstance(value, bool) else operator.index(value)  # type: ignore[arg-type]
+    except TypeError:
+        return None
 
 
 def _least(
@@ -147,17 +173,35 @@ def _least(
 ) -> int:
     """A chunk size as an int, refused below the least with one sentence for convert, ingest and the agent's chunks.
 
-    Any whole number counts (an int, or a NumPy integer); a bool or a float does not. `what` says what the size
-    bounds, in the unit that its caller counts."""
-    try:
-        whole = None if isinstance(value, bool) else operator.index(value)
-    except TypeError:
-        whole = None
+    `what` says what the size bounds, in the unit that its caller counts."""
+    whole = _whole(value)
     if whole is None or whole < least:
         raise ValueError(
             f"{name} is {what}: a whole number of at least {least} (the default is {default}), not {value!r}."
         )
     return whole
+
+
+def _limits(limits: object) -> dict[str, int]:
+    """The reading limits that a caller gives, as options of Loader. A wrong one is refused with one sentence."""
+    if limits is None:
+        return {}
+    if not isinstance(limits, Mapping):
+        raise TypeError(
+            f"limits is a dictionary such as {{'max_blocks': 3000000}}, not {type(limits).__name__}."
+        )
+    chosen = {}
+    for name, value in limits.items():
+        if name not in LIMITS:
+            close = _alike(str(name), LIMITS)
+            hint = f" Did you mean {close[0]!r}?" if close else ""
+            raise ValueError(f"Unknown limit {name!r}.{hint} Choose from {', '.join(LIMITS)}.")
+        whole = _whole(value)
+        if whole is None or whole < 0:
+            raise ValueError(f"limits[{name!r}] is a whole number of at least 0, not {value!r}.")
+        # Nothing is larger than what the machine can count.
+        chosen[name] = min(whole, sys.maxsize)
+    return chosen
 
 
 def _chunking(output: str, size: object, layers: object) -> tuple[int, tuple[str, ...] | None]:
@@ -239,7 +283,12 @@ def _message(exc: Exception, name: str) -> str:
     for prefix in ("unsupported format: ", "invalid document: "):
         message = message.removeprefix(prefix)
     if isinstance(exc, LimitError):
-        text = f"{name} is beyond a reading limit ({message}); doctwill.Loader takes larger limits"
+        limit = re.fullmatch(r"exceeded (\w+) \((\d+)\)", message)
+        if limit and limit[1] in LIMITS:
+            larger = {limit[1]: 2 * int(limit[2]) or 1}
+            text = f"{name} is beyond a reading limit ({message}); give a larger one, for example limits={larger}"
+        else:
+            text = f"{name} is beyond a fixed reading limit ({message})"
     elif isinstance(exc, UnsupportedFormatError) and (archive := _ARCHIVE.match(message)):
         file, kind = archive.groups()
         if kind in ("ZIP", "TAR"):
@@ -466,6 +515,7 @@ def _read(
     loader,
     ocr,
     parsed=None,
+    limits=None,
     video=None,
     max_video_seconds=None,
     max_video_calls=32,
@@ -484,9 +534,10 @@ def _read(
             notice = None
         elif parsed is None:
             if data is None:
+                loader._admit(os.path.getsize(path))  # type: ignore[arg-type]
                 data = Path(path).read_bytes()  # type: ignore[arg-type]
             result = _one(
-                name, data, size, ocr, video, max_video_seconds, max_video_calls, include_macro_source
+                name, data, size, ocr, video, max_video_seconds, max_video_calls, include_macro_source, limits
             )
             notice = None
         else:
@@ -505,11 +556,12 @@ def _read(
     else:
         doc = parsed[2]
     # Each read of doc.content copies the whole text into Python: only Markdown needs it.
-    text = doc.content if output == "markdown" else doc.render(output)
+    most = (limits or {}).get("max_output_bytes")
+    text = doc.content if output == "markdown" else doc.render(output, max_output_bytes=most)
     notes = _notes(doc.warnings, hint)
     incomplete = [m for m, kind in notes if kind is IncompleteWarning]
     status: Status = "ok"
-    if any(_PICTURE.search(m) for m in incomplete) and all(b["kind"] == "image" for b in doc.blocks):
+    if any(_PICTURE.search(m) for m in incomplete) and doc._only_pictures():
         status = "needs_ocr"
     elif doc._blank():
         status = "empty"
@@ -530,6 +582,7 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    limits: Mapping[str, int] | None = None,
 ) -> str: ...
 @overload
 def convert(
@@ -543,6 +596,7 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    limits: Mapping[str, int] | None = None,
 ) -> list[Chunk]: ...
 def convert(
     source,
@@ -555,6 +609,7 @@ def convert(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    limits=None,
 ):
     """Convert one local path, byte string or binary stream.
 
@@ -578,11 +633,15 @@ def convert(
 
     include_macro_source adds the VBA source of macro workbooks to chunks and
     json. Source code can hold passwords, server names and paths.
+
+    limits changes reading limits by the names that Loader gives them, for
+    example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
     """
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
     if include_macro_source and output not in ("chunks", "json"):
         raise ValueError("include_macro_source needs to='chunks' or to='json'")
+    limits = _limits(limits)
     # The OCR setting means what it means for Loader; a wrong one stops here, before any reading.
     loader = Loader(
         **_OPTIONS.get(output, {}),
@@ -591,6 +650,7 @@ def convert(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        **limits,
     )
     name, path, data = _source(source)
     try:
@@ -603,6 +663,7 @@ def convert(
             chosen,
             loader,
             ocr,
+            limits=limits,
             video=video,
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
@@ -696,6 +757,7 @@ def convert_all(
     workers=None,
     max_batch_bytes=None,
     include_macro_source=False,
+    limits=None,
 ) -> Iterator[Converted]:
     """Yield one Converted result per input in order, with options as for convert().
 
@@ -712,6 +774,7 @@ def convert_all(
     size, chosen = _chunking(output, size, layers)
     if include_macro_source and output not in ("chunks", "json"):
         raise ValueError("include_macro_source needs to='chunks' or to='json'")
+    limits = _limits(limits)
     loader = Loader(
         **_OPTIONS.get(output, {}),
         ocr=ocr,
@@ -719,6 +782,7 @@ def convert_all(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        **limits,
     )
     workers = _workers(ocr, workers, video)
     chunk_size = size if output == "chunks" else None
@@ -736,7 +800,7 @@ def convert_all(
                 label = Path(name).name or name
                 try:
                     status, result, notes, fmt = _read(
-                        label, None, None, output, size, chosen, loader, ocr, parsed
+                        label, None, None, output, size, chosen, loader, ocr, parsed, limits
                     )
                 except Exception as exc:  # noqa: BLE001 - one file never ends the run
                     yield _failed(name, exc)

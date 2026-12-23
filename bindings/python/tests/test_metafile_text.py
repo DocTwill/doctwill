@@ -5,6 +5,7 @@ them. Either is the file's own text, so it needs no recognizer. Runs that do not
 and runs nobody could see, stay out.
 """
 
+import gzip
 import io
 import re
 import struct
@@ -254,8 +255,8 @@ def test_the_text_of_a_wmf_in_a_word_file_is_read():
     assert reading["model"] == "WMF text records"
 
 
-def one_page_pdf(text):
-    content = f"BT /F 14 Tf 20 60 Td ({text}) Tj ET"
+def one_page_pdf(text="", content=""):
+    content = content or f"BT /F 14 Tf 20 60 Td ({text}) Tj ET"
     objects = [
         "<</Type/Catalog/Pages 2 0 R>>",
         "<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -1220,3 +1221,189 @@ def test_binary_ppt_withholds_hidden_group_notes_unused_master_tiny_and_stale_me
     assert "SEENpptok" in ing_all and "SEENpptactivemaster" in ing_all
     for leak in ("LEAKppttiny", "LEAKpptgrp", "LEAKpptnotes", "LEAKpptunusedmaster", "LEAKpptstale"):
         assert leak not in ing_all and leak not in units_all, f"leaked {leak} in ingest()"
+
+
+def ruled(rows):
+    """A PDF page with a table between lines."""
+    down, right = 20 * len(rows), 90 * len(rows[0])
+    lines = [f"5 {5 + 20 * n} m {5 + right} {5 + 20 * n} l S" for n in range(len(rows) + 1)]
+    lines += [f"{5 + 90 * n} 5 m {5 + 90 * n} {5 + down} l S" for n in range(len(rows[0]) + 1)]
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            lines.append(f"BT /F 10 Tf {10 + 90 * c} {down - 9 - 20 * r} Td ({text}) Tj ET")
+    return one_page_pdf(content="\n".join(lines))
+
+
+def test_a_table_in_the_pdf_of_a_metafile_is_one_of_the_tables(tmp_path):
+    rows = [["Station", "Trains", "Late"], ["Harbour", "214", "9"], ["Mill Road", "180", "4"]]
+    drawing = emf(multiformats(ruled(rows)), box(10, 10, 300, 60))
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(picture(9)), 0, 0)
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "What comes next"
+    costs = slide.shapes.add_table(2, 2, 0, 0, 3_000_000, 900_000).table
+    costs.cell(0, 0).merge(costs.cell(0, 1))
+    costs.cell(0, 0).text, costs.cell(1, 0).text = "Costs", "Pump"
+    out = io.BytesIO()
+    deck.save(out)
+    page = docx.Document()
+    page.add_paragraph().add_run().add_picture(io.BytesIO(picture(9)))
+    costs = page.add_table(2, 2)
+    costs.cell(0, 0).merge(costs.cell(0, 1)).text = "Costs"
+    costs.cell(1, 0).text = "Pump"
+    text = io.BytesIO()
+    page.save(text)
+    for name, data, folder in (("deck.pptx", out, "ppt"), ("page.docx", text, "word")):
+        path = tmp_path / name
+        path.write_bytes(swapped(data.getvalue(), [("emf", drawing)], folder))
+        doc = doctwill.load(path)
+        grid = (
+            "| Station | Trains | Late |\n| --- | --- | --- |\n| Harbour | 214 | 9 |\n| Mill Road | 180 | 4 |"
+        )
+        assert grid in doc.content
+        assert [(table["rows"], table["columns"]) for table in doc.tables] == [(3, 3), (2, 2)]
+        first = doc.tables[0]
+        kinds = [block["kind"] for block in doc.blocks[first["start_block"] : first["end_block"]]]
+        assert kinds == ["table_header", "table_row", "table_row"]
+        # One picture never costs the rest of a file its passages, and each table keeps its number.
+        (item,) = doctwill.ingest(path)
+        assert item.status == "ok" and not item.warnings
+        assert "| Mill Road | 180 | 4 |" in "\n".join(chunk["text"] for chunk in item.chunks)
+        costs = [chunk["evidence"] for chunk in item.chunks if "Costs" in chunk["text"]]
+        assert {place["table_index"] for places in costs for place in places if "table_index" in place} == {1}
+
+
+def test_a_table_without_names_behind_a_picture_with_a_table_keeps_its_own_record(tmp_path):
+    drawing = emf(multiformats(ruled([["Station", "Trains"], ["Harbour", "214"]])), box(10, 10, 300, 60))
+    rows = [(f"{n}.25", f"{700 + n}") for n in range(1, 91)]
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(picture(9)), 0, 0)
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    table = slide.shapes.add_table(len(rows), 2, 0, 0, 3_000_000, 900_000).table
+    page = docx.Document()
+    page.add_paragraph().add_run().add_picture(io.BytesIO(picture(9)))
+    copy = page.add_table(len(rows), 2)
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            table.cell(r, c).text = copy.cell(r, c).text = text
+    for name, file, folder in (("deck.pptx", deck, "ppt"), ("page.docx", page, "word")):
+        out = io.BytesIO()
+        file.save(out)
+        path = tmp_path / name
+        path.write_bytes(swapped(out.getvalue(), [("emf", drawing)], folder))
+        assert [table["header_rows"] for table in doctwill.load(path).tables] == [[1], []]
+        (item,) = doctwill.ingest(path, chunk_size=200)
+        assert item.status == "ok"
+        # The first row is a row like all others. As the names of the columns it would stand in every part.
+        parts = [chunk for chunk in item.chunks if ".25 |" in chunk["text"]]
+        assert len(parts) > 3 and sum("| 1.25 | 701 |" in part["text"] for part in parts) == 1
+        cited = {place.get("table_index") for part in parts for place in part["evidence"]}
+        assert 1 in cited and 0 not in cited
+
+
+def test_what_upsets_the_passages_does_not_cost_the_words(tmp_path, monkeypatch):
+    from doctwill import ingestion
+
+    def upset(*_):
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(ingestion, "_native_graph", upset)
+    monkeypatch.setattr(ingestion, "_pages", upset)
+    path = tmp_path / "page.docx"
+    path.write_bytes(word(("emf", GROUPS)))
+    (item,) = doctwill.ingest(path)
+    text = "\n".join(chunk["text"] for chunk in item.chunks)
+    assert "Before the drawing" in text and "After the drawing" in text
+    assert item.status == "partial" and "IndexError" in item.warnings[0]
+
+
+def moved(package):
+    """The same file with its pictures in a folder of another name, where nobody reads their words ahead."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(package)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for item in old.infolist():
+            data = old.read(item)
+            if item.filename.endswith(".rels"):
+                data = data.replace(b"media/", b"other/")
+            new.writestr(item.filename.replace("/media/", "/other/"), data)
+    return out.getvalue()
+
+
+def spoiled(package, ending):
+    """The package with one wrong bit behind the first bytes of the first picture with this ending."""
+    with zipfile.ZipFile(io.BytesIO(package)) as old:
+        item = next(i for i in old.infolist() if i.filename.endswith(ending))
+    head = item.header_offset
+    names = struct.unpack("<HH", package[head + 26 : head + 30])
+    at = head + 30 + sum(names) + item.compress_size * 2 // 3
+    return package[:at] + bytes([package[at] ^ 0x10]) + package[at + 1 :]
+
+
+def told(name, data, path):
+    """All that somebody gets who reads the file, but what names its own bytes."""
+    path.write_bytes(data)
+    doc = doctwill.load(path)
+    whole = doc.to_dict()
+    metadata = {k: v for k, v in whole["metadata"].items() if k not in ("sha256", "size_bytes")}
+    (item,) = doctwill.ingest(path)
+    passages = [chunk["text"] for chunk in item.chunks]
+    return [doc.content, {**whole, "metadata": metadata}, doc.warnings, passages, item.status, item.warnings]
+
+
+def test_words_that_are_read_ahead_are_those_of_the_drawing_itself(tmp_path):
+    many = [run(10, 10 + 14 * i, f"Quay {i * 7919 % 1009} takes {i}") for i in range(10)]
+    drawings = [
+        ("emf", GROUPS),
+        ("emf", emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcropped"))),
+        ("emf", emf(multiformats(one_page_pdf("Mobile work")), box(10, 10, 300, 60))),
+        ("emf", emf(box(10, 10, 300, 60))),
+        ("emf", emf(font(1, 10), *many)),
+        ("emf", GROUPS),
+        ("emf", emf(font(1, 20), run(10, 40, "A sign"), run(10, 80, "\x07\x08", options=0x10))),
+    ]
+    odd = [
+        ("wmf", wmf((0x0521, pack("H", 4) + b"Mole" + pack("hh", 40, 10)))),
+        ("wmf", emf(font(1, 20), run(10, 40, "Called by another name"))),
+        ("emf", gzip.compress(emf(font(1, 20), run(10, 40, "Packed twice")))),
+        ("emf", picture(30)),
+        ("png", emf(font(1, 20), run(10, 40, "Not a photo"))),
+        ("emf", GROUPS[: len(GROUPS) - 30]),
+        ("png", picture(40)),
+    ]
+    files = {}
+    for name, group in (("usual", drawings), ("odd", odd)):
+        deck = pptx.Presentation()
+        for i, _ in enumerate(group):
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            shape = slide.shapes.add_picture(io.BytesIO(picture(5 + i)), 0, 0)
+            if i == 1:
+                shape.crop_right = 0.6
+            else:
+                slide.shapes.add_picture(io.BytesIO(picture(5 + i)), 0, 0)
+        out = io.BytesIO()
+        deck.save(out)
+        files[f"{name}.pptx"] = swapped(out.getvalue(), group, "ppt")
+        files[f"{name}.docx"] = word(*group)
+    second = r'(<a:blip r:embed="rId10"/>)'
+    files["usual.docx"] = edited(
+        files["usual.docx"], "word/document.xml", second, r'\1<a:srcRect r="60000"/>'
+    )
+    words = {
+        "usual": ("Ida H", "SEENleft", "Mobile work", "Quay 856 takes 1", "A sign"),
+        "odd": ("Mole", "Called", "Packed twice", "Not a photo"),
+    }
+    for name, data in files.items():
+        new, old = (told(name, file, tmp_path / name) for file in (data, moved(data)))
+        assert new == old
+        for said in words[name.split(".")[0]]:
+            assert said in new[0], said
+        assert "LEAK" not in new[0]
+        # What is wrong with a damaged drawing, or with a photo beside the drawings, is told as before.
+        for ending in ("1.emf", "3.emf", "1.wmf", "7.png"):
+            if f"image{ending}" not in str(zipfile.ZipFile(io.BytesIO(data)).namelist()):
+                continue
+            new, old = (spoiled(file, ending) for file in (data, moved(data)))
+            new, old = (told(name, file, tmp_path / name) for file in (new, old))
+            assert str(new).replace("media/", "other/") == str(old)

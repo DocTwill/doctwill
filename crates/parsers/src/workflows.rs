@@ -1,5 +1,6 @@
 //! Static evidence only. Never invoke Excel, follow external links or publish VBA source.
 use crate::{
+    folders,
     sheet_media::links,
     sheet_shapes::Shape,
     visibility::{Hidden, flagged},
@@ -8,6 +9,7 @@ mod analysis;
 mod describe;
 mod forms;
 mod lex;
+mod paths;
 mod places;
 mod project;
 mod values;
@@ -21,10 +23,13 @@ use std::{
     io::{Cursor, Read},
     sync::LazyLock,
 };
+pub(crate) use values::private;
 use zip::ZipArchive;
 
 type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;
 const MAX_PART: usize = 8 << 20;
+/// A project with the pictures of its forms. Only its code counts towards the bound of `project`.
+const MAX_PROJECT: usize = 64 << 20;
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\$?[a-z]{1,3}\$?[1-9][0-9]{0,6}(:\$?[a-z]{1,3}\$?[1-9][0-9]{0,6})?$").unwrap()
 });
@@ -38,13 +43,13 @@ fn bound(error: &Error) -> String {
     }
 }
 
-fn read_part(zip: &mut Package<'_>, path: &str) -> Result<Vec<u8>> {
+fn read_project(zip: &mut Package<'_>, path: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     zip.by_name(path)
         .map_err(invalid)?
-        .take(MAX_PART as u64 + 1)
+        .take(MAX_PROJECT as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_PART {
+    if bytes.len() > MAX_PROJECT {
         return Err(invalid("large workflow part"));
     }
     Ok(bytes)
@@ -124,6 +129,19 @@ fn controls(
                     }
                     buttons.push(button);
                 }
+            }
+        }
+    }
+    buttons
+}
+
+/// The buttons as the passages tell them. One can start a macro of another workbook, which it names
+/// with its folders.
+fn told(mut buttons: Vec<Value>) -> Vec<Value> {
+    for button in &mut buttons {
+        for field in ["label", "target"] {
+            if let Value::String(text) = &mut button[field] {
+                folders::clear(text);
             }
         }
     }
@@ -465,7 +483,7 @@ pub(super) fn inspect(
                 .map(|_| "xl/vbaProject.bin".to_string())
         });
     if let Some(path) = project {
-        let loaded = read_part(&mut zip, &path)
+        let loaded = read_project(&mut zip, &path)
             .ok()
             .and_then(|bytes| quietly(|| project::read(bytes)).ok().flatten());
         if let Some(loaded) = &loaded {
@@ -520,7 +538,7 @@ pub(super) fn inspect(
         out.warn("Legacy macro sheets are not interpreted.".into());
     }
     out.field("workflows",json!({"analysis":"static","vba":status,"partial":partial,
-        "code_names":code_names,"modules":modules,"procedures":procedures,"controls":buttons,"named_ranges":ranges,"macro_sheets":macro_sheets}));
+        "code_names":code_names,"modules":modules,"procedures":procedures,"controls":told(buttons),"named_ranges":ranges,"macro_sheets":macro_sheets}));
     if with_source && let Some(flows) = out.doc.metadata.fields.get_mut("workflows") {
         flows["declarations"] = json!(declarations);
     }

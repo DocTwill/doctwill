@@ -9,13 +9,12 @@ use super::{
     visibility::{Folds, Hidden, hider, left_out},
     workbook::Book,
 };
-use doctwill_core::{Builder, Kind, Result, Source, invalid};
-use office_oxide::core::markdown::escape_text;
+use doctwill_core::{Builder, Kind, Result, Source, invalid, marks, scripts};
 use quick_xml::{Reader, events::Event};
 use roxmltree::{Node, NodeId};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::{Cursor, Read, Seek},
+    io::{Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -24,7 +23,8 @@ use zip::ZipArchive;
 pub(crate) struct Shape {
     /// The row and the column of the cell under its upper left corner, counted from zero.
     pub at: Option<(u32, u32)>,
-    /// Its paragraphs. A line break inside of one is `\n`.
+    /// Its paragraphs. A line break inside of one is `\n`, and raised and lowered text has marks
+    /// around it.
     pub lines: Vec<String>,
     /// The macro that a click starts.
     pub action: Option<String>,
@@ -48,7 +48,7 @@ impl Shape {
     /// All its text on one line.
     pub fn label(&self) -> String {
         let words = self.lines.iter().flat_map(|line| line.split_whitespace());
-        words.collect::<Vec<_>>().join(" ")
+        scripts::plain(&words.collect::<Vec<_>>().join(" ")).into_owned()
     }
 }
 
@@ -118,7 +118,9 @@ fn filled(text: Option<&str>) -> Option<&str> {
 
 /// The lines of one paragraph without the empty ones.
 pub(super) fn paragraph(text: &str) -> Option<String> {
-    let lines = text.split(['\n', '\r', '\u{b}']).map(str::trim);
+    let text = text.replace(['\r', '\u{b}'], "\n");
+    let text = scripts::settled(&text);
+    let lines = text.split('\n').map(str::trim);
     let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -130,7 +132,9 @@ pub(super) fn alternative(description: &str, lines: &[String]) -> Option<String>
         return None;
     }
     let description = paragraph(description)?;
-    let words = lines.iter().flat_map(|line| line.split_whitespace());
+    let lines = lines.join("\n");
+    let shown = scripts::bare(&lines);
+    let words = shown.split_whitespace();
     (!words.eq(description.split_whitespace())).then(|| format!("Alt text: {description}"))
 }
 
@@ -139,13 +143,20 @@ fn paragraphs(body: Node<'_, '_>) -> Vec<String> {
     let paragraphs = body.children().filter(|n| n.tag_name().name() == "p");
     let text = |node| {
         let mut text = String::new();
+        // The run of the last look, if that raises or lowers it. A look stands before the texts of
+        // its run, which can be too many for each of them to search the run.
+        let mut last = None;
         for part in Once::below(node) {
             match part.tag_name().name() {
-                "t" => text.extend(
-                    part.children()
-                        .filter(|n| n.is_text())
-                        .filter_map(|n| n.text()),
-                ),
+                "rPr" => last = part.parent().zip(crate::charts::raised(part)),
+                "t" => {
+                    let words = part.children().filter(|n| n.is_text());
+                    let words: String = words.filter_map(|n| n.text()).collect();
+                    match last.filter(|(of, _)| part.parent() == Some(*of)) {
+                        Some((_, script)) => text.push_str(&script.mark(&words)),
+                        None => text.push_str(&words),
+                    }
+                }
                 "br" => text.push('\n'),
                 _ => (),
             }
@@ -614,7 +625,7 @@ pub(super) fn read(
         };
         let zip = match &mut zip {
             Some(zip) => zip,
-            none => none.insert(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?),
+            none => none.insert(ZipArchive::new(bytes[..].into()).map_err(invalid)?),
         };
         let (mut found, mut lost) = (Found::default(), Vec::new());
         match relations(zip, &sheet.part) {
@@ -658,7 +669,7 @@ pub(super) fn read(
         found.shapes.sort_by_key(|shape| shape.at);
         *shapes = found.shapes;
     }
-    media.report(out, session, bytes);
+    media.report(out, session, &bytes.clone().into());
     Ok((all, whole))
 }
 
@@ -674,6 +685,7 @@ pub(super) fn emit(
         book.shapes(shapes);
         return Ok(());
     }
+    let mut lost = None;
     for shape in shapes.into_iter().filter(|shape| !shape.is_picture()) {
         let source = match shape.at {
             Some((row, column)) => Source::Cell {
@@ -686,11 +698,19 @@ pub(super) fn emit(
                 row: None,
             },
         };
-        for line in &shape.lines {
-            let text = escape_text(line).replace('\n', "  \n");
-            out.block(&text, Kind::Text, source.clone(), None)?;
-            out.escaped();
+        let limit = crate::room::whole(out, |out| {
+            for line in &shape.lines {
+                let text = line.replace('\n', &marks::own("  \n"));
+                out.prose(&text, Kind::Text, source.clone(), None)?;
+            }
+            Ok(())
+        })?;
+        if let Some(limit) = limit {
+            lost.get_or_insert((0, limit)).0 += 1;
         }
+    }
+    if let Some((count, limit)) = lost {
+        crate::room::missing(out, "text box", &format!("sheet {sheet}"), count, limit);
     }
     Ok(())
 }

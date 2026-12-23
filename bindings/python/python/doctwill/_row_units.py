@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from ._convert import DEFAULT_SIZE
-from ._index import passage
-from ._native import _table_values
-from ._units import NAMES, UNIT, counter
+from ._index import passage, shared, unsigned
+from ._native import _table_values, _typed_scripts
+from ._units import NAMES, UNIT, counter, units
+from .structure import rule_names
 
 # A short table occupies about one prose unit (four characters per token). Keep this
 # row-by-row expansion local so a sheet of amounts cannot generate one vector per row.
@@ -18,9 +21,8 @@ def separate_tables(packets):
     projection would make the entire table indistinguishable from another one.
     """
     groups = {}
-    for packet in packets:
-        if packet.get("kind") == "table" and len(packet["text"]) <= _SHORT and packet._units is None:
-            groups.setdefault(passage(packet), []).append(packet)
+    for table in _small(packets):
+        groups.setdefault(table.index, []).append(table)
     # One shared allowance prevents both a single repeated table and many unrelated
     # pairs from multiplying the document index. Leave small documents one packet.
     count = counter()
@@ -29,13 +31,13 @@ def separate_tables(packets):
     allowance = DEFAULT_SIZE
     original = None
     for index, group in groups.items():
-        if len(group) < 2 or all(p["text"] == group[0]["text"] for p in group[1:]):
+        if len(group) < 2 or all(t.text == group[0].text for t in group[1:]):
             continue
         compact = count(index)
         if compact > UNIT:
             continue
-        for packet, header, rows in _tied(group):
-            names = packet["text"].rsplit("\n", len(rows) + 1)[0]
+        for table, header, rows in _tied(group):
+            names = table.text.rsplit("\n", len(rows) + 1)[0]
             if count(names) > NAMES:
                 continue
             prefix = names[: names.rfind("\n") + 1] + header + "\n"
@@ -43,6 +45,7 @@ def separate_tables(packets):
             # Count the repeated prefix once, before building any row units.
             cost = count(prefix)
             bodies = [count(row) for row in rows]
+            bodies[-1] += count(table.below)
             if cost + max(bodies) > UNIT:
                 continue
             extra += cost * len(rows) + sum(bodies) - compact
@@ -51,9 +54,70 @@ def separate_tables(packets):
                 allowance = max(DEFAULT_SIZE, original)
             if extra > allowance:
                 return
-            planned.append((packet, prefix, names, rows))
-    for packet, prefix, names, rows in planned:
-        packet._units = _row_units(packet, prefix, names, rows)
+            planned.append((table, prefix, names, rows))
+    for table, prefix, names, rows in planned:
+        table.packet._units = [*table.before, *_row_units(table, prefix, names, rows), *table.after]
+
+
+class _Table:
+    """A table that one search unit holds: the index text of that unit and its text down to the last row. Beside text,
+    `start` tells where it starts in the packet, `heading` what the unit repeats above it, `below` the few words that
+    the unit holds below the table, and `before` and `after` are the other units. `cited` are the blocks of the first
+    row, of the rows and of the last row, or none where the rows cannot be cited one by one."""
+
+    __slots__ = ("after", "before", "below", "cited", "heading", "index", "packet", "start", "text")
+
+    def __init__(self, packet, index, cited, text, start=0, heading="", below="", before=(), after=()):
+        self.packet, self.index, self.cited, self.text = packet, index, cited, text
+        self.start, self.heading, self.below = start, heading, below
+        self.before, self.after = before, after
+
+
+def _small(packets):
+    """The tables of a document that are small enough to be indexed as a whole."""
+    found, beside = [], []
+    for packet in packets:
+        if packet.get("kind") == "table" and len(packet["text"]) <= _SHORT and packet._units is None:
+            place = shared(packet)
+            if place is None:
+                found.append(packet)
+            elif not packet._lettering:
+                beside.append((packet, place))
+    for packet in found:
+        # Only a complete table with a single source can give every row that same citation.
+        ids = [e["id"] for e in packet["evidence"]]
+        yield _Table(
+            packet,
+            passage(packet),
+            (ids,) * 3 if len(ids) == 1 and not packet._lettering else None,
+            packet["text"],
+        )
+    if not beside:
+        return
+    # The units of a table beside text are cut only where another table has the same columns.
+    names = Counter(rule_names(p["text"]) for p in found)
+    names.update(rule_names(p["text"][slice(*place)]) for p, place in beside)
+    for packet, (a, b) in beside:
+        text, header = packet["text"], rule_names(packet["text"][a:b])
+        pieces = units(packet) if header and names[header] > 1 else ()
+        for k, (index, start, end, ids, heading) in enumerate(pieces):
+            if not (start <= a and b <= end):
+                continue
+            places = {e["id"]: e["span"][0] for e in packet["evidence"] if e["id"] in ids}
+            table = [e["id"] for e in packet["evidence"] if e["kind"] == "table"]
+            first = [key for key in places if places[key] < b]
+            last = table + [key for key in places if places[key] >= b]
+            yield _Table(
+                packet,
+                index,
+                (first, table, last),
+                text[start:b],
+                start,
+                heading,
+                text[b:end],
+                pieces[:k],
+                pieces[k + 1 :],
+            )
 
 
 def _tied(group):
@@ -61,23 +125,22 @@ def _tied(group):
     first = None
     copies = []
     distinct = False
-    for packet in group:
-        # Only a complete table with a single source can give every row that same citation.
-        if len(packet["evidence"]) != 1 or packet._lettering:
+    for table in group:
+        if table.cited is None:
             continue
-        found = _table_values(packet["text"])
+        found = _table_values(table.text)
         if not found:
             continue
         if not distinct:
             if first is None:
                 first = found
             if found == first:
-                copies.append(packet)
+                copies.append(table)
                 continue
             distinct = True
             for previous in copies:
                 yield previous, *first
-        yield packet, *found
+        yield table, *found
 
 
 def _original_tokens(packets, count):
@@ -93,15 +156,23 @@ def _original_tokens(packets, count):
     return total
 
 
-def _row_units(packet, prefix, names, rows):
+def _row_units(table, prefix, names, rows):
     """The first row includes any title, the column names and the rule. Later rows repeat the names."""
-    lines = packet["text"].split("\n")
-    cited = [packet["evidence"][0]["id"]]
+    lines = table.text.split("\n")
+    heading = table.heading + "\n" if table.heading else ""
+    searched = _typed_scripts(unsigned(heading, table.packet._headings) + prefix)
+    first, cited, last = table.cited
     units = []
     at = len(names) + len(lines[-len(rows) - 1]) + 2
     for body, row in zip(rows, lines[-len(rows) :], strict=True):
-        index = prefix + body
-        end = at + len(row)
-        units.append((index, at if units else 0, end, cited, names if units else ""))
-        at = end + 1
+        start, at = at, at + len(row) + 1
+        index = searched + body
+        if not units:
+            units.append((index, table.start, table.start + at - 1, first, table.heading))
+        elif len(units) < len(rows) - 1:
+            units.append((index, table.start + start, table.start + at - 1, cited, heading + names))
+        else:
+            end = table.start + at - 1 + len(table.below)
+            below = table.below.replace("\n\n", "\n", 1)
+            units.append((index + below, table.start + start, end, last, heading + names))
     return units

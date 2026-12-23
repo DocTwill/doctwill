@@ -11,9 +11,7 @@ use super::text::spaced_script;
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::execute_with_recovery;
 use crate::fonts::unicode_decode::TextCharIter;
-use crate::fonts::FontInfo;
-use std::collections::HashMap;
-use std::sync::Arc;
+use crate::fonts::{FontInfo, FontSet};
 
 /// How far the moves within one word differ, in thousandths of an em. The
 /// writer rounds each of them.
@@ -130,7 +128,7 @@ struct Word {
 
 impl Columns {
     /// Look for cells in a content stream.
-    pub fn find(content: &[u8], fonts: &HashMap<String, Arc<FontInfo>>) -> Self {
+    pub fn find(content: &[u8], fonts: &FontSet) -> Self {
         // Of each word in even gaps, the width of a cell for both ways to
         // leave room, by the size of the font.
         let mut sizes: Vec<(f32, Vec<[f32; 2]>)> = Vec::new();
@@ -140,9 +138,9 @@ impl Columns {
                 Operator::Tf {
                     font: name,
                     size: to,
-                } => (font, size) = (fonts.get(name), *to),
+                } => (font, size) = (fonts.get(name), to.abs()),
                 Operator::TJ { array } if array.len() >= 5 => {
-                    let Some(font) = font else { return Ok(()) };
+                    let Some(font) = &font else { return Ok(()) };
                     let glyphs = glyphs(array, font);
                     let mut at = 0;
                     while at + 1 < glyphs.len() {

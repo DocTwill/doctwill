@@ -330,59 +330,38 @@ fn parse_hex_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     .parse(input)
 }
 
-/// Decode #XX escape sequences in PDF names.
-///
-/// PDF Spec: ISO 32000-1:2008, Section 7.3.5 - Name Objects
-///
-/// Name objects can contain any characters encoded as #XX where XX is a
-/// two-digit hexadecimal code. For example, /A#20B becomes "A B".
-///
-/// # Arguments
-///
-/// * `name` - The raw name string with potential #XX sequences
-///
-/// # Returns
-///
-/// The decoded name string
-pub fn decode_name_escapes(name: &str) -> String {
-    if !name.contains('#') {
-        return name.to_owned();
+/// The bytes that a name stands for: `#` and two hex digits are one byte (ISO
+/// 32000-1, 7.3.5). A `#` with anything else behind it stands for itself.
+fn unescaped(name: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(name.len());
+    let mut rest = name;
+    while let Some((&byte, behind)) = rest.split_first() {
+        let digit = |at: usize| char::from(*behind.get(at)?).to_digit(16);
+        let escaped = match byte {
+            b'#' => digit(0).zip(digit(1)),
+            _ => None,
+        };
+        let (byte, length) = match escaped {
+            Some((high, low)) => ((high * 16 + low) as u8, 2),
+            None => (byte, 0),
+        };
+        bytes.push(byte);
+        rest = &behind[length..];
     }
-    let mut result = String::with_capacity(name.len());
-    let mut chars = name.chars().peekable();
+    bytes
+}
 
-    while let Some(ch) = chars.next() {
-        if ch == '#' {
-            // Try to read next two hex digits
-            let hex1 = chars.next();
-            let hex2 = chars.next();
-
-            if let (Some(h1), Some(h2)) = (hex1, hex2) {
-                // Try to parse as hex
-                let hex_str = format!("{}{}", h1, h2);
-                if let Ok(byte) = u8::from_str_radix(&hex_str, 16) {
-                    // Valid hex escape - decode it
-                    result.push(byte as char);
-                    continue;
-                }
-                // Invalid hex - treat as literal characters
-                result.push('#');
-                result.push(h1);
-                result.push(h2);
-            } else if let Some(h1) = hex1 {
-                // Only one character after # - invalid escape
-                result.push('#');
-                result.push(h1);
-            } else {
-                // # at end of string
-                result.push('#');
-            }
-        } else {
-            result.push(ch);
-        }
+/// The name that some bytes behind a slash stand for. The key of a resource
+/// and the operand that asks for it are written apart, and the same name can
+/// have escapes in one place and hold the bytes themselves in the other: whoever
+/// compares names takes this one. The bytes are UTF-8, or one character each.
+pub fn name_text(bytes: &[u8]) -> String {
+    let unescaped = bytes.contains(&b'#').then(|| unescaped(bytes));
+    let bytes = unescaped.as_deref().unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(name) => name.to_owned(),
+        Err(_) => bytes.iter().copied().map(char::from).collect(),
     }
-
-    result
 }
 
 /// Parse a name starting with /.
@@ -407,15 +386,12 @@ fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
                 )
             }),
             |bytes| {
-                // Convert to str - names should be ASCII or encoded with #XX
-                let name_str = std::str::from_utf8(bytes).unwrap_or("");
-
                 // SPEC COMPLIANCE: PDF Spec ISO 32000-1:2008, Section 7.3.5
                 // requires decoding #XX escape sequences in names.
                 //
                 // Empty names (e.g., "/ ") are technically invalid per spec but
                 // we allow them in lenient mode for compatibility with malformed PDFs.
-                Token::Name(decode_name_escapes(name_str))
+                Token::Name(name_text(bytes))
             },
         ),
     )

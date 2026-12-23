@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
+from itertools import accumulate
 from typing import Literal, TypedDict
 
-from ._index import passage, projections, table, unlinked
+from ._index import passage, projections, shared, signs, table, unlinked
 from ._native import count_tokens
 from ._units import UNIT, counter, heads, units, widen
 
@@ -51,15 +52,31 @@ class LayeredRecord(TypedDict):
 class ChunkPacket(dict):
     """A doctwill.chunk.v1 dictionary. Its layers and search units are computed on demand."""
 
-    __slots__ = ("_lettering", "_limit", "_units")
+    __slots__ = ("_headings", "_left", "_lettering", "_limit", "_tall", "_titled", "_units")
 
-    def __init__(self, packet: dict, limit: int = 4096, units: list[tuple] | None = None):
+    def __init__(
+        self,
+        packet: dict,
+        limit: int = 4096,
+        units: list[tuple] | None = None,
+        titled: bool = False,
+        headings: set[str] | None = None,
+        tall: bool = False,
+    ):
         super().__init__(packet)
         self._limit = limit
+        # Whether its table has titles: cells as wide as the table.
+        self._titled = titled
+        # Whether cells of its table reach down over several rows.
+        self._tall = tall
+        # The heading lines of its document that start with the signs of their level.
+        self._headings = signs(packet) if headings is None else headings
         # Text, start, end and citations of the search units, where the native reader has cut them.
         self._units = units
         # Each line of a drawing's lettering and its index form, where the drawing writes in capitals.
         self._lettering = None
+        # While the packet is made: how many bytes of its budget its JSON leaves at least, where that is known.
+        self._left = None
 
     @property
     def layers(self) -> list[EmbeddingLayer]:
@@ -154,7 +171,7 @@ def _relations(refs):
 
 def embedding_layers(packet: dict) -> list[EmbeddingLayer]:
     """Project a single packet, without looking up neighboring text or running a workflow."""
-    return _layers(packet, False)
+    return _layers(packet if isinstance(packet, ChunkPacket) else ChunkPacket(packet), False)
 
 
 def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
@@ -181,12 +198,12 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     counts = {}
     # One count of tokens for the units of the passage and for the excerpts that widen them: the lines beside a unit
     # were counted when its text was cut.
-    measure = counter()
+    measure = counter(getattr(packet, "_headings", ()))
     # Where the cited blocks stand in the passage, in passage order, where ingest() could place them all. They
-    # neither overlap nor go back (_units.place).
+    # neither overlap nor go back (_units.place), but a caption can stand within the place of its table.
     placed = [(e["span"], e["id"]) for e in packet.get("evidence", ()) if "span" in e and e.get("id")]
     starts = [a for (a, _), _ in placed]
-    ends = [b for (_, b), _ in placed]
+    ends = list(accumulate((b for (_, b), _ in placed), max))
 
     def touched(start, end, sources):
         """The blocks that [start, end) of the passage touches, with `sources`, in passage order: as a unit cites the
@@ -194,7 +211,9 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         known."""
         if not placed:
             return _unique(evidence + sources)
-        near = {key for _, key in placed[bisect_right(ends, start) : bisect_left(starts, end)]}
+        near = {
+            key for (_, b), key in placed[bisect_right(ends, start) : bisect_left(starts, end)] if b > start
+        }
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
     def add(kind: LayerKind, text, sources, span=None, names=""):
@@ -211,7 +230,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         if span is not None:
             layer["span"] = span
             if excerpts:
-                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure)
+                of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
+                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, **of)
                 stretch = packet["text"][start:end]
                 layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
                 layer["lead"] = len(names) + 1 if names else 0
@@ -222,7 +242,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     add("content", primary, evidence, [0, len(packet["text"])])
     if budget < 8:
         return layers
-    header, lines = _table(packet["text"])
+    place = shared(packet)
+    header, lines = _table(packet["text"][slice(*place)] if place else packet["text"])
     if header:
         header, _ = table(packet, header, lines)
     anchor = ""

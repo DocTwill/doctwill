@@ -11,7 +11,9 @@
 //! - [`SimpleStrategy`]: Simple top-to-bottom, left-to-right ordering
 
 pub mod article_thread;
+mod cut;
 pub mod detectors;
+mod divided;
 pub mod geometric;
 pub mod simple;
 pub mod structure_tree;
@@ -23,6 +25,7 @@ pub use detectors::{
     classify_region, detect_dense_single_line, detect_dramatic_script, detect_narrow_tracked,
     detect_sub_super_glyphs, DetectorGlyph, ReadingOrderClass,
 };
+pub(crate) use divided::Divided;
 pub use geometric::GeometricStrategy;
 pub use simple::SimpleStrategy;
 pub use structure_tree::StructureTreeStrategy;
@@ -34,6 +37,7 @@ use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::pipeline::config::ReadingOrderStrategyType;
 use crate::pipeline::OrderedTextSpan;
+use std::sync::Arc;
 
 /// Trait for determining reading order of text spans.
 ///
@@ -115,6 +119,9 @@ pub struct ReadingOrderContext {
     /// interleave the columns. Ignored when `mcid_order` is present (a tagged
     /// PDF's structure order wins).
     pub preserve_input_order: bool,
+
+    /// Modified by DocTwill: where the document keeps how its last regions were divided.
+    pub(crate) divided: Option<Arc<Divided>>,
 }
 
 impl ReadingOrderContext {
@@ -166,6 +173,12 @@ impl ReadingOrderContext {
     /// Preserve the caller-supplied span order (see `preserve_input_order`).
     pub fn with_preserve_input_order(mut self, preserve: bool) -> Self {
         self.preserve_input_order = preserve;
+        self
+    }
+
+    /// Look among the last divided regions of the document first.
+    pub(crate) fn with_divided(mut self, divided: &Arc<Divided>) -> Self {
+        self.divided = Some(Arc::clone(divided));
         self
     }
 

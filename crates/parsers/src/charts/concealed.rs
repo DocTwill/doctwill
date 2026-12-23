@@ -26,7 +26,7 @@ use zip::ZipArchive;
 const WORKBOOK: &str = "xl/workbook.xml";
 
 /// A sheet that is there and cannot be read.
-struct Everything;
+pub(crate) struct Everything;
 
 impl Hiding for Everything {
     fn row(&self, _: u32) -> bool {
@@ -189,9 +189,16 @@ impl<R: Read + Seek> Lines for Workbook<'_, R> {
         }
         if !self.scanned.contains_key(&part) {
             let hidden = self.scan(&part);
-            if let Err(error) = &hidden {
-                let place = if part.is_empty() { "a sheet" } else { &part };
-                self.unread(place, error);
+            match &hidden {
+                Err(error) => {
+                    let place = if part.is_empty() { "a sheet" } else { &part };
+                    self.unread(place, error);
+                }
+                Ok(Hidden { end: Some(row), .. }) => {
+                    let limit = Error::Limit("max_archive_bytes", self.limit as usize);
+                    self.unread(&format!("{part} from row {} on", row + 1), &limit);
+                }
+                Ok(_) => (),
             }
             self.scanned.insert(part.clone(), hidden.ok());
         }
@@ -506,6 +513,19 @@ pub(super) fn hidden(
         start = end;
     }
     Some(found)
+}
+
+/// Whether the row or the column that all these cells share is hidden, so that the chart draws none
+/// of them.
+pub(super) fn gone(reference: &str, sheets: &mut dyn Lines) -> bool {
+    let lines = lines(reference).unwrap_or_default();
+    let away = |line: &Line| {
+        let ((row, column), to) = (line.from, line.to);
+        (sheets.sheet(&line.sheet)).is_some_and(|hidden| {
+            row == to.0 && hidden.row(row) || column == to.1 && hidden.column(column)
+        })
+    };
+    !lines.is_empty() && lines.iter().all(away)
 }
 
 #[cfg(test)]

@@ -391,7 +391,11 @@ def chart(name):
     return [
         (OBJECT, struct.pack("<HHHHH16x", 0x15, 0x12, 0x05, 9, 0)),
         (BOF, struct.pack("<HHHH", 0x0600, 0x0020, 0, 0)),
+        (0x1025, bytes(32)),
+        (0x1033, b""),
         (CHART_TEXT, b"\0\0" + bytes([len(name), 0]) + name.encode()),
+        (0x1027, struct.pack("<3H", 1, 0, 0)),
+        (0x1034, b""),
         (EOF, b""),
     ]
 
@@ -409,8 +413,12 @@ def test_notes_and_charts_stay_with_what_they_belong_to(tmp_path):
         records[end:end] = more
     f = tmp_path / "wages.xls"
     said = told(f, workbook(records))
-    for reader in ("load", "ingest"):
-        assert "Level of last year" in said[reader] and "People by town" in said[reader]
+    assert all("People by town" in said[reader] for reader in ("load", "ingest"))
+    # The text leaves notes out, and the passages hold those of the cells that show.
+    assert "Level of last year" in said["ingest"] and "Level of last year" not in said["load"]
+    assert doctwill.load(f).metadata["hidden_content"]["notes"] == 3
+    (given,) = doctwill.ingest(f)
+    assert given.hidden_content["notes"] == 2
 
 
 def atom(head, kind, data):
@@ -434,6 +442,22 @@ def shape(number, first=1, last=8):
         (0x00EC, atom(0xF, 0xF004, parts)),
         (OBJECT, struct.pack("<HHHHH16x", 0x15, 0x12, 0x08, number, 0)),
     ]
+
+
+def test_a_container_that_does_not_say_so_holds_its_pictures():
+    """Some programs write the version of a record where that of a container stands."""
+    files = [png(40, 40), png(50, 30)]
+    entries = b"".join(
+        atom(0x62, 0xF007, bytes(36) + atom(0x6E00, 0xF01E, bytes(17) + file)) for file in files
+    )
+    for version in (0xF, 0):
+        records = wages()
+        ends = [at for at, (kind, _) in enumerate(records) if kind == EOF]
+        group = atom(version, 0xF000, atom(version, 0xF001, entries))
+        for end, more in ((ends[1], shape(2)), (ends[0], [(0x00EB, group)])):
+            records[end:end] = more
+        doc = doctwill.load_bytes("wages.xls", workbook(records), extract_images=True)
+        assert [(i["source"]["sheet"], i["width"], i["height"]) for i in doc.images] == [("Löhne", 50, 30)]
 
 
 def test_a_picture_stands_with_the_sheet_that_shows_it():

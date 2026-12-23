@@ -18,10 +18,18 @@
 //! - `f`, `F`, `f*` (Fill): Fill the path
 //! - `B`, `B*`, `b`, `b*`: Fill and stroke
 //! - `n` (EndPath): End path without painting (used with clipping)
+use super::scopes::{Key, Names, Scopes};
 use crate::content::graphics_state::Matrix;
 use crate::elements::{LineCap, LineJoin, PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
 use crate::layout::Color;
+
+/// The resources of a page or form, what they name as `XObject`, and the colour spaces looked up in them.
+type Scope = (
+    Option<crate::object::Object>,
+    Option<Names>,
+    Vec<(String, super::forms::Space)>,
+);
 
 /// Copy-only graphics state for path extraction (no String/Vec fields).
 /// Enables allocation-free q/Q save/restore unlike the full [`GraphicsState`].
@@ -33,6 +41,9 @@ pub(crate) struct PathGraphicsState {
     pub line_width: f32,
     pub line_cap: u8,
     pub line_join: u8,
+    /// Modified by DocTwill: what the numbers of `SC` and of `sc` mean.
+    pub stroke_space: super::forms::Space,
+    pub fill_space: super::forms::Space,
 }
 
 impl PathGraphicsState {
@@ -44,6 +55,8 @@ impl PathGraphicsState {
             line_width: 1.0,
             line_cap: 0,
             line_join: 0,
+            stroke_space: Default::default(),
+            fill_space: Default::default(),
         }
     }
 }
@@ -119,6 +132,8 @@ pub struct PathExtractor {
     /// Current graphics state snapshot (for colors, line style)
     current_stroke_color: Option<Color>,
     current_fill_color: Option<Color>,
+    /// Modified by DocTwill: the colour spaces that were looked up in these resources.
+    spaces: Vec<(String, super::forms::Space)>,
     current_line_width: f32,
     current_line_cap: LineCap,
     current_line_join: LineJoin,
@@ -135,8 +150,10 @@ pub struct PathExtractor {
     processed_xobjects: std::collections::HashSet<(crate::object::ObjectRef, [i32; 6])>,
     /// Maximum XObject nesting depth (prevent stack overflow)
     max_xobject_depth: usize,
-    /// Cached XObject name → ObjectRef mapping, built on first lookup.
-    cached_xobject_dict: Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
+    /// XObject names, once one was asked for.
+    names: Option<Names>,
+    /// Modified by DocTwill: both for the forms that were drawn before.
+    scopes: Scopes<Scope>,
     /// Stack of active Optional Content Group (PDF "layer") names. Each
     /// `BDC`/`BMC` operator (any tag) pushes one entry and each `EMC` pops
     /// one, so the depth tracks the marked-content nesting precisely
@@ -147,6 +164,8 @@ pub struct PathExtractor {
     /// inherits the layer already in effect. The top entry is therefore
     /// always the active layer, making `current_layer` O(1).
     oc_layer_stack: Vec<Option<String>>,
+    /// Modified by DocTwill: how many entries the stack had when a layer began that is switched off.
+    switched_off: Option<usize>,
 }
 
 impl PathExtractor {
@@ -159,6 +178,7 @@ impl PathExtractor {
             subpath_start: None,
             current_stroke_color: Some(Color::black()),
             current_fill_color: None,
+            spaces: Vec::new(),
             current_line_width: 1.0,
             current_line_cap: LineCap::Butt,
             current_line_join: LineJoin::Miter,
@@ -167,8 +187,10 @@ impl PathExtractor {
             xobject_processing_stack: Vec::new(),
             processed_xobjects: std::collections::HashSet::new(),
             max_xobject_depth: 100,
-            cached_xobject_dict: None,
+            names: None,
+            scopes: Scopes::default(),
             oc_layer_stack: Vec::new(),
+            switched_off: None,
         }
     }
 
@@ -193,7 +215,12 @@ impl PathExtractor {
     /// No-op if the stack is empty — keeps extraction robust against PDFs
     /// with unbalanced markers.
     pub fn pop_oc_layer(&mut self) {
-        self.oc_layer_stack.pop();
+        self.truncate_oc_layers(self.oc_layer_stack.len().saturating_sub(1));
+    }
+
+    /// Modified by DocTwill: the layer pushed last is switched off, and all that begins inside it.
+    pub(crate) fn switch_off(&mut self) {
+        self.switched_off.get_or_insert(self.oc_layer_stack.len());
     }
 
     /// Current marked-content nesting depth. Paired with [`truncate_oc_layers`]
@@ -209,6 +236,7 @@ impl PathExtractor {
     /// PDFs occasionally violate it.
     pub(crate) fn truncate_oc_layers(&mut self, depth: usize) {
         self.oc_layer_stack.truncate(depth);
+        self.switched_off = self.switched_off.filter(|from| *from <= depth);
     }
 
     /// Return the active Optional Content Group ("layer") name, or `None`
@@ -221,6 +249,7 @@ impl PathExtractor {
     /// Set the page resources for XObject resolution (Issue #40).
     pub fn set_resources(&mut self, resources: crate::object::Object) {
         self.resources = Some(resources);
+        self.names = None;
     }
 
     /// The resource dictionary currently in scope — the page resources, or
@@ -233,9 +262,9 @@ impl PathExtractor {
 
     /// Swap in a new resource scope for `Do` name lookups and return the
     /// previous (resources, cached_dict) pair so the caller can restore it
-    /// after descending into a nested Form XObject. Clears the name→ref
-    /// cache so the next `resolve_xobject_ref` call rebuilds it against the
-    /// new scope.
+    /// after descending into a nested Form XObject. The name→ref cache is the
+    /// one of the form's last place, or the next `resolve_xobject_ref` call
+    /// builds it against the new scope.
     ///
     /// Needed because Form XObjects that carry their own /Resources define a
     /// fresh XObject name scope — without swapping, nested `/Name Do`
@@ -244,66 +273,51 @@ impl PathExtractor {
     /// to collide with parent form names.
     pub(crate) fn swap_resources(
         &mut self,
-        new_resources: Option<crate::object::Object>,
-    ) -> (
-        Option<crate::object::Object>,
-        Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
-    ) {
-        let prev_resources = std::mem::replace(&mut self.resources, new_resources);
-        let prev_cache = self.cached_xobject_dict.take();
-        (prev_resources, prev_cache)
+        key: Key,
+        new_resources: impl FnOnce() -> crate::object::Object,
+    ) -> (Key, Scope) {
+        let known = self.scopes.take(key);
+        let scope = known.unwrap_or_else(|| (Some(new_resources()), None, Vec::new()));
+        (key, self.set_scope(scope))
+    }
+
+    fn set_scope(&mut self, (resources, names, spaces): Scope) -> Scope {
+        (
+            std::mem::replace(&mut self.resources, resources),
+            std::mem::replace(&mut self.names, names),
+            std::mem::replace(&mut self.spaces, spaces),
+        )
     }
 
     /// Restore a (resources, cached_dict) pair previously returned by
     /// [`swap_resources`].
-    pub(crate) fn restore_resources(
-        &mut self,
-        saved: (
-            Option<crate::object::Object>,
-            Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
-        ),
-    ) {
-        self.resources = saved.0;
-        self.cached_xobject_dict = saved.1;
+    pub(crate) fn restore_resources(&mut self, (key, outer): (Key, Scope)) {
+        let scope = self.set_scope(outer);
+        self.scopes.keep(key, scope);
     }
 
-    /// Resolve an XObject name to its ObjectRef, caching the XObject dict on first call.
-    pub(crate) fn resolve_xobject_ref<F>(
+    /// Modified by DocTwill: the colour space with a name in the resources in use.
+    pub(crate) fn space(&mut self, doc: &crate::PdfDocument, name: &str) -> super::forms::Space {
+        if let Some((_, space)) = self.spaces.iter().find(|(known, _)| known == name) {
+            return *space;
+        }
+        let space = doc.space_of(self.resources.as_ref(), name);
+        if self.spaces.len() < 64 {
+            self.spaces.push((name.to_owned(), space));
+        }
+        space
+    }
+
+    /// Resolve an XObject name to its ObjectRef.
+    pub(crate) fn resolve_xobject_ref(
         &mut self,
         name: &str,
-        mut load_object: F,
-    ) -> Option<crate::object::ObjectRef>
-    where
-        F: FnMut(crate::object::ObjectRef) -> crate::error::Result<crate::object::Object>,
-    {
-        // Build cache on first call
-        if self.cached_xobject_dict.is_none() {
-            let mut map = std::collections::HashMap::new();
-
-            let resources = self.resources.as_ref()?;
-            let resolved_resources = if let Some(ref_obj) = resources.as_reference() {
-                load_object(ref_obj).ok()?
-            } else {
-                resources.clone()
-            };
-            let resources_dict = resolved_resources.as_dict()?;
-            let xobject_obj = resources_dict.get("XObject")?;
-            let resolved_xobject_obj = if let Some(ref_obj) = xobject_obj.as_reference() {
-                load_object(ref_obj).ok()?
-            } else {
-                xobject_obj.clone()
-            };
-            if let Some(xobject_dict) = resolved_xobject_obj.as_dict() {
-                for (key, val) in xobject_dict.iter() {
-                    if let Some(obj_ref) = val.as_reference() {
-                        map.insert(key.clone(), obj_ref);
-                    }
-                }
-            }
-            self.cached_xobject_dict = Some(map);
+        document: &crate::document::PdfDocument,
+    ) -> Option<crate::object::ObjectRef> {
+        if self.names.is_none() {
+            self.names = Some(Names::of(self.resources.as_ref()?, document).ok()?);
         }
-
-        self.cached_xobject_dict.as_ref()?.get(name).copied()
+        self.names.as_ref()?.get(name)
     }
 
     /// Compute a rounded fingerprint of the current CTM for dedup purposes.
@@ -414,6 +428,11 @@ impl PathExtractor {
     ///
     /// Begins a new subpath at the specified point.
     pub fn move_to(&mut self, x: f32, y: f32) {
+        // Modified by DocTwill: of two `m` in a row the first leaves no trace (ISO 32000-1, 8.5.2.1). Its
+        // point was counted, and the path seemed to reach as far as that.
+        if let Some(PathOperation::MoveTo(..)) = self.current_operations.last() {
+            self.current_operations.pop();
+        }
         let point = self.transform_point(x, y);
         self.current_operations
             .push(PathOperation::MoveTo(point.x, point.y));
@@ -598,6 +617,7 @@ impl PathExtractor {
         // Attach the active Optional Content Group (PDF "layer") name, if
         // the path was emitted inside a `BDC /OC … EMC` region.
         path.layer = self.current_layer();
+        path.unseen = self.switched_off.is_some();
 
         self.paths.push(path);
 

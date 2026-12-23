@@ -1,14 +1,20 @@
 //! Recover reading order when a single CJK text column has been segmented
 //! into side-by-side columns. Use only visible positioned text from the page.
-use doctwill_pdf::layout::TextSpan;
+use super::pdf::paint::wrap;
+use doctwill_core::letters::Letter;
+use doctwill_pdf::layout::{TextSpan, runs_on};
+use doctwill_pdf::pipeline::converters::{Run, Text, Turn};
 use std::collections::{HashMap, HashSet};
+
+/// The most lines of a title.
+const TITLE_LINES: usize = 8;
 
 fn cjk(c: char) -> bool {
     matches!(c,'一'..='鿿' | '豈'..='﫿' | '㐀'..='䶿')
 }
 
 fn compact(text: &str) -> Vec<char> {
-    text.chars().filter(|c| c.is_alphanumeric()).collect()
+    text.chars().filter(|c| c.is_letter_or_digit()).collect()
 }
 
 // A number displaced from a sentence breaks the local sequence on
@@ -45,6 +51,9 @@ fn join(prev: &TextSpan, next: &TextSpan) -> bool {
     if a.ends_with(char::is_whitespace) || b.starts_with(char::is_whitespace) {
         return false;
     }
+    if let Some(on) = runs_on(prev, next) {
+        return on;
+    }
     let em = prev.font_size.min(next.font_size);
     let gap = next.bbox.x - prev.bbox.x - prev.bbox.width;
     let digits = a.ends_with(|c: char| c.is_ascii_digit() || ".,-".contains(c))
@@ -56,9 +65,8 @@ fn join(prev: &TextSpan, next: &TextSpan) -> bool {
         return contiguous || (next.bbox.width.abs() < 0.01 && gap >= 0. && gap < 0.55 * em);
     }
     contiguous
-        && ((a.ends_with(cjk) && b.starts_with(cjk))
-            || (a.ends_with(|c: char| c.is_ascii_alphanumeric())
-                && b.starts_with(|c: char| c.is_ascii_alphanumeric())))
+        && a.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && b.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
 
 pub fn visual_order(spans: &[TextSpan]) -> Option<Vec<&TextSpan>> {
@@ -135,7 +143,7 @@ pub fn recover(
             links.push((label, line));
         }
     }
-    let mut result = String::new();
+    let mut rows = Vec::new();
     let mut broad = 0;
     let mut split = 0;
     let mut line_count = 0;
@@ -147,6 +155,7 @@ pub fn recover(
     for row in baselines(items) {
         let mut text = String::new();
         let mut gutter = false;
+        let mut field = false;
         for (i, s) in row.iter().enumerate() {
             if i > 0 {
                 let previous = row[i - 1];
@@ -154,6 +163,7 @@ pub fn recover(
                 if gap > previous.font_size * 2.0 {
                     gutter = true
                 }
+                field |= gap > previous.font_size;
                 if !join(previous, s) {
                     text.push(' ');
                 }
@@ -168,27 +178,60 @@ pub fn recover(
             broad += 1;
         }
         line_count += 1;
-        if !result.is_empty() {
-            result.push_str("\n\n");
-        }
-        if let Some(title) = headings.get(&compact(&text)) {
-            result.push_str(title);
-            result.push(' ');
-        }
-        result.push_str(&text);
+        rows.push((text, field));
     }
+    let single = broad >= 4 && broad * 3 >= line_count && split * 5 <= line_count;
+    let turns = Text::of(baselines(items).map(|row| row.iter().map(|s| Run::of(s)))).turns();
+    // The lines of two columns can stand in one row, also on a page with one column of text.
+    let goes_on = |i: usize| {
+        let field = rows[i - 1].1 || rows[i].1;
+        !field && matches!(turns[i], Turn::On | Turn::Sure)
+    };
+    // The rows as they stand, for a comparison with the current text, or with the lines of each
+    // paragraph together.
+    let view = |whole: bool| {
+        let mut out = String::new();
+        let mut at = 0;
+        while at < rows.len() {
+            // A title can have several lines.
+            let most = if single { TITLE_LINES } else { 1 };
+            let mut key = Vec::new();
+            let title = (at..rows.len().min(at + most)).find_map(|i| {
+                key.extend(compact(&rows[i].0));
+                Some((*headings.get(&key)?, i + 1))
+            });
+            let last = || (at + 1..rows.len()).find(|&i| !whole || !goes_on(i));
+            let (sign, end) = title.unwrap_or_else(|| ("", last().unwrap_or(rows.len())));
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            if title.is_some() {
+                out.push_str(sign);
+                out.push(' ');
+            }
+            for i in at..end {
+                if i > at {
+                    out.push_str(wrap(&rows[i - 1].0, &rows[i].0));
+                }
+                out.push_str(&rows[i].0);
+            }
+            at = end;
+        }
+        out
+    };
+    let mut result = view(false);
+    let mut whole = single.then(|| view(true));
     for (url, link) in links {
         if result.matches(url).count() != 1 {
             return None;
         }
         result = result.replacen(url, link, 1);
+        whole = whole.map(|whole| whole.replacen(url, link, 1));
     }
     // Only relax the single-flow heuristic for positionally
     // corroborated fields. Never replace an inferred table this way.
     let better_fields = !current.contains("|---") && values.improves(current, &result);
-    if result.len() > current.len() * 2
-        || (!better_fields && (broad < 4 || broad * 3 < line_count || split * 5 > line_count))
-    {
+    if result.len() > current.len() * 2 || !better_fields && !single {
         return None;
     }
     let units = |s: &str| s.matches(['％', '%']).count();
@@ -256,5 +299,78 @@ pub fn recover(
         || recovered_unit
         || breaks(&result, current) >= 4
         || b.isolated < a.isolated && b.digits == a.digits)
-        .then_some(result)
+        .then_some(whole.unwrap_or(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doctwill_pdf::geometry::Rect;
+
+    const TITLE: [&str; 2] = ["河边水车作坊的面粉产量", "与磨坊主人的历史"];
+    const TEXT: [&str; 5] = [
+        "河边的水车作坊在1890年由三个兄弟建造，他们从上游的村庄运来木",
+        "头，并在冬天开始之前装好了两个轮子。面粉用12条平底船运往港口",
+        "，那里的面包师在每个月的月底付钱。二十年以后磨坊有35个工人，",
+        "可是春天的大水在1910年冲走了一半的轮子和整个底层，所以剩下的",
+        "两个兄弟把它卖给了城里的一位商人，",
+    ];
+    const AFTER: &str = "那位商人在1912年重新开了工。";
+
+    fn run(text: &str, x: f32, y: f32, size: f32) -> TextSpan {
+        let wide = |c: char| if c.is_ascii() { 0.5 } else { 1. };
+        TextSpan {
+            text: text.into(),
+            bbox: Rect::new(x, y, size * text.chars().map(wide).sum::<f32>(), size),
+            font_size: size,
+            ..TextSpan::default()
+        }
+    }
+
+    /// The title and the text in one column, each `size` high, and what another view has made of them:
+    /// it has lost the numbers in the text.
+    fn page(size: f32) -> (Vec<TextSpan>, String) {
+        let title = TITLE.iter().enumerate();
+        let text = TEXT.iter().enumerate();
+        let mut spans: Vec<_> = title
+            .map(|(n, line)| run(line, 90., 760. - 24. * n as f32, 1.5 * size))
+            .chain(text.map(|(n, line)| run(line, 90., 700. - 18. * n as f32, size)))
+            .collect();
+        spans.push(run(AFTER, 90. + 2. * size, 610., size));
+        let bare = |s: &str| s.replace(|c: char| c.is_ascii_digit(), "");
+        let (title, text, after) = (TITLE.concat(), bare(&TEXT.concat()), bare(AFTER));
+        let numbers = "1890 12 35 1910 1912";
+        let current = format!("## {title}\n\n{text}\n\n{after}\n\n{numbers}");
+        (spans, current)
+    }
+
+    fn read(spans: &[TextSpan], current: &str) -> Vec<String> {
+        let items = visual_order(spans).unwrap();
+        let values = crate::pdf_numbers::Values::positioned(spans, Some(&items));
+        let view = recover(&items, current, 595., &values).unwrap();
+        view.split("\n\n").map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_title_and_a_paragraph_of_several_lines_stay_whole() {
+        let (spans, current) = page(12.);
+        let title = format!("## {}", TITLE.concat());
+        assert_eq!(read(&spans, &current), [title, TEXT.concat(), AFTER.into()]);
+    }
+
+    #[test]
+    fn the_rows_of_two_columns_are_no_lines_of_a_title() {
+        let (mut spans, current) = page(8.);
+        let beside = "It cost $1,250.50 in all";
+        for y in [760., 700., 682., 664., 646.] {
+            spans.push(run(beside, 400., y, 8.));
+        }
+        // The other view has made one title of both, and torn an amount.
+        let title = format!("{}{beside}{}", TITLE[0], TITLE[1]);
+        let current = current.replace(&TITLE.concat(), &title);
+        let current = format!("{current}\n\nIt cost $1,2 50.50 in all");
+        let found = read(&spans, &current);
+        assert_eq!(found[1], TITLE[1]);
+        assert_eq!(found.len(), TITLE.len() + TEXT.len() + 1);
+    }
 }

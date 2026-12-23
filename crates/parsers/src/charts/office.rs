@@ -4,20 +4,25 @@
 //! the categories of the first series only. In Word it drops a chart in a list
 //! item or in compatibility markup. Give it a copy of the package in which a mark
 //! stands for every chart, and exchange the marks in its output for the charts.
+//!
+//! In a deck from before 2007 a chart is an object of another program. The name of the object is a
+//! mark there, see `ppt_charts`.
 use super::{
     concealed::{Embedded, Lines, office_2007},
-    load, part_text,
+    load, part_text, read,
     tables::Chart,
 };
 use crate::{
     office::{
         held::{Places, places},
+        joined::Zip,
         xml::Tags,
     },
     sheet_media::{attribute, links},
     visibility::{flagged, hides},
+    xls_book::plots::Alone,
 };
-use doctwill_core::{Builder, Error, Format, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Format, Result, Source, invalid, marks};
 use ooxml_numfmt::DateSystem;
 use quick_xml::events::Event;
 use std::{
@@ -25,7 +30,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Cursor, Write},
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 /// The chart types of 2016 and later. The Office reader does not know them, so
@@ -49,6 +54,8 @@ const EMPTY: &str = "<chartSpace/>";
 pub(crate) struct StandIns {
     mark: String,
     charts: Vec<Chart>,
+    /// What each picture says about the trend lines of a chart, by its digest.
+    fits: HashMap<String, Vec<String>>,
 }
 
 /// A run, or a fallback that repeats the choice before it for older readers.
@@ -137,7 +144,7 @@ fn marked(xml: &str, marks: &HashMap<String, String>) -> Result<String> {
 }
 
 /// The chart parts of a slide, and whether the author hid their frames.
-fn frames(zip: &mut ZipArchive<Cursor<&[u8]>>, slide: &str) -> Result<Vec<(String, bool)>> {
+fn frames(zip: &mut Zip<'_>, slide: &str) -> Result<Vec<(String, bool)>> {
     let mut charts = links(zip, slide, "chart")?;
     charts.extend(links(zip, slide, "chartEx")?);
     if charts.is_empty() {
@@ -162,12 +169,7 @@ pub(crate) enum Exchange {
 
 impl StandIns {
     /// Keep the original package, and so the plain listing, when a copy fails.
-    pub fn prepare(
-        &mut self,
-        out: &mut Builder,
-        zip: ZipArchive<Cursor<&[u8]>>,
-        size: usize,
-    ) -> Option<Exchange> {
+    pub fn prepare(&mut self, out: &mut Builder, zip: Zip<'_>, size: usize) -> Option<Exchange> {
         match self.exchange(out, zip, size) {
             Ok(copy) => copy,
             Err(error) => {
@@ -181,7 +183,7 @@ impl StandIns {
     fn exchange(
         &mut self,
         out: &mut Builder,
-        mut zip: ZipArchive<Cursor<&[u8]>>,
+        mut zip: Zip<'_>,
         size: usize,
     ) -> Result<Option<Exchange>> {
         let types = part_text(&mut zip, "[Content_Types].xml")?;
@@ -220,6 +222,7 @@ impl StandIns {
                 .map(|mut chart| {
                     if out.doc.metadata.format == Format::Pptx {
                         chart.slide_part = Some(name.to_owned());
+                        chart.blocks_told = true;
                     }
                     skipped.append(&mut chart.skipped);
                     self.charts.push(chart);
@@ -233,11 +236,14 @@ impl StandIns {
         if self.charts.is_empty() {
             return Ok(None);
         }
-        // The digest of the file cannot occur in its own text. The Office reader puts
-        // the word before the title of a chart. In Word the mark is ordinary text, and
-        // a letter at its start would join it to a word in bold print before it.
+        // The digest of the directory, which holds a checksum of every part, does not occur
+        // in one of them. The Office reader puts the word before the title of a chart. In Word
+        // the mark is ordinary text, and a letter at its start would join it to a word in bold
+        // print before it.
         let word = out.doc.metadata.format == Format::Docx;
-        let digest = format!("{}:", out.doc.metadata.sha256);
+        let directory = usize::try_from(zip.central_directory_start()).unwrap_or_default();
+        let directory = zip.clone().into_inner().rest(directory).unwrap_or_default();
+        let digest = format!("{}:", doctwill_core::sha256(directory));
         self.mark = format!("{}{digest}", if word { ";" } else { "Title: " });
         let charts = charts
             .into_iter()
@@ -307,6 +313,43 @@ impl StandIns {
         Ok(Some(Exchange::Copy(copy)))
     }
 
+    /// Keeps the chart of an object, and gives its mark. Nothing for one without a table.
+    pub fn keep(&mut self, mut alone: Alone) -> Option<String> {
+        let (part, notes) = (alone.part.take()?, std::mem::take(&mut alone.notes));
+        let mut chart = read(&part, alone.dates, &mut alone.lines()).ok()?;
+        if !chart.tells() {
+            return None;
+        }
+        chart.notes.extend(notes);
+        chart.blocks_told = true;
+        if self.charts.is_empty() {
+            self.mark = format!("{}:", doctwill_core::sha256(part.as_bytes()));
+        }
+        self.charts.push(chart);
+        Some(format!("{}{};", self.mark, self.charts.len() - 1))
+    }
+
+    /// The chart that has this mark.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        let number = name.strip_prefix(&self.mark)?.strip_suffix(';')?;
+        number
+            .parse()
+            .ok()
+            .filter(|&number| number < self.charts.len())
+    }
+
+    /// Adds what the picture of a chart says about its trend lines, where the file has no text for it.
+    pub fn fit(&mut self, chart: usize, picture: &[u8], read: impl FnOnce() -> Vec<String>) {
+        let chart = &mut self.charts[chart];
+        let lines = std::mem::take(&mut chart.fitted);
+        if lines > 0 {
+            // Many charts can have one picture.
+            let said = self.fits.entry(doctwill_core::sha256(picture));
+            let said = said.or_insert_with(read);
+            chart.notes.extend(said.iter().take(2 * lines).cloned());
+        }
+    }
+
     /// Take the marks out of rendered text. Returns the charts they stand for.
     pub fn cut<'t>(&self, text: &'t str) -> (Cow<'t, str>, Vec<usize>) {
         let mut found = Vec::new();
@@ -323,14 +366,10 @@ impl StandIns {
                     .ok()
                     .filter(|&n: &usize| n < self.charts.len()),
             );
+            // A link around nothing but the mark goes with it, and so does its line.
+            rest = marks::close_up(&mut kept, rest);
             if rest.is_empty() {
                 continue;
-            }
-            // A link around nothing but the mark goes with it, and so does its line.
-            let link = rest.strip_prefix("](").and_then(|r| r.split_once(')'));
-            if let (Some((_, after)), true) = (link, kept.ends_with('[')) {
-                kept.pop();
-                rest = after;
             }
             if kept.is_empty() || kept.ends_with('\n') {
                 rest = rest.trim_start_matches('\n');
@@ -341,7 +380,7 @@ impl StandIns {
             kept.push_str(rest);
         }
         // Nothing but the Markdown signs of a heading or list around a mark.
-        if !found.is_empty() && kept.trim_matches(['#', '*', '-', ' ', '\n']).is_empty() {
+        if !found.is_empty() && marks::bare(&kept) {
             kept.clear();
         }
         (kept.trim().to_owned().into(), found)

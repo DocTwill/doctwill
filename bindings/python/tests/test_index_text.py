@@ -50,22 +50,19 @@ def test_evidence_is_unchanged_and_layers_start_with_the_index_view(tmp_path):
     f = tmp_path / "plan.md"
     f.write_text(PLAN)
     doc = ingest(f)
-    first, second, *rest = doc.chunks
+    first, *rest = doc.chunks
     assert first["text"] == (
-        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |"
+        "# Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\n\nSee **note** and `a | b`."
     )
-    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B"
-    assert second["text"] == "Plan **2024**\nSee **note** and `a | b`."
-    assert second["index_text"] == "Plan 2024\nSee note and `a | b`."
+    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
     assert {p["kind"] for p in rest} == {"code"}
-    assert all(p["index_text"] == p["text"] for p in rest)
+    assert all(p["index_text"] == p["text"].removeprefix("# ") for p in rest)
     for (text, packet), record in zip(doc.records(), doc.layered_records(), strict=True):
         assert record["layers"][0]["text"] == text == packet["index_text"]
     # A passage that fits in one search unit is that unit.
-    for packet in (first, second):
-        assert not [v for v in packet.layers if v["kind"] == "detail"]
-        (unit,) = packet.units
-        assert unit["text"] == packet["index_text"] and unit["span"] == [0, len(packet["text"])]
+    assert not [v for v in first.layers if v["kind"] == "detail"]
+    (unit,) = first.units
+    assert unit["text"] == first["index_text"] and unit["span"] == [0, len(first["text"])]
 
 
 @pytest.mark.parametrize("size", [40, 90, 4096])
@@ -163,6 +160,40 @@ def test_packet_without_room_for_index_text_gets_the_same_view():
     assert packet.layers[0]["text"] == index
 
 
+def test_the_index_of_a_word_table_with_merged_cells_has_its_names_and_words_only(tmp_path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    rows = [
+        ["Item", "Place", "Load"],
+        ["Northern depots"] * 3,
+        ["Pump", "hall | yard", "44"],
+        ["Valve", "", "9"],
+    ]
+    grid = document.add_table(rows=len(rows), cols=3)
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            grid.cell(r, c).text = value
+    grid.cell(1, 0).merge(grid.cell(1, 2)).text = "Northern depots"
+    document.save(tmp_path / "site.docx")
+    (packet,) = ingest(tmp_path / "site.docx").chunks
+    assert packet["text"].split("\n") == [
+        "| Item | Place | Load |",
+        "| --- | --- | --- |",
+        "| Northern depots |",
+        "| Pump | hall \\| yard | 44 |",
+        "| Valve |  | 9 |",
+    ]
+    said = "Item  Place  Load\nNorthern depots\nPump  hall | yard\nValve"
+    ((index, _),) = IngestedDocument("a", "ok", chunks=[packet]).records()
+    assert index == said and [unit["text"] for unit in packet.units] == [said]
+    assert packet.units[0]["excerpt"] == packet["text"]
+    # The layout graph of the same file tells where each cell stands.
+    chunk = next(
+        chunk for chunk in doctwill.read_layout(tmp_path / "site.docx").chunks() if "Pump" in chunk.text
+    )
+    assert "Item R3C1=Pump | Place R3C2=hall | yard | Load R3C3=44" in chunk.text.split("\n")
+
+
 def test_merged_cells_keep_their_address(tmp_path):
     f = tmp_path / "site.html"
     f.write_text(
@@ -172,7 +203,7 @@ def test_merged_cells_keep_their_address(tmp_path):
     (packet,) = [p for p in ingest(f).chunks if p["kind"] == "table"]
     # Each row shows the cell that reaches into it, and a pipe inside of a value is no separator.
     rows = ["| Item | EUR | EUR |", "| --- | --- | --- |", r"| Pump | 1 \| 2 | -3 |", "| Pump | 4 | R1C1=5 |"]
-    assert packet["text"] == "\n".join(["Site", *rows])
+    assert packet["text"] == "\n".join(["# Site", *rows])
     assert packet["index_text"] == "Site\nItem  EUR  EUR\nPump  1 | 2\nPump  R1C1=5"
     cells = {
         (c["row"], c["column"]): (c["text"], c["rowspan"], c["colspan"]) for c in packet["data"]["cells"]
@@ -245,9 +276,9 @@ def test_layout_chunks_do_not_know_that_a_line_is_code(tmp_path):
         lines = set(chunk.text.splitlines())
         assert chunk.layers[0]["text"] == chunk.text
         assert all(set(layer["text"].splitlines()) <= lines for layer in chunk.layers)
-    # An ingestion packet does know, and keeps code as it is.
+    # An ingestion packet does know, and keeps code as it is below its heading.
     code = [p for p in ingest(f).chunks if p["kind"] == "code"]
-    assert code and all(p["index_text"] == p["text"] for p in code)
+    assert code and all(p["index_text"] == p["text"].removeprefix("# ") for p in code)
 
 
 def test_packets_without_context_stay_as_they_were(tmp_path):

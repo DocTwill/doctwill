@@ -12,7 +12,7 @@
 //! the header or footer as their source, split no paragraph and are never
 //! headings.
 use super::{
-    marks,
+    frames, marks,
     numbering::{is_on, next, reader, setting},
     package::{self, Edits, Package},
     pictures, render,
@@ -65,15 +65,25 @@ pub(super) fn prepare(
         let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
         edited |= prepared.is_some();
         let mut xml = prepared.unwrap_or(xml);
-        let cut =
-            crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
+        let cut = crate::word_pictures::hidden(
+            &found.styles,
+            &xml,
+            &mut found.pictures,
+            &mut found.shapes,
+        );
         if !cut.is_empty() {
             xml = package::splice(&xml, cut);
             edited = true;
         }
-        let ff_cuts = super::word::form_fields(&xml);
+        let mut ff_cuts = super::word::form_fields(&xml);
+        ff_cuts.extend(super::fields::codes(&xml));
+        ff_cuts.extend(found.symbols.edits(package, &xml));
         if !ff_cuts.is_empty() {
             xml = package::splice(&xml, ff_cuts);
+            edited = true;
+        }
+        if let Some(concealed) = super::heads::conceal(&xml, &found.styles) {
+            xml = concealed;
             edited = true;
         }
         let joined = marks::join(&xml, &mut found.hidden);
@@ -720,6 +730,7 @@ impl Margins {
             if !self.read.insert(Shows::of(&part.content)) {
                 continue;
             }
+            frames::open(&mut part.content, true);
             pictures::describe(&mut part.content, false);
             plain(&mut part.content);
             if !header {

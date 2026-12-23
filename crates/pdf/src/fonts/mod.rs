@@ -16,9 +16,21 @@ pub mod cmap;
 
 pub mod font_dict; // Private module - only used internally by font_dict
 
+mod character_order;
+mod cyrillic_run;
+mod far_glyphs;
+mod figure_proof;
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
+mod glyph_forms;
+mod glyph_likeness;
+mod glyph_order;
 pub(crate) mod known_texts;
+mod letter_codes;
+mod letter_pictures;
+mod letter_size;
+mod outline_edges;
+mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
 /// references one of the Adobe-Japan1 / Adobe-GB1 / Adobe-CNS1 / Adobe-Korea1
 /// faces (Ryumin-Light, GothicBBB-Medium, STSong-Light, …) without embedding
@@ -26,7 +38,11 @@ pub(crate) mod known_texts;
 pub mod predefined_cidfont;
 mod program_names;
 pub mod provenance;
+mod shown_glyphs;
+mod strokes;
+pub mod symbol_fonts;
 mod tex;
+pub(crate) mod torn_text;
 /// TrueType font CMap parsing for glyph-to-character mapping.
 pub mod truetype_cmap;
 
@@ -34,10 +50,14 @@ pub mod truetype_cmap;
 pub mod type1_encoding;
 /// The one glyph decoder shared by extraction and rendering.
 pub(crate) mod unicode_decode;
+pub(crate) mod weight;
 
 pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 
+pub(crate) use outline_edges::Allowance;
+
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
+pub use page_font::{FontList, FontSet, PageFont};
 
 pub use provenance::MappingProvenance;
 pub use truetype_cmap::TrueTypeCMap;

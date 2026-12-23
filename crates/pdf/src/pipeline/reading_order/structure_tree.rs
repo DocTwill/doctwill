@@ -66,6 +66,56 @@ impl StructureTreeStrategy {
         }
         self.fallback.apply(spans, context)
     }
+
+    /// Order spans that lack structure tree info, with Fallback source.
+    fn untagged_order(
+        &self,
+        spans: Vec<TextSpan>,
+        context: &ReadingOrderContext,
+    ) -> Result<Vec<OrderedTextSpan>> {
+        if spans.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ordered = self.fallback.apply(spans, context)?;
+        for run in &mut ordered {
+            run.order_info = ReadingOrderInfo::fallback();
+            run.group_id.get_or_insert(0);
+        }
+        Ok(ordered)
+    }
+}
+
+/// Modified by DocTwill: take the untagged spans above the whole tagged text
+/// out of `untagged`. A letterhead, or the title that a program for slides
+/// calls a header, has no place in the structure tree, but the page begins
+/// with it. Only lines set apart from the untagged ones below them, by more
+/// than their height, are taken: a box at the side can begin higher than the
+/// text and go on beside it.
+fn above(tagged: &[(TextSpan, usize)], untagged: &mut Vec<TextSpan>) -> Vec<TextSpan> {
+    let shown = |s: &TextSpan| s.rotation_degrees == 0.0 && !s.text.trim().is_empty();
+    let edges = |s: &TextSpan| (s.bbox.y + s.bbox.height, s.bbox.y);
+    let spans = tagged.iter().map(|(s, _)| s).filter(|s| shown(s));
+    let Some(text) = spans.map(|s| edges(s).0).reduce(f32::max) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<(f32, f32)> = untagged.iter().filter(|s| shown(s)).map(edges).collect();
+    lines.sort_by(|a, b| crate::utils::safe_float_cmp(b.0, a.0));
+    let (mut lowest, mut limit) = (f32::INFINITY, f32::INFINITY);
+    for (i, &(top, bottom)) in lines.iter().enumerate() {
+        if bottom < text {
+            break;
+        }
+        lowest = lowest.min(bottom);
+        let next = lines.get(i + 1).map_or(f32::NEG_INFINITY, |line| line.0);
+        if lowest - next > top - bottom {
+            limit = lowest;
+        }
+    }
+    let (head, rest) = std::mem::take(untagged)
+        .into_iter()
+        .partition(|s| shown(s) && s.bbox.y >= limit);
+    *untagged = rest;
+    head
 }
 
 /// Detect whether applying `mcid_order` to `spans` would produce a
@@ -97,7 +147,8 @@ fn mcid_order_zigzags_columns(
         .collect();
     let ordered_x: Vec<f32> = mcid_order
         .iter()
-        .filter(|k| !left_out.contains(k))
+        // Modified by DocTwill: a field stands beside its label by nature.
+        .filter(|k| !left_out.contains(k) && k.1 < crate::extractors::forms::FIELD_CONTENT)
         .filter_map(|k| mcid_to_idx.get(k))
         .map(|&i| spans[i].bbox.x + spans[i].bbox.width * 0.5)
         .collect();
@@ -289,30 +340,19 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
             .chunk_by_mut(|a, b| a.1 == b.1)
             .for_each(in_drawing_order);
 
-        // Build result: tagged spans first (in structure order), then untagged
-        let mut result = Vec::new();
-        let mut reading_order = 0;
-
-        // Add tagged spans with StructureTree source
-        for (span, _) in with_mcid {
-            result.push(OrderedTextSpan::with_info(
-                span,
-                reading_order,
-                ReadingOrderInfo::structure_tree(),
-            ));
-            reading_order += 1;
-        }
-
-        // Add untagged spans using fallback ordering with Fallback source
-        if !without_mcid.is_empty() {
-            let untagged_ordered = self.fallback.apply(without_mcid, context)?;
-            for mut ordered_span in untagged_ordered {
-                ordered_span.reading_order = reading_order;
-                // Mark as fallback since these spans lack structure tree info
-                ordered_span.order_info = ReadingOrderInfo::fallback();
-                result.push(ordered_span);
-                reading_order += 1;
-            }
+        // Modified by DocTwill. Build result: the untagged spans above the tagged
+        // text, the tagged spans (in structure order), the other untagged spans.
+        // The tagged ones are a group of their own, so that a paragraph ends
+        // where it meets text that has no tag.
+        let head = above(&with_mcid, &mut without_mcid);
+        let mut result = self.untagged_order(head, context)?;
+        result.extend(with_mcid.into_iter().map(|(span, _)| {
+            OrderedTextSpan::with_info(span, 0, ReadingOrderInfo::structure_tree())
+                .with_group(usize::MAX)
+        }));
+        result.extend(self.untagged_order(without_mcid, context)?);
+        for (order, run) in result.iter_mut().enumerate() {
+            run.reading_order = order;
         }
 
         Ok(result)

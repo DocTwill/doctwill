@@ -12,7 +12,10 @@ use super::{
     package::{Package, attribute},
     xml::Tags,
 };
-use crate::{display::Style, tree};
+use crate::{
+    display::{Style, decoded},
+    tree,
+};
 use doctwill_core::{Error, Format, Result, invalid};
 use quick_xml::{escape::escape, events::Event};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -116,7 +119,7 @@ pub(super) fn mend(
     faults: &mut Vec<String>,
     notes: &mut String,
 ) -> Result<Option<Vec<u8>>> {
-    let Ok(mut zip) = ZipArchive::new(Cursor::new(source)) else {
+    let Ok(mut zip) = ZipArchive::new(source.into()) else {
         return Ok(None);
     };
     let main = match format {
@@ -501,7 +504,10 @@ impl Parts<'_> {
         let mut hides = [settled.count() < 2 && groups("fonts").count() == 0; 4];
         for format in groups("numFmts").flat_map(|n| n.children()) {
             let code = format.attribute("formatCode").unwrap_or_default();
-            for (all, one) in hides.iter_mut().zip(Style::new(code, None).hides()) {
+            for (all, one) in hides
+                .iter_mut()
+                .zip(Style::new(&decoded(code), None).hides())
+            {
                 *all |= one;
             }
         }
@@ -747,6 +753,8 @@ fn append(xml: &str, more: &str) -> String {
 /// The complete elements at the beginning of a part that breaks off or goes on as noise, down to
 /// `depth` levels below its root, as a document of its own. Nothing after the first fault counts.
 fn outline(xml: &str, depth: usize) -> Option<String> {
+    // The places that a reader of XML names leave out a byte order mark.
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let mut end = xml.len();
     // Some faults show only in a tree, which says where they are. Nothing before that place has one.
     for _ in 0..3 {
@@ -991,6 +999,10 @@ mod tests {
             "<a/>",
         ] {
             assert_eq!(outline(nothing, 1), None, "{nothing}");
+        }
+        // With a byte order mark in front it is the same.
+        for text in [whole, &whole[..whole.len() - 9], &odd, "<\"é\">", ""] {
+            assert_eq!(outline(&format!("\u{feff}{text}"), 1), outline(text, 1));
         }
     }
 

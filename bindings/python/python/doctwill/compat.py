@@ -1,19 +1,15 @@
-"""Compatibility views for applications migrating from the doc2mark loader."""
+"""Compatibility views for applications migrating from the doc2mark loader.
 
-import base64
+ingest() makes these views too. What only the loader below needs, such as OCR, is imported where it is used."""
+
 import json
-import logging
 import os
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from ._native import Document, Loader
-from .core import DocumentFormat, OutputFormat, check_mime_support
-from .core.base import DocumentMetadata
-from .ocr import OCRAgent, OCRConfig
+from .core.base import DocumentFormat, DocumentMetadata, OutputFormat
 from .utils.output_paths import is_inside, plan_output_names
 
 
@@ -55,7 +51,7 @@ class ProcessedDocument:
 
 def as_document(doc, *, values=None, plain=False):
     """The compatibility view of a native document. With `plain`, its items hold text without the escapes of
-    Markdown, as passages do."""
+    Markdown, as passages do, the number of their block, and that of their table in the source."""
     if values is None:
         values = doc.metadata
     values["format"] = DocumentFormat(values["format"])
@@ -90,7 +86,10 @@ def as_document(doc, *, values=None, plain=False):
     }
     # Prose read from a picture keeps its earlier type here.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in values else ()
+    grids = {t["start_block"]: n for n, t in enumerate(doc._table_layout()) if t["rows"]} if plain else {}
     for i, kind, level, loc, text in doc._compat_blocks(plain=plain):
+        if kind == "table" and i in grids:
+            loc["table_index"] = grids[i]
         if kind == "text" and i in read:
             kind = "ocr"
         page = loc.get("page") or loc.get("slide") or sheet_index.get(loc.get("sheet"), 1)
@@ -113,6 +112,8 @@ def as_document(doc, *, values=None, plain=False):
             "level": level,
             "bbox": boxes.get(str(i)),
         }
+        if plain:
+            item["block"] = i
         # The header or footer of a Word document: never a heading, never in a heading path.
         if loc.get("type") in ("header", "footer"):
             item["region"] = loc["type"]
@@ -150,6 +151,8 @@ class UnifiedDocumentLoader:
         location=None,
         **settings,
     ):
+        from .ocr import OCRAgent, OCRConfig
+
         self.cache_dir = cache_dir
         self.table_style = getattr(table_style, "value", table_style) or "minimal_html"
         self.ocr_config = ocr_config or getattr(ocr_provider, "config", None) or OCRConfig()
@@ -190,6 +193,8 @@ class UnifiedDocumentLoader:
         import mimetypes
 
         if use_mime:
+            from .core.mime_mapper import check_mime_support
+
             supported, fmt = check_mime_support(mimetypes.guess_type(str(file_path))[0] or "")
             if supported:
                 return fmt
@@ -226,6 +231,8 @@ class UnifiedDocumentLoader:
     def validate_ocr(self):
         """Check local provider or executable settings without sending a request."""
         if self.ocr == "tesseract":
+            import shutil
+
             return shutil.which("tesseract") is not None
         return self.ocr is not None and getattr(self.ocr, "validate_api_key", lambda: True)()
 
@@ -281,6 +288,8 @@ class UnifiedDocumentLoader:
         The native batch iterator handles discovery for recursive wildcard
         reads. Explicit glob patterns retain pathlib's matching semantics.
         """
+        import logging
+
         root = Path(directory)
         if not root.is_dir():
             raise ValueError(f"Not a directory: {root}")
@@ -314,6 +323,9 @@ class UnifiedDocumentLoader:
 
     @staticmethod
     def _save_result(result, output_path, output_format, source=None):
+        import base64
+        from tempfile import NamedTemporaryFile
+
         outputs = []
 
         def write(path, data):

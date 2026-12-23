@@ -2,17 +2,27 @@
 //!
 //! A title and notes often stand above the names, and the names can take several rows. What the
 //! cells show has to tell: a name is a text, or a year or date above numbers.
+use crate::Looks;
 use doctwill_core::{Merge, Shown};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Rows to look at. Notes above a header and the first values below it are among them.
 const SAMPLE: usize = 64;
 /// A header has at most this many rows.
 const DEPTH: usize = 8;
+/// Whether the names look like the values below them shows in the first rows.
+const LOOKS: usize = 16;
 /// The names of columns are rarely longer than this, and a shorter text with a full stop can be one.
 const SENTENCE: usize = 60;
 /// Rows of sums or codes above the names, at most.
 const SUMS: usize = 3;
+/// A text stands out from its column where a value would do so in one of this many columns, or in fewer.
+const CHANCE: usize = 8;
+/// A text that is longer than this explains something, and is no code.
+const LONG: usize = 40;
+/// A single word above such texts is not longer than this.
+const WORD: usize = 20;
 
 /// Only mark lower tiers when a named span divides into named children
 /// at every step. A title, a merged body row or an empty group cannot do so.
@@ -140,6 +150,68 @@ impl Cell {
     }
 }
 
+/// A text beside a name that is merged down.
+pub struct Beside {
+    pub column: usize,
+    /// Whether it covers several columns.
+    pub spans: bool,
+    pub kind: Shown,
+    /// Whether it only counts an item of a list.
+    pub item: bool,
+}
+
+/// How many of these rows hold names, where one name at their left is merged down over all of them, and
+/// what data begin below them, if any do. The name can be the label of a group, too, which stands beside
+/// the names and beside data: numbers below the words of their own column, two rows with words below
+/// words, or the items of a list. One row of words below words holds units or parts of a name.
+pub fn names_beside(rows: &[Vec<Beside>]) -> (usize, Option<Shown>) {
+    let mut named: HashMap<usize, Shown> = HashMap::new();
+    for (at, row) in rows.iter().enumerate() {
+        let below_words = |row: &[Beside], kind: Shown| {
+            let below = row.iter().filter(|text| {
+                let name = named.get(&text.column);
+                text.kind == kind && name.is_some_and(|&name| name != Shown::Number)
+            });
+            2 * below.count() >= row.len().max(1)
+        };
+        let words = |at: usize| {
+            rows.get(at)
+                .is_some_and(|row| below_words(row, Shown::Text))
+        };
+        if below_words(row, Shown::Number) {
+            return (at, Some(Shown::Number));
+        }
+        // Words stand beside the sign of an item, no amount as in `0.5 | 1 | 2.5`.
+        let words_of = |text: &Beside| text.kind == Shown::Text && !text.item;
+        let item = matches!(&row[..], [sign, text, ..] if at > 0 && sign.item && words_of(text));
+        if item || words(at) && words(at + 1) {
+            return (at, Some(Shown::Text));
+        }
+        let own = row.iter().filter(|text| !text.spans);
+        named.extend(own.map(|text| (text.column, text.kind)));
+    }
+    (rows.len(), None)
+}
+
+/// Whether a text only counts an item of a list, as `a.`, `(2)`, `iv)` and a dash do.
+pub fn counts_item(text: &str) -> bool {
+    let text = text.trim();
+    let numeral = |part: &str| {
+        let one = |c: char| c.is_alphabetic() && part.chars().nth(1).is_none();
+        let roman = |c: char| matches!(c.to_ascii_lowercase(), 'i' | 'v' | 'x');
+        // A year with a dot can be a name.
+        part.len() < 4 && part.chars().all(|c| c.is_ascii_digit())
+            || part.chars().all(roman)
+            || part.chars().all(one)
+    };
+    let signs = |c: char| matches!(c, '.' | '(' | ')');
+    let mut parts = text.split(signs).filter(|part| !part.is_empty());
+    match text.contains(signs) {
+        true => parts.clone().next().is_some() && parts.all(numeral),
+        false => matches!(text, "-" | "–" | "—" | "•" | "·" | "▪" | "*"),
+    }
+}
+
 /// The cell that covers a column.
 fn over(line: &[Cell], column: usize) -> Option<&Cell> {
     let at = line.partition_point(|cell| cell.right < column);
@@ -155,6 +227,8 @@ pub struct Header {
 impl Header {
     /// How many rows at the top it looks at.
     pub const ROWS: usize = SAMPLE;
+    /// Of so many it asks how they look.
+    pub const LOOKS: usize = LOOKS;
 
     /// Keeps a row while it can be part of the header or tell where it ends.
     pub fn row<'a>(&mut self, fields: impl Iterator<Item = &'a str>) {
@@ -163,17 +237,39 @@ impl Header {
         }
     }
 
+    /// Whether the first row holds values and no names, as `1. | Which rope?` does above `2. | Which boat?`.
+    pub fn starts_with_values(&self, merges: &[Merge]) -> bool {
+        !self.rows.is_empty() && Lines::new(&self.rows, merges).holds_values(0, false)
+    }
+
     /// The name of each column, and the rows that hold the names, counted from one. Without such
     /// rows the first one with several cells stands in. `declared` is the number of rows that the
-    /// file itself calls a header. The merged ranges are in reading order.
-    pub fn read(mut self, merges: &[Merge], declared: usize) -> (Vec<String>, Vec<usize>) {
+    /// file itself calls a header. The merged ranges are in reading order. `looks` is asked only
+    /// where the texts leave it open whether a row is one of names.
+    pub fn read(
+        mut self,
+        merges: &[Merge],
+        declared: usize,
+        looks: Option<Looks>,
+    ) -> (Vec<String>, Vec<usize>) {
         let lines = Lines::new(&self.rows, merges);
         let Some(first) = lines.cells.iter().position(|line| line.len() > 1) else {
             return (self.rows.into_iter().next().unwrap_or_default(), Vec::new());
         };
         let rows = match declared.min(self.rows.len()) {
-            count if count > first => first..count,
-            _ => lines.header(first),
+            count if count > first => {
+                // A file can mark only the first of the rows that its merged cells tie together.
+                let last = (first..count).find_map(|row| lines.tied(row, merges));
+                first..last.map_or(count, |last| count.max(last + 1))
+            }
+            _ => {
+                let rows = lines.found(first, merges);
+                // Without looks, as in a sheet, blank rows can part the names from their values.
+                match looks.is_none_or(|looks| lines.set_apart(&rows, looks)) {
+                    true => rows,
+                    false => 0..0,
+                }
+            }
         };
         let filled: Vec<_> = (rows.clone().filter(|&row| !lines.cells[row].is_empty()))
             .map(|row| row + 1)
@@ -220,11 +316,59 @@ fn label(text: &str) -> Option<Label> {
     (text.match_indices(colon).any(calls)).then_some(Label::WithValue)
 }
 
+/// Whether two texts are the same up to the numbers and blanks in them, such as `Page 4` and `Page12`.
+fn alike(a: &str, b: &str) -> bool {
+    folded(a).eq(folded(b))
+}
+
+/// Whether a text stands in brackets.
+fn in_brackets(text: &str) -> bool {
+    text.starts_with(['(', '（', '[']) && text.ends_with([')', '）', ']'])
+}
+
+/// The signs of a text without blanks, one for each number in it.
+fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut number = false;
+    let signs = text.chars().filter(|c| !c.is_whitespace());
+    signs.filter_map(move |c| {
+        let more = number && c.is_numeric();
+        number = c.is_numeric();
+        (!more).then_some(if number { '0' } else { c })
+    })
+}
+
+/// Whether a text differs from all texts below it in its column more than one of them would. It is
+/// shorter or longer than each, as one of `n` values is in two of `n` columns, or most of the others
+/// come again and it does not. That says nothing where all of its row comes again as they do.
+fn stands_out_from(text: &str, below: &[&str], again: bool) -> bool {
+    let long = |text: &str| text.chars().count();
+    let (own, n) = (long(text), below.len() + 1);
+    if below.is_empty() || below.iter().any(|other| alike(text, other)) {
+        return false;
+    }
+    let ends =
+        below.iter().all(|other| long(other) > own) || below.iter().all(|other| long(other) < own);
+    let ends = ends && 2 * CHANCE <= n;
+    if ends || again {
+        return ends;
+    }
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for other in below {
+        *times.entry(folded(other).collect()).or_default() += 1;
+    }
+    let once = times.values().filter(|&&times| times == 1).count();
+    (once + 1) * CHANCE <= n
+}
+
+/// The letters of a text. A character of Chinese or Japanese says about as much as three.
+fn size(text: &str) -> usize {
+    let size = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
+    text.chars().map(size).sum()
+}
+
 /// Whether a text is longer than a name and a sentence ends in it.
 fn prose(text: &str) -> bool {
-    // A character of Chinese or Japanese says about as much as three letters.
-    let size = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
-    if text.chars().map(size).sum::<usize>() < SENTENCE {
+    if size(text) < SENTENCE {
         return false;
     }
     let ends = |(at, sign): (usize, &str)| {
@@ -411,6 +555,631 @@ impl<'a> Lines<'a> {
         top..end
     }
 
+    /// The rows of the header as the texts and the merged cells tell them. `first` is the first one
+    /// with several cells.
+    fn found(&self, first: usize, merges: &[Merge]) -> Range<usize> {
+        let rows = self.header(first);
+        if merges.is_empty() {
+            return self.names_only(rows);
+        }
+        let top = if rows.is_empty() { first } else { rows.start };
+        let tied = (top..rows.end.max(top + 1)).find_map(|row| self.tied(row, merges));
+        let rows = match tied.filter(|&last| last >= rows.end) {
+            Some(last) => top..last + 1,
+            None => self.above_labels(self.names_only(rows), merges),
+        };
+        let (end, last) = (rows.end, self.cells.len());
+        let more = !rows.is_empty() && rows.len() < DEPTH && end < last && self.parts(end);
+        let rows = rows.start..end + usize::from(more);
+        match self.crossed(&rows, merges) {
+            true => 0..0,
+            false => rows,
+        }
+    }
+
+    /// Whether something sets the rows of the header apart from the rows below them. The first row of
+    /// a list of people, of labels with their values or of boxes to tick is like all others. Names
+    /// look another way, or their place or what stands below them tells. A row that no other one
+    /// follows names nothing.
+    fn set_apart(&self, rows: &Range<usize>, looks: Looks) -> bool {
+        let last = rows.end == self.cells.len() && rows.end < SAMPLE;
+        rows.clone().any(|row| self.names_columns(row, rows))
+            || !(last || rows.is_empty() || self.blends_in(rows, looks))
+    }
+
+    /// Whether most cells of these rows look like the cells below them, or like each third one where
+    /// the colour of the rows changes. A cell that reaches down to the last row has none below it.
+    fn blends_in(&self, rows: &Range<usize>, looks: Looks) -> bool {
+        let below = rows.end..self.cells.len().min(LOOKS);
+        let looks: Vec<_> = (rows.start..below.end).map(looks).collect();
+        let look = |cell: &Cell| {
+            let line = looks.get(cell.top - rows.start)?;
+            let at = line.binary_search_by_key(&cell.column, |look| look.0);
+            at.ok().map(|at| line[at].1)
+        };
+        rows.clone().all(|row| {
+            let (mut like, mut unlike, mut all) = (0, 0, 0);
+            for name in self.own(row) {
+                let Some(own) = look(name).filter(|_| name.bottom + 1 < self.cells.len()) else {
+                    continue;
+                };
+                let values = below.clone().flat_map(|row| self.under(name, row));
+                let (same, found) = values.filter_map(look).fold((0, 0), |(same, found), look| {
+                    (same + usize::from(look == own), found + 1)
+                });
+                all += 1;
+                match found {
+                    0 => {}
+                    _ if same * 3 >= found => like += 1,
+                    _ => unlike += 1,
+                }
+            }
+            like > unlike && like * 2 >= all
+        })
+    }
+
+    /// Whether a row of the header names columns, however it looks: a group of columns in it divides
+    /// into names, it has nothing at the left where the rows below have their labels, it comes again
+    /// above another part of the table, it counts its names, or they stand above values or above
+    /// texts that are all of another kind.
+    fn names_columns(&self, row: usize, rows: &Range<usize>) -> bool {
+        let own = self.own(row);
+        let below = rows.end..self.cells.len();
+        let inside = |row: usize| {
+            let above = |cell: &Cell| over(&self.cells[row - 1], cell.column);
+            let mut own = self.own(row).into_iter();
+            own.all(|cell| above(cell).is_none_or(|name| name.right >= cell.right))
+        };
+        let divides = |group: &&Cell| self.divides(group, group.bottom + 1..rows.end);
+        if own.iter().any(divides) && (rows.start + 1..rows.end).all(inside) {
+            return true;
+        }
+        let same = |row: usize| {
+            let line = self.own(row);
+            line.len() == own.len()
+                && line
+                    .iter()
+                    .zip(&own)
+                    .all(|(a, b)| self.text(a) == self.text(b))
+        };
+        let label = |row: usize| self.cells[row].first().is_some_and(|cell| cell.column == 0);
+        let (mut again, mut labels, mut all) = (0, 0, 0);
+        for row in below.clone().filter(|&row| !self.cells[row].is_empty()) {
+            again += usize::from(same(row));
+            labels += usize::from(label(row));
+            all += 1;
+        }
+        let corner = row + 1 == rows.end && !own.is_empty() && !label(row);
+        // All names, or most of them above texts that count
+        let others = || {
+            let others = own.iter().filter_map(|name| self.over_others(name, &below));
+            let (all, count) = others.fold((0, 0), |(all, count), counts| {
+                (all + 1, count + usize::from(counts))
+            });
+            all == own.len() || count > own.len() / 2
+        };
+        corner && all > 0 && labels * 4 >= all * 3
+            || own.len() > 2 && !self.repeats(row) && again > 0 && again * 2 < all
+            || own
+                .windows(2)
+                .any(|pair| self.counts(pair[0], pair[1], &below))
+            || own.len() > 1 && others()
+            || own.iter().any(|name| self.over_values(name, &below))
+    }
+
+    /// Whether two names only count, such as `Step 1` and `Step 2`, and no such texts stand below them.
+    fn counts(&self, name: &Cell, next: &Cell, below: &Range<usize>) -> bool {
+        let (text, next) = (self.text(name), self.text(next));
+        let numbers = text
+            .split(|c: char| !c.is_numeric())
+            .filter(|n| !n.is_empty());
+        if name.kind != Shown::Text || numbers.count() != 1 || text == next || !alike(text, next) {
+            return false;
+        }
+        let values = below.clone().flat_map(|row| self.under(name, row));
+        let (same, all) = values.fold((0, 0), |(same, all), value| {
+            (same + usize::from(alike(text, self.text(value))), all + 1)
+        });
+        same * 4 < all
+    }
+
+    /// Whether numbers stand in the texts below a cell, if these are the same up to them, as `Cell 1`
+    /// and `Cell 3` are, and other than its own.
+    fn over_others(&self, name: &Cell, below: &Range<usize>) -> Option<bool> {
+        let values = below.clone().flat_map(|row| self.under(name, row));
+        let mut values = values.map(|cell| self.text(cell)).peekable();
+        let first = values.next()?;
+        let same = values.peek().is_some()
+            && !alike(self.text(name), first)
+            && values.all(|text| alike(text, first));
+        same.then(|| first.contains(char::is_numeric))
+    }
+
+    /// Whether what stands below a cell makes it a name: a text has numbers or dates below it, or a
+    /// year numbers, words have codes such as `B12`, and a single word has long texts. Where numbers,
+    /// dates and words stand below each other, they are the values of different labels.
+    fn over_values(&self, name: &Cell, below: &Range<usize>) -> bool {
+        let text = self.text(name);
+        let (mut numbers, mut dates, mut codes, mut long, mut all) = (0, 0, 0, 0, 0);
+        for value in below.clone().flat_map(|row| self.under(name, row)) {
+            let text = self.text(value);
+            // Dashes and marks stand for a value that is missing.
+            if !text.contains(char::is_alphanumeric) {
+                continue;
+            }
+            all += 1;
+            match value.kind {
+                Shown::Number => numbers += 1,
+                Shown::Year | Shown::Date => dates += 1,
+                _ if size(text) > LONG => long += 1,
+                _ => codes += usize::from(text.contains(char::is_numeric)),
+            }
+        }
+        let most = |count: usize| count > 0 && count * 4 >= all * 3;
+        match name.kind {
+            Shown::Text => {
+                let words = !text.contains(char::is_numeric);
+                let mixed = numbers * 2 >= all && most(numbers + dates + codes);
+                let word = size(text) <= WORD && !text.contains(char::is_whitespace);
+                most(numbers)
+                    || most(dates)
+                    || mixed
+                    || words && codes > 1 && most(codes)
+                    || word && most(long)
+            }
+            Shown::Year | Shown::Date => most(numbers),
+            _ => false,
+        }
+    }
+
+    /// Whether a row holds more names below groups of columns alone, as `Rail | Bus | Air` below
+    /// `Travel`. Nothing stands at the left of them, and no values need to follow. Below
+    /// `1. | The costs are:` the row `a. | the transport` is an item and no name: no row with a label
+    /// goes on below it, or those that do have one text over these columns as well.
+    fn parts(&self, row: usize) -> bool {
+        let (names, line) = (&self.cells[row - 1], self.own(row));
+        let left = names.first().zip(line.first());
+        let inside = |cell: &&Cell| {
+            let name = over(names, cell.column);
+            name.is_some_and(|name| name.spans() && name.bottom < row && name.right >= cell.right)
+        };
+        let Some(group) = names.iter().find(|name| self.divides(name, row..row + 1)) else {
+            return false;
+        };
+        let goes_on = || {
+            let firsts = (row + 1..self.cells.len()).filter_map(|below| self.first(below));
+            let labels = firsts.clone().filter(|label| label.right < group.column);
+            let (whole, parts) = self.below(group, labels.clone().map(|label| label.top));
+            (firsts.clone().next().is_none() || labels.clone().next().is_some())
+                && whole * 2 <= parts
+        };
+        left.is_some_and(|(name, part)| name.right < part.column)
+            && line.iter().all(inside)
+            && self.can_name(row)
+            && !self.notes(row)
+            && goes_on()
+    }
+
+    /// The first cell that begins in a row.
+    fn first(&self, row: usize) -> Option<&Cell> {
+        self.cells[row].iter().find(|cell| cell.top == row)
+    }
+
+    /// How many of these rows have one value for a whole group of columns beside others, and how many
+    /// begin a value below it. A text from the left edge on covers the labels too, as a note does.
+    fn below(&self, group: &Cell, rows: impl Iterator<Item = usize>) -> (usize, usize) {
+        rows.fold((0, 0), |(whole, parts), row| {
+            let covers =
+                |cell: &Cell| cell.top == row && cell.column > 0 && cell.right >= group.right;
+            let covered = over(&self.cells[row], group.column).is_some_and(covers);
+            (
+                whole + usize::from(covered && self.own(row).len() > 1),
+                parts + usize::from(self.under(group, row).next().is_some()),
+            )
+        })
+    }
+
+    /// The cells that begin in a row below another cell.
+    fn under(&self, over: &Cell, row: usize) -> impl Iterator<Item = &Cell> {
+        let line = &self.cells[row];
+        let from = line.partition_point(|cell| cell.column < over.column);
+        let right = over.right;
+        let below = line[from..].iter().take_while(move |c| c.column <= right);
+        below.filter(move |cell| cell.top == row)
+    }
+
+    /// Whether the cells in these rows below a cell over several columns begin in more than one of them.
+    fn divides(&self, group: &Cell, rows: Range<usize>) -> bool {
+        let mut columns = rows
+            .flat_map(|row| self.under(group, row))
+            .map(|cell| cell.column);
+        let first = columns.next();
+        group.spans() && columns.any(|column| Some(column) != first)
+    }
+
+    /// The last row of a header that begins with this row, where merged cells tell it: the name at
+    /// the left reaches down to it, and a group of columns beside it divides on the way. The names
+    /// below such a group can be numbers, as in `Loss at a distance of | 2 | 4 | 8`. In a table of
+    /// records the next one is cut in the same way, or has one value for the whole group. Where the
+    /// name at the left stands beside data as well, the names end above them.
+    fn tied(&self, row: usize, merges: &[Merge]) -> Option<usize> {
+        let (last, group) = self.framed(row, merges)?;
+        let (names, data) = self.names_among(row..last + 1);
+        let end = row + names - 1;
+        let named = data != Some(Shown::Text) || self.names_each(group, end);
+        (last + 1 < self.cells.len() && named).then_some(end)
+    }
+
+    /// Whether each column below a cell over several ones has a name that ends with the rows up to this
+    /// one. The fields of a form fill only some of them.
+    fn names_each(&self, group: &Cell, last: usize) -> bool {
+        let named = |row: usize, column: usize| {
+            let name = over(&self.cells[row], column).filter(|name| name.top > group.bottom);
+            name.is_some_and(|name| name.bottom <= last)
+        };
+        // A blank row can follow the names.
+        let row = (group.bottom + 1..=last).rfind(|&row| self.first(row).is_some());
+        row.is_some_and(|row| (group.column..=group.right).all(|column| named(row, column)))
+    }
+
+    /// The last row that the name at the left reaches down to, also where the table ends with it, and
+    /// a cell over the group of columns that divides on the way.
+    fn framed(&self, row: usize, merges: &[Merge]) -> Option<(usize, &Cell)> {
+        let line = self.own(row);
+        let name = line.first()?;
+        // The corner can be empty.
+        let corner = merges.binary_search_by_key(&(row + 1, 1), |m| (m.row, m.column));
+        let (left, last) = match corner.map(|at| row + merges[at].rowspan.max(1) - 1) {
+            Ok(last) if last > row => (0, last),
+            _ => (name.column, name.bottom),
+        };
+        if last == row || last - row >= DEPTH || last >= self.cells.len() {
+            return None;
+        }
+        let inside = |row: usize| {
+            let mut own = self.own(row).into_iter();
+            own.all(|cell| cell.bottom <= last && cell.column >= left)
+        };
+        // A name that neither reaches down nor spans has a unit below it, or nothing.
+        let mut loose = line.iter().filter(|c| c.bottom < last && !c.spans());
+        let single = |cell: &&&Cell| {
+            let below = (cell.bottom + 1..=last).map(|row| self.under(cell, row).count());
+            below.sum::<usize>() < 2
+        };
+        if !(row..=last).all(inside)
+            || loose.clone().count() * 2 > line.len()
+            || !loose.all(|cell| single(&cell))
+        {
+            return None;
+        }
+        let group = line.into_iter().find(|cell| {
+            cell.kind != Shown::Number && self.divides(cell, cell.bottom + 1..last + 1)
+        })?;
+        let cut = |row: usize| {
+            let own = self.cells[row].iter().filter(move |cell| cell.top == row);
+            own.map(|cell| (cell.column, cell.right, cell.bottom > cell.top))
+        };
+        let below = last + 1..self.cells.len();
+        if below.clone().any(|below| cut(below).eq(cut(row))) {
+            return None;
+        }
+        let (whole, parts) = self.below(group, below);
+        (whole * 2 <= parts).then_some((last, group))
+    }
+
+    /// How many of these rows hold names, where one at their left is merged down over all of them, and
+    /// what data begin below them.
+    fn names_among(&self, rows: Range<usize>) -> (usize, Option<Shown>) {
+        let texts = |row: usize| {
+            let texts = self.own(row).into_iter().map(|cell| Beside {
+                column: cell.column,
+                spans: cell.spans(),
+                kind: cell.kind,
+                item: counts_item(self.text(cell)),
+            });
+            texts.collect()
+        };
+        names_beside(&rows.map(texts).collect::<Vec<_>>())
+    }
+
+    /// The rows of a header without those in which the labels of the rows below begin: a merged cell
+    /// at the left reaches past the names, and most cells beside it do not, or it reaches further than
+    /// names do. A row with a name above numbers stays, as names can stand beside such a label. A text
+    /// over several columns is none where the next label has one in the same place: each is a question
+    /// above its answers.
+    fn above_labels(&self, mut rows: Range<usize>, merges: &[Merge]) -> Range<usize> {
+        let (top, end, last) = (rows.start, rows.end, self.cells.len());
+        if rows.is_empty() || end >= last {
+            return rows;
+        }
+        // Several amounts in one cell are a text as well.
+        let words = |cell: &&Cell| {
+            matches!(cell.kind, Shown::Year | Shown::Date)
+                || self.text(cell).contains(char::is_alphabetic)
+        };
+        let next = self.tall(top).map(|bottom| bottom + 1);
+        let next = next.filter(|&row| row >= end && row < last && self.tall(row).is_some());
+        let beside = next.map_or_else(Vec::new, |row| self.own(row));
+        let question = |cell: &Cell| {
+            let at = beside.binary_search_by_key(&cell.column, |c| c.column);
+            cell.spans() && at.is_ok_and(|at| beside[at].right == cell.right)
+        };
+        let named = |row: usize, right: usize| {
+            self.above(row, row + 1).any(|(column, what)| {
+                let cell = over(&self.cells[row], column).filter(|cell| cell.top == row);
+                let name = matches!(what, Above::Name | Above::Group);
+                name && column > right && cell.filter(words).is_some_and(|cell| !question(cell))
+            })
+        };
+        let label = |row: usize| {
+            let line = self.own(row);
+            let first = *line.first()?;
+            // Cells without a text can reach down as well.
+            let from = merges.partition_point(|merge| merge.row <= row);
+            let merged = merges[from..]
+                .iter()
+                .take_while(|merge| merge.row == row + 1);
+            let empty = merged.filter(|merge| {
+                let text = line.binary_search_by_key(&merge.column, |cell| cell.column + 1);
+                text.is_err()
+            });
+            let empty = empty.map(|merge| row + merge.rowspan.max(1) - 1);
+            let reach = line.iter().map(|cell| cell.bottom).chain(empty);
+            let (deep, all) = reach.fold((0, 0), |(deep, all), bottom| {
+                (deep + usize::from(bottom >= end), all + 1)
+            });
+            let beside = row + 1..last.min(first.bottom + 1);
+            // No name reaches down over more rows than a header has, unless all cells of the row do.
+            let tall = first.bottom - row >= DEPTH && line.iter().any(|cell| cell.bottom == row);
+            (first.column == 0
+                && first.bottom >= end
+                && (deep * 2 <= all || tall)
+                && !named(row, first.right)
+                && !self.explains(beside)
+                && !self.ends_with_names(row, merges))
+            .then_some(first)
+        };
+        if let Some(row) = (top + 1..end).find(|&row| label(row).is_some()) {
+            rows.end = row;
+            return rows;
+        }
+        if rows.len() > 1 {
+            // Below the first row only its merged cells can tell.
+            let line = self.own(top);
+            let reaches = line.iter().any(|cell| cell.bottom >= end);
+            let ends = |cell: &&Cell| cell.bottom > cell.top && cell.bottom + 1 == end;
+            // Beside a label that goes on past them, words above words can be the fields of a form or
+            // the items of a list. The columns of names go on below the label.
+            let label = line.first().filter(|first| first.bottom >= end);
+            let label = label.map(|first| top..last.min(first.bottom + 1));
+            let data = label.clone().map(|label| self.names_among(label));
+            let names = |cell: &Cell| {
+                let goes_on = || {
+                    let below = label.as_ref().map_or(end, |label| label.end)..last;
+                    let (whole, parts) = self.below(cell, below);
+                    whole * 2 <= parts
+                };
+                match data {
+                    None | Some((_, Some(Shown::Number))) => true,
+                    Some((_, None)) => goes_on(),
+                    Some((count, _)) => {
+                        end <= top + count && self.names_each(cell, end - 1) && goes_on()
+                    }
+                }
+            };
+            let split = |row: usize| {
+                let mut own = self.own(row).into_iter();
+                own.any(|cell| {
+                    !question(cell) && self.divides(cell, cell.bottom + 1..end) && names(cell)
+                })
+            };
+            if !reaches
+                || line.iter().any(ends)
+                || rows.clone().any(split)
+                || (top + 1..end).any(|row| named(row, 0))
+            {
+                return rows;
+            }
+            rows.end = top + 1;
+        }
+        // The label of the first group stands for all rows, or for more than names have, or that of
+        // another group follows.
+        let group = |first: &Cell| {
+            first.bottom + 1 >= last
+                || first.bottom - top >= DEPTH
+                || (top + 1..last).any(|row| self.tall(row).is_some())
+        };
+        if label(top).is_some_and(group) {
+            rows.end = top;
+        }
+        rows
+    }
+
+    /// Whether the table is only a header from this row on, and its values follow in the next one: beside
+    /// a group of columns that divides, another name reaches down to the last row or another group divides.
+    /// With one of each, it can be the label of a form.
+    fn ends_with_names(&self, row: usize, merges: &[Merge]) -> bool {
+        let rows = self.cells.len();
+        let tells = |cell: &&&Cell| {
+            cell.bottom > row && cell.bottom + 1 == rows
+                || self.divides(cell, cell.bottom + 1..rows)
+        };
+        self.framed(row, merges)
+            .is_some_and(|(last, _)| last + 1 == rows)
+            && self.names_among(row..rows).0 == rows - row
+            && self.own(row).iter().filter(tells).count() > 2
+    }
+
+    /// Whether all that begins in these rows are words in brackets, one below each name, and more rows
+    /// follow. A single one is the unit of a table, and the last ones explain where to sign.
+    fn explains(&self, rows: Range<usize>) -> bool {
+        let words = |text: &str| in_brackets(text) && text.contains(char::is_alphabetic);
+        let more = rows.end < self.cells.len();
+        let mut cells = rows.flat_map(|row| self.own(row));
+        more && cells.clone().nth(1).is_some() && cells.all(|cell| words(self.text(cell)))
+    }
+
+    /// The last row of the cell that begins in this row of the first column, if it has several.
+    fn tall(&self, row: usize) -> Option<usize> {
+        let cell = self.cells[row].first()?;
+        (cell.column == 0 && cell.top == row && cell.bottom > row).then_some(cell.bottom)
+    }
+
+    /// Whether most rows below the names are cut in other places, so that a cell stands below parts
+    /// of two names. A form is like that, and the answers in its first row name nothing. In a row
+    /// with as many cells as there are names, only the borders stand elsewhere: with as many texts,
+    /// or as many cells drawn. Names of amounts stay, however the cells below them are cut.
+    fn crossed(&self, rows: &Range<usize>, merges: &[Merge]) -> bool {
+        if rows.is_empty() || self.over_amounts(rows.end) {
+            return false;
+        }
+        let names = &self.cells[rows.end - 1];
+        let corner = usize::from(names.first().is_some_and(|name| name.column > 0));
+        let drawn = self.drawn(rows.end - 1, merges);
+        let crosses = |cell: &&Cell| {
+            let from = names.partition_point(|name| name.right < cell.column);
+            let upto = names.partition_point(|name| name.column <= cell.right);
+            upto > from + 1
+                && (names[from].column < cell.column || names[upto - 1].right > cell.right)
+        };
+        let (mut crossing, mut all) = (0, 0);
+        for (row, cells) in (rows.end..self.cells.len()).zip(&drawn[1..]) {
+            let line = self.own(row);
+            if line.len() > 1 {
+                let more = self.cells[row].len().checked_sub(names.len());
+                let fits = more.is_some_and(|more| more <= corner)
+                    || *cells == names.len()
+                    || *cells == drawn[0];
+                crossing += usize::from(!fits && line.iter().any(crosses));
+                all += 1;
+            }
+        }
+        crossing > 1 && crossing * 2 > all
+    }
+
+    /// How many cells each row from this one on has, also without a text or from a row above.
+    fn drawn(&self, from: usize, merges: &[Merge]) -> Vec<usize> {
+        let rows = self.rows.len();
+        // The rows end with their last text.
+        let mut width = self.rows.iter().map(Vec::len).max().unwrap_or(0);
+        // The places that merged cells cover at their right, as differences from the row before.
+        let mut covered = vec![0_isize; rows - from + 1];
+        for merge in merges.iter().take_while(|m| m.row <= rows) {
+            let first = merge.row - 1;
+            let last = first.saturating_add(merge.rowspan.max(1)).min(rows);
+            let more = merge.colspan.saturating_sub(1);
+            width = width.max(merge.column.saturating_add(more));
+            if last > from {
+                covered[first.max(from) - from] += more as isize;
+                covered[last - from] -= more as isize;
+            }
+        }
+        covered.pop();
+        let mut all = 0;
+        let cells = covered.iter().map(|more| {
+            all += more;
+            width.saturating_sub(all as usize)
+        });
+        cells.collect()
+    }
+
+    /// Whether amounts or years stand below two names side by side, in the first part of a table with
+    /// titles inside. The answers in a form do not, as each of them has its label before it.
+    fn over_amounts(&self, from: usize) -> bool {
+        let width = self.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let title = |line: &[Cell]| match line {
+            [cell] => cell.column == 0 && cell.right + 1 >= width,
+            _ => false,
+        };
+        let lines = &self.cells[from..];
+        let first = lines.iter().take_while(|line| line.len() < 2).count();
+        let part = lines[first..].iter().take_while(|line| !title(line));
+        let below = from..from + first + part.count();
+        let amounts = |name: &Cell| {
+            let values = below.clone().flat_map(|row| self.under(name, row));
+            let values = values.filter(|value| value.kind != Shown::Nothing);
+            let (count, all) = values.fold((0, 0), |(count, all), value| {
+                let amount = matches!(value.kind, Shown::Number | Shown::Year);
+                (count + usize::from(amount), all + 1)
+            });
+            count > 0 && count * 4 >= all * 3
+        };
+        let mut before = false;
+        self.cells[from - 1].iter().any(|name| {
+            let both = [before, amounts(name)];
+            before = both[1];
+            both == [true, true]
+        })
+    }
+
+    /// The rows of a header without those at its end that are data.
+    fn names_only(&self, mut rows: Range<usize>) -> Range<usize> {
+        while !rows.is_empty() && self.holds_values(rows.end - 1, rows.len() > 1) {
+            rows.end -= 1;
+        }
+        rows
+    }
+
+    /// Whether more texts of a row are values than names. A text that also fills a quarter of the cells below it, two at
+    /// least, is a value of its column: a colon between a label and its text, a box to tick, the same unit in each row, or
+    /// the same words with other numbers. A text above numbers is a name. Below other names it takes no more values than
+    /// names.
+    ///
+    /// A column can also say its name in each row, as a link or a button does. Then most texts of the row stand out from
+    /// what is below them, which those of a row of data hardly ever do.
+    fn holds_values(&self, row: usize, below_names: bool) -> bool {
+        let own = self.own(row);
+        let name = |cell: &Cell| {
+            own.binary_search_by_key(&cell.column, |name| name.column)
+                .ok()
+        };
+        let same = |cell: &Cell| name(cell).is_some_and(|at| self.text(own[at]) == self.text(cell));
+        let mut below = vec![Vec::new(); own.len()];
+        let lines = (row + 1..self.cells.len()).map(|row| self.own(row));
+        // The whole header comes again, as on each page of a report.
+        let (again, lines): (Vec<_>, Vec<_>) =
+            lines.partition(|line| line.len() > 1 && line.iter().all(|cell| same(cell)));
+        for cell in lines.iter().flatten() {
+            if let Some(at) = name(cell) {
+                below[at].push(self.text(cell));
+            }
+        }
+        // So do most rows of some lists.
+        let again = !again.is_empty() && {
+            let mut times: HashMap<Vec<_>, usize> = HashMap::new();
+            for line in &lines {
+                let texts = line.iter().map(|cell| (cell.column, self.text(cell)));
+                *times.entry(texts.collect()).or_default() += 1;
+            }
+            times.values().filter(|&&times| times > 1).sum::<usize>() * 2 > lines.len()
+        };
+        let value = |(name, below): (&&Cell, &Vec<&str>)| {
+            let text = self.text(name);
+            let same = below.iter().filter(|other| alike(text, other)).count();
+            let words = matches!(name.kind, Shown::Text | Shown::Nothing);
+            (words && same > 1 && same * 4 >= below.len()).then_some(text)
+        };
+        // Columns that hold nothing can all say so with the same word.
+        let mut values: Vec<_> = own.iter().zip(&below).filter_map(value).collect();
+        values.sort_unstable();
+        values.dedup();
+        let above = self.above(row, row + 1);
+        let names: Vec<_> = above
+            .filter(|(_, what)| *what == Above::Name)
+            .map(|(column, _)| column)
+            .collect();
+        if values.is_empty() || values.len() + usize::from(below_names) <= names.len() {
+            return false;
+        }
+        let stands_out = |(name, below): &(&&Cell, &Vec<&str>)| {
+            let text = self.text(name);
+            // One that comes again is a value, also above numbers.
+            !below.iter().any(|other| alike(text, other))
+                && (names.contains(&name.column) || stands_out_from(text, below, again))
+        };
+        own.iter().zip(&below).filter(stands_out).count() * 2 <= own.len()
+    }
+
     /// Whether a row names columns although values stand above it: its words differ, and three of
     /// them or more stand above most values. In a form, words in brackets explain what stands above,
     /// and a cell can list several amounts.
@@ -420,9 +1189,8 @@ impl<'a> Lines<'a> {
         }
         let line = self.own(row);
         let mut words: Vec<_> = line.iter().map(|cell| self.text(cell)).collect();
-        let brackets = |w: &str| w.starts_with(['(', '（']) && w.ends_with([')', '）']);
         let amounts = |w: &str| w.split_whitespace().all(|n| Shown::of(n) == Shown::Number);
-        let others = (words.iter()).filter(|w| brackets(w) || amounts(w));
+        let others = (words.iter()).filter(|w| in_brackets(w) || amounts(w));
         let others = others.count();
         words.sort_unstable();
         words.dedup();
@@ -566,7 +1334,8 @@ impl<'a> Lines<'a> {
                     .is_some_and(|cell| cell.column <= group.right)
             };
             let tall = !left && over(&self.cells[row], 0).is_some();
-            return tall && above.last().is_some_and(|line| line.iter().any(split));
+            let divides = above.last().is_some_and(|line| line.iter().any(split));
+            return tall && divides && !self.notes(row);
         }
         let numbered = self.values[row + 1].first().is_some_and(Option::is_some);
         apart

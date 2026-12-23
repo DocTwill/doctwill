@@ -7,15 +7,14 @@ import json
 import os
 import re
 import sys
-import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from ._convert import Source, _least, _parsed, _workers
+from ._convert import Source, _least, _limits, _parsed, _workers
 from ._index import passage
 from ._native import (
     DocumentError,
@@ -23,14 +22,16 @@ from ._native import (
     Loader,
     UnsupportedFormatError,
     _DeckArchive,
+    _json_left,
     _TokenCounter,
     count_tokens,
     route,
     token_ends,
 )
 from ._row_units import separate_tables
+from ._slide_blocks import aside
 from ._title import lead, title
-from ._units import place
+from ._units import UNIT, place
 from ._workflows import add_source, add_workflows
 from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
@@ -65,6 +66,13 @@ class IngestedDocument:
 
 
 _ordinary = count_tokens
+
+
+def _broken_zip():
+    """The error of a broken ZIP archive. Few files need its module, which takes long to load."""
+    from zipfile import BadZipFile
+
+    return BadZipFile
 
 
 # A list cut short ("and 3 more") names too few slides to tell.
@@ -103,8 +111,8 @@ class _Name:
 
 def _graph(doc, data, name, ocr, notes=()):
     # The passages give the speaker notes of each shown slide: what the speaker says there is part of what the
-    # deck tells, as the notes of worksheet cells are in the passages of a workbook. The native reader gives
-    # them beside its document.
+    # deck tells, as the notes of cells are part of what a workbook tells. The native reader gives them beside
+    # its document.
     meta = doc.metadata
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
@@ -204,6 +212,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     cost._byte_bound = True
     cost._line_tokens = tokens.lines
     cost._counter = tokens.count if isinstance(tokens.count, _TokenCounter) else None
+    # The names of the columns of a wide table have to fit in the search units that repeat them.
+    cost._unit = UNIT
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
     cost.lines = tokens
@@ -229,7 +239,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
         if p["text"].strip()
     ]
     # Each cited block gets its place in the passage, so that a unit can cite exactly its own blocks.
-    texts = {source._ids[b.id]: b.text for b in graph.blocks if b.text}
+    texts = {source._ids[b.id]: b.line if "level" in b.attributes else b.text for b in graph.blocks if b.text}
     for packet in packets:
         _finish(packet, name, texts, cost, size, budget)
         # Index the table heading once. The citation and the packet shown
@@ -258,7 +268,10 @@ def _finish(packet, name, texts, measure, size, budget):
         packet["document"]["title"] = name
     if index:
         packet["index_text"] = index
-    if not (placed or name) or _fits(packet, budget, measure):
+    left, packet._left = packet._left, None
+    if not (placed or name) or (left is not None and _roomy(packet, left, name, index)):
+        return
+    if _fits(packet, budget, measure):
         return
     if placed:
         for entry in packet["evidence"]:
@@ -274,6 +287,14 @@ def _finish(packet, name, texts, measure, size, budget):
             return
     if name:
         del packet["document"]["title"]
+
+
+def _roomy(packet, left, name, index):
+    """Whether what a packet gets at the end certainly fits into what it left of its budget: the title, the index text
+    that shows it, and the places."""
+    # `,"span":[12345,12345]`
+    left -= (12 + 2 * len(str(len(packet["text"])))) * len(packet["evidence"])
+    return left > 0 and _json_left({"title": name, "index_text": index or ""}, left) is not None
 
 
 def _renamed(value, key=None):
@@ -390,6 +411,7 @@ def _one(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    limits=None,
 ):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
@@ -405,6 +427,7 @@ def _one(
         "video": video,
         "max_video_seconds": max_video_seconds,
         "max_video_calls": max_video_calls,
+        **(limits or {}),
     }
     # The native reader finds the text encoding the way load() does and says what it inferred.
     if fmt in ("xlsx", "xlsm"):
@@ -416,14 +439,15 @@ def _one(
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
+            **(limits or {}),
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
         return _workbook(name, reader_name, size, notices, doc, packets, lost)
     if fmt == "xls":
         options["include_workflows"] = True
         options["include_macro_source"] = include_macro_source
-    if fmt in ("pptx", "ppt", "pps"):
-        doc, notes = Loader(**options)._deck(reader_name.name, data)
+    if fmt in ("pptx", "ppt", "pps", "xls"):
+        doc, notes = Loader(**options)._noted(reader_name.name, data)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []
     return _ingested(name, reader_name, doc, data, None, size, ocr, notices, notes)
@@ -466,9 +490,16 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         # Retry the already parsed native blocks without another OCR call.
         result.status = "partial"
         result.warnings.append("Layout unavailable, using native evidence: " + _named(exc))
-        graph = DocumentGraph(path.name, meta["sha256"])
-        _native_graph(graph, reader_name, None, doc)
-        result.chunks = _packets(doc, graph, size)
+        try:
+            graph = DocumentGraph(path.name, meta["sha256"])
+            _native_graph(graph, reader_name, None, doc, notes)
+            result.chunks = _packets(doc, graph, size)
+        except Exception:  # noqa: BLE001 - what one part of a file upsets does not cost the words of the others
+            graph, away = DocumentGraph(path.name, meta["sha256"]), aside(meta)
+            for index, _, _, source, text in doc._compat_blocks(plain=True):
+                if index not in away:
+                    graph.add("text", text, source)
+            result.chunks = _packets(doc, graph, size)
     if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (
@@ -485,6 +516,10 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
             result.warnings.append("Review incomplete context or packet limitations.")
     if linked:
         result.chunks.extend(linked)
+    if result.chunks and (unread := doc._unread_pictures()):
+        # The text of `load()` has a sign at the place of each. It is no word to search for, and a file with
+        # pictures is read as far as it goes: the status stays.
+        result.warnings.append(unread)
     result.warnings = list(dict.fromkeys(result.warnings))
     return result
 
@@ -500,6 +535,7 @@ def ingest(
     workers: int | None = None,
     max_batch_bytes: int | None = None,
     include_macro_source: bool = False,
+    limits: Mapping[str, int] | None = None,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
 
@@ -517,9 +553,13 @@ def ingest(
     normally four or one for a supplied recognizer object or video callback.
     max_batch_bytes controls read-ahead (default 256 MiB). Check each
     result’s status and warnings.
+
+    limits changes reading limits by the names that Loader gives them, for
+    example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
     """
     chunk_size = _least(chunk_size, "chunk_size")
     workers = _workers(ocr, workers, video)
+    limits = _limits(limits)
     try:
         stream = _parsed(
             source,
@@ -529,6 +569,7 @@ def ingest(
                 max_video_seconds=max_video_seconds,
                 max_video_calls=max_video_calls,
                 include_macro_source=include_macro_source,
+                **limits,
             ),
             workers,
             max_batch_bytes,
@@ -553,7 +594,7 @@ def ingest(
                     result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
                 except LimitError as exc:
                     result = IngestedDocument(name, "limit", warnings=[str(exc)])
-                except (DocumentError, OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as exc:
+                except (DocumentError, OSError, ValueError, KeyError, IndexError, _broken_zip()) as exc:
                     result = IngestedDocument(name, "failed", warnings=[str(exc)])
                 except Exception as exc:  # noqa: BLE001 - one file never ends the run
                     result = IngestedDocument(name, "failed", warnings=[f"{_named(exc)}: {exc}"])

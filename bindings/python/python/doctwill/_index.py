@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 import re
+from itertools import groupby
 
-from ._native import _plain_index_rows, _plain_index_text, count_tokens, index_rows, index_text
+from ._native import (
+    _plain_index_rows,
+    _plain_index_text,
+    _typed_scripts,
+    count_tokens,
+    index_rows,
+    index_text,
+)
 
 # Two spaces keep a cell boundary for encoders that read spacing, and cost the others nothing.
 GAP = "  "
 # Marks in these are syntax or data. A worksheet row names its values (`Load: 44 | Cost: 9`), and
 # there a pipe did no measurable harm.
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
+# In these `<sup>` is what the file says. In a note it is the look of a letter.
+CODED = LITERAL - {"note"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
+# A small one of these shares its passage with the text beside it (`_beside`).
+FIGURES = frozenset({"table", "chart"})
 _ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
 # A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label, and
 # its title where that says more. The target is told by how it begins, since text can hold brackets of its own.
@@ -24,6 +36,48 @@ _TARGET = (
 _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
 _AFTER = re.compile(r"(?<=\])" + _TARGET)
 _FENCE = re.compile(r"^\s*(```|~~~)")
+_SIGNS = re.compile(r"#{1,6} ")
+_EMPTY = re.compile(r"\n{2,}")
+
+
+def heading_text(line: str) -> str:
+    """A heading line without the signs of its level."""
+    signs = _SIGNS.match(line)
+    return line[signs.end() :] if signs else line
+
+
+def unsigned(text: str, headings) -> str:
+    """A text without the signs of the headings in it. They tell a reader how deep a heading stands, and no question asks
+    for them. `headings` are the heading lines of the document: another line that starts with such a sign, such as
+    `# 3 of 4`, keeps it."""
+    if not headings or "# " not in text:
+        return text
+    if "\n#" in text:
+        return "\n".join(heading_text(line) if line in headings else line for line in text.split("\n"))
+    # Most passages have one heading, and begin with it.
+    first = text.split("\n", 1)[0]
+    return heading_text(first) + text[len(first) :] if first in headings else text
+
+
+def signs(packet: dict) -> set[str]:
+    """The heading lines of a stored packet that start with the signs of their level: its index text gives them without."""
+    text = packet.get("text") or ""
+    if "# " not in text:
+        return set()
+    index = set((packet.get("index_text") or "").split("\n"))
+    lines = {line for line in text.split("\n") if _SIGNS.match(line)} - index
+    return {line for line in lines if heading_text(line) in index or headed(packet, line)}
+
+
+def path_line(titles) -> str:
+    """The headings above a text as one line. A title that its section says again right below it stands there once."""
+    return " › ".join(title for title, _ in groupby(titles))
+
+
+def headed(packet: dict, line: str) -> bool:
+    """Whether the first line of a passage is the heading line that names its place."""
+    path = packet.get("context") or ()
+    return bool(path) and heading_text(line) in (path_line(path), *path)
 
 
 def lettered(packet, text: str) -> str:
@@ -31,6 +85,19 @@ def lettered(packet, text: str) -> str:
     is that text, and any other text as it is."""
     lettering = getattr(packet, "_lettering", None)
     return lettering if lettering is not None and text == packet.get("text") else text
+
+
+def shared(packet: dict):
+    """The place [start, end) of the table, or of all charts of a slide, in a passage that also shows the text beside it
+    (`_beside`), else None."""
+    kind = packet.get("kind")
+    if kind not in FIGURES:
+        return None
+    evidence = packet.get("evidence") or ()
+    if "kind" not in next(iter(evidence), {}):
+        return None
+    spans = [e["span"] for e in evidence if e["kind"] == kind and "span" in e]
+    return [spans[0][0], spans[-1][1]] if spans else None
 
 
 def projections(packet: dict):
@@ -43,15 +110,38 @@ def projections(packet: dict):
 
 def project(packet: dict, text: str) -> str:
     """Drop the marks that only lay out a packet's text. Unknown structure is returned as it is."""
-    text = lettered(packet, text)
+    headings = getattr(packet, "_headings", ())
+    text = unsigned(lettered(packet, text), headings)
     prose, rows = projections(packet)
     kind = packet.get("kind")
+    if kind == "note":
+        return _typed_scripts(text)
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return text
     text = unlinked(text)
+    place = shared(packet)
+    if place is not None:
+        # The empty lines between a table and its text have no word.
+        text = _EMPTY.sub("\n", text)
     if kind not in _TABLE:
         return prose(text)
+    if place is None:
+        return _tabular(packet, text, rows)
+    # Text beside a table is no row of it, also where it holds a bar, such as `Report 2024 | page 7`.
+    told = unlinked(unsigned(packet["text"][: place[0]] + packet["text"][place[1] :], headings))
+    parts = []
+    for beside, lines in groupby(text.split("\n"), set(told.split("\n")).__contains__):
+        part = "\n".join(lines)
+        if beside:
+            parts.append(prose(part))
+        elif part.strip(" |:-\n"):
+            parts.append(_tabular(packet, part, rows))
+    return "\n".join(parts)
+
+
+def _tabular(packet, text, rows):
+    """The rows of a table without the marks between their cells."""
     # A Markdown row starts with a pipe. The other two table forms never do.
     if not re.search(r"^\|", text, re.MULTILINE):
         if _ADDRESS.search(text):
@@ -68,7 +158,9 @@ def passage(packet: dict) -> str:
     text = packet["text"]
     plain = project(packet, text)
     # Spacing can cost a tokenizer slightly more than the pipe it replaces.
-    return plain if plain == text or count_tokens(plain) <= count_tokens(text) else text
+    if plain == text or count_tokens(plain) <= count_tokens(text):
+        return plain
+    return text if packet.get("kind") in CODED else _typed_scripts(text)
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
@@ -117,17 +209,22 @@ def _apart(link):
 
 
 def _placed(text):
-    """Merged tables write `Load R3C2=44 | Cost R3C3=9`. The address is a name that a question can
-    use, so only the pipe in front of a field goes. One inside a value stays."""
+    """The rows of a table with merged cells, which its passages write as `Load R3C2=44 | Cost R3C3=9`: the names and
+    values only, `Load 44  Cost 9`. An address tells where a cell stands. No question asks for it, and all addresses
+    together are a third of such a text. An empty cell tells nothing. A pipe inside a value stays."""
     lines = []
     for line in text.split("\n"):
         fields = []
         for part in line.split(" | "):
-            if fields and not _ADDRESS.search(part):
-                fields[-1] += " | " + part
+            place = _ADDRESS.search(part)
+            if place or not fields:
+                a, b = place.span() if place else (0, 0)
+                fields.append([part[:a], part[b:]])
             else:
-                fields.append(part)
-        lines.append(GAP.join(fields))
+                fields[-1][1] += " | " + part
+        shown = [name + value for name, value in fields if value.strip()]
+        if shown or not line:
+            lines.append(GAP.join(shown))
     return "\n".join(lines)
 
 

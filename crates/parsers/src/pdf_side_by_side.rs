@@ -5,24 +5,48 @@
 //! The page is then read once more, column after column. That reading takes the
 //! place of a view only if it holds the same letters, digits and signs as often,
 //! so that it neither loses nor adds any, and only if its order is the better
-//! one: it follows more lines down their column, and it puts no more of them
-//! before a line that stands above them.
+//! one: it follows more lines down their column, or it puts fewer of them
+//! before a line that stands above them, and it is no worse in the other count.
+//! A view that reads each column through two articles, one above the other,
+//! follows as many lines as this order and puts many before those above them.
+//! The page as it was painted keeps its articles and boxes whole, and a narrow
+//! column behind the text, which this order does not tell. So it only gives way to
+//! one that follows more lines, and only if it puts lines before those above them,
+//! or if it leaves its columns often: at more than one line in ten, and twice as
+//! often as this order.
+//!
+//! The first page of a paper that has a narrow column beside its abstract alone,
+//! and its text in two columns below, is such a page too. A view can read it as
+//! well, with that column before the abstract, so one line more says nothing there.
 
+use super::compose::{Body, Part};
 use super::{links, paint, quietly};
-use doctwill_pdf::{PdfDocument, layout::TextSpan};
+use doctwill_pdf::{PdfDocument, layout::TextSpan, pipeline::converters::may_mark};
 use std::collections::HashMap;
 
 /// Lines of a page that are compared with each other. The largest page of a
 /// newspaper has about a thousand.
 const MAX_LINES: usize = 2_000;
 
+/// The text of a page as it was painted. None if it has a table.
+pub(super) fn plain(parts: &[Part]) -> Option<String> {
+    let text = |part: &Part| match &part.body {
+        Body::Text(text) | Body::Heading(text, _) => Some(text.clone()),
+        Body::Table(..) | Body::Region(_) => None,
+    };
+    let texts: Option<Vec<_>> = parts.iter().map(text).collect();
+    Some(texts?.join("\n"))
+}
+
 /// The view of a page with its columns one after the other. None for a page
-/// with fewer columns, or if the view is as good.
+/// with fewer columns that has none beside its abstract, or if the view or the
+/// page as it was `painted` is as good.
 pub(super) fn recover(
     pdf: &PdfDocument,
     page: usize,
     spans: &[TextSpan],
     view: &str,
+    painted: Option<&str>,
 ) -> Option<String> {
     let text = quietly(|| pdf.columns_markdown(page, &Default::default(), spans))
         .ok()?
@@ -31,7 +55,9 @@ pub(super) fn recover(
     crate::pdf_numbers::restore(spans, &mut text);
     let text = crate::pdf_signs::restore(spans, &text).unwrap_or(text);
     let text = crate::pdf_spaces::restore(pdf, page, spans, &text).unwrap_or(text);
-    if letters(&text) != letters(view) {
+    // A link over two lines is one link down a column and two links across the columns.
+    let ((now, links), (before, known)) = (links::apart(&text), links::apart(view));
+    if letters(&now) != letters(&before) || links != known {
         return None;
     }
     let lines: Vec<Line> = paint::pieces(spans)?
@@ -49,26 +75,33 @@ pub(super) fn recover(
         return None;
     }
     let joins = joins(&lines);
-    let (old, new) = (
-        Order::of(&lines, &joins, view),
-        Order::of(&lines, &joins, &text),
-    );
-    (new.followed > old.followed && new.raised <= old.raised).then_some(text)
+    let new = Order::of(&lines, &joins, &now);
+    let more = if PdfDocument::has_columns(spans) {
+        1
+    } else {
+        2
+    };
+    if !new.better(&Order::of(&lines, &joins, &before), more) {
+        return None;
+    }
+    let mends = |old: &str| new.mends(&Order::of(&lines, &joins, old), joins.len());
+    painted.is_none_or(mends).then_some(text)
 }
 
 /// How often a text holds each character. Blanks, hyphens and the marks of
 /// Markdown do not count: words cut at the end of a line are joined in one
-/// reading and not in the other.
-fn letters(text: &str) -> HashMap<char, usize> {
+/// reading and not in the other. Neither do the signs of a list, which one
+/// reading can show as an item where the other one keeps the sign.
+pub(super) fn letters(text: &str) -> HashMap<char, usize> {
     let mut count = HashMap::new();
-    let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\');
+    let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\') || may_mark(*c);
     for c in text.chars().filter(|c| !c.is_whitespace() && !marks(c)) {
         *count.entry(c).or_default() += 1;
     }
     count
 }
 
-fn key(text: &str) -> String {
+pub(super) fn key(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
@@ -116,6 +149,21 @@ struct Order {
 }
 
 impl Order {
+    /// Whether it is as good in both counts and better in one: it follows at
+    /// least `more` lines more. A single pair of lines out of order says nothing.
+    fn better(&self, old: &Self, more: usize) -> bool {
+        let as_good = self.followed >= old.followed && self.raised <= old.raised;
+        as_good && (self.followed >= old.followed + more || self.raised + 1 < old.raised)
+    }
+
+    /// Whether it is the better one where the page as it was painted is out of order.
+    fn mends(&self, old: &Self, joins: usize) -> bool {
+        let left = |order: &Self| joins - order.followed;
+        let often = 10 * left(old) > joins && 2 * left(self) <= left(old);
+        let better = self.followed > old.followed && self.raised <= old.raised;
+        better && (self.raised < old.raised || often)
+    }
+
     fn of(lines: &[Line], joins: &[String], text: &str) -> Self {
         let text = key(text);
         let followed = joins.iter().filter(|join| text.contains(join.as_str()));
@@ -185,5 +233,41 @@ mod tests {
         assert_eq!(read([(0, 0), (0, 1), (1, 0), (1, 1)]), (2, 0));
         assert_eq!(read([(0, 0), (1, 0), (0, 1), (1, 1)]), (0, 0));
         assert_eq!(read([(0, 1), (0, 0), (1, 0), (1, 1)]), (1, 1));
+    }
+
+    #[test]
+    fn an_order_is_better_if_it_is_as_good_in_both_counts_and_better_in_one() {
+        let better = |new: (usize, usize), old: (usize, usize), more| {
+            let order = |(followed, raised)| Order { followed, raised };
+            order(new).better(&order(old), more)
+        };
+        assert!(better((77, 0), (76, 0), 1));
+        assert!(!better((77, 0), (76, 0), 2));
+        assert!(better((79, 0), (77, 0), 2));
+        for more in [1, 2] {
+            assert!(better((107, 0), (107, 228), more));
+            assert!(!better((65, 0), (65, 1), more));
+            assert!(!better((80, 3), (70, 2), more));
+            assert!(!better((69, 0), (70, 40), more));
+        }
+    }
+
+    #[test]
+    fn a_painted_page_gives_way_only_where_it_is_out_of_order() {
+        let order = |followed, raised| Order { followed, raised };
+        let mends = |new: (usize, usize), old: (usize, usize), joins| {
+            order(new.0, new.1).mends(&order(old.0, old.1), joins)
+        };
+        // It leaves its columns at more than half of the lines.
+        assert!(mends((486, 0), (210, 0), 506));
+        // It puts lines before those above them.
+        assert!(mends((174, 0), (150, 12), 174));
+        // As many go on, with a narrow column behind the text.
+        assert!(!mends((61, 0), (61, 180), 64));
+        // One line more is as good.
+        assert!(!mends((167, 0), (166, 0), 167));
+        // Both leave the columns about as often.
+        assert!(!mends((80, 0), (71, 0), 101));
+        assert!(!mends((167, 1), (90, 0), 167));
     }
 }

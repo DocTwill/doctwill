@@ -4,10 +4,14 @@ The LaTeX package listings sets code in columns, also in a font whose letters
 differ in width: a word of n letters gets a box of n cells, and the room that
 its letters leave is shared out evenly between them. In a narrow word the gaps
 are wider than a space. The gaps between the boxes tell how many cells are blank.
+
+Lists of votes and answer sheets are the other way round: their letters are one
+string that is set wide, but upright lines give each letter a column of its own.
 """
 
 import doctwill
 import pytest
+from test_pdf_paint import rows as grid
 
 WIDTHS = dict.fromkeys('abdeghnopqu0123456789"+=<>_', 556) | dict.fromkeys("cksvxyz", 500)
 WIDTHS |= dict.fromkeys("il", 222) | dict.fromkeys("ft.,:;/", 278) | dict.fromkeys("r(){}-", 333)
@@ -126,3 +130,50 @@ def test_a_tracked_line_of_single_letters_may_end_with_a_sign(tmp_path):
         x = (WIDTHS[c] + (150 if c == "." else 350)) / 100
     text = lines(pdf(tmp_path / "tracked.pdf", f"BT /F1 10 Tf 72 700 Td {' '.join(out)} ET"))
     assert line in text, text
+
+
+def answers(path, size, step, rows, merged=0):
+    """A table with drawn lines and one letter in each narrow column. The letters of a row are one string that is
+    set wide: `step` letter sizes from one to the next. In the first `merged` rows the narrow columns are one field."""
+    left, high, top = 172, 2 * size, 700
+    xs = [60, *(left + (k * step - (step - 0.667) / 2) * size for k in range(len(rows[-1][1]) + 1))]
+    ys = [top - k * high for k in range(len(rows) + 1)]
+    ops = ["0.5 w", *(f"60 {y:.2f} m {xs[-1]:.2f} {y:.2f} l S" for y in ys)]
+    for k, x in enumerate(xs):
+        start = ys[merged] if 1 < k < len(xs) - 1 else top
+        ops.append(f"{x:.2f} {start:.2f} m {x:.2f} {ys[-1]:.2f} l S")
+    for (name, letters), y in zip(rows, ys, strict=False):
+        base = y - 1.3 * size
+        ops.append(f"BT /F1 {size} Tf 1 0 0 1 64 {base:.2f} Tm ({name}) Tj ET")
+        space = (step - WIDTHS[letters[0]] / 1000) * size
+        wide = f"{space:.3f} Tc 1 0 0 1 {left} {base:.2f} Tm ({letters}) Tj 0 Tc"
+        ops.append(f"BT /F1 {size} Tf {wide} ET")
+    return pdf(path, "\n".join(ops))
+
+
+VOTES = [
+    ("Harbour Lane", "ABBASAB"),
+    ("Mill Road", "BBSAABA"),
+    ("Old Bridge", "SAABBSA"),
+    ("Bell Tower", "AABSSBB"),
+]
+
+
+@pytest.mark.parametrize("size", [6, 9, 13])
+@pytest.mark.parametrize("step", [1.0, 1.4, 2.6])
+def test_letters_under_upright_lines_stand_in_a_cell_each(tmp_path, size, step):
+    content = doctwill.load(answers(tmp_path / "votes.pdf", size, step, VOTES)).content
+    assert grid(content) == [[name, *letters] for name, letters in VOTES], content
+
+
+def test_a_word_in_a_merged_field_is_not_cut_by_the_lines_below_it(tmp_path):
+    rows = [("Place", "BASSASA"), *VOTES]
+    content = doctwill.load(answers(tmp_path / "merged.pdf", 9, 1.4, rows, merged=1)).content
+    assert grid(content) == [["Place", "BASSASA"], *([name, *letters] for name, letters in VOTES)], content
+
+
+def test_digits_in_a_cell_each_are_no_missing_number(tmp_path):
+    rows = [("Night", "12345678"), *((name, letters + "A") for name, letters in VOTES)]
+    doc = doctwill.load(answers(tmp_path / "nights.pdf", 9, 1.3, rows))
+    assert grid(doc.content)[0] == ["Night", *"12345678"], doc.content
+    assert not doc.warnings

@@ -219,12 +219,12 @@ CAPTION = [
 
 def test_a_line_painted_from_right_to_left_stays_whole_with_its_mark(tmp_path):
     text, _ = read(tmp_path / "backwards.pdf", drawn(LINE[::-1] + BELOW + CAPTION))
-    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+    assert WORDS_OF_LINE.replace("survey", "survey<sup>4</sup>") in text, text
 
 
 def test_a_line_painted_from_left_to_right_stays_whole_with_its_mark(tmp_path):
     text, _ = read(tmp_path / "forwards.pdf", drawn(LINE + BELOW + CAPTION))
-    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+    assert WORDS_OF_LINE.replace("survey", "survey<sup>4</sup>") in text, text
 
 
 # A header row painted column by column together with a row far below it, beside a small table
@@ -434,13 +434,13 @@ def cited(dash):
 
 def test_a_raised_range_keeps_its_dash(tmp_path):
     text, _ = read(tmp_path / "range.pdf", cited("\u2013"))
-    assert "2019\u00b9\u2013\u00b3" in text, text
+    assert "2019<sup>1\u20133</sup>" in text, text
 
 
 def test_a_raised_minus_stays_a_minus(tmp_path):
     # Near miss: a hyphen in a raised number is a minus, as in 10 to the minus third.
     text, _ = read(tmp_path / "minus.pdf", cited("-"))
-    assert "10\u207b\u00b3" in text, text
+    assert "10<sup>-3</sup>" in text, text
 
 
 JUSTIFIED = [
@@ -627,3 +627,262 @@ def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
     painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
     doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
     assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())
+
+
+INVITATION = [
+    ("Date:", ["Tuesday, the seventh of April"]),
+    ("Time:", ["half past five: social hour", "half past six: dinner", "half past seven: talk"]),
+    ("Place:", ["Colarusso in Moosic", "4500 Birney Avenue, at the second light"]),
+    ("Speaker:", ["George Roberts, engineer of the district", "Department of Transportation, Dunmore"]),
+    ("Program:", ["State of the district and its bridges"]),
+    ("Price:", ["25 dollars for each person", "Guests who do not come may be charged"]),
+]
+
+
+@pytest.mark.parametrize("font", [b"F1", b"F2"])
+def test_labels_stay_with_their_texts_in_letters_of_every_weight(tmp_path, font):
+    """Labels in a column of their own are no column of text, and bold letters change no order."""
+    labels, texts, top = b"", b"", 200
+    for label, lines in INVITATION:
+        labels += t(43, top, label, 10, font)
+        for line in lines:
+            texts += t(151, top, line, 10)
+            top += 12
+        top += 10
+    text = doctwill.load(page(tmp_path / "invitation.pdf", labels + texts)).content
+    told = " ".join(" ".join([label, *lines]) for label, lines in INVITATION)
+    assert re.findall(r"\w+", text) == re.findall(r"\w+", told)
+
+
+TITLES = [
+    [
+        "Creation of a division for the south and of a division",
+        "for the east of Europe",
+        "and for the north of Asia",
+    ],
+    [
+        "Return of the division of the countries in Latin America",
+        "to the group of experts",
+        "of the United Nations",
+    ],
+    [
+        "Declaration on the aims and on the work of the group",
+        "of experts on geographical",
+        "names in all languages",
+    ],
+]
+BODY = [
+    "The Conference,",
+    "Noting that the group of experts has done the work that it was given,",
+    "Noting also that the names of many places are written in several ways,",
+    "Recalling what it said on the names of places in its first resolution,",
+    "Recommends as follows.",
+    "The group meets again before the next conference, in the same place,",
+    "and tells the conference what it has found.",
+]
+
+
+def tagged(path, paragraphs):
+    """A page whose tags say no more than which of its texts are one paragraph."""
+    kids = b" ".join(b"%d 0 R" % (9 + at) for at in range(len(paragraphs)))
+    return write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(b"".join(b"/P<</MCID %d>>BDC\n%sEMC\n" % each for each in enumerate(paragraphs))),
+            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[%s]]>>>>" % kids,
+            8: b"<</Type/StructElem/S/Document/P 7 0 R/K[%s]>>" % kids,
+            **{
+                9 + at: b"<</Type/StructElem/S/P/P 8 0 R/Pg 3 0 R/K %d>>" % at
+                for at in range(len(paragraphs))
+            },
+            **FONTS,
+        },
+    )
+
+
+@pytest.mark.parametrize("lines", [1, 2, 3])
+def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
+    """Its second line stands between the numbers, as the label of several table rows does."""
+    content, top, expected = b"", 80, ""
+    for number, title in enumerate(TITLES, 1):
+        content += t(90, top, f"VI/{number}", font=b"F2")
+        for line in title[:lines]:
+            content += t(135, top, line, font=b"F2")
+            top += 12
+        expected += f"VI/{number}" + "".join(title[:lines])
+        for line in BODY:
+            top += 12
+            content += t(90, top, line)
+            expected += line
+        top += 30
+    text = doctwill.load(tagged(tmp_path / "hang.pdf", [content])).content
+    assert key(text) == key(expected), text
+
+
+@pytest.mark.parametrize("mark", ["", "3"], ids=["bare", "with-a-note"])
+def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, mark):
+    """Text recognition gives every word a baseline of its own, so each stood there like a sign."""
+    lines = [
+        "de costume, bring a lamp with you",
+        "for the way home is dark and long",
+        "and the bridge has not been lit",
+    ]
+    content = t(60, 200, "MUSIC", size=29)
+    left = 60 + width("MUSIC", 29) + 1.5
+    for number, line in enumerate(lines):
+        x, words = left, line.split()
+        for at, word in enumerate(words):
+            top = 184.4 + 7.6 * number + (0.0, 0.4, 0.15, 0.55)[(number + at) % 4]
+            last = at == len(words) - 1
+            content += t(x, top, word + " " * (not last), size=8.7)
+            x += width(word + " " * (not last), 8.7)
+            if last and mark:
+                content += t(x + 0.2, top - 3.4, mark, size=5.6)
+                x += 5
+    text, _ = read(tmp_path / "scan.pdf", content)
+    words = " ".join(re.sub(r"</?sup>", "", text).replace("*", " ").replace("#", " ").split())
+    for line in lines:
+        assert line + mark in words, text
+
+
+def test_a_letter_that_reaches_below_a_scanned_line_stays_in_it(tmp_path):
+    """Text recognition gives each word the place and the size of its box. That of a "/" is larger
+    than those of the words beside it, and lower."""
+    boxes = [
+        (72.0, 200.1, 16.5, 10.1, "http"),
+        (88.2, 199.8, 3.0, 9.1, ":"),
+        (91.3, 201.6, 4.0, 12.2, "/"),
+        (96.5, 201.6, 4.0, 12.2, "/"),
+        (101.8, 200.1, 15.0, 10.0, "our"),
+        (116.6, 199.7, 2.2, 8.9, "."),
+        (118.6, 200.0, 9.3, 9.6, "eu"),
+        (128.2, 201.6, 4.0, 12.2, "/"),
+        (133.2, 200.0, 12.6, 9.9, "the"),
+        (145.6, 200.6, 3.5, 13.2, "-"),
+        (148.8, 200.0, 33.4, 9.5, "meeting"),
+        (188.4, 200.0, 14.0, 9.5, "last"),
+    ]
+    content = b""
+    for x, top, wide, size, word in boxes:
+        content += b"%.1f Tz " % (100 * wide / width(word, size)) + t(x, top, word, size=size)
+    text, _ = read(tmp_path / "scan.pdf", content)
+    assert text.strip() == "http://our.eu/the-meeting last"
+
+
+def test_the_words_of_a_scanned_line_keep_their_order_at_uneven_heights(tmp_path):
+    """Each word has a baseline of its own. One that is larger and hardly lower than the next word went up to it, and
+    a word behind both stood ahead of them."""
+    boxes = [
+        (179.28, 347.28, 9.0, "The founders "),
+        (238.80, 345.60, 8.5, "of the bank "),
+        (227.52, 314.16, 10.5, "notice, "),
+        (270.80, 314.40, 8.5, "served on "),
+        (315.20, 314.64, 9.0, "the debtor "),
+        (367.70, 314.64, 10.5, "and/or "),
+        (404.90, 314.88, 11.0, "others "),
+    ]
+    content = b"".join(t(x, H - y, word, size=size) for x, y, size, word in boxes)
+    text, _ = read(tmp_path / "scan.pdf", content)
+    assert " ".join(text.split()) == "".join(box[-1] for box in boxes).strip()
+
+
+def table_of_numbers(x, top, seed, rows):
+    """Labels of different lengths with two numbers each, painted one column after the other."""
+    told, painted = [], [b"", b"", b""]
+    for k in range(rows):
+        y = top + 15 * k
+        label = [WORDS[(seed + 3 * k + n) % len(WORDS)] for n in range(1 + k % 3)]
+        numbers = [str(seed * 10 + 7 * k), str(seed * 20 + 3 * k)]
+        told += label + numbers
+        painted[0] += t(x, y, " ".join(label))
+        for column, number in enumerate(numbers, 1):
+            painted[column] += t(x + 170 + 40 * column - width(number), y, number)
+    return told, b"".join(painted)
+
+
+def test_two_tables_beside_each_other_are_read_one_after_the_other(tmp_path):
+    """No line parts the cells. The numbers of the first table would stand beside the labels of the second."""
+    west, first = table_of_numbers(40, 120, 11, 20)
+    east, second = table_of_numbers(325, 120.5, 53, 26)
+    text = doctwill.load(page(tmp_path / "tables.pdf", first + second)).content
+    words = re.findall(r"\w+", text)
+    assert sorted(words[: len(west)]) == sorted(west)
+    assert sorted(words[len(west) :]) == sorted(east)
+
+
+def test_the_words_behind_a_raised_ending_stay_in_their_line(tmp_path):
+    """They stand beside nothing at the left edge, as the label of several rows does, and went to
+    the top of the page. Most pieces at that edge are blanks, as word processors write them."""
+
+    def line(x, top, words):
+        content = b""
+        for at, piece in enumerate(words.split("^")):
+            size = (9, 6)[at % 2]
+            content += t(x, top - 3 * (at % 2), piece, size=size)
+            x += width(piece, size)
+        return content
+
+    notice = [
+        "After twelve days of work in a row nobody has to work on the next one,",
+        "unless the producer asks for it in writing before that day begins",
+        "and the technicians agree.",
+    ]
+    clauses = [
+        [
+            "A technician who is called after the first day of the week may not",
+            "claim the 6^th^ day or the 7^th^ one, unless the work goes on without a day off.",
+        ],
+        ["A technician who is called before that day may claim both of them."],
+    ]
+    blank = line(63, 90, " ")
+    painted = [blank, b"".join(line(61, 101 + 11 * at, words) for at, words in enumerate(notice))]
+    painted += [line(63, 134, " "), line(76, 145, "Technicians who are called later")]
+    expected, top = [*notice, "Technicians who are called later"], 167
+    for clause in clauses:
+        content = line(63, top - 11, " ") + line(74, top, " ")
+        for words in clause:
+            content += line(99, top, words)
+            top += 11
+        painted.append(content)
+        expected += clause
+        top += 11
+    painted.append(line(63, top - 11, " "))
+    text = doctwill.load(tagged(tmp_path / "clauses.pdf", painted)).content
+    assert key(text) == key(" ".join(expected)), text
+
+
+CHOSEN = [
+    ("Dataset", "CIFAR-10", "CIFAR-100"),
+    ("ensemble size", "4"),
+    ("base learning rate", "0.1"),
+    ("prior mean", "1.0"),
+    ("batch size", "64"),
+    ("number of cores", "8"),
+    ("train epochs", "250"),
+    ("Method", "Normal", "Cauchy"),
+    ("alpha initializer", "trainable normal", "trainable cauchy"),
+    ("alpha regularizer", "normal divergence", "cauchy divergence"),
+    ("gamma initializer", "trainable normal", "trainable cauchy"),
+    ("gamma regularizer", "normal divergence", "cauchy divergence"),
+    ("prior deviation", "0.1", "0.01"),
+    ("dropout rate", "0.001", "0.002"),
+    ("random sign", "0.5", "1.0"),
+]
+
+
+def test_a_table_with_amounts_in_its_last_rows_only_stays_whole(tmp_path):
+    # Those rows with the one above them look like a table of their own.
+    ops = [t(72, 60, "The values that were chosen for each of the two data sets are given here.")]
+    for i, (label, *values) in enumerate(CHOSEN):
+        ops.append(t(72, 90 + 11 * i, label))
+        for middle, words in zip([325] if len(values) == 1 else [250, 400], values, strict=True):
+            ops.append(t(middle - width(words) / 2, 90 + 11 * i, words))
+    text = doctwill.load(page(tmp_path / "values.pdf", b"".join(ops))).content
+    head, line, *rows = [row for row in text.splitlines() if row.startswith("|")]
+    assert set(line) == set("| -")
+    cells = [re.findall(r"[^|]*[^| ][^|]*", row) for row in [head, *rows]]
+    assert [tuple(cell.strip() for cell in row) for row in cells] == CHOSEN

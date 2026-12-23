@@ -22,11 +22,45 @@ fn a_branching_tree_is_counted_without_drawing_it() {
     let checked = bounded(pdf, 2, 1 << 20).unwrap();
     assert_eq!(checked.skipped.len(), 1);
     assert_eq!(checked.skipped[0].0, 0);
+    assert_eq!(checked.content, usize::MAX);
     assert!(checked.pdf.get_page_content_data(0).unwrap().is_empty());
     assert_eq!(
         checked.pdf.get_page_content_data(1).unwrap(),
         text.as_bytes()
     );
+}
+
+#[test]
+fn what_is_kept_of_a_shared_list_is_written_once() {
+    // A tree of forms that draws far too much, and many labels
+    let tree = |n: usize| {
+        let resources = format!("{FORM}/Resources<</XObject<</next {n} 0 R>>>>");
+        stream(&resources, &"/next Do ".repeat(12))
+    };
+    let mut objects: Vec<_> = (4..14).map(tree).collect();
+    objects.push(stream(FORM, "q Q"));
+    objects.push(stream(FORM, "BT (Label) Tj ET"));
+    let labels: String = (0..1000).map(|n| format!("/L{n} 14 0 R")).collect();
+    let list = format!("<</top 3 0 R{labels}>>");
+    objects.push(list.clone());
+    objects.push(format!("<</XObject{list}>>"));
+    let content = "BT (Page) Tj ET /top Do /L1 Do";
+    for resources in ["<</XObject 15 0 R>>", " 16 0 R"] {
+        let page = (format!("/Resources{resources}"), content.to_owned());
+        let pdf = pages(&vec![page; 50], &objects);
+        let before = pdf.source_bytes.len();
+        let found = bounded(pdf, 50, 1 << 20).unwrap();
+        assert_eq!((found.partial.len(), found.skipped.len()), (50, 0));
+        assert!(found.pdf.source_bytes.len() - before < list.len() + 50 * 400);
+        for page in [0, 49] {
+            let resources = found.pdf.get_page_resources(page).unwrap();
+            let kept = found
+                .pdf
+                .resolve_object(&resources.as_dict().unwrap()["XObject"]);
+            let kept = kept.unwrap().entries().unwrap().clone();
+            assert_eq!((kept.len(), kept.contains_key("L1")), (1000, true));
+        }
+    }
 }
 
 #[test]
@@ -48,6 +82,17 @@ fn one_bare_form_can_inherit_two_different_namespaces() {
     assert!(good.skipped.is_empty());
     let cycle = bounded(file("/first Do /second Do"), 1, 1 << 20).unwrap();
     assert_eq!(cycle.skipped[0].0, 0);
+}
+
+#[test]
+fn a_form_counts_among_the_instructions_each_time_that_it_is_painted() {
+    let (twice, once, form) = ("/X Do /X Do", "/X Do", "0 0 9 9 re f");
+    let page = |body: &str| ("/Resources<</XObject<</X 3 0 R>>>>".into(), body.into());
+    let doc = pages(&[page(twice), page(once)], &[stream(FORM, form)]);
+    let found = bounded(doc, 2, 1 << 20).unwrap().content;
+    let least = twice.len() + once.len() + 3 * form.len();
+    // A blank may stand between two streams.
+    assert!((least..least + 8).contains(&found), "{found} {least}");
 }
 
 #[test]

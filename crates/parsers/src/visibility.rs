@@ -1,8 +1,12 @@
 //! Calamine exposes cell values but not hidden row and column flags.
 //! Resolve worksheet parts by relationship id, then stream the visibility attributes.
-use crate::spreadsheet::{area, position};
+use crate::{
+    bands::{DIGIT, LINE, MAX_COLUMNS},
+    spreadsheet::{area, position},
+    usual::{self, Group, Kind, Miss, Window},
+};
 use calamine::Dimensions;
-use doctwill_core::{Builder, Result, invalid};
+use doctwill_core::{Builder, Result, invalid, scripts::Script};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -10,7 +14,7 @@ use quick_xml::{
 use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{BufRead, Cursor, Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -52,10 +56,21 @@ pub(crate) struct Hidden {
     pub rich: Vec<(usize, u32, u32)>,
     pub rows: HashSet<u32>,
     pub columns: HashSet<u32>,
+    /// How many columns the entries of the hidden ones have named in all.
+    named: u32,
+    /// Rows and columns that show and are thinner than `bands::LINE`, in points.
+    low: HashMap<u32, f32>,
+    narrow: HashMap<u32, f32>,
+    pub frames: crate::frames::Frames,
+    /// Rows that the file leaves out of a sheet whose other rows are hidden unless it has them, as
+    /// stretches in ascending order, each with the row behind it. They are empty.
+    absent: Vec<(u32, u32)>,
     /// ISO 29500-1 §18.3.1.40: an array has one formula at the upper
     /// left and one ref for its entire result, including empty positions.
     pub arrays: HashMap<(u32, u32), (u32, u32)>,
     pub data_tables: usize,
+    /// Its rows or cells do not stand in their order, or the file states one of them again.
+    pub disordered: bool,
     /// The sheet hides a row or a column, and the file does not say which. So none of its cells is
     /// told: a cell that shows cannot be told from one that does not.
     pub unclear: bool,
@@ -78,10 +93,63 @@ pub(crate) struct Hidden {
     pub uses_strings: bool,
     /// Whether the sheet's relationships declare a notes or threaded comments part.
     pub has_notes: bool,
-    /// Whether inline rich text (`<is><r><t>`) has boundary whitespace without `xml:space`.
-    pub rich_spaces: bool,
+    /// Whether a cell has rich text of its own of which the reader of the cells would lose something.
+    pub rich_text: bool,
+    /// The first of the rows that this copy of the sheet lacks, because the whole one is too long.
+    /// Nothing tells whether they show.
+    pub end: Option<u32>,
+    /// Only if all cells have the [`usual`] form.
+    pub cells: Option<Usual>,
 }
+
+/// The cells of a sheet that all have the usual form.
+pub(crate) struct Usual {
+    /// Where they stand in the part.
+    pub span: std::ops::Range<usize>,
+    /// The prefix of all names.
+    pub prefix: String,
+    /// Whether each cell says where it stands.
+    pub placed: bool,
+}
+
 impl Hidden {
+    /// Hides the columns that one entry of a sheet names. No column stands in two entries of a sound file,
+    /// but a small file can hold millions of entries, each for all columns.
+    pub(super) fn hide_columns(&mut self, columns: std::ops::Range<u32>) {
+        self.named = self.named.saturating_add(columns.end - columns.start);
+        match self.named <= 64 * MAX_COLUMNS {
+            true => self.columns.extend(columns),
+            false => self.unclear = true,
+        }
+    }
+
+    /// Takes in what a cell of the usual form says. `row` is the number of the row that it stands in,
+    /// `closed` says whether that is hidden, and `before` are the letters of the cell before it.
+    fn cell(&mut self, cell: &usual::Cell<'_>, row: u32, closed: bool, before: &mut u32) {
+        self.uses_strings |= cell.kind == Kind::Shared;
+        match cell.formula.as_ref().map(|formula| &formula.group) {
+            Some(Group::Array(Some(area))) => _ = self.arrays.insert(area.start, area.end),
+            Some(Group::Table) => self.data_tables += 1,
+            _ => (),
+        }
+        if let Some((own, column)) = cell.place {
+            self.disordered |= cell.letters <= *before;
+            *before = cell.letters;
+            // A hidden row hides its cells, also one that says it stands in another row.
+            if closed && own + 1 != row {
+                self.rows.insert(own);
+            }
+            if !closed {
+                let filled = cell.value.is_some_and(|text| !text.is_empty());
+                self.frames.cell((own, column), cell.style, filled);
+            }
+            if row > 0
+                && let Some(id) = cell.rich.and_then(|id| id.parse().ok())
+            {
+                self.rich.push((id, row - 1, column));
+            }
+        }
+    }
     /// Hidden rows and hidden columns, each in ascending order.
     pub fn sorted(&self) -> [Vec<u32>; 2] {
         [&self.rows, &self.columns].map(|lines| {
@@ -90,39 +158,27 @@ impl Hidden {
             lines
         })
     }
-    pub fn contains(&self, row: u32, col: u32) -> bool {
-        self.unclear || self.rows.contains(&row) || self.columns.contains(&col)
+    /// The row behind the absent ones that this one is among.
+    fn absent(&self, row: u32) -> Option<u32> {
+        let next = self.absent.partition_point(|&(_, end)| end <= row);
+        let &(from, end) = self.absent.get(next)?;
+        (from <= row).then_some(end)
     }
-    /// The merged areas of the sheet, and the number of those whose place cannot be read. Excel
-    /// opens a sheet without such an area. Nothing when the part after the cells was too long to
-    /// keep.
+    pub fn contains(&self, row: u32, col: u32) -> bool {
+        self.away(row) || self.columns.contains(&col)
+    }
+
+    /// Whether a row is hidden, or nothing tells that it is not.
+    fn away(&self, row: u32) -> bool {
+        self.unclear || self.rows.contains(&row) || self.end.is_some_and(|end| row >= end)
+    }
+    /// The merged areas of the sheet, and the number of those whose place cannot be read. Nothing
+    /// when the part after the cells was too long to keep.
     pub fn merges(&self) -> Result<Option<(Vec<Dimensions>, usize)>> {
-        let (mut merges, mut lost) = (Vec::new(), 0);
-        if self.cut {
-            return Ok(None);
+        match self.cut {
+            true => Ok(None),
+            false => merged(&self.rest).map(Some),
         }
-        if self.rest.contains("mergeCell") {
-            let mut xml = Reader::from_str(&self.rest);
-            // The text begins behind the end of the cells and goes on to the end of the part.
-            xml.config_mut().allow_unmatched_ends = true;
-            loop {
-                match xml.read_event().map_err(invalid)? {
-                    Event::Start(tag) | Event::Empty(tag)
-                        if tag.local_name().as_ref() == "mergeCell" =>
-                    {
-                        let place = tag.try_get_attribute("ref").map_err(invalid)?;
-                        match place.and_then(|place| area(&place.value)) {
-                            Some(area) => merges.push(area),
-                            None => lost += 1,
-                        }
-                    }
-                    Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
-                    Event::Eof => break,
-                    _ => (),
-                }
-            }
-        }
-        Ok(Some((merges, lost)))
     }
     /// Whether the sheet is protected, so that its cells can keep their formulas to themselves.
     pub fn protected(&self) -> bool {
@@ -152,6 +208,10 @@ impl Hidden {
             }
             stretches
         });
+        let mut lines = lines;
+        if let Some(end) = self.end {
+            lines[0].push([end, u32::MAX]);
+        }
         Folds {
             all,
             lines,
@@ -187,10 +247,25 @@ impl Folds {
 }
 impl super::bands::Hiding for Hidden {
     fn row(&self, row: u32) -> bool {
-        self.unclear || self.rows.contains(&row)
+        self.away(row) || self.absent(row).is_some()
     }
     fn column(&self, column: u32) -> bool {
         self.unclear || self.columns.contains(&column)
+    }
+    fn behind(&self, row: u32) -> u32 {
+        match self.unclear || self.end.is_some_and(|end| row >= end) {
+            true => u32::MAX,
+            false => self.absent(row).unwrap_or(row + 1),
+        }
+    }
+    fn low(&self, row: u32) -> Option<f32> {
+        self.low.get(&row).copied()
+    }
+    fn narrow(&self, column: u32) -> Option<f32> {
+        self.narrow.get(&column).copied()
+    }
+    fn lines(&self, row: u32, columns: &[u32]) -> usize {
+        self.frames.lines(row, columns)
     }
 }
 
@@ -285,14 +360,20 @@ pub(crate) fn attribute<'a>(xml: &'a str, tag: &str, key: &str) -> Option<&'a st
 }
 
 /// A name without its prefix. Names are too short for a search that has to be set up.
-fn local(name: &str) -> &str {
+pub(crate) fn local(name: &str) -> &str {
     let prefix = name.bytes().position(|b| b == b':');
     prefix.map_or(name, |prefix| &name[prefix + 1..])
 }
 
 /// The attributes of a tag as they stand in the file, up to one that is malformed. Those of the XML
 /// reader compare each one with all before it, which takes longer than the rest of a scan.
-struct Raw<'a>(&'a str);
+pub(crate) struct Raw<'a>(&'a str);
+
+impl<'a> Raw<'a> {
+    pub fn of(tag: &'a BytesStart<'_>) -> Self {
+        Self(tag.attributes_raw())
+    }
+}
 
 impl<'a> Iterator for Raw<'a> {
     type Item = (&'a str, &'a str);
@@ -333,12 +414,21 @@ pub(crate) struct Line<'a> {
     pub closed: bool,
     /// The mark is no truth value.
     guessed: bool,
+    /// Its height or width, if that is small.
+    size: Option<f32>,
 }
 
 impl<'a> Line<'a> {
+    /// The number of a row. Without one, it is the next row.
+    pub fn number(&self) -> Option<u32> {
+        // Where a number is none, the copy without damage loses the whole tag of the row.
+        let text = self.first.filter(|text| digits(text));
+        text.and_then(|text| text.parse().ok())
+    }
+
     pub fn of(tag: &'a BytesStart<'_>) -> Result<Self> {
         let mut line = Self::default();
-        let mut raw = Raw(tag.attributes_raw());
+        let mut raw = Raw::of(tag);
         for (key, value) in &mut raw {
             match key {
                 "r" | "min" => line.first = Some(value),
@@ -348,9 +438,16 @@ impl<'a> Line<'a> {
                     line.closed |= flagged(value);
                     line.guessed |= truth(value).is_none();
                 }
-                // Few sizes begin like a zero.
-                "ht" | "width" if value.trim_start().starts_with(['0', '.', '-', '+']) => {
-                    line.closed |= value.parse() == Ok(0.0);
+                // Few sizes are small ones, with a single digit before the point.
+                "ht" | "width"
+                    if matches!(
+                        value.trim_start().as_bytes(),
+                        [b'0' | b'.' | b'-' | b'+', ..] | [_] | [_, b'.', ..]
+                    ) =>
+                {
+                    let size: Option<f64> = value.parse().ok();
+                    line.closed |= size == Some(0.0);
+                    line.size = size.map(|size| size as f32).filter(|size| *size > 0.0);
                 }
                 _ => (),
             }
@@ -375,7 +472,7 @@ struct Marks<'a> {
 impl<'a> Marks<'a> {
     fn of(tag: &'a BytesStart<'_>, malformed: &mut bool) -> Self {
         let mut marks = Self::default();
-        let mut attrs = Raw(tag.attributes_raw());
+        let mut attrs = Raw::of(tag);
         for (key, value) in &mut attrs {
             match key {
                 "r" => marks.place = Some(value),
@@ -387,6 +484,18 @@ impl<'a> Marks<'a> {
         }
         *malformed |= !attrs.0.trim_ascii().is_empty();
         marks
+    }
+}
+
+/// The letters of the place of a cell as a number. It grows to the right.
+fn letters(place: &str) -> u32 {
+    match *place.as_bytes() {
+        [a, b, c, ..] if b.is_ascii_alphabetic() && c.is_ascii_alphabetic() => {
+            u32::from_be_bytes([0, a, b, c])
+        }
+        [a, b, ..] if b.is_ascii_alphabetic() => u32::from_be_bytes([0, 0, a, b]),
+        [a, ..] => a.into(),
+        [] => 0,
     }
 }
 
@@ -421,6 +530,18 @@ impl Value {
         }
     }
 
+    /// What is known behind a cell of the usual form.
+    fn behind(cell: &usual::Cell<'_>) -> Self {
+        let inline = matches!(cell.kind, Kind::Inline(_));
+        Self {
+            shared: cell.kind == Kind::Shared,
+            text: inline || matches!(cell.kind, Kind::Text | Kind::Error),
+            inline,
+            open: false,
+            done: cell.value.is_some_and(|text| inline || !text.is_empty()),
+        }
+    }
+
     /// Whether the reader goes wrong at this element.
     fn element(&mut self, name: &str, empty: bool) -> bool {
         if self.open {
@@ -450,28 +571,38 @@ impl Value {
     }
 }
 
-/// Tracks multi-run rich text (`<is>` or `<si>` containing two or more `<r>` runs) whose
-/// `<r><t>` elements start or end with whitespace without an explicit `xml:space` attribute.
-/// Calamine trims `<t>` text unless `xml:space="preserve"` is present, which glues words across
-/// adjacent rich-text runs when writers omit the attribute.
-struct RichSpaces {
+/// What makes the reader of the cells keep the blanks at both ends of a text.
+const SPACE: &str = " xml:space=\"preserve\"";
+
+/// Follows rich text, an `<is>` or `<si>` with `<r>` runs. The reader of the cells joins the texts of
+/// the runs and tells nothing of their looks, so that `10³` would read `103`. It also trims a `<t>`
+/// without the attribute `xml:space`, which glues the words of two runs where a writer left it out.
+/// Both are put right in the private copy that it gets.
+struct RichText {
     container: &'static str,
     in_item: bool,
     item_depth: u32,
     runs: u32,
     in_run: bool,
     run_depth: u32,
+    /// How the run at hand is set, which it says in front of its text.
+    script: Option<Script>,
     in_text: bool,
-    pending_insert: Option<usize>,
+    /// The end of the start tag of the text at hand.
+    text_start: Option<usize>,
+    spaced: bool,
     first_ws: Option<bool>,
     last_ws: bool,
+    /// Whether the text at hand has more than blanks.
+    speaks: bool,
     item_needs: bool,
-    item_inserts: Vec<usize>,
-    inserts: Vec<usize>,
+    item_inserts: Vec<(usize, &'static str)>,
+    /// What to add to the part, in the order of the places.
+    inserts: Vec<(usize, &'static str)>,
     found: bool,
 }
 
-impl RichSpaces {
+impl RichText {
     fn new(container: &'static str) -> Self {
         Self {
             container,
@@ -480,10 +611,13 @@ impl RichSpaces {
             runs: 0,
             in_run: false,
             run_depth: 0,
+            script: None,
             in_text: false,
-            pending_insert: None,
+            text_start: None,
+            spaced: false,
             first_ws: None,
             last_ws: false,
+            speaks: false,
             item_needs: false,
             item_inserts: Vec::new(),
             inserts: Vec::new(),
@@ -500,7 +634,6 @@ impl RichSpaces {
                 self.in_run = false;
                 self.run_depth = 0;
                 self.in_text = false;
-                self.pending_insert = None;
                 self.item_needs = false;
                 self.item_inserts.clear();
             }
@@ -509,6 +642,7 @@ impl RichSpaces {
         if !self.in_run {
             if self.item_depth == 0 && name == "r" {
                 self.runs = self.runs.saturating_add(1);
+                self.script = None;
                 if !empty {
                     self.in_run = true;
                     self.run_depth = 0;
@@ -518,16 +652,19 @@ impl RichSpaces {
             }
             return;
         }
+        if self.run_depth == 1 && !self.in_text && name == "vertAlign" {
+            let value = tag.try_get_attribute("val").ok().flatten();
+            self.script = value.and_then(|value| Script::named(value.value.as_ref()));
+        }
         if !empty {
             self.run_depth += 1;
             if self.run_depth == 1 && name == "t" {
-                let has_space = tag.try_get_attribute("xml:space").ok().flatten().is_some();
-                if !has_space {
-                    self.in_text = true;
-                    self.pending_insert = tag_end;
-                    self.first_ws = None;
-                    self.last_ws = false;
-                }
+                self.spaced = tag.try_get_attribute("xml:space").ok().flatten().is_some();
+                self.in_text = true;
+                self.text_start = tag_end;
+                self.first_ws = None;
+                self.last_ws = false;
+                self.speaks = false;
             }
         }
     }
@@ -540,6 +677,7 @@ impl RichSpaces {
         let last = text.as_bytes()[text.len() - 1].is_ascii_whitespace();
         self.first_ws.get_or_insert(first);
         self.last_ws = last;
+        self.speaks = self.speaks || !text.trim().is_empty();
     }
 
     fn content(&mut self, event: &Event<'_>) {
@@ -558,7 +696,8 @@ impl RichSpaces {
         }
     }
 
-    fn end(&mut self, name: &str) {
+    /// `at` is where the end tag begins.
+    fn end(&mut self, name: &str, at: usize) {
         if !self.in_item {
             return;
         }
@@ -567,19 +706,12 @@ impl RichSpaces {
                 if name == "r" {
                     self.in_run = false;
                     self.in_text = false;
-                    self.pending_insert = None;
                 }
                 return;
             }
             if self.in_text && self.run_depth == 1 && name == "t" {
-                if self.first_ws == Some(true) || self.last_ws {
-                    self.item_needs = true;
-                    if let Some(pos) = self.pending_insert {
-                        self.item_inserts.push(pos);
-                    }
-                }
+                self.text_ends(at);
                 self.in_text = false;
-                self.pending_insert = None;
             }
             self.run_depth -= 1;
             return;
@@ -589,24 +721,38 @@ impl RichSpaces {
             return;
         }
         if name == self.container {
-            if self.runs >= 2 && self.item_needs {
-                self.found = true;
-                self.inserts.extend_from_slice(&self.item_inserts);
-            }
+            // One run alone has no word beside it that a blank could keep apart.
+            let spaces = self.runs >= 2 && self.item_needs;
+            self.found |= spaces;
+            let own = self.item_inserts.drain(..);
+            (self.inserts).extend(own.filter(|(_, text)| spaces || *text != SPACE));
             self.in_item = false;
-            self.runs = 0;
-            self.item_needs = false;
-            self.item_inserts.clear();
+        }
+    }
+
+    fn text_ends(&mut self, at: usize) {
+        if !self.spaced && (self.first_ws == Some(true) || self.last_ws) {
+            self.item_needs = true;
+            let place = self.text_start.map(|start| (start, SPACE));
+            self.item_inserts.extend(place);
+        }
+        // A cell with a raised blank and nothing else stays empty.
+        if let Some(script) = self.script.filter(|_| self.speaks) {
+            self.found = true;
+            if let Some(start) = self.text_start {
+                let [open, close] = script.marks();
+                self.item_inserts.extend([(start + 1, open), (at, close)]);
+            }
         }
     }
 }
 
-fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -> bool {
+fn shared_has_rich_text<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str) -> bool {
     let Ok(file) = archive.by_name(part) else {
         return false;
     };
     let size = file.size();
-    if size > crate::tree::allowed(0) {
+    if size > crate::tree::allowed(file.compressed_size()) {
         return false;
     }
     let mut raw = Vec::new();
@@ -628,13 +774,13 @@ fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -
     }
     let mut xml = Reader::from_reader(raw.as_slice());
     let mut buf = Vec::new();
-    let mut rich = RichSpaces::new("si");
+    let mut rich = RichText::new("si");
     loop {
         buf.clear();
         match xml.read_event_into(&mut buf) {
             Ok(Event::Start(tag)) => rich.start(local(tag.name().as_ref()), false, &tag, None),
             Ok(Event::Empty(tag)) => rich.start(local(tag.name().as_ref()), true, &tag, None),
-            Ok(Event::End(tag)) => rich.end(local(tag.name().as_ref())),
+            Ok(Event::End(tag)) => rich.end(local(tag.name().as_ref()), 0),
             Ok(Event::Eof) | Err(_) => return rich.found,
             Ok(event) => rich.content(&event),
         }
@@ -644,17 +790,20 @@ fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -
     }
 }
 
-fn preserve_rich_spaces(xml: String, container: &'static str) -> Result<String> {
+/// The part with marks around the raised and lowered text of its runs, and with the attribute that
+/// keeps the blanks between them.
+fn with_rich_text(xml: String, container: &'static str) -> Result<String> {
     let mut reader = Reader::from_str(&xml);
-    let mut rich = RichSpaces::new(container);
+    let mut rich = RichText::new(container);
     loop {
+        let at = reader.buffer_position() as usize;
         match reader.read_event().map_err(invalid)? {
             Event::Start(tag) => {
                 let end = (reader.buffer_position() as usize).checked_sub(1);
                 rich.start(local(tag.name().as_ref()), false, &tag, end);
             }
             Event::Empty(tag) => rich.start(local(tag.name().as_ref()), true, &tag, None),
-            Event::End(tag) => rich.end(local(tag.name().as_ref())),
+            Event::End(tag) => rich.end(local(tag.name().as_ref()), at),
             Event::Eof => break,
             event => rich.content(&event),
         }
@@ -662,12 +811,14 @@ fn preserve_rich_spaces(xml: String, container: &'static str) -> Result<String> 
     if rich.inserts.is_empty() {
         return Ok(xml);
     }
-    let mut out = String::with_capacity(xml.len() + rich.inserts.len() * 21);
+    let more: usize = rich.inserts.iter().map(|(_, text)| text.len()).sum();
+    let mut out = String::with_capacity(xml.len() + more);
     let mut pos = 0;
-    for at in rich.inserts {
-        if at >= pos && xml.as_bytes().get(at) == Some(&b'>') {
+    for (at, text) in rich.inserts {
+        let fits = text != SPACE || xml.as_bytes().get(at) == Some(&b'>');
+        if at >= pos && fits {
             out.push_str(&xml[pos..at]);
-            out.push_str(" xml:space=\"preserve\"");
+            out.push_str(text);
             pos = at;
         }
     }
@@ -676,22 +827,59 @@ fn preserve_rich_spaces(xml: String, container: &'static str) -> Result<String> 
 }
 
 pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
-    let mut input = BufReader::new(input);
-    if crate::office::encoding::needs_conversion(input.fill_buf()?) {
+    let mut input = Window::new(input);
+    let head = input.fill_buf()?;
+    if crate::office::encoding::needs_conversion(head) {
         return Err(invalid("worksheet requires XML decoding"));
     }
+    // The XML reader does not count the mark of the encoding.
+    let mark = [0, 3][usize::from(head.starts_with(b"\xef\xbb\xbf"))];
     let mut xml = Reader::from_reader(input);
     let mut buf = Vec::new();
     let mut hidden = Hidden::default();
     let mut row = 0u32;
+    // The letters of the last column in this row, as a number.
+    let mut before = 0u32;
     let mut inside = false;
+    let mut folded = false;
     let mut value = Value::default();
-    let mut rich = RichSpaces::new("is");
+    // The cell that has begun, unless its row is hidden: its place and its style.
+    let mut begun = None;
+    let mut rich = RichText::new("is");
     let mut sheet_data = false;
+    // Where the cells begin, with the prefix of all names.
+    let mut cells: Option<(usize, String)> = None;
+    // Whether everything behind that has the usual form, which is so up to `known`.
+    let (mut usual, mut known) = (true, 0);
+    let mut placed = true;
+    let mut behind_tag = false;
     loop {
+        // Between two tags stands no cell that has begun.
+        if behind_tag
+            && !value.open
+            && !rich.in_item
+            && let Some((_, prefix)) = &cells
+        {
+            let prefix = prefix.as_bytes();
+            let mut next = |seen: &[u8]| -> std::result::Result<usize, Miss> {
+                let cell = usual::cell(seen, prefix)?;
+                hidden.cell(&cell, row, inside, &mut before);
+                placed &= cell.place.is_some();
+                value = Value::behind(&cell);
+                Ok(cell.size)
+            };
+            while let Some(size) = xml.get_mut().look(&mut next) {
+                xml.stream().consume(size);
+            }
+            let tag = xml.get_mut().look(|seen| usual::between(seen, prefix));
+            known = xml.buffer_position() as usize + tag.map_or(0, |(_, size)| size);
+        }
         buf.clear();
         let start = xml.buffer_position() as usize;
-        let (tag, empty) = match xml.read_event_into(&mut buf).map_err(invalid)? {
+        let event = xml.read_event_into(&mut buf).map_err(invalid)?;
+        behind_tag = matches!(event, Event::Start(_) | Event::Empty(_) | Event::End(_));
+        usual &= start < known;
+        let (tag, empty) = match event {
             Event::Start(tag) => (tag, false),
             // A sheet without a cell.
             Event::Empty(tag) if local(tag.name().as_ref()) == "sheetData" => {
@@ -708,13 +896,28 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 break;
             }
             Event::End(tag) => {
+                let name = tag.name();
+                let kind = local(name.as_ref());
                 if rich.in_item {
-                    rich.end(local(tag.name().as_ref()));
+                    rich.end(kind, start);
+                }
+                if kind == "c"
+                    && let Some((place, style)) = begun.take()
+                {
+                    hidden.frames.cell(place, style, value.done);
                 }
                 continue;
             }
             Event::Eof => break,
             event => {
+                if let Event::PI(mark) = &event
+                    && let Some(next) = crate::long_sheets::end(mark)
+                {
+                    let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
+                    // Behind the end there can be rows that belong above it, so no row is told then.
+                    hidden.end = Some(if hidden.disordered { 0 } else { end });
+                    continue;
+                }
                 if rich.in_text {
                     rich.content(&event);
                 }
@@ -748,12 +951,23 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 hidden.uses_strings |= marks.kind == Some("s");
                 value = Value::of(marks.kind);
                 hidden.vague |= !empty && marks.style.is_some_and(|style| !digits(style));
+                if let Some(place) = marks.place {
+                    let column = letters(place);
+                    hidden.disordered |= column <= before;
+                    before = column;
+                }
+                let place = marks.place.and_then(position);
                 // A hidden row hides its cells, also one that says it stands in another row.
                 if inside
-                    && let Some((own, _)) = marks.place.and_then(position)
+                    && let Some((own, _)) = place
                     && own + 1 != row
                 {
                     hidden.rows.insert(own);
+                }
+                let style = marks.style.and_then(|style| style.parse().ok());
+                begun = place.filter(|_| !inside).map(|place| (place, style));
+                if empty && let Some((place, style)) = begun.take() {
+                    hidden.frames.cell(place, style, false);
                 }
                 if let Some(id) = marks.rich.and_then(|id| id.parse().ok())
                     && let Some(reference) = marks.place
@@ -780,7 +994,17 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 let first = number(line.first);
                 let is_row = name == "row";
                 if is_row {
+                    let above = row;
                     row = first.unwrap_or(row.saturating_add(1));
+                    before = 0;
+                    if row <= above {
+                        hidden.disordered = true;
+                        // Which ones are absent is not known then.
+                        folded = false;
+                        hidden.absent.clear();
+                    } else if folded && row > above + 1 {
+                        hidden.absent.push((above, row - 1));
+                    }
                 }
                 inside = is_row && line.closed;
                 hidden.guessed |= line.guessed;
@@ -793,11 +1017,28 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 } else if line.closed {
                     match (first, number(line.last)) {
                         (Some(min), Some(max)) if 1 <= min && min <= max && max <= 16384 => {
-                            hidden.columns.extend(min - 1..max);
+                            hidden.hide_columns(min - 1..max);
                         }
                         _ => hidden.unclear = true,
                     }
+                } else if let Some(size) = line.size {
+                    let room = MAX_COLUMNS as usize - hidden.narrow.len();
+                    match (first, number(line.last)) {
+                        _ if is_row && size < LINE && row > 0 => {
+                            hidden.low.insert(row - 1, size);
+                        }
+                        (Some(min), Some(max)) if !is_row && size * DIGIT < LINE => {
+                            let columns = (min.max(1) - 1..max.min(MAX_COLUMNS)).take(room);
+                            hidden.narrow.extend(columns.map(|c| (c, size * DIGIT)));
+                        }
+                        _ => (),
+                    }
                 }
+            }
+            // Then a row without an entry of its own does not show.
+            "sheetFormatPr" => {
+                let zero = tag.try_get_attribute("zeroHeight").map_err(invalid)?;
+                folded = zero.is_some_and(|a| truth(&a.value) == Some(true));
             }
             // The bounds of a sheet are a hint. Each cell says itself where it stands, so bounds
             // that cannot be read, such as `A:C` or none at all, cost nothing.
@@ -825,11 +1066,28 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                     .and_then(|a| a.value.parse::<f64>().ok())
                     .map_or(0, |rows| rows.clamp(0.0, 1_048_576.0) as u32);
             }
-            name => hidden.odd |= value.element(name, empty),
+            name => {
+                hidden.odd |= value.element(name, empty);
+                if name == "sheetData" && cells.is_none() {
+                    let begin = xml.buffer_position() as usize + mark;
+                    let name = tag.name();
+                    let prefix = usual::prefix(name.as_ref());
+                    cells = prefix.map(|prefix| (begin, prefix.to_owned()));
+                    usual = true;
+                }
+            }
         }
     }
+    hidden.frames.end_row();
+    let end = xml.buffer_position() as usize + mark;
+    hidden.cells = cells.map(|(begin, prefix)| Usual {
+        span: begin..end,
+        prefix,
+        placed,
+    });
+    hidden.cells.take_if(|_| !(usual && sheet_data));
     hidden.odd |= hidden.vague;
-    hidden.rich_spaces = rich.found;
+    hidden.rich_text = rich.found;
     // Nothing after the cells hides a row or a column.
     let (mut rest, more) = (Vec::new(), REST as u64 + 1);
     xml.into_inner().take(more).read_to_end(&mut rest)?;
@@ -876,6 +1134,33 @@ fn worksheet_end(rest: &str) -> bool {
             _ => (),
         }
     }
+}
+
+/// The merged areas in the text behind the cells of a sheet, and the number of those whose place
+/// cannot be read. Excel opens a sheet without such an area.
+pub(super) fn merged(rest: &str) -> Result<(Vec<Dimensions>, usize)> {
+    let (mut merges, mut lost) = (Vec::new(), 0);
+    if !rest.contains("mergeCell") {
+        return Ok((merges, lost));
+    }
+    let mut xml = Reader::from_str(rest);
+    // The text begins behind the end of the cells and goes on to the end of the part.
+    xml.config_mut().allow_unmatched_ends = true;
+    loop {
+        match xml.read_event().map_err(invalid)? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "mergeCell" => {
+                let place = tag.try_get_attribute("ref").map_err(invalid)?;
+                match place.and_then(|place| area(&place.value)) {
+                    Some(area) => merges.push(area),
+                    None => lost += 1,
+                }
+            }
+            Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
+            Event::Eof => break,
+            _ => (),
+        }
+    }
+    Ok((merges, lost))
 }
 
 /// Whether the reader of the cells knows this area. It takes no `$` and no spaces.
@@ -925,7 +1210,7 @@ pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
     index(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?)
 }
 
-pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetIndex> {
+pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<WorksheetIndex> {
     let workbook = crate::tree::text(&mut archive, "xl/workbook.xml")?;
     let rels = crate::tree::text(&mut archive, "xl/_rels/workbook.xml.rels")?;
     if [&workbook, &rels]
@@ -960,7 +1245,14 @@ pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetI
     let mut dimensions = HashMap::new();
     let mut damaged = Vec::new();
     let (mut hidden, mut kept, mut guessed) = (0, 0, false);
+    let mut names = HashSet::new();
+    let mut twice = HashSet::new();
     for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
+        if let Some(name) = sheet.attribute("name")
+            && !names.insert(name)
+        {
+            twice.insert(name);
+        }
         let state = sheet.attribute_node("state");
         let away = away(state.map(|state| state.value()));
         if let Some(state) = state
@@ -1042,12 +1334,12 @@ pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetI
     }
     let mut rich_parts: HashSet<String> = result
         .values()
-        .filter(|info| info.rich_spaces)
+        .filter(|info| info.rich_text)
         .map(|info| info.part.clone())
         .collect();
     if result.values().any(|info| info.uses_strings)
         && let Some(ref shared) = shared_part
-        && shared_has_rich_spaces(&mut archive, shared)
+        && shared_has_rich_text(&mut archive, shared)
     {
         rich_parts.insert(shared.clone());
     }
@@ -1087,14 +1379,27 @@ pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetI
                 } else {
                     "is"
                 };
-                xml = preserve_rich_spaces(xml, container)?;
+                xml = with_rich_text(xml, container)?;
             }
             Ok(xml)
         };
         let mut parts: HashSet<String> = dimensions.keys().cloned().collect();
         parts.extend(rich_parts.iter().cloned());
+        // The cells of the copy stand somewhere else.
+        for info in result
+            .values_mut()
+            .filter(|info| parts.contains(&info.part))
+        {
+            info.cells = None;
+        }
         Some(rewrite(archive, wb_xml.as_deref(), &parts, edit)?)
     };
+    // Two sheets with one name cannot be told apart by it.
+    for name in twice {
+        if let Some(info) = result.get_mut(name) {
+            info.cells = None;
+        }
+    }
     Ok(WorksheetIndex {
         sheets: result,
         shared_part,
@@ -1154,8 +1459,8 @@ pub(super) fn without_unlinked(bytes: &[u8], missing: &mut Vec<String>) -> Resul
 /// A copy of a package for the reader of the cells only, kept in memory. `main` is the new text of
 /// the workbook part, and `edit` gives that of each of the `parts`. All source identities and links
 /// come from the original.
-pub(super) fn rewrite(
-    zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn rewrite<R: Read + Seek>(
+    zip: ZipArchive<R>,
     main: Option<&str>,
     parts: &HashSet<String>,
     edit: impl FnMut(&str, String) -> Result<String>,
@@ -1166,8 +1471,8 @@ pub(super) fn rewrite(
 /// A replacement has already been checked by its own parser. Its
 /// original may end halfway through a UTF-8 character. Never decode
 /// that discarded suffix a second time.
-pub(super) fn replace(
-    mut zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn replace<R: Read + Seek>(
+    mut zip: ZipArchive<R>,
     replacement: Option<(&str, &str)>,
     parts: &HashSet<String>,
     mut edit: impl FnMut(&str, String) -> Result<String>,
@@ -1211,6 +1516,65 @@ pub(super) fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_for_the_cells_marks_raised_runs_and_keeps_blanks() {
+        // `^` and `~` for the marks, `@` for the attribute that keeps the blanks
+        let shown = |xml: String| {
+            let [up, down] = [Script::Raised, Script::Lowered].map(Script::marks);
+            let shown = up.iter().fold(xml, |xml, mark| xml.replace(mark, "^"));
+            let shown = down.iter().fold(shown, |xml, mark| xml.replace(mark, "~"));
+            shown.replace(SPACE, "@")
+        };
+        let set = |value: &str| format!("<rPr><b/><vertAlign val=\"{value}\"/></rPr>");
+        let (up, down) = (set("superscript"), set("subscript"));
+        for (item, expected) in [
+            // The runs of `10³ kg H₂O`
+            (
+                format!(
+                    "<r><t>10</t></r><r>{up}<t>3</t></r><r><t> kg H</t></r><r>{down}<t>2</t></r><r><rPr/><t>O</t></r>"
+                ),
+                format!(
+                    "<r><t>10</t></r><r>{up}<t>^3^</t></r><r><t@> kg H</t></r><r>{down}<t>~2~</t></r><r><rPr/><t>O</t></r>"
+                ),
+            ),
+            // One run alone. Nothing says that its blanks matter.
+            (
+                format!("<r>{up}<t> 1 </t></r>"),
+                format!("<r>{up}<t>^ 1 ^</t></r>"),
+            ),
+            ("<r><t> 1 </t></r>".into(), "<r><t> 1 </t></r>".into()),
+            // A raised blank is nothing to see.
+            (
+                format!("<r>{up}<t> </t></r>"),
+                format!("<r>{up}<t> </t></r>"),
+            ),
+            // Text in pieces of several kinds, none, and one that is no text of the cell
+            (
+                format!(
+                    "<r>{up}<t>a&amp;<![CDATA[b]]></t></r><r>{up}<t/></r><r>{up}<t></t></r><rPh><t>x</t></rPh>"
+                ),
+                format!(
+                    "<r>{up}<t>^a&amp;<![CDATA[b]]>^</t></r><r>{up}<t/></r><r>{up}<t></t></r><rPh><t>x</t></rPh>"
+                ),
+            ),
+            (
+                format!(
+                    "<r>{}<t>a</t></r><r><rPr><vertAlign/></rPr><t>b</t></r>",
+                    set("baseline")
+                ),
+                format!(
+                    "<r>{}<t>a</t></r><r><rPr><vertAlign/></rPr><t>b</t></r>",
+                    set("baseline")
+                ),
+            ),
+        ] {
+            // The next text of the list has a look of its own.
+            let list = |item: &str| format!("<sst><si>{item}</si><si><r><t>c</t></r></si></sst>");
+            let found = with_rich_text(list(&item), "si").unwrap();
+            assert_eq!(shown(found), list(&expected));
+        }
+    }
 
     #[test]
     fn an_attribute_of_the_first_tag_with_a_name() {
@@ -1301,6 +1665,47 @@ mod tests {
         .unwrap();
         assert_eq!(sheet.sorted(), [vec![1, 2], vec![4]]);
         assert!(!sheet.guessed && !sheet.unclear);
+    }
+
+    #[test]
+    fn thin_rows_and_columns_have_a_size() {
+        use crate::bands::Hiding;
+        let sheet = scan(
+            &br#"<worksheet><sheetFormatPr zeroHeight="1"/><cols><col min="1" max="2" width="0.5"/>
+            <col min="3" max="3" width="1.2"/><col min="4" max="4" width="0.4" hidden="1"/>
+            <col min="9" max="20000" width="1"/></cols><sheetData>
+            <row r="2" ht="3.75"/><row r="3" ht="6"/><row r="4" ht="5.99"/><row r="5" ht="1" hidden="1"/>
+            <row r="9" ht="12.75"/><row/><row r="1048576"/></sheetData></worksheet>"#[..],
+        )
+        .unwrap();
+        let low = (0..10).filter_map(|row| Some((row, sheet.low(row)?)));
+        assert_eq!(low.collect::<Vec<_>>(), [(1, 3.75), (3, 5.99)]);
+        let narrow = (0..8).filter_map(|column| Some((column, sheet.narrow(column)?)));
+        assert_eq!(narrow.collect::<Vec<_>>(), [(0, 2.625), (1, 2.625)]);
+        assert_eq!((sheet.narrow(8), sheet.narrow(16_384)), (Some(5.25), None));
+        // The file says that a row without an entry does not show.
+        let hidden = (0..12).filter(|&row| sheet.row(row));
+        assert_eq!(hidden.collect::<Vec<_>>(), [0, 4, 5, 6, 7, 10, 11]);
+        assert_eq!(
+            sheet.shown(0..1 << 20).collect::<Vec<_>>(),
+            [1, 2, 3, 8, 9, 1_048_575]
+        );
+        assert_eq!(sheet.sorted(), [vec![4], vec![3]]);
+        for (folded, rows) in [
+            ("", r#"<row r="5"/>"#),
+            (
+                r#"zeroHeight="1""#,
+                r#"<row r="5"/><row r="3"/><row r="9"/>"#,
+            ),
+            (
+                r#"zeroHeight="1""#,
+                r#"<row r="5"/><row r="0" ht="1"/><row r="9"/>"#,
+            ),
+        ] {
+            let xml = format!("<x><sheetFormatPr {folded}/><sheetData>{rows}</sheetData></x>");
+            let sheet = scan(xml.as_bytes()).unwrap();
+            assert!((0..12).all(|row| !sheet.row(row)), "{xml}");
+        }
     }
 
     #[test]

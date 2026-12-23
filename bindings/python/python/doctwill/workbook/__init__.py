@@ -60,9 +60,9 @@ def read_workbook(source, *, limits=None, filename=None, include_formulas=False,
     The reader can open supported XLS files and Standard AES-128 XLSX or XLSM
     files that use Excel's built-in default password.
 
-    The default xls_engine="auto" reads simple BIFF8 tables directly and can
-    invoke LibreOffice for older or richer XLS files. Select "native" to forbid
-    conversion or "libreoffice" to require it for XLS.
+    XLS files of Excel 2 to 2003 are read in this process. So are web pages,
+    web archives, Excel 2003 XML and plain text with the name of a workbook.
+    Only xls_engine="libreoffice" converts them with LibreOffice first.
     """
     from .reader import read_workbook as read
 

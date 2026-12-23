@@ -4,27 +4,28 @@ use super::labels::{Labels, Visibility};
 use super::model::Sheet;
 use super::packet::{CELL, Maker, Packet, node, range};
 use super::parts::{self, Parts};
-use super::rows::clip;
+use super::rows::{clip, quote};
 use crate::spreadsheet::{address, area};
 use calamine::Dimensions;
-use doctwill_core::{Block, Document, Kind, Source, is_amount};
+use doctwill_core::{Block, Document, Kind, Source, is_amount, scripts};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// Markdown as the reader of a chart writes it, without its marks.
 fn plain(markdown: &str) -> String {
     let mut text = String::with_capacity(markdown.len());
-    let mut escaped = false;
-    for c in markdown.replace("<br>", " ").chars() {
-        if c == '\\' && !escaped {
-            escaped = true;
+    let mut rest = markdown;
+    while let Some(sign) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("<br>") {
+            text.push(' ');
+            rest = after;
             continue;
         }
-        if escaped && !c.is_ascii_punctuation() {
-            text.push('\\');
-        }
-        escaped = false;
-        text.push(c);
+        let after = &rest[sign.len_utf8()..];
+        let escaped = (sign == '\\').then(|| after.chars().next()).flatten();
+        let shown = escaped.filter(char::is_ascii_punctuation);
+        text.push(shown.unwrap_or(sign));
+        rest = shown.map_or(after, |_| &after[1..]);
     }
     text
 }
@@ -74,10 +75,13 @@ pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
         .filter(|shape| shape.action.is_none() && shape.link.is_none() && shape.range.is_none())
     {
         let lines = shape.lines.iter().flat_map(|line| line.split('\n'));
-        let mut lines: Vec<_> = lines.map(str::to_owned).collect();
+        let mut lines: Vec<_> = lines
+            .map(|line| scripts::tagged(line).into_owned())
+            .collect();
         if lines.is_empty() {
             continue;
         }
+        lines.iter().for_each(|line| maker.saw(line));
         if shape.is_picture() {
             lines[0].insert_str(0, "Picture: ");
         }
@@ -179,7 +183,7 @@ fn describe_link(labels: &Labels<'_>, index: usize, target: ControlTarget) -> St
     let now = (dims.start == dims.end && !labels.hides(on, dims.start))
         .then(|| other.at(dims.start.0, dims.start.1))
         .flatten()
-        .map(|cell| clip(other.shown(cell), 80))
+        .map(|cell| quote(other.shown(cell), 80))
         .filter(|s| !s.is_empty());
     let detail = match now {
         Some(val) => format!("{place}, now {val}"),
@@ -222,7 +226,7 @@ fn describe_range(labels: &Labels<'_>, index: usize, target: ControlTarget) -> S
             if labels.hides(on, (cell.row, cell.column)) {
                 continue;
             }
-            let shown = clip(other.shown(cell), 80);
+            let shown = quote(other.shown(cell), 80);
             if !shown.is_empty() {
                 values.push(shown);
                 if values.len() > 24 {
@@ -278,7 +282,7 @@ pub(super) fn controls(
         let title = if label.is_empty() {
             kind.to_owned()
         } else {
-            format!("{kind} “{}”", clip(&label, 120))
+            format!("{kind} “{}”", quote(&label, 120))
         };
         let at = shape
             .at
@@ -301,7 +305,7 @@ pub(super) fn controls(
         }
         if let Some(action) = &shape.action {
             let target = action.strip_prefix("[0]!").unwrap_or(action);
-            details.push(format!("starts {}", clip(target, 120)));
+            details.push(format!("starts {}", quote(target, 120)));
         }
         let line = format!("{title}{at}: {}", details.join("; "));
         for (n, (text, _)) in maker.pack(&head, &[line]).into_iter().enumerate() {
@@ -409,6 +413,9 @@ pub(super) fn passages(maker: &mut Maker<'_>, document: &Document, sheets: &Hash
                 end += 1;
             }
             let title = plain(text(block).trim_start_matches('#').trim());
+            blocks[at..end]
+                .iter()
+                .for_each(|block| maker.saw(text(block)));
             chart(
                 maker,
                 document,
@@ -466,12 +473,12 @@ fn picture(
     }
 }
 
-/// The record of the chart under this heading: the next one in its place whose title is in it. A
-/// chart that lacks one of the two never takes that of its neighbour.
+/// The record of the chart under this heading: the next one in its place whose title is in it, which
+/// has no tags there. A chart that lacks one of the two never takes that of its neighbour.
 fn record<'a>(records: &mut &'a [Value], heading: &Block, title: &str) -> Option<&'a Value> {
     let place = serde_json::to_value(&heading.source).ok()?;
     let spaces = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = spaces(title);
+    let title = spaces(&scripts::plain_of(title));
     let found = records.iter().position(|record| {
         let own = record["title"].as_str().unwrap_or_default();
         record["source"] == place && title.ends_with(&spaces(own))
@@ -662,6 +669,7 @@ fn chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbook::Measure;
     use doctwill_core::{Builder, Format, Limits};
 
     #[test]
@@ -712,7 +720,8 @@ mod tests {
         out.block("## Pie chart: Wind", Kind::Heading, place, Some(2))
             .unwrap();
         out.field("charts", charts);
-        let mut maker = Maker::new(4096, &|text: &str| text.split_whitespace().count());
+        let words = |text: &str| text.split_whitespace().count();
+        let mut maker = Maker::new(4096, Measure::Own(&words));
         passages(&mut maker, &out.doc, &HashMap::new());
         let said: Vec<_> = maker
             .packets

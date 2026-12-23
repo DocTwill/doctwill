@@ -116,7 +116,7 @@ def test_ruby_keeps_the_word_and_reading_in_its_run():
 def test_ruby_in_a_note_and_a_table_uses_the_same_rule():
     marked = paragraph(f"<w:r>{ruby(run('京'), run('きょう'))}</w:r>")
     note = f'<w:footnote w:id="2">{marked}</w:footnote>'
-    data = word(paragraph(reference("footnote", 2)) + table([marked]), footnotes=note)
+    data = word(paragraph(reference("footnote", 2)) + table([marked, paragraph("Kyoto")]), footnotes=note)
     doc = read(data, include_table_cells=True)
     assert doc.content.count("京(きょう)") == 2
     assert doc.tables[0]["cells"][0]["text"] == "京(きょう)"
@@ -126,11 +126,13 @@ def test_ruby_in_a_note_and_a_table_uses_the_same_rule():
     "wrapper", ["{}", "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>", "<w:customXml>{}</w:customXml>"]
 )
 def test_tables_inside_a_paragraph_keep_their_position_and_parent_cell(wrapper):
-    inner = table([paragraph("Copper"), paragraph("17")])
-    part = paragraph(run("Before") + wrapper.format(inner) + run("After"))
+    names, copper = (
+        [paragraph(text) for text in row] for row in (("Metal", "2023", "2024"), ("Copper", "17", "19"))
+    )
+    part = paragraph(run("Before") + wrapper.format(table(names, copper)) + run("After"))
     doc = read(word(part), include_table_cells=True)
     assert doc.content.index("Before") < doc.content.index("Copper") < doc.content.index("After")
-    assert doc.tables[0]["cells"][1]["text"] == "17"
+    assert doc.tables[0]["cells"][4]["text"] == "17"
     doc = read(word(table([paragraph("Other"), part])), include_table_cells=True)
     assert doc.content.count("Copper") == 1
     assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 1, "column": 2}
@@ -195,7 +197,8 @@ def test_numbers_follow_the_template_of_the_list():
         "2.1 Words",
         "Between",
         "3. Goes on",
-        "1. Begins again",
+        # Without the backslash a viewer would show it as 4.
+        r"1\. Begins again",
     ]
 
 
@@ -277,30 +280,49 @@ def test_a_text_box_in_a_list_item_follows_the_item():
     assert [text.index(part) for part in order] == sorted(text.index(part) for part in order)
 
 
-def test_text_boxes_outside_lists_and_of_section_ends_stay_where_they_were():
+def test_text_boxes_outside_lists_stay_where_they_were():
     levels = [level(0, "%1.")]
     plain = paragraph(run("Gewöhnlicher Absatz") + text_box("Randnotiz"))
-    numbers = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
-    # The list item that ends a section keeps its drawing in place, and no list is
-    # one too: a paragraph whose own list 0 ends the list of its style.
-    ending = paragraph(run("Letzter Punkt") + text_box("Abschnittskasten"), numbers + "<w:sectPr/>")
+    # A paragraph whose own list 0 ends the list of its style is in no list.
     ended = paragraph(
         run("Ohne Liste") + text_box("Freier Kasten"), '<w:numPr><w:numId w:val="0"/></w:numPr>'
     )
     # A hidden run keeps its text box hidden.
     hidden = text_box("Versteckter Kasten").replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1)
     quiet = listed(run("Sichtbarer Punkt") + hidden)
-    text = read(word(plain + ended + quiet + ending, numbering=numbering(*levels))).content
+    text = read(word(plain + ended + quiet, numbering=numbering(*levels))).content
     assert text.index("Gewöhnlicher Absatz") < text.index("Randnotiz")
     assert text.count("Randnotiz") == 1 and text.count("Freier Kasten") == 1
     assert "1. Sichtbarer Punkt" in text and "Versteckter Kasten" not in text
-    assert "2. Letzter Punkt" in text
     # Damaged markup is read as before.
     broken = word(listed(run("Kaputt") + text_box("Kasten")) + "<w:p><w:r>")
     try:
         read(broken)
     except doctwill.DocumentError:
         pass
+
+
+@pytest.mark.parametrize(
+    "inside", ["", '<w:type w:val="nextPage"/><w:sectPrChange w:id="1"><w:sectPr/></w:sectPrChange>']
+)
+def test_a_text_box_in_the_last_list_item_of_a_section_stays_in_the_section(inside):
+    end = f"<w:sectPr>{inside}</w:sectPr>" if inside else '<w:sectPr w:rsidR="00FC693F"/>'
+    numbers = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    body = listed("Erster Punkt")
+    body += paragraph(run("Letzter Punkt") + text_box("Kasten", "Noch ein Absatz"), numbers + end)
+    # Where the item holds nothing but the box, too.
+    body += paragraph(text_box("Allein"), numbers + end) + paragraph("Nächster Abschnitt")
+    doc = read(word(body, numbering=numbering(level(0, "%1."))))
+    order = [
+        "1. Erster Punkt",
+        "2. Letzter Punkt",
+        "Kasten",
+        "Noch ein Absatz",
+        "Allein",
+        "Nächster Abschnitt",
+    ]
+    assert [doc.content.count(part) for part in order] == [1] * len(order), doc.content
+    assert [doc.content.index(part) for part in order] == sorted(doc.content.index(part) for part in order)
 
 
 def test_a_label_without_suffix_keeps_the_space_of_its_own_text():
@@ -455,7 +477,7 @@ def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
         "Due on Monday.[^i]",
         "**Comment (Bob):** Check Monday.",
         "Paid later.[^1][^2]",
-        "[^2]: In cash.\n\n    Or by card.",
+        "[^2]: In cash.  \n    Or by card.",
         "# Last chapter",
         "Final words.",
         "[^i]: A bank holiday.",
@@ -699,6 +721,130 @@ def test_notes_show_the_marks_that_the_document_sets():
         assert lines[0].startswith("Text[^") and " goes on after it[^" in lines[0]
 
 
+def test_signs_of_an_unknown_symbol_font_are_no_letters():
+    """A font that nobody has listed draws an ornament for the code of a letter, so the letter is wrong."""
+    sign = '<w:r><w:sym w:font="{}" w:char="{}"/></w:r>'
+    fonts = (
+        '<w:font w:name="Ornaments"><w:charset w:val="02"/></w:font>'
+        '<w:font w:name="Letters"><w:charset w:val="00"/></w:font>'
+    )
+    body = paragraph(run("Berg") + sign.format("Ornaments", "F072") + run(" und Tal"))
+    body += paragraph(
+        run("Not in the table") + sign.format("Elsewhere &amp; Co", "f041").replace("/>", "></w:sym>")
+    )
+    body += paragraph(run("Known: ") + sign.format("Symbol", "F061") + sign.format("Wingdings", "F0FC"))
+    body += paragraph(run("A font of letters: ") + sign.format("Letters", "F041"))
+    body += paragraph(run("A code of its own: ") + sign.format("Ornaments", "2192"))
+    # The code of a bullet in Symbol is one of its own signs here, but a blank is a blank in every font.
+    body += paragraph(
+        run("Two") + sign.format("Ornaments", "F020") + sign.format("Ornaments", "F0B7") + run("words")
+    )
+    body += table([paragraph(run("Cell") + sign.format("Ornaments", "F042")), paragraph("Crane")])
+    note = f'<w:footnote w:id="1">{paragraph(run("Note") + sign.format("Ornaments", "F043"))}</w:footnote>'
+    doc = read(word(body + paragraph(run("End") + reference("footnote", 1)), fontTable=fonts, footnotes=note))
+    text = doc.content
+    assert "Berg und Tal" in text and "Not in the table\n" in text
+    assert "Known: α✓" in text and "A font of letters: A" in text and "A code of its own: →" in text
+    assert "Two words" in text and "| Cell | Crane |" in text and "[^1]: Note\n" in text + "\n"
+    [notice] = [said for said in doc.warnings if "symbol fonts" in said]
+    assert "Elsewhere & Co, Ornaments" in notice and "Letters" not in notice
+
+
+def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line, link = '<w:u w:val="single"/>', '<w:hyperlink w:anchor="top">{}</w:hyperlink>'.format
+    before = '<w:rPrChange w:id="1"><w:rPr><w:u w:val="single"/></w:rPr></w:rPrChange>'
+    less, more, blank = run("&lt;", line), run("&gt;", line), run(" ", line)
+    texts = {
+        run("0° &lt; θ ") + less + run(" 5°"): "0° < θ ≤ 5°",
+        more + run("60%"): "≥60%",
+        run("at") + blank + run(" &gt; ", line) + blank + run("4 µg"): "at  ≥  4 µg",
+        run("Both ") + less + run("2 and ") + more + run("1"): "Both ≤2 and ≥1",
+        run("Below ") + less + run("-5 °C"): "Below ≤-5 °C",
+        # An arrow, and a word between two signs.
+        run("Go on -") + more + run(" page 7"): "Go on -> page 7",
+        run("Back ") + less + run("- page 6"): "Back <- page 6",
+        run("Type ") + less + run("b") + more + run(" for bold"): "Type \\<b> for bold",
+        run("Type ") + less + run("i&gt; for italics"): "Type \\<i> for italics",
+        # The words beside it are underlined too, or there is no line.
+        run("p &lt; 5", line): "p < 5",
+        run("p", line) + blank + less + run(" 5"): "p < 5",
+        run("q ") + less + blank + run("5", line): "q < 5",
+        run("&lt;", '<w:u w:val="none"/>') + run("6"): "<6",
+        run("&lt;", before) + run("7"): "<7",
+        run("&lt;&lt;", line) + run("8"): "<<8",
+        # The line belongs to a link.
+        link(less) + run(" 1 2 ") + link(more): "< 1 2 >",
+    }
+    body = "".join(map(paragraph, texts)) + table([paragraph(more + run("155.0")), paragraph("mm")])
+    assert read(word(body)).content.split("\n\n") == [*texts.values(), "| ≥155.0 | mm |\n| --- | --- |"]
+
+
+def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
+    """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
+
+    def drawn(font, text, more="", names='w:ascii="{0}" w:hAnsi="{0}"'):
+        fonts = f"<w:rFonts {names.format(font)}/>"
+        return f"<w:r><w:rPr>{fonts}{more}</w:rPr><w:t>{text}</w:t></w:r>"
+
+    quotes = "WP TypographicSymbols"
+    greek = '<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr>'
+    lines = {
+        run("5 ") + drawn("Symbol", "m") + run("g"): "5 μg",
+        run("6 ") + drawn("WP MathA", "F") + run("g"): "6 µg",
+        drawn(quotes, "A") + run("NHTSA") + drawn(quotes, "=") + run("s") + drawn(quotes, "@"): "“NHTSA’s”",
+        drawn("Wingdings", "n o") + run(" Hall"): "◼ 🞏 Hall",
+        run("Below ") + drawn("WP MathA", "# 7 &lt; 8").replace(" 7 &lt; 8", ""): "Below ≤",
+        '<w:r><w:sym w:font="Monotype Sorts" w:char="F072"/></w:r>' + run(" No"): "❒ No",
+        drawn(quotes, "\uf041") + run("Code") + drawn(quotes, "\uf040"): "“Code”",
+        # The text goes on after a tab, and the change of another property says nothing of the font.
+        run("Bold ")
+        + drawn("Symbol", "a</w:t><w:tab/><w:t>b", "<w:rPrChange><w:rPr><w:b/></w:rPr></w:rPrChange>"): (
+            "Bold α\tβ"
+        ),
+        run("Google ") + drawn("Symbol", "a", '<w:rtl w:val="0"/>'): "Google α",
+        run("Sign ") + drawn("Symbol", "&lt; &amp;"): "Sign < &",
+        run("Other name ") + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name α",
+        # These are letters: of a font of letters, of the theme, of Arabic, and from before a change.
+        run("A ") + drawn("Symbola", "m"): "A m",
+        run("B ") + drawn("Symbol", "m", names='w:asciiTheme="minorHAnsi" w:ascii="{0}"'): "B m",
+        run("C ") + drawn("Symbol", "m", "<w:rtl/>"): "C m",
+        run("D ") + drawn("Arial", "m", f"<w:rPrChange>{greek}</w:rPrChange>"): "D m",
+        f"<w:pPr>{greek}</w:pPr>" + run("E m"): "E m",
+        run("F ") + drawn("Symbol", "é", names='w:ascii="{0}"'): "F é",
+    }
+    cells = [paragraph(run("Dose") + drawn("Symbol", "m")), paragraph("Day")]
+    body = "".join(map(paragraph, lines)) + table(cells)
+    doc = read(word(body))
+    assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ | Day |\n| --- | --- |"]
+    assert not [said for said in doc.warnings if "symbol fonts" in said]
+
+
+def test_letters_in_a_font_that_only_sounds_like_a_symbol_font():
+    """No font is called Wingdings2. Word takes another one, which has letters."""
+
+    def drawn(font, text):
+        return run(text, f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>')
+
+    font = '<w:font w:name="{}"><w:altName w:val="Calibri"/><w:charset w:val="{}"/></w:font>'.format
+    table = {"Wingdings2": "00", "SymbolMT": "00", "Wingdings3": "02", "WINGDINGS 2": "00", "Symbol": "00"}
+    lines = {
+        drawn("Wingdings2", "_ Wheelchair"): "_ Wheelchair",
+        drawn("SymbolMT", "300 mg/m²"): "300 mg/m²",
+        # A code is no letter, whatever the font.
+        drawn("Wingdings2", "\uf052") + run(" Bed"): "☑ Bed",
+        '<w:r><w:sym w:font="Wingdings2" w:char="F052"/></w:r>' + run(" Rail"): "☑ Rail",
+        run("5 ") + drawn("SymbolPS", "m") + run(" long"): "5 m long",
+        # These are symbol fonts, by their character set or by their name.
+        run("Up ") + drawn("Wingdings3", "h"): "Up 🡑",
+        drawn("WINGDINGS 2", "R") + run(" Mat"): "☑ Mat",
+        run("6 ") + drawn("Symbol", "m") + run("g"): "6 μg",
+    }
+    fonts = "".join(font(*entry) for entry in table.items())
+    doc = read(word("".join(map(paragraph, lines)), fontTable=fonts))
+    assert doc.content.replace("\\", "").split("\n\n") == list(lines.values())
+
+
 def test_notes_that_restart_keep_marks_of_their_own():
     first = run("First") + reference("footnote", 1)
     second = run("Second") + reference("footnote", 2) + run(" third") + reference("footnote", 3)
@@ -895,7 +1041,8 @@ def test_omml_math_preserves_operators_delimiters_and_structure():
         "(x+y)/2 + Alpha/Beta + (n, k)",
         "x_{0}^{n} √(u) √[3] (v)",
         "f(x) [1;2] y|",
-        "∑_{i=1}^{n} a ∫ t sin x lim_{n→∞} a",
+        # A reader of Markdown would take the two lines for the marks of text in italics.
+        r"∑\_{i=1}^{n} a ∫ t sin x lim\_{n→∞} a",
         "[a b] [c d]",
     ]
     assert "PhantomHidden" not in "\n".join(lines)
@@ -973,7 +1120,8 @@ def test_headings_carry_no_weight_of_their_own():
 
 def test_the_end_of_a_line_inside_the_text_of_a_run_is_one_line_end():
     typed = "first&#13;second&#13;&#10;third"
-    body = paragraph(typed) + paragraph(typed, '<w:outlineLvl w:val="0"/>') + table([paragraph(typed)])
+    cells = [paragraph(typed), paragraph("fourth")]
+    body = paragraph(typed) + paragraph(typed, '<w:outlineLvl w:val="0"/>') + table(cells)
     doc = read(word(body), include_table_cells=True)
     assert "\r" not in doc.content and doc.content.startswith("first\nsecond\nthird\n\n# first")
     assert next(line for line in doc.content.split("\n") if line.startswith("|")).count("third") == 1
@@ -1035,7 +1183,7 @@ def test_a_drop_cap_stands_in_its_word():
         # Other frames stand beside the text.
         cap("Note", "none") + paragraph("The mill was sold."),
         # Nothing follows the letters, or they are gone.
-        cap("Z", "drop") + table([paragraph("cell")]),
+        cap("Z", "drop") + table([paragraph("cell"), paragraph("beside")]),
         f'<w:p><w:pPr><w:framePr w:dropCap="drop"/></w:pPr>{deleted}</w:p>' + paragraph("Last."),
     ]
     assert read(word("".join(body), numbering=sheet)).content.split("\n\n") == [
@@ -1045,7 +1193,7 @@ def test_a_drop_cap_stands_in_its_word():
         "Note",
         "The mill was sold.",
         "Z",
-        "| cell |\n| --- |",
+        "| cell | beside |\n| --- | --- |",
         "Last.",
     ]
 
@@ -1062,7 +1210,7 @@ def test_the_title_of_a_word_file_is_a_heading(tmp_path):
     body += paragraph("For the harbour board", subtitle) + paragraph("", title)
     for part in ("Survey of the quay", "Cost of the work"):
         body += paragraph(part, heading) + paragraph(text)
-    body += table([paragraph("Annex", title)])
+    body += table([paragraph("Annex", title), paragraph("Plan")])
     path = tmp_path / "quay.docx"
     path.write_bytes(word(body, styles=styles))
     doc = doctwill.load(path)
@@ -1071,7 +1219,7 @@ def test_the_title_of_a_word_file_is_a_heading(tmp_path):
         "# Survey of the quay",
         "# Cost of the work",
     ]
-    assert "\n**For the harbour board**\n" in doc.content and "| Annex |" in doc.content
+    assert "\n**For the harbour board**\n" in doc.content and "| Annex | Plan |" in doc.content
     # A passage names the document by its title and not by its first chapter.
     [result] = doctwill.ingest(path)
     titles = {packet["document"].get("title") for _, packet in result.records()}
@@ -1141,22 +1289,21 @@ def slide_lines(*shapes, **options):
     return [line for line in read(deck("".join(shapes)), "a.pptx", **options).content.splitlines() if line]
 
 
-def test_shapes_keep_the_order_of_the_slide():
+def test_the_columns_of_a_slide_are_read_one_after_the_other():
     # Sorting by position would give Left, Right, 10, 20.
     left = [shape("Left", (0, 10, 40, 10)), shape("10", (0, 30, 40, 10))]
     right = [shape("Right", (60, 12, 40, 10)), shape("20", (60, 32, 40, 10))]
     assert slide_lines(*left, *right) == ["Left", "10", "Right", "20"]
-    assert slide_lines(group(*right), group(*left)) == ["Right", "20", "Left", "10"]
+    assert slide_lines(group(*right), group(*left)) == ["Left", "10", "Right", "20"]
     # A placeholder without a position of its own stays where it is.
     assert slide_lines(shape("Body", kind="body"), shape("Note", (0, 0, 40, 10))) == ["Body", "Note"]
 
 
-def test_a_drawing_listed_from_the_bottom_reads_from_the_top():
+def test_a_column_is_read_from_the_top_however_it_is_listed():
     words = ["Total", "12 %", "Pumps", "30 %", "Valves"]
     column = [shape(text, (0, 20 * i, 40, 15)) for i, text in enumerate(words)]
     assert slide_lines(*reversed(column)) == words
-    # One step up is no drawing: the order of the file stays.
-    assert slide_lines(*column[3:], *column[:3]) == words[3:] + words[:3]
+    assert slide_lines(*column[3:], *column[:3]) == words
 
 
 def test_every_title_and_no_hidden_shape_is_text():
@@ -1196,7 +1343,7 @@ def test_pictures_say_what_an_author_wrote():
         "C: the third pump",
     ]
     lines = slide_lines(shape("Pumps"), *map(picture, described))
-    assert lines == ["Pumps", "*Pump hall, 2019*", "*C: the third pump*"]
+    assert lines == ["Pumps", "<!-- picture: Pump hall, 2019 -->", "<!-- picture: C: the third pump -->"]
 
 
 def test_merged_cells_keep_their_lines_apart(tmp_path):
@@ -2456,6 +2603,6 @@ def test_pptx_alternate_content_inline_math_smartart_and_fallback_picture():
     assert "a^{2}" in doc.content
     assert "FALLBACK_SMARTART_EQ" not in doc.content
     assert "FALLBACK_3D_TEXT" in doc.content
-    assert "*Cube*" in doc.content
+    assert "<!-- picture: Cube -->" in doc.content
     assert any("slide 3: only pictures" in w for w in doc.warnings)
     assert not any("No text or picture in slide" in w for w in doc.warnings)

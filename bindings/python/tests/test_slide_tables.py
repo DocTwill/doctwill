@@ -36,7 +36,7 @@ def test_every_passage_of_a_slide_table_names_its_columns(tmp_path):
     found = []
     for packet in parts:
         lead, _, table = packet["text"].partition("\n")
-        assert lead == "Test plan" and table.splitlines()[0] == names
+        assert lead == "## Test plan" and table.splitlines()[0] == names
         found += table.splitlines()[2:]
         assert packet["evidence"][0]["slide"] == 1 and packet["evidence"][0]["bbox_pt"]
         assert packet["data"]["table"] == "table:1" and packet["data"]["shape"] == [ROWS + 2, 4]
@@ -44,3 +44,19 @@ def test_every_passage_of_a_slide_table_names_its_columns(tmp_path):
     # Each row can be found by itself, with the names of its columns.
     units = [unit["text"] for packet in item.chunks for unit in packet.units]
     assert any("Pressure / Burst" in unit and "Vessel 7" in unit for unit in units)
+
+
+def test_a_table_without_a_word_says_nothing(tmp_path):
+    book = Presentation()
+    for title, word in ("Grid", " "), ("Results", "Burst"):
+        slide = book.slides.add_slide(book.slide_layouts[5])
+        slide.shapes.title.text = title
+        table = slide.shapes.add_table(2, 2, 0, 2000000, 5000000, 2000000).table
+        table.cell(1, 1).text = word
+    book.save(tmp_path / "grid.pptx")
+    doc = doctwill.load(tmp_path / "grid.pptx")
+    lines = [line for line in doc.content.splitlines() if line]
+    assert lines == ["## Grid", "## Results", "|  |  |", "| --- | --- |", "|  | Burst |"]
+    assert len(doc.to_dict()["tables"]) == 1
+    (item,) = doctwill.ingest(tmp_path / "grid.pptx")
+    assert "|  |  |" not in item.chunks[0]["text"]

@@ -4,7 +4,7 @@
 //! With OCR, pictures among the parts are read where they stand.
 use super::{Node, html, html_reading, shallow, unseen};
 use crate::services::Session;
-use doctwill_core::{Builder, Kind, Result, Source};
+use doctwill_core::{Builder, Kind, Limits, Result, Source, marks};
 use mail_parser::{
     Addr, Address, DateTime, HeaderName, Message, MessagePart, MimeHeaders, PartType,
 };
@@ -74,6 +74,32 @@ pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Re
     Ok(())
 }
 
+/// A part of a web archive that is a page or a style sheet.
+pub(super) struct Part {
+    pub address: String,
+    pub text: String,
+    /// Whether it is a style sheet
+    pub style: bool,
+}
+
+/// The pages and style sheets of a web archive in their order, and whether one ends early.
+pub(super) fn archived(bytes: &[u8], limits: Limits) -> Result<(Vec<Part>, bool)> {
+    let (message, cut, _) = mime::parse(bytes, limits)?;
+    let parts = message.parts.iter().filter_map(|part| {
+        let (text, style) = match &part.body {
+            PartType::Html(text) => (text, false),
+            PartType::Text(text) if is(part, "text", "css") => (text, true),
+            _ => return None,
+        };
+        Some(Part {
+            address: part.content_location().unwrap_or_default().to_owned(),
+            text: text.clone().into_owned(),
+            style,
+        })
+    });
+    Ok((parts.collect(), cut))
+}
+
 struct Reader<'a, 's> {
     out: &'a mut Builder,
     /// With OCR, what reads the pictures shown in or attached to a message.
@@ -113,17 +139,13 @@ impl Reader<'_, '_> {
             (file, None) => file.map(clean),
         };
         if let Some(title) = title {
-            let marks = "#".repeat(usize::from(level));
-            self.out.block(
-                &format!("{marks} {title}"),
-                Kind::Heading,
-                at.clone(),
-                Some(level),
-            )?;
+            let mark = marks::own(&("#".repeat(usize::from(level)) + " "));
+            self.out
+                .prose(&(mark + &title), Kind::Heading, at.clone(), Some(level))?;
         }
         let lines = headers(message);
         if !lines.is_empty() {
-            self.out.block(&lines, Kind::Text, at.clone(), None)?;
+            self.out.prose(&lines, Kind::Text, at.clone(), None)?;
         }
         let pictures = pictures(message);
         let mut names = vec![];
@@ -153,8 +175,8 @@ impl Reader<'_, '_> {
                     if let Some(name) = part.attachment_name().map(clean)
                         && !name.is_empty()
                     {
-                        self.out
-                            .block(&format!("**{name}**"), Kind::Text, source(id), None)?;
+                        let name = marks::own("**") + &name + &marks::own("**");
+                        self.out.prose(&name, Kind::Text, source(id), None)?;
                     }
                     let parent = if place.is_some() { level } else { 0 };
                     self.text(part, text, source(id), parent)?;
@@ -196,7 +218,7 @@ impl Reader<'_, '_> {
             .collect();
         if !names.is_empty() {
             let text = format!("Attachments: {}", names.join(", "));
-            self.out.block(&text, Kind::Text, at, None)?;
+            self.out.prose(&text, Kind::Text, at, None)?;
         }
         for id in attached {
             if level >= MAX_LEVEL {
@@ -224,13 +246,9 @@ impl Reader<'_, '_> {
                         .map(|s| clean(&s))
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "text/plain".into());
-                    let marks = "#".repeat(usize::from(level + 1));
-                    self.out.block(
-                        &format!("{marks} {title}"),
-                        Kind::Heading,
-                        source(id),
-                        Some(level + 1),
-                    )?;
+                    let mark = marks::own(&("#".repeat(usize::from(level + 1)) + " "));
+                    self.out
+                        .prose(&(mark + &title), Kind::Heading, source(id), Some(level + 1))?;
                     self.text(part, text, source(id), level + 1)?;
                 }
                 _ => {}
@@ -280,7 +298,7 @@ impl Reader<'_, '_> {
             let text = text.trim();
             if !text.is_empty() {
                 self.words = true;
-                self.out.block(text, Kind::Text, source, None)?;
+                self.out.prose(text, Kind::Text, source, None)?;
             }
         }
         Ok(())
@@ -953,13 +971,20 @@ fn addresses_in(text: &str, found: &mut HashSet<String>) {
 fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)> {
     let mut pending = vec![(0, false, false)];
     let mut leaves = Vec::new();
+    let mut versions = html::Versions::new(out.limits);
     while let Some((id, other, version)) = pending.pop() {
         let Some(part) = message.parts.get(id) else {
             continue;
         };
         if let PartType::Multipart(children) = &part.body {
             let alternative = is(part, "multipart", "alternative");
-            let chosen = alternative.then(|| choose(message, children)).flatten();
+            let chosen = alternative
+                .then(|| choose(message, children, &mut versions))
+                .flatten();
+            // A program that shows the HTML version hides these.
+            let missing = chosen.map_or(0, |(_, missing)| missing);
+            crate::visibility::left_out(out, "words", missing);
+            let chosen = chosen.map(|(id, _)| id);
             for &child in children.iter().rev() {
                 let child = child as usize;
                 if child > id && Some(child) != chosen {
@@ -985,7 +1010,10 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
         }
         leaves.push((id, other));
     }
-    let hidden = hidden_pictures(message, &leaves, out)?;
+    let sheets = hidden_sheets(message);
+    leaves.retain(|(id, _)| !sheets.contains(id));
+    html::note_hidden(out, &[("sheets", sheets.len())]);
+    let hidden = hidden_pictures(message, &leaves, &sheets, out)?;
     let mut seen = HashSet::new();
     let mut duplicates = 0;
     let mut parts = Vec::new();
@@ -1020,11 +1048,36 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
     Ok((parts, duplicates))
 }
 
+/// The pages of a web archive that its first page names as hidden sheets of a workbook.
+fn hidden_sheets(message: &Message) -> HashSet<usize> {
+    let mut pages = message.parts.iter().enumerate().filter_map(|(id, part)| {
+        let PartType::Html(text) = &part.body else {
+            return None;
+        };
+        Some((id, text, part.content_location()))
+    });
+    let Some((_, main, _)) = pages.next() else {
+        return HashSet::new();
+    };
+    let mut pages = pages.peekable();
+    if pages.peek().is_none() {
+        return HashSet::new();
+    }
+    let hidden = super::workbooks::hidden_sheets(main);
+    let within = |place: &str| hidden.contains(super::workbooks::file_name(place));
+    pages
+        .filter(|(_, _, place)| place.is_some_and(within))
+        .map(|(id, ..)| id)
+        .collect()
+}
+
 /// Content-IDs and Content-Locations belong to this message only.
 /// Do not inspect the markup if there is no picture to resolve.
+/// What only the hidden `sheets` of a workbook show is hidden too.
 fn hidden_pictures(
     message: &Message,
     selected: &[(usize, bool)],
+    sheets: &HashSet<usize>,
     out: &mut Builder,
 ) -> Result<HashSet<usize>> {
     let pictures: Vec<_> = selected
@@ -1126,7 +1179,7 @@ fn hidden_pictures(
                 }
             }
             if !refs.is_empty() {
-                if !style && (unseen::within(element) || node.copy()) {
+                if sheets.contains(&index) || !style && (unseen::within(element) || node.copy()) {
                     if node.tag() == "img"
                         && selected.contains(&index)
                         && unseen.counts.iter().any(|c| c.0 == "pictures")
@@ -1292,9 +1345,15 @@ fn unescape(address: &[u8]) -> String {
 }
 
 /// The alternative to read: the first plain text that says something, as
-/// the plain text is what the sender wrote for every reader; otherwise the
-/// last part with something to show, as RFC 2046 puts the richest last.
-fn choose(message: &Message, children: &[u32]) -> Option<usize> {
+/// the plain text is what the sender wrote for every reader, unless a table
+/// makes sense only in the HTML version; otherwise the last part with
+/// something to show, as RFC 2046 puts the richest last. With the number of
+/// words that a plain version has beyond the HTML version read for a table.
+fn choose(
+    message: &Message,
+    children: &[u32],
+    versions: &mut html::Versions,
+) -> Option<(usize, usize)> {
     let parts: Vec<(usize, &MessagePart)> = children
         .iter()
         .filter_map(|&id| Some((id as usize, message.parts.get(id as usize)?)))
@@ -1311,11 +1370,47 @@ fn choose(message: &Message, children: &[u32]) -> Option<usize> {
         );
         text && !blank(part)
     };
-    parts
+    let plain = parts
         .iter()
-        .find(|(_, part)| is(part, "text", "plain") && shown(part) && !blank(part))
+        .find(|(_, part)| is(part, "text", "plain") && shown(part) && !blank(part));
+    if let Some((_, part)) = plain
+        && let PartType::Text(said) = &part.body
+    {
+        let rich = parts
+            .iter()
+            .rev()
+            .map(|&(id, _)| (id, pages(message, id)))
+            .find(|(_, pages)| !pages.is_empty());
+        if let Some((id, pages)) = rich
+            && let Some(missing) = versions.tell_more(&pages, said)
+        {
+            return Some((id, missing));
+        }
+    }
+    plain
         .or_else(|| parts.iter().rev().find(|(_, part)| readable(part)))
-        .map(|(id, _)| *id)
+        .map(|(id, _)| (*id, 0))
+}
+
+/// The HTML texts that a part shows, in order and with their numbers. It can hold them with their
+/// pictures.
+fn pages<'a>(message: &'a Message, id: usize) -> Vec<(usize, &'a str)> {
+    let (mut pages, mut pending) = (vec![], vec![id]);
+    while let Some(id) = pending.pop() {
+        let Some(part) = message.parts.get(id) else {
+            continue;
+        };
+        match &part.body {
+            PartType::Html(text) if shown(part) => pages.push((id, &**text)),
+            // A part stands behind the one that holds it.
+            PartType::Multipart(children) => {
+                let children = children.iter().rev().map(|&child| child as usize);
+                pending.extend(children.filter(|&child| child > id));
+            }
+            _ => (),
+        }
+    }
+    pages
 }
 
 fn flowed(format: &str) -> bool {
@@ -1371,7 +1466,7 @@ fn headers(message: &Message) -> String {
             lines.push(format!("Date: {date}"));
         }
     }
-    lines.join("  \n")
+    lines.join(&marks::own("  \n"))
 }
 
 /// Addresses as people write them: `Name <address>`, and groups as

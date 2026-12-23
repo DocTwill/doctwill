@@ -38,6 +38,45 @@ fn html(rows: &[&[&str]]) -> String {
 }
 
 #[test]
+fn a_question_goes_with_its_answers_or_is_said_again_above_the_rest_of_them() {
+    let doc = load(
+        "a.html",
+        &format!(
+            "<table>{}</table>",
+            html(&[
+                &["No", "Key", "Text"],
+                &["1.", "Who paints the shed?*2"],
+                &["", "A", "Anna"],
+                &["", "B", "Bela"],
+                &["2.", "Who counts the ropes?*2"],
+                &["", "A", "Carl"],
+                &["", "B", "Dora"],
+                &["", "C", "Emil"],
+                &["", "D", "Finn"],
+            ])
+        ),
+    );
+    let names = "No | Key | Text";
+    let ask = |n: usize, text: &str| format!("| {n}. | {text} | {text} |");
+    let second = ask(2, "Who counts the ropes?");
+    let first = ask(1, "Who paints the shed?") + "\n|  | A | Anna |\n|  | B | Bela |";
+    let rest = "|  | A | Carl |\n|  | B | Dora |\n|  | C | Emil |\n|  | D | Finn |";
+    // The second question has room below the first one, and its answers have not.
+    let cut = passages(&doc, 135, 135, 0).unwrap();
+    let texts: Vec<_> = cut.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            format!("{names}\n{first}"),
+            format!("{names}\n{second}\n{rest}")
+        ]
+    );
+    // The next passage cites the question that it took along.
+    let blocks = |at: usize| cut[at].block_ids.len();
+    assert_eq!((blocks(0), blocks(1)), (4, 5));
+}
+
+#[test]
 fn each_passage_names_the_table_the_columns_and_the_labels_above() {
     let rows = html(&[
         &["Region", "City", "2023", "2024"],
@@ -60,19 +99,20 @@ fn each_passage_names_the_table_the_columns_and_the_labels_above() {
              |  |  | 15.0 | 18 |\n| Asia |\n| East | Osaka | 7.5 | 9 |"
         )]
     );
-    let cut = texts(&doc, 88);
+    let cut = texts(&doc, 91);
     assert_eq!(
         cut,
         [
             format!("{names}\n| Europe |\n| North | Oslo | 12.5 | 14 |"),
-            // The row leaves out both labels that stand above it.
-            format!("{names}\n| Europe |\n| North |\n|  | Bergen | 2.5 | 4 |"),
-            // A sum without a label belongs to no city.
-            format!("{names}\n| Europe |\n|  |  | 15.0 | 18 |\n| Asia |"),
+            // The row leaves out both labels that stand above it. An empty cell tells the second
+            // one from a title as wide as the table.
+            format!("{names}\n| Europe |\n| North |  |\n|  | Bergen | 2.5 | 4 |"),
+            // A sum without a label belongs to no city. The next title goes with its rows.
+            format!("{names}\n| Europe |\n|  |  | 15.0 | 18 |"),
             format!("{names}\n| Asia |\n| East | Osaka | 7.5 | 9 |"),
         ]
     );
-    let all = passages(&doc, 88, 88, 0).unwrap();
+    let all = passages(&doc, 91, 91, 0).unwrap();
     // The caption is cited once, and no passage holds it alone. Repeated lines are not cited.
     let blocks: Vec<Vec<&str>> = (all.iter())
         .map(|p| {
@@ -87,8 +127,8 @@ fn each_passage_names_the_table_the_columns_and_the_labels_above() {
         [
             vec!["1", "2", "3", "4"],
             vec!["5"],
-            vec!["6", "7"],
-            vec!["8"]
+            vec!["6"],
+            vec!["7", "8"]
         ]
     );
     assert_eq!(
@@ -334,7 +374,7 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
         });
         let text: String = cells.collect();
         let doc = load("a.tsv", &text);
-        let (size, rule) = (40 + next(9000), next(2) == 0);
+        let (size, rule, unit) = (40 + next(9000), next(2) == 0, 100 * next(9));
         let calls = Cell::new(0);
         // A token has three bytes or so.
         let measure = |text: &str| {
@@ -347,7 +387,12 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
                 measure: &measure,
                 bytes,
             };
-            let style = Style { lead: "Plan", rule };
+            let style = Style {
+                lead: "Plan",
+                rule,
+                unit,
+                ..Style::default()
+            };
             let all = (0..doc.tables.len()).map(|at| table_pieces(&doc, at, &room, style).unwrap());
             let all = all.flatten().map(|p| (p.text, p.index, p.blocks));
             all.collect::<Vec<_>>()
@@ -358,6 +403,108 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
         idle += usize::from(calls.get() == 0);
     }
     assert!((100..500).contains(&idle), "{idle}");
+}
+
+/// Passages that a search reads in parts give the columns of a wide table in groups: each has the
+/// labels of the rows, and names that leave half of a part to the rows.
+#[test]
+fn a_wide_table_stands_in_groups_of_columns() {
+    let kinds = ["Weight", "Volume", "Load"];
+    let name = |c: usize| match c {
+        0 => "Yard".to_owned(),
+        1 => "Goods".to_owned(),
+        c => format!("{} of unit {c}", kinds[c % 3]),
+    };
+    let mut book = (0..42).map(name).collect::<Vec<_>>().join(",");
+    for r in 0..30 {
+        book += &format!("\nYard {},{}", r / 3, ["Steel", "Glass", "Wool"][r % 3]);
+        (2..42).for_each(|c| book += &format!(",{}", 1000 + 100 * r + c));
+    }
+    let doc = load("a.csv", &book);
+    let measure = |text: &str| text.len().div_ceil(3);
+    let (unit, all) = (240, 42);
+    for (size, whole) in [(4000, true), (1500, true), (500, false), (200, false)] {
+        let room = Room {
+            size,
+            measure: &measure,
+            bytes: true,
+        };
+        let style = Style {
+            rule: true,
+            unit,
+            ..Style::default()
+        };
+        let pieces = table_pieces(&doc, 0, &room, style).unwrap();
+        let mut shown = vec![0; 30 * all];
+        for piece in &pieces {
+            assert!(measure(&piece.text) <= size, "{size}: {}", piece.text);
+            let mut here = vec![0; 30];
+            for part in piece.text.split("\n\n") {
+                let mut lines = part.lines().map(|line| {
+                    let cells = line.trim_matches('|').split('|').map(str::trim);
+                    cells.map(str::to_owned).collect::<Vec<_>>()
+                });
+                let names = lines.next().unwrap();
+                assert!(
+                    measure(&names.join(" | ")) <= unit.min(size) / 2,
+                    "{names:?}"
+                );
+                assert!(names.len() > 2 && names[0] == "Yard" && names[1] == "Goods");
+                assert!(lines.next().unwrap().iter().all(|cell| cell == "---"));
+                for row in lines {
+                    let value = |c: usize| row[c].parse::<usize>().unwrap() - 1000;
+                    let r = value(2) / 100;
+                    assert_eq!(row[0], format!("Yard {}", r / 3));
+                    for c in 2..row.len() {
+                        assert_eq!((value(c) / 100, &names[c]), (r, &name(value(c) % 100)));
+                        shown[r * all + value(c) % 100] += 1;
+                        here[r] += 1;
+                    }
+                }
+            }
+            assert!(
+                !whole || here.iter().all(|count| [0, 40].contains(count)),
+                "{here:?}"
+            );
+        }
+        assert!(
+            (0..30 * all).all(|at| shown[at] == usize::from(at % all > 1)),
+            "{size}"
+        );
+    }
+}
+
+/// Long texts in few columns: what each row says stays together where its label is that of others too.
+#[test]
+fn rows_with_one_label_stay_whole() {
+    let mut book = "Fund,Who can ask for it and until when,What it pays,Where to ask".to_owned();
+    for r in 0..6 {
+        let who =
+            format!("Yards of group {r} on the river that were closed in month {r} ").repeat(2);
+        let pays = format!("Up to {r} crowns for each day without work in the yard ").repeat(3);
+        book += &format!("\nHelp for yards,{who},{pays},the office of the harbour");
+    }
+    let doc = load("a.csv", &book);
+    let measure = |text: &str| text.len().div_ceil(3);
+    for unit in [0, 160] {
+        let room = Room {
+            size: 240,
+            measure: &measure,
+            bytes: true,
+        };
+        let style = Style {
+            rule: true,
+            unit,
+            ..Style::default()
+        };
+        let pieces = table_pieces(&doc, 0, &room, style).unwrap();
+        for r in 0..6 {
+            let who = format!("group {r}");
+            let pays = format!("{r} crowns");
+            let lines = || pieces.iter().flat_map(|piece| piece.text.lines());
+            assert!(lines().any(|line| line.contains(&who) && line.contains(&pays)));
+        }
+    }
 }
 
 /// Every size holds, and no word of the table gets lost.
@@ -457,4 +604,53 @@ fn hostile_tables_take_bounded_time_and_room() {
             .iter()
             .all(|text| text.starts_with("a | b") || text.starts_with("| a"))
     );
+}
+
+/// The caller of a table that goes on over pages knows its caption, which can stand below it, and the
+/// names of its columns.
+#[test]
+fn a_caller_can_give_the_caption_and_the_names() {
+    let first = "<tr><th>Depot</th><th>Coal<br>(t)</th></tr><tr><td>Aldby</td><td>17</td></tr>";
+    let later: String = (1..=90)
+        .map(|n| format!("<tr><td>Depot {n}</td><td>{n}5</td></tr>"))
+        .collect();
+    let long = "Coal in the depots, counted by hand ".repeat(6);
+    let caption = long.trim();
+    let page = format!("<table>{first}</table><p>.</p><table>{later}</table><p>{caption}</p>");
+    let doc = load("a.html", &page);
+    let below = doc.tables[1].end_block;
+    assert_eq!(doc.plain_text(below).unwrap(), caption);
+    let measure = str::len;
+    let room = Room {
+        size: 900,
+        measure: &measure,
+        bytes: true,
+    };
+    let style = Style {
+        lead: "Yards",
+        rule: true,
+        unit: 0,
+        lines: true,
+        caption: &[below],
+        names: Some(&doc.tables[0].headers),
+        ..Style::default()
+    };
+    let pieces = table_pieces(&doc, 1, &room, style).unwrap();
+    assert!(pieces.len() > 1);
+    let names = "| Depot | Coal (t) |\n| --- | --- |\n";
+    for (n, piece) in pieces.iter().enumerate() {
+        // One passage gives the whole of a long caption and cites it, the others its start.
+        let shown = if n == 0 {
+            caption
+        } else {
+            piece.text.lines().nth(1).unwrap()
+        };
+        assert!(caption.starts_with(shown.trim_end_matches('…')));
+        let first: Vec<_> = piece.text.splitn(5, '\n').take(4).collect();
+        assert_eq!(first.join("\n") + "\n", format!("Yards\n{shown}\n{names}"));
+        assert_eq!(piece.blocks.contains(&below), n == 0);
+        assert!(piece.text.len() <= 900);
+    }
+    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+    assert!((1..=90).all(|n| text.matches(&format!("| Depot {n} |")).count() == 1));
 }

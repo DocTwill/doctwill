@@ -50,7 +50,7 @@ def test_direct_biff_replay_and_visibility(monkeypatch):
         list(table.iter_rows())
 
 
-def test_biff_engine_selection_and_fallback(monkeypatch):
+def test_only_a_named_engine_converts(monkeypatch):
     from doctwill.workbook import reader
 
     called = []
@@ -61,12 +61,19 @@ def test_biff_engine_selection_and_fallback(monkeypatch):
 
     monkeypatch.setattr(reader, "_from_xls", convert)
     blob = small_xls(formula=True)
-    with pytest.raises(doctwill.UnsupportedFormatError):
-        doctwill.read_workbook(blob, xls_engine="native")
+    for options in ({}, {"xls_engine": "auto"}, {"xls_engine": "native"}):
+        with doctwill.read_workbook(blob, include_formulas=True, **options) as book:
+            (sheet,) = book.sheets
+            assert sheet.formulas == {"C4": "=C3+1"} and sheet.merges == ("A1:C1",)
+            first, second = sheet.tables[0].iter_rows()
+            assert first.values == ("007", dt.date(2020, 1, 2), 99.75)
+            # The writer of this file leaves out what the formula gives.
+            assert second.values == ("002", None, None) and second.hidden
+            assert second.uncached_formulas == {"Price": "=C3+1"}
     assert not called
-    for data, engine in [(blob, "auto"), (small_xls(), "libreoffice")]:
+    for data in (blob, small_xls()):
         with pytest.raises(RuntimeError, match="compatibility"):
-            doctwill.read_workbook(data, xls_engine=engine)
+            doctwill.read_workbook(data, xls_engine="libreoffice")
     assert len(called) == 2
     with pytest.raises(ValueError, match="xls_engine"):
         doctwill.read_workbook(blob, xls_engine="unknown")
@@ -77,11 +84,12 @@ def test_biff_engine_selection_and_fallback(monkeypatch):
     [("max_rows", 1), ("max_cells", 3), ("max_columns", 2), ("max_value_bytes", 2), ("max_total_bytes", 30)],
 )
 def test_direct_biff_budgets(key, limit):
-    with pytest.raises(doctwill.WorkbookLimitError) as exc:
-        doctwill.read_workbook(
-            small_xls(), limits=doctwill.WorkbookLimits(**{key: limit}), xls_engine="native"
-        )
-    assert exc.value.limit == key
+    for formula in (False, True):
+        with pytest.raises(doctwill.WorkbookLimitError) as exc:
+            doctwill.read_workbook(
+                small_xls(formula), limits=doctwill.WorkbookLimits(**{key: limit}), xls_engine="native"
+            )
+        assert exc.value.limit == key
 
 
 @pytest.mark.parametrize("sep,quote", [(",", True), ("|", True), ("\t", False), ("；", True)])
@@ -162,29 +170,118 @@ def test_directory_batch_skips_invalid_members_and_filters(tmp_path):
     ]
 
 
-def test_center_across_selection_labels_do_not_fill_body_cells():
-    xlwt = pytest.importorskip("xlwt")
-    book = xlwt.Workbook()
-    sheet = book.add_sheet("Areas")
-    centered = xlwt.XFStyle()
-    centered.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
-    sheet.write_merge(0, 1, 0, 0, "ID")
-    sheet.write(0, 1, "Population", centered)
-    sheet.write(0, 2, "", centered)
-    sheet.write(1, 1, "Adults")
-    sheet.write(1, 2, "Children")
-    for r in (2, 3, 4):
-        sheet.write(r, 0, f"A-{r}")
-        sheet.write(r, 1, 140, centered)
-        sheet.write(r, 2, 25 if r != 3 else "", centered)
-    buf = io.BytesIO()
-    book.save(buf)
-    with doctwill.read_workbook(buf, xls_engine="native") as wb:
+KINDS = ["xls", "xls with a formula", "xlsx", "xml"]
+
+
+def centered_book(kind, rows, merges=()):
+    """A workbook of one sheet. A cell in a tuple is centered across the blank cells after it. The number of the
+    last cell can come from a formula, for such old workbooks take another way through the reader."""
+    out = io.BytesIO()
+    cells = [
+        (r, c, *(cell if isinstance(cell, tuple) else (cell, None)))
+        for r, row in enumerate(rows)
+        for c, cell in enumerate(row)
+        if cell is not None
+    ]
+    if kind == "xlsx":
+        with pytest.importorskip("xlsxwriter").Workbook(out) as book:
+            sheet, style = book.add_worksheet("Stores"), book.add_format({"center_across": True})
+            for r, c, value, centered in cells:
+                sheet.write(r, c, value, style if centered else None)
+            for area in merges:
+                sheet.merge_range(*area, rows[area[0]][area[1]])
+    elif kind == "xml":
+        lines = [""] * len(rows)
+        for r, c, value, centered in cells:
+            merge = "".join(f' ss:MergeDown="{a[2] - a[0]}"' for a in merges if a[:2] == (r, c))
+            data = f'<Data ss:Type="{"String" if isinstance(value, str) else "Number"}">{value}</Data>'
+            style = ' ss:StyleID="across"' * bool(centered)
+            lines[r] += f'<Cell ss:Index="{c + 1}"{style}{merge}>{data if value != "" else ""}</Cell>'
+        out.write(
+            (
+                '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+                'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles><Style ss:ID="across">'
+                '<Alignment ss:Horizontal="CenterAcrossSelection"/></Style></Styles><Worksheet ss:Name="Stores"><Table>'
+                + "".join(f"<Row>{line}</Row>" for line in lines)
+                + "</Table></Worksheet></Workbook>"
+            ).encode()
+        )
+    else:
+        xlwt = pytest.importorskip("xlwt")
+        book, plain, style = xlwt.Workbook(), xlwt.XFStyle(), xlwt.XFStyle()
+        sheet = book.add_sheet("Stores")
+        style.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
+        for r, c, value, centered in cells:
+            if kind != "xls" and (r, c) == cells[-1][:2]:
+                value = xlwt.Formula(f"{value}*1")
+            if not any(area[:2] == (r, c) for area in merges):
+                sheet.write(r, c, value, style if centered else plain)
+        for top, left, bottom, right in merges:
+            sheet.write_merge(top, bottom, left, right, rows[top][left])
+        book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_centered_labels_head_their_columns_on_each_level(kind):
+    names, halves = ("Bolts", "Nuts", "Rods"), ("in spring", "in fall")
+    rows = [["Stock of the year"], [None], ["Town", *halves * 3]]
+    for name in names:
+        rows[1] += [(name, True), ("", True)]
+    rows += [[town, *(r * c for c in range(1, 7))] for r, town in enumerate(("Tainan", "Hualien"), 3)]
+    with doctwill.read_workbook(centered_book(kind, rows)) as opened:
+        (table,) = opened.sheets[0].tables
+        named = [f"{name}/{half}" for name in names for half in halves]
+        assert [column.name for column in table.columns] == ["Town", *named]
+        assert [title.text for title in table.title_rows] == ["Stock of the year"]
+        assert opened.sheets[0].merges == ()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_center_across_selection_labels_do_not_fill_body_cells(kind):
+    rows = [["ID", ("Population", True), ("", True)], [None, "Adults", "Children"]]
+    rows += [[f"A-{r}", (140, True), ("" if r == 3 else 25, True)] for r in (2, 3, 4)]
+    with doctwill.read_workbook(centered_book(kind, rows, [(0, 0, 1, 0)])) as wb:
         sheet = wb.sheets[0]
         assert sheet.merges == ("A1:A2",)
         (table,) = sheet.tables
         assert [c.name for c in table.columns] == ["ID", "Population/Adults", "Population/Children"]
         assert list(table.iter_rows())[1].values == ("A-3", 140, None)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_centered_text_heads_only_the_blank_cells_right_after_it(kind):
+    """A cell without its alignment ends it, also a blank one, and none behind that belongs to it."""
+    rows = [
+        [None, ("Bolts", True), ("", True), "", ("", True), None, ("Rods", True), ("", True)],
+        ["Town", "in spring", "in fall", "sold", "left", "in all", "in spring", "in fall"],
+        ["Tainan", 1, 2, 3, 4, 5, 6, 7],
+        ["Hualien", 2, 3, 4, 5, 6, 7, 8],
+    ]
+    with doctwill.read_workbook(centered_book(kind, rows)) as opened:
+        (table,) = opened.sheets[0].tables
+        names = [column.name for column in table.columns]
+    assert names[:6] == ["Town", "Bolts/in spring", "Bolts/in fall", "sold", "left", "in all"]
+    assert names[6:] == ["Rods/in spring", "Rods/in fall"]
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_label_over_a_few_columns_begins_the_header_below_the_title(merged):
+    """With one label only, the row of the title was taken for the header."""
+    label = ["Answered"] if merged else [("Answered", True), ("", True)]
+    rows = [
+        ["Calls of the spring"],
+        [None, None, *label],
+        ["Agency", "Handled", "by itself", "by an officer", "Ended"],
+        ["North", 10, 4, 5, 1],
+        ["South", 20, 8, 9, 3],
+    ]
+    with doctwill.read_workbook(centered_book("xlsx", rows, [(1, 2, 1, 3)] * merged)) as opened:
+        (table,) = opened.sheets[0].tables
+        assert [title.text for title in table.title_rows] == ["Calls of the spring"]
+        assert table.header_rows == (2, 3)
+        names = [column.name for column in table.columns]
+        assert names == ["Agency", "Handled", "Answered/by itself", "Answered/by an officer", "Ended"]
 
 
 def test_csv_scan_kinds_and_multiline_stream():

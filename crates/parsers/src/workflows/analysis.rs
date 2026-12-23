@@ -6,10 +6,15 @@ mod things;
 
 use super::{
     lex::{self, Syntax, Words, identifier},
+    paths,
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
-    values::{self, Kept, public},
+    values::{self, Kept, Values, public},
     words::{self, Built, Teller},
+};
+use crate::folders::{
+    self, Last,
+    known::{self, Fact, Facts, Routes, Who},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -105,6 +110,9 @@ pub(super) struct Procedure {
     typed: HashSet<String>,
     #[serde(skip)]
     login: bool,
+    /// What its variables have to do with local paths.
+    #[serde(skip)]
+    routes: Routes,
 }
 
 #[derive(Serialize)]
@@ -190,12 +198,51 @@ pub(super) struct Symbols {
     qualified: Rc<HashSet<String>>,
     /// The constants that modules declare outside of their procedures.
     fixed: HashSet<String>,
+    /// The members of their records.
+    members: HashSet<String>,
     /// Procedures and those of their parameters that they use as a password.
     asked: HashSet<(usize, usize)>,
-    /// What all procedures use as passwords.
+    /// What the constants of the modules have to do with local paths.
+    routes: Routes,
+    /// What is known about the text of a parameter as a path.
+    handed: HashMap<(usize, usize), Facts>,
+    /// What all procedures use as passwords and in their paths.
     kept: Rc<Kept>,
 }
 impl Symbols {
+    /// What a procedure does with the text that it gets there, as far as that is a path.
+    pub fn handed(&self, called: usize, at: usize) -> Facts {
+        self.handed.get(&(called, at)).copied().unwrap_or_default()
+    }
+    /// What a procedure gets in a call, and for which of its parameters.
+    pub fn given<'t, 'a>(
+        &self,
+        called: usize,
+        mut args: &'t Words<'a>,
+    ) -> Vec<(&'t Words<'a>, Option<usize>)> {
+        let (names, mut all) = (self.params.get(called), vec![]);
+        while !args.is_empty() {
+            let first = args.first_arg();
+            let own = |name: &String| name.eq_ignore_ascii_case(first.raw(0));
+            all.push(match first.key(1) {
+                ":=" => (&first[2..], names.and_then(|all| all.iter().position(own))),
+                _ => (first, Some(all.len())),
+            });
+            args = args.get(first.len() + 1..).unwrap_or_default();
+        }
+        all
+    }
+    /// Whether a call can hand over a path. In another one of the same procedure the beginning of a
+    /// path can stand where this one has a word.
+    pub fn local(&self, values: &Values, called: usize, args: &Words) -> bool {
+        let home = |at| self.handed(called, at).has(Fact::Home);
+        let given = self.given(called, args);
+        let mut begins = given
+            .iter()
+            .filter(|(_, at)| at.is_some_and(home))
+            .peekable();
+        begins.peek().is_none() || begins.any(|(value, _)| !paths::other(values, value))
+    }
     /// Whether a procedure gets a password there, by its name or by what it is used for.
     pub fn asks(&self, called: usize, at: usize) -> bool {
         let name = self.params.get(called).and_then(|all| all.get(at));
@@ -426,7 +473,67 @@ fn passwords(entries: &mut [Procedure], symbols: &mut Symbols) {
     let names = entries.iter().flat_map(|p| p.secrets.iter());
     let names = names.filter(known).cloned().collect();
     let texts = entries.iter_mut().flat_map(|p| p.kept.drain(..));
-    symbols.kept = Rc::new(Kept::new(names, texts.collect()));
+    let texts = texts.collect();
+    let routes = routes(entries, symbols);
+    symbols.kept = Rc::new(Kept::new(names, texts, routes));
+}
+
+/// Which names the procedures of a project share, for what they say about local paths.
+struct Shared<'a> {
+    entries: &'a [Procedure],
+    symbols: &'a Symbols,
+    /// Procedures that get something.
+    gets: HashSet<String>,
+}
+impl known::Scopes for Shared<'_> {
+    fn shared(&self, at: usize, name: &str) -> bool {
+        // What a function gives has its name.
+        let known = [
+            &self.symbols.variables,
+            &self.symbols.fixed,
+            &self.symbols.names,
+        ];
+        let has = |p: &Procedure| {
+            let gets = |(own, _): &(String, bool)| own.to_lowercase() == name;
+            p.own.iter().any(|(own, _)| own == name) || p.gets.iter().any(gets)
+        };
+        known.iter().any(|all| all.contains(name)) && !self.entries.get(at).is_some_and(has)
+    }
+    fn whole(&self, name: &str) -> bool {
+        !self.gets.contains(name)
+    }
+    fn parameter(&self, called: usize, at: usize) -> Option<String> {
+        Some(self.symbols.params.get(called)?.get(at)?.to_lowercase())
+    }
+    fn member(&self, name: &str) -> bool {
+        self.symbols.members.contains(name)
+    }
+}
+
+/// Draw all conclusions about local paths.
+fn routes(entries: &mut [Procedure], symbols: &mut Symbols) -> Routes {
+    let mut routes: Vec<_> = entries
+        .iter_mut()
+        .map(|p| std::mem::take(&mut p.routes))
+        .chain([std::mem::take(&mut symbols.routes)])
+        .collect();
+    let gets = entries.iter().filter(|p| !p.gets.is_empty());
+    let shared = Shared {
+        entries,
+        symbols,
+        gets: gets.map(|p| p.name.to_lowercase()).collect(),
+    };
+    let all = known::solve(&mut routes, &shared);
+    for (i, (p, routes)) in entries.iter_mut().zip(routes).enumerate() {
+        for (at, name) in symbols.params.get(i).into_iter().flatten().enumerate() {
+            let facts = routes.of(&name.to_lowercase());
+            if !facts.is_empty() {
+                symbols.handed.insert((i, at), facts);
+            }
+        }
+        p.routes = routes;
+    }
+    all
 }
 
 pub(super) fn procedures(
@@ -598,6 +705,7 @@ fn trace(
             state.inline = false;
             state.nested = false;
             state.lead.clear();
+            state.places.masks.clear();
             if tokens.is_empty() {
                 if let Some(p) = current.as_deref_mut() {
                     p.stopped_at.get_or_insert(start);
@@ -681,6 +789,18 @@ fn trace(
                         }
                     }
                     state.places.values.secrets = std::mem::take(&mut proc.secrets);
+                    state.places.values.routes = std::mem::take(&mut proc.routes);
+                    state.places.values.routes.learns = collect;
+                    if !state.params.is_empty() {
+                        state.places.values.routes.result = words.key(i).to_owned();
+                    }
+                    if words.key(0) == "property"
+                        && words.key(1) != "get"
+                        && let Some((value, _)) = proc.gets.last()
+                    {
+                        let routes = &mut state.places.values.routes;
+                        paths::property(words.key(i), &value.to_lowercase(), routes);
+                    }
                     state.places.login = proc.login;
                     state.places.typed = std::mem::take(&mut proc.typed);
                     current = Some(proc);
@@ -693,7 +813,9 @@ fn trace(
                         same_case = words.key(2) == "text";
                     }
                     if words.key(0) == "const" && conditional == 0 {
+                        state.places.values.routes.learns = collect;
                         state.constant(words, true);
+                        symbols.routes.take(&mut state.places.values.routes);
                         if collect && symbols.fixed.len() < PROCEDURES {
                             symbols.fixed.insert(words.key(1).into());
                         }
@@ -710,6 +832,11 @@ fn trace(
                     match (words.key(0), words.key(1)) {
                         ("type", _) => fields = true,
                         ("end", "type") => fields = false,
+                        (name, "as" | "(") if fields => {
+                            if collect && symbols.members.len() < PROCEDURES {
+                                symbols.members.insert(name.to_owned());
+                            }
+                        }
                         ("const" | "enum" | "declare" | "event", _) => (),
                         (first, _) if !fields && (first == "dim" || words.len() < t.len()) => {
                             let names = if first == "dim" { &words[1..] } else { words };
@@ -740,7 +867,12 @@ fn trace(
                     continue;
                 };
                 proc.end_line = end;
-                if words.key(0) == "end" && words.key(1) == proc.kind {
+                // Code can have a number before each statement, or one alone on a line. It matters
+                // only where a jump goes to it.
+                let whole = t.len();
+                let numbered = part == 0 && number(t.raw(0));
+                let (place, t) = t.split_at(usize::from(numbered));
+                if t.key(0) == "end" && t.key(1) == proc.kind {
                     state.finish(proc);
                     current = None;
                     continue;
@@ -749,17 +881,14 @@ fn trace(
                     continue;
                 }
                 state.compiled = conditional > 0;
-                // Old code has a number before a statement. It matters only where a jump goes to it.
-                let whole = t.len();
-                let mut t = t;
-                if part == 0 && t.len() > 1 && number(t.raw(0)) {
-                    if state.targets.contains(t.key(0)) {
-                        state.arrives();
-                        let depth = state.depth();
-                        let text = format!("{}:", t.raw(0));
-                        proc.steps.push(Step::flow(start, text, depth));
-                    }
-                    t = &t[1..];
+                if numbered && state.targets.contains(place.key(0)) {
+                    state.arrives();
+                    let depth = state.depth();
+                    let text = format!("{}:", place.raw(0));
+                    proc.steps.push(Step::flow(start, text, depth));
+                }
+                if t.is_empty() {
+                    continue;
                 }
                 if part == 0
                     && t.len() == 1
@@ -814,7 +943,7 @@ fn trace(
                 let dynamic = line.proc.dynamic_lines.len();
                 let refs = line.proc.references.len();
                 let valid = line
-                    .statement(t, part == 0 && t.len() < tokens.len())
+                    .statement(t, part == 0 && whole < tokens.len())
                     .is_some();
                 line.uncertain(t, previous);
                 // A line whose value or condition nothing needs is not open.
@@ -1153,7 +1282,8 @@ impl State {
             }
         }
     }
-    fn assign(&mut self, key: &str, args: &Words, context: &Context) {
+    fn assign(&mut self, word: &lex::Token, args: &Words, context: &Context) {
+        let key = word.key.as_ref();
         let append = self.places.append_source(args, context);
         if let Some(n) = self.places.values.number(args).filter(|_| args.len() < 3) {
             self.counts(key, Some(n));
@@ -1171,7 +1301,7 @@ impl State {
         if let Some(place) = append {
             self.places.append_rows.insert(key.into(), place);
         }
-        self.places.values.assignment(key, args, false);
+        self.places.values.assignment(word, args, false);
     }
     fn switch(&mut self, book: Book) {
         self.change(Update::Active);
@@ -1314,9 +1444,9 @@ impl State {
             && identifier(t.raw(1))
         {
             if global {
-                self.places.values.assignment(t.key(1), &t[at + 1..], true);
+                self.places.values.assignment(&t[1], &t[at + 1..], true);
             } else {
-                self.places.values.assignment(t.key(1), &t[at + 1..], false);
+                self.places.values.assignment(&t[1], &t[at + 1..], false);
             }
             if self.places.values.text(&t[1..2]).is_none() {
                 self.places.values.unknown.insert(t.key(1).into());
@@ -1330,6 +1460,7 @@ impl State {
         }
         if self.collect {
             proc.secrets = std::mem::take(&mut self.places.values.secrets);
+            proc.routes = std::mem::take(&mut self.places.values.routes);
             let safe = |key: &String| !self.places.outer.contains_key(key);
             let free = |key: &String| {
                 let shared = self.shared.as_ref().is_none_or(|all| all.contains(key));
@@ -1389,19 +1520,16 @@ impl State {
         self.change(Update::Globals);
         // Only a variable on its own, or an entry of one, can be changed there. An expression
         // such as `sheet.Cells(1, 2).Value` hands over a copy.
-        let mut rest = arguments(args);
-        let mut place = 0;
-        while !rest.is_empty() {
-            let first = rest.first_arg();
-            let (value, at) = if first.key(1) == ":=" {
-                let name = |name: &String| name.eq_ignore_ascii_case(first.raw(0));
-                let names = symbols.params.get(index);
-                (&first[2..], names.and_then(|all| all.iter().position(name)))
-            } else {
-                (first, Some(place))
-            };
-            place += 1;
+        for (value, at) in symbols.given(index, arguments(args)) {
             // What the first pass has shown to stay the same there.
+            if self.collect
+                && let Some(at) = at
+            {
+                let values = &mut self.places.values;
+                values.learn(|values, routes| {
+                    paths::learn(values, value, Who::Param(index, at), routes);
+                });
+            }
             let changes = |at: usize| symbols.changes.get(index)?.get(at).copied();
             let kept = at.and_then(changes) == Some(false);
             let whole = value.len() == 1 || value.after(1) == value.len();
@@ -1412,7 +1540,6 @@ impl State {
                     tally.passed.push((index, at));
                 }
             }
-            rest = rest.get(first.len() + 1..).unwrap_or_default();
         }
     }
     fn forget(&mut self) {
@@ -1603,12 +1730,16 @@ impl Line<'_> {
         });
     }
     /// A variable, a list or a constant gets a value. Steps that nothing else names are left out.
-    fn sets(&mut self, key: &str, text: String, uses: Vec<String>) {
-        let hidden = values::private(key) || self.state.places.values.secret(key);
+    fn sets(&mut self, word: &lex::Token, text: String, uses: Vec<String>) {
+        let (name, key) = (word.raw, word.key.as_ref());
+        let known = &self.state.places.values;
+        let hidden = values::private(key)
+            || known.secret(key)
+            || known.private(name) && values::shows(&text);
         let (text, uses) = match hidden {
             true => {
                 self.proc.untold.insert(self.number);
-                (format!("sets {key} to a value that is not shown"), vec![])
+                (format!("sets {name} to a value that is not shown"), vec![])
             }
             false => (text, uses),
         };
@@ -1668,6 +1799,65 @@ impl Line<'_> {
         self.proc.steps.last_mut().unwrap().target = Some(index);
         self.state.called(index, args, self.symbols);
         true
+    }
+    /// The texts that go to procedures of the project within a statement, by what these do with them.
+    fn hands(&mut self, t: &Words) {
+        let (symbols, collect) = (self.symbols, self.state.collect);
+        // The first pass knows the calls that belong to nothing from elsewhere.
+        let none = match collect {
+            true => t.position(".").is_none(),
+            false => symbols.handed.is_empty(),
+        };
+        if none || paths::deep(t) {
+            return;
+        }
+        let mut alone = true;
+        for i in 0..t.len() {
+            alone = alone && (t.key(i) == "." || identifier(t.raw(i)));
+            let member = i > 0 && t.key(i - 1) == ".";
+            let open = t.key(i + 1) == "(";
+            // `store.Save "Slips", 7`
+            let calls = open || alone && member && !matches!(t.key(i + 1), "" | "." | "=");
+            if !calls || collect && !member || !symbols.names.contains(t.key(i)) {
+                continue;
+            }
+            let name = t.raw(i);
+            let called = match member {
+                false => symbols.lookup(&self.proc.module, name),
+                true => (i > 1)
+                    .then(|| symbols.lookup("", &format!("{}.{name}", t.raw(i - 2))))
+                    .flatten()
+                    .or_else(|| paths::own(t.key(i)).then(|| symbols.lookup("", name))?),
+            };
+            let Some(called) = called else {
+                continue;
+            };
+            let args = match open {
+                true => t[i + 1..].arguments().0,
+                false => &t[i + 1..],
+            };
+            let places = &mut self.state.places;
+            if !collect && !symbols.local(&places.values, called, args) {
+                continue;
+            }
+            for (value, at) in symbols.given(called, args) {
+                let Some(at) = at.filter(|_| !value.is_empty()) else {
+                    continue;
+                };
+                if collect {
+                    let learn = |values: &Values, routes: &mut Routes| {
+                        paths::learn(values, value, Who::Param(called, at), routes);
+                    };
+                    places.values.learn(learn);
+                } else if let facts = symbols.handed(called, at)
+                    && !facts.is_empty()
+                {
+                    places
+                        .masks
+                        .extend(paths::given(&places.values, value, facts));
+                }
+            }
+        }
     }
     fn reads(&mut self, t: &Words) {
         let mut i = 0;
@@ -1769,6 +1959,16 @@ impl Line<'_> {
         for (i, word) in t.iter().enumerate() {
             if word.key == "string literal" {
                 self.proc.login = self.proc.login || values::asks(word.raw);
+                // `cfg("gmailPw") = "…"` and `Save "App", "userPin", "…"`
+                let name = word.raw.trim_matches('"');
+                let between = |t: &&lex::Token| {
+                    let field = matches!(&*t.key, "value" | "value2" | "text" | "caption");
+                    field || matches!(&*t.key, ")" | "." | "=" | "<>" | ",")
+                };
+                let at = i + 1 + t[i + 1..].iter().take_while(between).count();
+                if t.key(at) == "string literal" && identifier(name) && values::entry(name) {
+                    self.keeps(&t[at..=at]);
+                }
             }
             if !identifier(word.raw) {
                 continue;
@@ -1851,6 +2051,15 @@ impl Line<'_> {
         if self.state.collect {
             self.hides(t);
         }
+        let places = &mut self.state.places;
+        if self.state.collect {
+            places
+                .values
+                .learn(|values, routes| paths::collect(values, t, routes));
+        } else {
+            places.masks.extend(paths::masks(&places.values, t));
+        }
+        self.hands(t);
         match (t.key(0), t.key(1)) {
             ("attribute", _) => {
                 if t.key(1) == self.proc.name.to_lowercase()
@@ -2272,6 +2481,10 @@ impl Line<'_> {
                 self.state.change(Update::Variable(t.key(at - 1)));
             }
         }
+        if self.state.collect {
+            let values = &mut self.state.places.values;
+            values.learn(|values, routes| paths::fills(values, t, routes));
+        }
         if t.key(0) == "exit" {
             if matches!(t.key(1), "sub" | "function" | "property") {
                 self.add("exit", "exits the procedure".into());
@@ -2327,7 +2540,9 @@ impl Line<'_> {
                         false,
                     )
                 } else {
-                    let told = self.gains(&display, &t[..3], rhs);
+                    let told = self.gains(&display, &t[..3], rhs).filter(|(text, _)| {
+                        !(self.state.places.values.private(t.raw(2)) && values::shows(text))
+                    });
                     self.covers(told.is_some(), rhs);
                     match told {
                         Some((text, uses)) => (text, uses, true),
@@ -2481,10 +2696,10 @@ impl Line<'_> {
             self.covers(told.is_some(), &t[at + 1..]);
             self.state.change(Update::Variable(t.key(0)));
             match told {
-                Some((text, uses)) => self.sets(t.key(0), text, uses),
+                Some((text, uses)) => self.sets(&t[0], text, uses),
                 None if self.state.places.holds(t.key(0)).is_some() => {
                     let text = format!("changes {} in a way that has no words here", t.raw(0));
-                    self.sets(t.key(0), text, vec![]);
+                    self.sets(&t[0], text, vec![]);
                     self.proc.untold.insert(self.number);
                 }
                 None => (),
@@ -2527,7 +2742,7 @@ impl Line<'_> {
                 let text = format!("sets {} to {}", t.raw(0), p.words());
                 let uses = p.uses.clone();
                 self.state.bind(key, p);
-                self.sets(key, text, uses);
+                self.sets(&t[0], text, uses);
                 if !told {
                     self.proc.untold.insert(self.number);
                 }
@@ -2540,7 +2755,7 @@ impl Line<'_> {
                     self.state.places.aliases.insert(key.into(), place);
                 }
                 self.proc.dynamic_lines.insert(self.number);
-                self.sets(key, format!("sets {} to {text}", t.raw(0)), uses);
+                self.sets(&t[0], format!("sets {} to {text}", t.raw(0)), uses);
             } else if rhs.key(0) == "createobject"
                 && rhs.raw(2).eq_ignore_ascii_case("\"ADODB.Connection\"")
                 || rhs.key(0) == "new" && rhs.key(1) == "adodb" && rhs.key(3) == "connection"
@@ -2573,13 +2788,17 @@ impl Line<'_> {
                         ("something that has no words here".to_owned(), vec![])
                     }),
                 };
-                self.sets(key, format!("sets {} to {what}", t.raw(0)), uses);
+                self.sets(&t[0], format!("sets {} to {what}", t.raw(0)), uses);
             }
         } else {
             let result = self.proc.kind == "function" && self.proc.name.eq_ignore_ascii_case(key);
             let told = self.gains(t.raw(0), &t[..1], rhs);
             self.covers(told.is_some(), rhs);
-            self.state.assign(key, rhs, self.context);
+            self.state.assign(&t[0], rhs, self.context);
+            // What a function gives whose name speaks of a password can be one.
+            let told = told.filter(|(text, _)| {
+                !(result && self.state.places.values.private(t.raw(0)) && values::shows(text))
+            });
             let known = told.is_some();
             let (text, uses) = told.unwrap_or_else(|| {
                 (
@@ -2595,7 +2814,7 @@ impl Line<'_> {
                     self.dynamic();
                 }
             } else {
-                self.sets(key, text, uses);
+                self.sets(&t[0], text, uses);
                 if !known {
                     self.proc.untold.insert(self.number);
                 }
@@ -2905,7 +3124,10 @@ impl Line<'_> {
                     _ => "",
                 };
                 let (detail, uses) = match self.state.places.path_text(dest) {
-                    Some(s) => (format!(" to {s}{fmt}"), vec![]),
+                    Some(s) => {
+                        let file = folders::path(&s, Last::File);
+                        (format!(" to {file}{fmt}"), vec![])
+                    }
                     None => {
                         let told = self.built(Built::File, dest);
                         self.covers(told.is_some(), dest);
@@ -3078,6 +3300,7 @@ impl Line<'_> {
                 .any(|s| s.trim().to_ascii_lowercase().starts_with("driver="))
             && let Some(file) = values::database_file(&text)
         {
+            let file = folders::path(file, Last::File);
             self.add("database", format!("opens database file {file}"));
             return true;
         }
@@ -3088,6 +3311,7 @@ impl Line<'_> {
                     let text = values.expression(expr, true);
                     let file = text.as_deref().and_then(values::database_file);
                     if let Some(file) = file {
+                        let file = folders::path(file, Last::File);
                         self.add("database", format!("opens database file {file}"))
                     } else {
                         self.dynamic();
@@ -3255,7 +3479,8 @@ impl Line<'_> {
     /// A step about a file, whose name nothing here may give as a whole.
     fn file(&mut self, action: &'static str, verb: &str, path: Option<String>, name: &Words) {
         if let Some(path) = path {
-            return self.add(action, format!("{verb} file {path}"));
+            let file = folders::path(&path, Last::File);
+            return self.add(action, format!("{verb} file {file}"));
         }
         let told = self.built(Built::File, name);
         self.covers(told.is_some(), name);

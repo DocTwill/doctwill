@@ -1,7 +1,7 @@
 //! The tree orders marked items. Within one item, a column cut before
 //! the tree walk can separate the beginning and end of a printed line.
 
-use crate::pipeline::{OrderedTextSpan, ReadingOrderSource};
+use crate::pipeline::{OrderedTextSpan, ReadingOrderSource, StructRole};
 
 fn ordinary(s: &OrderedTextSpan) -> bool {
     let run = &s.span;
@@ -89,6 +89,52 @@ fn stack(spans: &[&OrderedTextSpan], group: &[(usize, usize)]) -> bool {
     }
     let right = spans[ink[ink.len() - 1]].span.bbox.right();
     torn && previous.is_none_or(|(x, end)| right > x && left < end)
+}
+
+/// The blanks that say nothing: those without a mark in the middle of a marked item, since a file can
+/// write the blanks between the words of a page once more, in a layer that its tags leave out; and
+/// between two lines those that the tags call an item, as an empty paragraph of a list is, and those
+/// that a line paints before the sign of its item.
+pub(super) fn loose_blanks(
+    spans: &[&OrderedTextSpan],
+    is_sign: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    let mut out = vec![false; spans.len()];
+    let mut last: Option<usize> = None;
+    let words = (0..spans.len()).filter(|&at| !spans[at].span.text.trim().is_empty());
+    for at in words.chain([spans.len()]) {
+        let from = last.replace(at);
+        let (before, after) = (from.map(|from| spans[from]), spans.get(at));
+        let block = after.and_then(|s| s.block_id);
+        let inside = block.is_some() && before.is_some_and(|s| s.block_id == block);
+        let beside = |a: &OrderedTextSpan| {
+            after.is_some_and(|b| {
+                super::baseline_distance(&a.span, &b.span) < 0.5 * b.span.font_size.max(1.)
+            })
+        };
+        let line = before.is_some_and(beside);
+        let from = from.map_or(0, |from| from + 1);
+        let sign = !line && from < at && at < spans.len() && is_sign(at);
+        for n in from..at {
+            let item = !line && has_item_role(spans[n]);
+            out[n] = inside && spans[n].block_id.is_none() || item || sign && beside(spans[n]);
+        }
+    }
+    out
+}
+
+/// Whether the tags of a document say that a run is in an item of a list.
+pub(super) fn has_item_role(run: &OrderedTextSpan) -> bool {
+    use StructRole::{ListItem, ListItemBody, ListItemLabel};
+    matches!(
+        run.struct_role,
+        Some(ListItem | ListItemBody | ListItemLabel)
+    )
+}
+
+/// Whether the tags of a document make one item of a list of two runs.
+pub(super) fn in_one_item(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
+    has_item_role(a) && has_item_role(b) && a.block_id.is_some() && a.block_id == b.block_id
 }
 
 pub(super) fn keep_line_ends(spans: &mut [&OrderedTextSpan]) {
@@ -231,7 +277,8 @@ pub(super) fn keep_line_ends(spans: &mut [&OrderedTextSpan]) {
 mod tests {
     use super::*;
     use crate::geometry::Rect;
-    use crate::layout::TextSpan;
+    use crate::layout::{FontWeight, TextSpan};
+    use crate::pipeline::converters::{MarkdownOutputConverter, OutputConverter};
     use crate::pipeline::ReadingOrderInfo;
     use crate::structure::McidScope;
 
@@ -249,6 +296,99 @@ mod tests {
             sequence,
             ReadingOrderInfo::structure_tree(),
         )
+    }
+
+    /// The Markdown of runs: a place, words and the marked item that holds them. Two stars begin bold words.
+    fn listed(runs: &[(f32, f32, &str, Option<u32>)]) -> String {
+        let runs: Vec<_> = (runs.iter().enumerate())
+            .map(|(n, &(x, y, words, item))| {
+                let mut run = run(n, x, y);
+                let bold = words.strip_prefix("**");
+                run.span.font_weight = bold.map_or(FontWeight::Normal, |_| FontWeight::Bold);
+                run.span.text = bold.unwrap_or(words).into();
+                run.span.bbox.width = 5.0 * run.span.text.len() as f32;
+                run.block_id = item;
+                run.struct_role = item.map(|_| StructRole::ListItemBody);
+                run
+            })
+            .collect();
+        let mut config = crate::pipeline::TextPipelineConfig::default();
+        config.output.detect_headings = true;
+        let converter = MarkdownOutputConverter::new();
+        converter.convert(&runs, &config).unwrap()
+    }
+
+    #[test]
+    fn the_sign_of_an_item_waits_for_the_words_beside_it() {
+        // The words have no mark, or stand far from the sign of the item, which is a blank here.
+        for (sign, x, own) in [("•", 28., false), ("•", 48., true), (" ", 28., true)] {
+            let mut runs = Vec::new();
+            for (n, words) in ["Flour from the mill", "Butter and honey"]
+                .iter()
+                .enumerate()
+            {
+                let (y, item) = (100. - 14. * n as f32, Some(n as u32 + 1));
+                runs.push((10., y, sign, item));
+                runs.push((16., y, " ", item));
+                runs.push((x, y, *words, item.filter(|_| own)));
+            }
+            let text = listed(&runs).replace("\n\n", "\n");
+            assert_eq!(
+                text.trim(),
+                "- Flour from the mill\n- Butter and honey",
+                "{sign:?} {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn blanks_that_the_tags_call_an_item_are_none() {
+        let runs = [
+            (10., 100., "•", Some(1)),
+            (20., 100., "Flour from the mill", Some(1)),
+            (10., 86., " ", Some(2)),
+            (10., 72., "  ", Some(3)),
+            (10., 30., "They are counted each month.", None),
+            (10., 16., " ", Some(4)),
+        ];
+        let text = "- Flour from the mill\n\nThey are counted each month.";
+        assert_eq!(listed(&runs).trim(), text);
+    }
+
+    #[test]
+    fn a_line_without_a_sign_goes_on_with_the_item_that_the_tags_make_of_both() {
+        // The lines of the page stand two lines apart, those of one item too. The first one is shorter
+        // than the last, so it does not show by its place that the next one goes on with it.
+        let one =
+            "- Flour from the mill and from the shop\n- Butter and honey of the farm beside it";
+        let two =
+            "- Flour from the mill\n- and from the shop\n- Butter and honey of the farm beside it";
+        for (item, expected) in [(Some(1), one), (Some(3), two)] {
+            let runs = [
+                (10., 100., "•", Some(1)),
+                (20., 100., "Flour from the mill", Some(1)),
+                (20., 76., "and from the shop", item),
+                (10., 52., "•", Some(2)),
+                (20., 52., "Butter and honey of the farm beside it", Some(2)),
+            ];
+            let text = listed(&runs).replace("\n\n", "\n");
+            assert_eq!(text.trim(), expected);
+        }
+    }
+
+    #[test]
+    fn a_bold_line_is_in_the_item_that_the_tags_make_of_it_and_the_line_above() {
+        // The entries of a bibliography end with the name of a catalogue.
+        let runs = [
+            (10., 100., "1.", Some(1)),
+            (25., 100., "Flour from the mill. Rye 2018;12(9).", Some(1)),
+            (25., 86., "**Search the shop", Some(1)),
+            (10., 72., "2.", Some(2)),
+            (25., 72., "Butter and honey of the farm beside it.", Some(2)),
+        ];
+        let expected = "1. Flour from the mill. Rye 2018;12(9). **Search the shop**\n\
+                        2. Butter and honey of the farm beside it.";
+        assert_eq!(listed(&runs).replace("\n\n", "\n").trim(), expected);
     }
 
     #[test]

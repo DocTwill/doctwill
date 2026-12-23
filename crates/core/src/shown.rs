@@ -17,37 +17,106 @@ pub enum Shown {
 
 impl Shown {
     pub fn of(text: &str) -> Self {
+        Self::read(text).0
+    }
+
+    /// The kind, and the value and its raised text where one stands behind it.
+    fn read(text: &str) -> (Self, Option<(&str, &str)>) {
         let text = text.trim();
+        usual(text).map_or_else(|| Self::told(text), |kind| (kind, None))
+    }
+
+    /// The same, by all the ways to write one.
+    fn told(text: &str) -> (Self, Option<(&str, &str)>) {
         let mark = |c| dash(c) || space(c) || matches!(c, '.' | '…' | '*');
         if text.chars().map(plain).all(mark) {
-            return Self::Nothing;
+            return (Self::Nothing, None);
         }
         // No date, amount or number is this long.
         if text.len() > 64 {
-            return Self::Text;
+            return (Self::Text, None);
         }
-        let text = &*latin(text);
-        match () {
-            _ if !text.contains(|c: char| c.is_ascii_digit()) => Self::Text,
-            _ if text.len() == 4 && text.parse().is_ok_and(|n| (1900..=2100).contains(&n)) => {
+        let shown = &*latin(text);
+        let kind = match () {
+            _ if !shown.contains(|c: char| c.is_ascii_digit()) => Self::Text,
+            _ if shown.len() == 4 && shown.parse().is_ok_and(|n| (1900..=2100).contains(&n)) => {
                 Self::Year
             }
-            _ if date(text) => Self::Date,
-            _ if number(text) => Self::Number,
-            _ => Self::Text,
-        }
+            _ if date(shown) => Self::Date,
+            _ if number(shown) => Self::Number,
+            _ => {
+                let raised = unraised(text);
+                return match raised.map(|(value, _)| Self::of(value)) {
+                    None | Some(Self::Nothing) => (Self::Text, None),
+                    Some(kind) => (kind, raised),
+                };
+            }
+        };
+        (kind, None)
     }
 }
 
-/// Whether a cell holds nothing but an amount, or a dash in its place. Amounts tell the rows of a
-/// table apart, not its subject, and there are many of them, so a text for an encoder is better
-/// without. Years, dates and codes such as `007` are no amounts, and neither is a whole number in
-/// the `first` cell of a row: it is often the key. Other numbers of orders or parts look like
-/// amounts. A search for words in the whole text finds them.
+/// What most cells hold, told by a look at each byte: words of ASCII without a digit, or digits with
+/// at most a minus before them and a point between them.
+fn usual(text: &str) -> Option<Shown> {
+    let bytes = text.as_bytes();
+    if bytes.first()?.is_ascii_alphabetic() {
+        let words = bytes.iter().all(|b| b.is_ascii() && !b.is_ascii_digit());
+        return words.then_some(Shown::Text);
+    }
+    let amount = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    let run = |bytes: &[u8]| bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    let (whole, rest) = amount.split_at(run(amount));
+    let decimals = rest.strip_prefix(b".").unwrap_or(rest);
+    let number = !whole.is_empty()
+        && decimals.len() == run(decimals)
+        && decimals.is_empty() == rest.is_empty()
+        // A code
+        && (whole.len() == 1 || whole[0] != b'0')
+        && bytes.len() <= 64;
+    let year = whole.len() == bytes.len()
+        && whole.len() == 4
+        && (&b"1900"[..]..=&b"2100"[..]).contains(&whole);
+    number.then_some(if year { Shown::Year } else { Shown::Number })
+}
+
+/// Stands before an amount that is merged over several columns, in each of them but its first: one
+/// amount must not look like several. Alone in a cell it says that the cell at the left reaches here.
+pub const SAME: char = '←';
+
+/// Alone in a cell it says that the cell above reaches here.
+pub const ABOVE: char = '↑';
+
+/// Whether a cell holds nothing but the sign that another one covers it.
+pub fn is_covered(cell: &str) -> bool {
+    let mut signs = cell.trim().chars();
+    matches!(signs.next(), Some(SAME | ABOVE)) && signs.next().is_none()
+}
+
+/// Whether a cell holds nothing but an amount, or a dash or the sign of a merged cell in its place.
+/// Amounts tell the rows of a table apart, not its subject, and there are many of them, so a text for
+/// an encoder is better without. Years, dates and codes such as `007` are no amounts, and neither is
+/// a whole number in the `first` cell of a row: it is often the key. Other numbers of orders or parts
+/// look like amounts. A search for words in the whole text finds them.
 pub fn is_amount(cell: &str, first: bool) -> bool {
-    match Shown::of(cell) {
-        Shown::Number => !first || !digits(&latin(cell.trim())),
-        kind => kind == Shown::Nothing,
+    if is_covered(cell) {
+        return true;
+    }
+    let again = cell.strip_prefix(SAME);
+    let again = again.filter(|cell| Shown::of(cell) == Shown::Number);
+    let cell = again.unwrap_or(cell);
+    match Shown::read(cell) {
+        // `10^3` and `2^n` are what people look for. Behind another amount a raised number is the
+        // mark of a note.
+        (Shown::Number, Some((value, mark)))
+            if value == "10" || mark.contains(char::is_alphabetic) =>
+        {
+            false
+        }
+        (Shown::Number, raised) => {
+            !first || !digits(&latin(raised.map_or(cell.trim(), |(value, _)| value)))
+        }
+        (kind, _) => kind == Shown::Nothing,
     }
 }
 
@@ -56,8 +125,39 @@ pub fn is_number(cell: &str) -> bool {
     digits(&latin(cell)) && Shown::of(cell) != Shown::Year
 }
 
+/// Whether a cell holds the sign of a currency and nothing else, as `$` or `US$`.
+pub fn is_currency(cell: &str) -> bool {
+    let sign = cell
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_uppercase());
+    let mut signs = sign.chars();
+    cell.trim().len() - sign.len() <= 3
+        && signs.next().is_some_and(currency)
+        && signs.next().is_none()
+}
+
 fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A value and the raised text behind it, the mark of a note or an exponent, in each of the forms of
+/// [`scripts`](crate::scripts): `1,234²`, `56^(a)`, `10^3` and `5<sup>2</sup>`.
+fn unraised(text: &str) -> Option<(&str, &str)> {
+    match text.as_bytes().last()? {
+        b'0'..=b'9' => {
+            let value = text.trim_end_matches(|c: char| c.is_ascii_digit());
+            let value = value.strip_suffix('-').unwrap_or(value).strip_suffix('^')?;
+            Some((value, &text[value.len() + 1..]))
+        }
+        b')' => (text.rsplit_once('^')).filter(|(_, mark)| mark.starts_with('(')),
+        b'>' => text.strip_suffix("</sup>")?.rsplit_once("<sup>"),
+        0x80.. => {
+            let raised = |c| matches!(c, '²' | '³' | '¹' | '\u{2070}'..='\u{207e}');
+            let end = text.trim_end_matches(raised).len();
+            (end < text.len()).then(|| text.split_at(end))
+        }
+        _ => None,
+    }
 }
 
 /// The zeros of the scripts in use that have digits of their own. One to nine follow each.
@@ -143,6 +243,40 @@ fn noted(text: &str) -> bool {
     })
 }
 
+/// Whether what stands behind the last digit says how many thousands or millions the amount has, as
+/// in `$1.2M`, `3,4 Mio.` or `NT$3.5萬`. Codes, sizes and names end in the same letters, as `3M`,
+/// `10K`, `5G`, `100m`, `1.1B` and `0.5 M` do. So a letter needs the sign of a currency, but `k`
+/// stands alone, and so do `K`, `M` and `B` right behind a number that a point or a comma divides.
+/// `3511 BN` is a part of Utrecht.
+fn times(amount: &str, mark: &str, money: bool) -> bool {
+    let divided = amount.contains(['.', ',']);
+    let mark = match mark {
+        "k" => return true,
+        "K" | "M" if divided => return true,
+        "B" if divided && amount.bytes().filter(u8::is_ascii_digit).count() > 2 => return true,
+        // No word below is longer.
+        _ if mark.len() > 24 => return false,
+        _ => mark.trim_start_matches(space),
+    };
+    if mark == "BN" && !divided {
+        return money;
+    }
+    let power = |c| "十百千万萬億亿兆백천만억조".contains(c);
+    match &*mark.trim_end_matches('.').to_lowercase() {
+        "k" | "m" | "b" | "t" | "l" | "mn" | "tn" | "mm" | "md" | "mi" | "bi" | "mil" => money,
+        "cr" | "crore" | "lakh" => money,
+        "bn" | "mio" | "mrd" | "mia" | "mln" | "mld" | "mlrd" | "tsd" => true,
+        "тыс" | "млн" | "млрд" | "трлн" | "thousand" | "million" | "millions" => true,
+        "billion" | "billions" | "trillion" | "trillions" => true,
+        "" => false,
+        mark => {
+            // The words for yen, yuan and won stand behind the amount.
+            let mark = mark.trim_end_matches(['元', '円', '圓', '圆', '원']);
+            mark.chars().all(power)
+        }
+    }
+}
+
 /// `1,234.5`, `(12)`, `NT$ 1 200`, `-3 %`, `1.2E+05`, or `▲ 5.0` as Excel can write a negative number
 /// in Japan. A leading zero shows a code, and so do groups of digits that are none of a number, as
 /// in `1.2.1` or `555 12 34`. A plus behind a number means more than that number, as in `65+`.
@@ -152,7 +286,13 @@ fn number(text: &str) -> bool {
     if more.ends_with('+') || noted(text) {
         return false;
     }
-    let mut text = text.trim_matches(around);
+    let digit = |c: char| c.is_ascii_digit();
+    let inner = text.trim_matches(around);
+    let (amount, mark) = inner.split_at(inner.rfind(digit).map_or(0, |at| at + 1));
+    if !mark.is_empty() && !times(amount, mark, text.contains(currency)) {
+        return false;
+    }
+    let mut text = amount;
     if let Some((unit, amount)) = text.split_once('$')
         && unit.len() <= 3
         && unit.bytes().all(|b| b.is_ascii_uppercase())
@@ -194,8 +334,68 @@ fn number(text: &str) -> bool {
 mod tests {
     use super::{
         Shown::{self, *},
-        is_amount,
+        is_amount, is_covered, is_currency, usual,
     };
+
+    #[test]
+    fn the_quick_look_tells_what_the_long_one_does() {
+        let mut told = 0;
+        let mut look = |text: &str| {
+            let text = text.trim();
+            if let Some(kind) = usual(text) {
+                assert_eq!((kind, None), Shown::told(text), "{text}");
+                told += 1;
+            }
+        };
+        // Every text of up to five of these signs
+        let signs = [
+            "", "0", "1", "2", "9", ".", "-", ",", " ", "A", "e", "%", "é", "٣", "$",
+        ];
+        for n in 0..signs.len().pow(5) {
+            let sign = |place: u32| signs[n / signs.len().pow(place) % signs.len()];
+            look(&[0, 1, 2, 3, 4].map(sign).concat());
+        }
+        for n in 0..12_000 {
+            for text in [
+                n.to_string(),
+                format!("-{n}"),
+                format!("{n}.{n}"),
+                format!("0{n}"),
+            ] {
+                look(&text);
+            }
+        }
+        for long in 60..70 {
+            look(&"7".repeat(long));
+            look(&"word ".repeat(long / 5));
+            look(&format!("7.{}", "3".repeat(long)));
+        }
+        assert!(told > 50_000, "{told}");
+        assert_eq!(
+            [
+                "1899", "1900", "2100", "2101", "-1950", "20.5", "Total", "12", "-0.5"
+            ]
+            .map(usual),
+            [
+                Number, Year, Year, Number, Number, Number, Text, Number, Number
+            ]
+            .map(Some)
+        );
+        assert_eq!(
+            ["", "007", "1.", ".5", "A1", "1,2", "-"].map(usual),
+            [None; 7]
+        );
+    }
+
+    #[test]
+    fn the_sign_of_a_currency_stands_alone() {
+        for cell in ["$", " € ", "US$", "NT$", "R$", "￥", "₹"] {
+            assert!(is_currency(cell), "{cell}");
+        }
+        for cell in ["", "USD", "$5", "$$", "ABCD$", "us$", "%", "$ -"] {
+            assert!(!is_currency(cell), "{cell}");
+        }
+    }
 
     #[test]
     fn the_characters_of_a_cell_tell_its_kind() {
@@ -242,6 +442,12 @@ mod tests {
                     "+ 1.5 %",
                     "$(1,200)",
                     "(5.0)%",
+                    // With the mark of a note, or an exponent
+                    "1,234²",
+                    "56^(a)",
+                    "5.0% ⁽¹⁾",
+                    "$ 12<sup>a, b</sup>",
+                    "10^-3",
                     // A point of a list, and halves of a bracket that a page has in two cells
                     "1)",
                     "(1,234",
@@ -285,6 +491,13 @@ mod tests {
                     "E5",
                     "5E",
                     "1 234,",
+                    "^(1)",
+                    "²",
+                    "x²",
+                    "Net<sup>2</sup>",
+                    "2^n",
+                    "1,234^",
+                    "- ²",
                     "n/a",
                     "1-5%",
                     "1.2.1.1",
@@ -317,6 +530,25 @@ mod tests {
     }
 
     #[test]
+    fn thousands_and_millions_can_stand_behind_an_amount() {
+        for cell in "$1.2M|$3M|$5B|US$3.4bn|NT$ 12 k|£165m|£1,094m|($0.4M)|-$2.5K|▲ 1.2M|3,4 M€|\
+            1,2 Md €|12 k€|R$ 50 mil|₹127Cr|₹18.71L|$2 million|12k|1,235k|736.29M|3,366K|0.2M|\
+            150.69B|28.70B|1.2bn|1.2 BN|£3BN|5 billion|10 Million|120 Mio.|€3,4 Mio.|3 Mrd. €|2,5 млн ₽|\
+            500 тыс.|NT$3.5萬|¥120億|120億円|3.5萬元|５億|1,200円|12,000원|3억|2千萬"
+            .split('|')
+        {
+            assert_eq!(Shown::of(cell), Number, "{cell:?}");
+            assert!(is_amount(cell, true), "{cell:?}");
+        }
+        for cell in "M12|3M|5G|A4|1st|Q1|v1.2|4x4|10K|401K|7B|1.1B|100m|1.5 m|0.5 M|77.4 K|2.0T|\
+            12 h|$5/h|$10k+|10-K|1.2.1M|$045K|12MM|3D|1613418362M|2M5|3511 BN|3千人|2024年|$5 off|$k|k"
+            .split('|')
+        {
+            assert_eq!(Shown::of(cell), Text, "{cell:?}");
+        }
+    }
+
+    #[test]
     fn the_lengths_of_its_numbers_tell_a_date() {
         let mut texts = vec![String::new()];
         for from in 0..29_524 {
@@ -342,6 +574,29 @@ mod tests {
         assert!(!is_amount("2024", false) && !is_amount("007", false) && !is_amount("Net", true));
         assert!(is_amount("-", false) && is_amount("…", true));
         assert!(is_amount("१२३४", false) && !is_amount("१२३४", true) && is_amount("－", true));
+        assert!(is_amount("1,234^2", true) && is_amount("56²", false) && !is_amount("56²", true));
+        for power in ["10³", "10^-3", "10<sup>3</sup>", "2^(n)", "2<sup>n</sup>"] {
+            assert_eq!(Shown::of(power), Shown::Number);
+            assert!(!is_amount(power, false), "{power}");
+        }
+    }
+
+    #[test]
+    fn an_amount_over_several_columns_is_one_in_each_of_them() {
+        assert!(is_amount("←0.5", false) && is_amount("←0.5", true) && is_amount("←$1,200", false));
+        assert!(is_amount("←7", false) && !is_amount("←7", true));
+        assert!(!is_amount("←2024", false) && !is_amount("←North", false));
+        assert!(!is_amount("←←0.5", false));
+    }
+
+    #[test]
+    fn the_sign_of_a_merged_cell_says_nothing_of_its_own() {
+        for sign in ["←", "↑", " ← "] {
+            assert!(is_covered(sign) && is_amount(sign, false) && is_amount(sign, true));
+        }
+        for text in ["", "→", "←←", "↑ 5", "←0.5", "North ↑"] {
+            assert!(!is_covered(text), "{text}");
+        }
     }
 
     #[test]

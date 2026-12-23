@@ -1,11 +1,152 @@
 //! Visible Word field instructions that carry display text without a cached
 //! result: `EQ` (ECMA-376 §17.16.5.17, including East Asian phonetic ruby
-//! guides) and `MACROBUTTON` (ECMA-376 §17.16.5.33).
+//! guides) and the buttons `MACROBUTTON` (ECMA-376 §17.16.5.33) and `GOTOBUTTON` (§17.16.5.23). Of the
+//! other fields only the result shows, so what stands in their code is taken out.
+use super::package::Edits;
+use super::symbols::{kind, value};
+use memchr::memmem;
+use std::ops::Range;
 
 const MAX_DEPTH: usize = 32;
 
-/// Render the display text of a resultless `EQ` or `MACROBUTTON` field
-/// instruction. Returns `None` for any other field or an empty instruction.
+/// The edits that take out what stands in the code of the fields of a DOCX part. A field in the code
+/// of another one has a result there, which Word does not show either: `{ IF { MERGEFIELD State } =
+/// "TX" "yes" "no" }` shows `no` and not the name of the state before it. A field without an end
+/// hides nothing.
+pub(super) fn codes(xml: &str) -> Edits {
+    const TAG: &str = "<w:fldChar ";
+    let mut edits = Edits::new();
+    // The parts of the code of each field that has not ended.
+    let mut fields: Vec<Vec<Range<usize>>> = Vec::new();
+    // Those of them that have no result yet, by their places in the list.
+    let mut open: Vec<usize> = Vec::new();
+    let mut from = 0;
+    let mut last = None;
+    for at in memmem::find_iter(xml.as_bytes(), TAG) {
+        let Some(end) = xml[at..].find('>').map(|end| at + end + 1) else {
+            break;
+        };
+        if let Some(&field) = open.last() {
+            fields[field].push(from..at);
+        }
+        let before = std::mem::replace(&mut from, end);
+        // Whether the innermost field is one without a result so far.
+        let in_code = open.last().is_some_and(|field| field + 1 == fields.len());
+        let tag = &xml[at + TAG.len()..end];
+        let mark = match tag.strip_prefix("w:fldCharType=\"") {
+            Some(tag) => tag.split_once('"').map(|(mark, _)| mark),
+            None => value(tag, "w:fldCharType"),
+        };
+        match mark {
+            Some("begin") => {
+                open.push(fields.len());
+                fields.push(Vec::new());
+            }
+            Some("separate") => {
+                if in_code {
+                    open.pop();
+                }
+            }
+            Some("end") => {
+                if in_code {
+                    open.pop();
+                }
+                let code = fields.pop().unwrap_or_default();
+                let count = edits.len();
+                for part in &code {
+                    if is_filled(&xml.as_bytes()[part.clone()]) {
+                        texts(xml, part.clone(), &mut edits);
+                    }
+                }
+                // The result, unless there are fields in it.
+                let result = if last == Some("separate") {
+                    &xml[before..at]
+                } else {
+                    ""
+                };
+                if edits.len() > count && shows_code(&xml[code[0].clone()], result) {
+                    edits.truncate(count);
+                }
+            }
+            // Nobody knows what this one does to the fields around it.
+            _ => {
+                fields.clear();
+                open.clear();
+            }
+        }
+        last = mark;
+    }
+    edits
+}
+
+/// Whether Word shows the code of a field that begins with `part`, in its own way or as a picture.
+fn shows_code(part: &str, result: &str) -> bool {
+    let texts = part.split("<w:instrText").skip(1);
+    let texts = texts.filter_map(|text| text.split_once('>')?.1.split('<').next());
+    let code: String = texts.collect();
+    let word = code.trim_start().split([' ', '\\']).next();
+    let has = |tag: &str| memmem::find(result.as_bytes(), tag.as_bytes()).is_some();
+    match word.unwrap_or_default().to_ascii_uppercase().as_str() {
+        "EQ" | "MACROBUTTON" | "GOTOBUTTON" => true,
+        // An equation, of which an older Word shows a picture.
+        "QUOTE" => (has("<w:drawing") || has("<w:pict")) && !has("<w:t>") && !has("<w:t "),
+        _ => false,
+    }
+}
+
+/// Whether a part of a field can hold more than code, which is rare. Most time goes into this look, and
+/// one from tag to tag is faster than a search for each name.
+fn is_filled(part: &[u8]) -> bool {
+    memchr::memchr_iter(b'<', part).any(|at| {
+        matches!(
+            part[at + 1..].strip_prefix(b"w:"),
+            Some(
+                [b't', b'>' | b' ' | b'a', ..]
+                    | [b's', b'y', ..]
+                    | [b'b' | b'c', b'r', ..]
+                    | [b'p', b't', ..]
+                    | [b'n', b'o', b'B', ..]
+            )
+        )
+    })
+}
+
+/// Takes out the text of the runs in a part of a field, which begins within a run. Drawings stay.
+fn texts(xml: &str, part: Range<usize>, edits: &mut Edits) {
+    let code = &xml[..part.end];
+    let mut run = true;
+    let mut at = part.start;
+    let behind = |at: usize, end: &str| Some(at + code[at..].find(end)? + end.len());
+    while let Some(start) = code[at..].find('<').map(|start| at + start) {
+        let Some(end) = behind(start, ">") else {
+            return;
+        };
+        let tag = &code[start..end];
+        let filled = !tag.ends_with("/>");
+        let next = match kind(tag) {
+            "w:t" if filled => behind(end, "</w:t>"),
+            "w:drawing" if filled => behind(end, "</w:drawing>"),
+            "w:pict" if filled => behind(end, "</w:pict>"),
+            "w:object" if filled => behind(end, "</w:object>"),
+            _ => Some(end),
+        };
+        let Some(next) = next else {
+            return;
+        };
+        match kind(tag) {
+            "w:r" => run = filled,
+            "/w:r" => run = false,
+            "w:t" | "w:sym" | "w:tab" | "w:ptab" | "w:br" | "w:cr" | "w:noBreakHyphen" if run => {
+                edits.push((start..next, String::new()));
+            }
+            _ => {}
+        }
+        at = next;
+    }
+}
+
+/// Render the display text of a resultless `EQ`, `MACROBUTTON` or `GOTOBUTTON`
+/// field instruction. Returns `None` for any other field or an empty instruction.
 /// When `unicode` is false (e.g. a single-byte legacy DOC piece), ASCII
 /// fallbacks (`sqrt`, `int`, `sum`, `prod`) are used instead of math symbols.
 pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String> {
@@ -22,7 +163,7 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
     if rest.is_empty() {
         return None;
     }
-    if kw.eq_ignore_ascii_case("MACROBUTTON") {
+    if is_button(kw) {
         parse_macrobutton(rest)
     } else if kw.eq_ignore_ascii_case("EQ") {
         let rendered = parse_eq(rest, unicode, 0);
@@ -33,20 +174,58 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
     }
 }
 
+fn is_button(word: &str) -> bool {
+    ["MACROBUTTON", "GOTOBUTTON"]
+        .iter()
+        .any(|button| word.eq_ignore_ascii_case(button))
+}
+
+/// Where the text of a button that holds a field begins in the code of the button, which is given in
+/// UTF-8 or UTF-16 and without that field. The field stood at `field`. Word 95 wrote the page numbers of a
+/// table of contents this way, `{ GOTOBUTTON _Toc1 { PAGEREF _Toc1 } }`, and MathType the numbers of
+/// equations. There is always a blank before the text.
+pub(crate) fn button_text<T: Copy + Into<u32>>(code: &[T], field: usize) -> Option<usize> {
+    let skip = |at: usize, blanks: bool| {
+        let blank = |unit: &&T| matches!((**unit).into(), 0x09..=0x0d | 0x20) == blanks;
+        at + code[at..].iter().take_while(blank).count()
+    };
+    let is = |at: usize, c: char| {
+        code.get(at)
+            .is_some_and(|&unit| unit.into() == u32::from(c))
+    };
+    let start = skip(0, true);
+    let mut end = skip(start, false);
+    let word = code[start..end].iter();
+    let word = word.filter_map(|&unit| char::from_u32(unit.into()));
+    if !is_button(&word.collect::<String>()) {
+        return None;
+    }
+    end = skip(skip(end, true), false);
+    // `\* MERGEFORMAT` says how the text looks.
+    while let look = skip(end, true)
+        && is(look, '\\')
+        && is(look + 1, '*')
+    {
+        end = skip(skip(look + 2, true), false);
+    }
+    let text = skip(end, true).min(field);
+    (text > end).then_some(text)
+}
+
 /// Fast negative pre-check on XML / UTF-8 text (DOCX): true only when the
-/// text contains a candidate `EQ` or `MACROBUTTON` keyword.
+/// text contains a candidate `EQ`, `MACROBUTTON` or `GOTOBUTTON` keyword.
 pub(crate) fn has_utf8_keyword(text: &str) -> bool {
     has_utf8_keyword_bytes(text.as_bytes())
 }
 
 /// Fast negative pre-check on binary DOC `WordDocument` bytes: requires at
-/// least one field-begin byte `0x13` plus a candidate ASCII or UTF-16LE `EQ`
-/// or `MACROBUTTON` keyword.
+/// least one field-begin byte `0x13` plus a candidate ASCII or UTF-16LE `EQ`,
+/// `MACROBUTTON` or `GOTOBUTTON` keyword.
 pub(crate) fn has_doc_keyword(doc: &[u8]) -> bool {
     memchr::memchr(0x13, doc).is_some() && (has_utf8_keyword_bytes(doc) || has_utf16le_keyword(doc))
 }
 
-// Both searches go from one `Q` or `M` to the next, which are rare in text.
+// Both searches go from one `Q` or `B` to the next, which are rare in text.
 
 fn has_utf8_keyword_bytes(bytes: &[u8]) -> bool {
     let begins = |at: usize| at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
@@ -57,12 +236,16 @@ fn has_utf8_keyword_bytes(bytes: &[u8]) -> bool {
             && bytes
                 .get(q + 1)
                 .is_some_and(|b| b.is_ascii_whitespace() || *b == b'\\')
-    }) || memchr::memchr2_iter(b'M', b'm', bytes).any(|at| {
+    }) || memchr::memchr2_iter(b'B', b'b', bytes).any(|at| {
+        let before = |name: &[u8]| {
+            let start = at.checked_sub(name.len());
+            start.filter(|&start| bytes[start..at].eq_ignore_ascii_case(name))
+        };
         bytes
-            .get(at..at + 11)
-            .is_some_and(|s| s.eq_ignore_ascii_case(b"MACROBUTTON"))
-            && begins(at)
-            && bytes.get(at + 11).is_some_and(u8::is_ascii_whitespace)
+            .get(at..at + 6)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"BUTTON"))
+            && bytes.get(at + 6).is_some_and(u8::is_ascii_whitespace)
+            && before(b"MACRO").or(before(b"GOTO")).is_some_and(begins)
     })
 }
 
@@ -76,11 +259,16 @@ fn has_utf16le_keyword(bytes: &[u8]) -> bool {
             && eq_unit(q - 2, b'E')
             && begins(q - 2)
             && unit(q + 2).is_some_and(|b| b.is_ascii_whitespace() || b == b'\\')
-    }) || memchr::memchr2_iter(b'M', b'm', bytes).any(|at| {
-        let mut keyword = b"MACROBUTTON".iter().enumerate();
-        keyword.all(|(k, &c)| eq_unit(at + k * 2, c))
-            && begins(at)
-            && unit(at + 22).is_some_and(|b| b.is_ascii_whitespace())
+    }) || memchr::memchr2_iter(b'B', b'b', bytes).any(|at| {
+        let word =
+            |at: usize, word: &[u8]| (0..).step_by(2).zip(word).all(|(k, &c)| eq_unit(at + k, c));
+        let before = |name: &[u8]| {
+            let start = at.checked_sub(2 * name.len());
+            start.filter(|&start| word(start, name))
+        };
+        word(at, b"BUTTON")
+            && unit(at + 12).is_some_and(|b| b.is_ascii_whitespace())
+            && before(b"MACRO").or(before(b"GOTO")).is_some_and(begins)
     })
 }
 
@@ -105,7 +293,13 @@ fn parse_macrobutton(rest: &str) -> Option<String> {
             i += 1;
         }
     }
-    let display = rest[i..].trim();
+    let mut display = rest[i..].trim();
+    // `\* MERGEFORMAT` says how the text looks.
+    while let Some(look) = display.strip_prefix("\\*") {
+        let look = look.trim_start();
+        let end = look.find(char::is_whitespace).unwrap_or(look.len());
+        display = look[end..].trim_start();
+    }
     if display.is_empty() {
         return None;
     }
@@ -625,7 +819,9 @@ mod tests {
             let begins = at < step || !unit(at - step).is_some_and(|b| b.is_ascii_alphanumeric());
             let equation =
                 is("EQ") && behind(2).is_some_and(|b| b.is_ascii_whitespace() || b == b'\\');
-            let button = is("MACROBUTTON") && behind(11).is_some_and(|b| b.is_ascii_whitespace());
+            let button = ["MACROBUTTON", "GOTOBUTTON"].into_iter().any(|word| {
+                is(word) && behind(word.len()).is_some_and(|b| b.is_ascii_whitespace())
+            });
             begins && (equation || button)
         })
     }
@@ -646,10 +842,12 @@ mod tests {
             "m",
             "MACROBUTTON",
             "macrobutton\n",
+            "GotoButton ",
         ] {
             parts.extend([text.as_bytes().to_vec(), wide(text)]);
         }
-        parts.extend([b"MACRO".to_vec(), b"BUTTON ".to_vec(), wide("\u{5408}")]);
+        parts.extend(["MACRO", "GOTO", "BUTTON "].map(|part| part.as_bytes().to_vec()));
+        parts.push(wide("\u{5408}"));
         let mut random = 7_u64;
         let mut next = |below: usize| {
             random = random
@@ -708,6 +906,10 @@ mod tests {
         assert_eq!(
             format_visible_field("MACROBUTTON \"My Macro\" \"Click Here\"", true),
             Some("Click Here".to_owned())
+        );
+        assert_eq!(
+            format_visible_field("GOTOBUTTON page2 Go to page 2", true),
+            Some("Go to page 2".to_owned())
         );
         assert_eq!(format_visible_field("PAGE \\* MERGEFORMAT", true), None);
     }

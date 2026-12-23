@@ -2,11 +2,15 @@
 
 A joined passage cites every block of its parts once, in order. Only context that the chunker repeated at
 the start of a part is left out when the passage carries it already: the heading path of the same section,
-or the heading and header of the same table. A part that only draws a rule, such as a line of asterisks
-between two pages, is left out, so that it does not cut the passages around it. A writer draws rules with
-white space, punctuation and the ASCII signs = ~ + | ^ and the grave accent; every other sign is text, such
-as Braille, mathematics, emoji, ratings, ballot boxes, currency and music, and stays. No document loses all
-its parts so, and no heading: a rule under a heading goes only where another part of its section shows it.
+or the heading and header of the same table and the titles above its rows. A part that only draws a rule, such
+as a line of asterisks between two pages, is left out, so that it does not cut the passages around it. A writer
+draws rules with white space, punctuation and the ASCII signs = ~ + | ^ and the grave accent; every other sign
+is text, such as Braille, mathematics, emoji, ratings, ballot boxes, currency and music, and stays. No document
+loses all its parts so, and no heading: a rule under a heading goes only where another part of its section shows
+it.
+
+A title that the document does not mark as a heading, such as a bold line, starts the next passage where the text
+that it announces does not fit into this one.
 """
 
 from __future__ import annotations
@@ -14,22 +18,44 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ._beside import beside, cut, headless, paragraphs, stands, titles
+from ._index import _ADDRESS, heading_text, path_line
 from ._line_budget import LineBudget
+from ._merged import title_lines
+from ._native import count_tokens
+from ._units import _announces
 
 # One passage of these kinds is one addressable unit with its own citation: a worksheet row, grid or
-# sheet, a formula, a JSON record, a procedure, a form control or a drawing element.
+# sheet, a formula, a JSON record, a procedure, a form control or a drawing element. The notes on the cells of a
+# sheet have a passage of their own, too.
 _ALONE = frozenset(
-    {"row", "grid", "sheet", "formula", "record", "procedure", "control", "cad", "video", "audio", "media"}
+    {
+        "row",
+        "grid",
+        "sheet",
+        "formula",
+        "record",
+        "procedure",
+        "control",
+        "cad",
+        "video",
+        "audio",
+        "media",
+        "note",
+    }
 )
 # These join only parts of themselves.
 _WHOLE = frozenset({"table", "chart", "image"})
 _RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
+# A letter that no cell address holds: a quick look that spares nearly every table the search for addresses.
+_WORD = re.compile(r"[^\W\d_RC]")
 # Signs of ASCII that draw rules besides punctuation: = ~ + | ^ `.
 _DRAWING = frozenset("=~+|^`")
 
 
 def join(graph, chunks, max_size, measure):
-    """Join each chunk to the passage before while both belong to one area and their text fits max_size."""
+    """Join each chunk to the passage before while both belong to one area and their text fits max_size. A small
+    table takes the text beside it first (`_beside`)."""
     from .layout import LayoutChunk
 
     lookup = {b.id: b for b in graph.blocks}
@@ -37,7 +63,10 @@ def join(graph, chunks, max_size, measure):
     for chunk in chunks:
         area = _area(lookup, chunk)
         head = _head(lookup, chunk)
-        body = chunk.text if head is None else chunk.text.partition("\n")[2]
+        body = headless(chunk.text, head)
+        if area is not None and area[0] == "part" and not _WORD.search(body):
+            # An empty table with merged cells says no more than one that is only drawn.
+            body = _ADDRESS.sub("", body)
         parts.append((chunk, area, head, area is not None and _drawn(body)))
     # A rule goes, unless the document has nothing else.
     if all(rule for *_, rule in parts):
@@ -47,32 +76,56 @@ def join(graph, chunks, max_size, measure):
     # document shows.
     shown = {(chunk.parent, head) for chunk, _, head, rule in parts if head is not None and not rule}
     parts = [
-        (chunk, area, head, rule and (head is None or (chunk.parent, head) in shown))
+        (chunk, area, head)
         for chunk, area, head, rule in parts
+        if not (rule and (head is None or (chunk.parent, head) in shown))
     ]
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
-    out, lines = [], []
-    area_of_last = previous = None
+    out, lines, told = [], [], set()
+    # The heading line of the last part, its slide and its last block: each slide begins with its title, below an empty
+    # line.
+    area_of_last = previous = named = None
     budget = LineBudget(measure, max_size)
 
     def finish():
         if len(lines) > 1:
             first = out[-1]
-            out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
+            text = "\n".join(lines)
+            out[-1] = LayoutChunk(text, ids, sources, first.parent, first.index, rows=rows, columns=columns)
 
-    for chunk, area, head, rule in parts:
-        if rule:
-            continue
+    parts = _titled(beside(parts, lookup, max_size, measure), lookup)
+    for n, (chunk, area, head, announced) in enumerate(parts):
+        last = head, chunk.sources[-1].get("slide"), chunk.block_ids[-1]
         if area is not None and area == area_of_last:
-            extra = _rest(chunk.text, area, lines[0], previous, head)
-            if budget.fits(lines, extra):
+            if named is None:
+                named = _last_names(lines[0]) if area[0] == "part" else ""
+            slide = chunk.sources[0].get("slide")
+            start = head, slide, chunk.block_ids[0]
+            extra = _rest(chunk.text, area, lines[0], stands(lookup, previous, start) and head, told, named)
+            if slide != previous[1]:
+                extra = f"\n{extra}"
+            # Titles leave the passage where the text below them fits below them, but not here.
+            text = ""
+            if announced:
+                below, _, line, _ = parts[n + 1]
+                start = line, last[1], below.block_ids[0]
+                text = _rest(below.text, area, "", stands(lookup, last, start) and head, told)
+            leaves = (
+                announced
+                and measure(f"{chunk.text}\n{text}") <= max_size
+                and measure("\n".join([*lines, extra, text])) > max_size
+            )
+            if not leaves and budget.fits(lines, extra):
                 if len(lines) == 1:
                     first = out[-1]
                     ids, sources = list(first.block_ids), list(first.sources)
                     seen = set(ids)
-                    rows = first.rows
+                    rows, columns = first.rows, first.columns
                 lines.append(extra)
+                if area[0] == "part":
+                    told.update(title_lines(extra))
+                    named = _last_names(extra) or named
                 for key, source in zip(chunk.block_ids, chunk.sources, strict=True):
                     if key not in seen:
                         seen.add(key)
@@ -81,20 +134,59 @@ def join(graph, chunks, max_size, measure):
                 if rows and chunk.rows:
                     # Parts of one table: the rows of both, and the table cited up to the last of them.
                     rows = (rows[0], chunk.rows[1])
+                    columns = _both(columns, chunk.columns)
                     if "last_row" in chunk.sources[0]:
                         sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
                 else:
                     rows = None
-                previous = head
+                previous = last
                 continue
         finish()
         out.append(chunk)
-        area_of_last, previous = area, head
+        area_of_last, previous = area, last
         lines = [chunk.text]
+        told = set(title_lines(chunk.text)) if area and area[0] == "part" else set()
+        named = None
         budget.clear()
     finish()
     for i, chunk in enumerate(out):
         chunk.index = i
+    return out
+
+
+def _both(columns, more):
+    """The columns that two parts of a table show, as ranges from left to right, or None where one shows all."""
+    if columns is None or more is None:
+        return None
+    out = []
+    for first, last in sorted({*columns, *more}):
+        if out and first <= out[-1][1] + 1:
+            out[-1] = out[-1][0], max(out[-1][1], last)
+        else:
+            out.append((first, last))
+    return out
+
+
+def _titled(parts, lookup):
+    """The parts as (chunk, area, heading line, whether it is a title of the part below it): a title at the end of a
+    part is one of its own where more of the same area follows, on the same slide."""
+    out = []
+    for n, (chunk, area, head) in enumerate(parts):
+        texts, below = (), parts[n + 1] if n + 1 < len(parts) else None
+        if (
+            area is not None
+            and area[0] == "prose"
+            and below is not None
+            and below[1] == area
+            and below[0].sources[0].get("slide") == chunk.sources[-1].get("slide")
+            and _announces(chunk.text[chunk.text.rfind("\n") + 1 :], count_tokens)
+        ):
+            texts = paragraphs(lookup, chunk, area, head)
+        if count := texts and titles(texts):
+            if count < len(texts):
+                out.append((cut(chunk, head, texts[:-count]), area, head, False))
+            chunk = cut(chunk, head, texts[-count:])
+        out.append((chunk, area, head, bool(count)))
     return out
 
 
@@ -121,7 +213,7 @@ def _area(lookup, chunk):
 
 
 def _head(lookup, chunk):
-    """The heading path on the first line of a chunk, when the chunker put it there."""
+    """The heading path above the text of a chunk, when the chunker put it there. A heading can have several lines."""
     path = []
     parent = lookup[chunk.block_ids[0]].parent
     seen = set()
@@ -133,14 +225,25 @@ def _head(lookup, chunk):
         parent = node.parent
     if not path:
         return None
-    line, newline, _ = chunk.text.partition("\n")
-    if newline and (line == " › ".join(reversed(path)) or line in path):
-        return line
+    text = heading_text(chunk.text)
+    for head in (path_line(reversed(path)), *path):
+        if text.startswith(head) and text[len(head) : len(head) + 1] == "\n":
+            return chunk.text[: len(chunk.text) - len(text) + len(head)]
     return None
 
 
-def _rest(text, area, first, previous, head):
-    """The text of the next part without the leading context that the passage gives already."""
+def _last_names(text):
+    """The line above the last rule line of the Markdown tables in a text, which names the columns of the rows at its
+    end, or ""."""
+    at = text.rfind("\n| --- |")
+    return text[text.rfind("\n", 0, at) + 1 : at] if at > 0 else ""
+
+
+def _rest(text, area, first, head, told, named=""):
+    """The text of the next part without the leading context that the passage gives already: `head` is its heading line
+    where the part above has the same one. `told` are the titles over the whole width of a table that stand in the
+    passage: they name the rows below them up to the next one. `named` is the line with the names of the columns of its
+    last rows: the part of another group of columns keeps its own, below an empty line, which ends the rows above."""
     if area[0] == "part":
         lines = text.split("\n")
         # Parts of one table repeat its heading and header. Stop after a Markdown rule: a data row
@@ -150,8 +253,12 @@ def _rest(text, area, first, previous, head):
         while same < min(len(lines), len(shown)) - 1 and lines[same] == shown[same]:
             same += 1
             if _RULE.fullmatch(shown[same - 1].strip()):
+                if named and same > 1 and shown[same - 2] != named:
+                    same -= 2
                 break
+        if same + 1 < len(lines) and lines[same].startswith("|") and _RULE.fullmatch(lines[same + 1].strip()):
+            return "\n".join(["", *lines[same:]])
+        while same < len(lines) - 1 and lines[same] in told:
+            same += 1
         return "\n".join(lines[same:])
-    if head is not None and head == previous:
-        return text.partition("\n")[2]
-    return text
+    return headless(text, head) if head else text

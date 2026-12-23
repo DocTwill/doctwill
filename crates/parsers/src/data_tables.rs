@@ -84,7 +84,14 @@ impl Open {
         }
     }
 
+    /// Writes the row as a whole or, with an error, nothing of it.
     fn row(&mut self, out: &mut Builder, record: &StringRecord, row: usize) -> Result<()> {
+        // GFM §4.10 discards later cells beyond the header width. Only its two lines need padding.
+        let first = self.rows == 0;
+        let width = if first { self.width } else { record.len() };
+        let place = out.place();
+        table_row(out, record.iter(), width, first, Source::Row { row })
+            .inspect_err(|_| out.back(place))?;
         self.rows += 1;
         self.columns = self.columns.max(record.len());
         if self.rows <= TOP {
@@ -99,17 +106,14 @@ impl Open {
                 cells.push(TableCell::single(self.rows, c + 1, value));
             }
         }
-        // GFM §4.10 discards later cells beyond the header width. Only its two lines need padding.
-        let first = self.rows == 1;
-        let width = if first { self.width } else { record.len() };
-        table_row(out, record.iter(), width, first, Source::Row { row })
+        Ok(())
     }
 
     fn close(self, out: &mut Builder) {
         if self.rows == 0 {
             return;
         }
-        let (headers, header_rows) = self.header.read(&[], 0);
+        let (headers, header_rows) = self.header.read(&[], 0, None);
         out.doc.tables.push(Table {
             source: self.source,
             parent_cell: None,
@@ -150,6 +154,7 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// With an error, the table can still be closed with the rows above the one that failed.
     pub fn row(&mut self, out: &mut Builder, record: &StringRecord) -> Result<()> {
         let empty = filled(record).next().is_none();
         let at = record.position().map_or(0, |at| at.byte() as usize);
@@ -160,7 +165,8 @@ impl<'a> Tables<'a> {
         }
         self.row += 1;
         if self.held.is_empty() && (empty || !apart || self.open.full < 2) {
-            return self.open.row(out, record, self.row);
+            let written = self.open.row(out, record, self.row);
+            return written.inspect_err(|_| self.row -= 1);
         }
         self.held.push(record.clone());
         if self.held.len() == TOP {
@@ -179,15 +185,16 @@ impl<'a> Tables<'a> {
             mem::replace(&mut self.open, next).close(out);
         }
         for (i, record) in held.iter().enumerate() {
-            self.open.row(out, record, above + i + 1)?;
+            let written = self.open.row(out, record, above + i + 1);
+            written.inspect_err(|_| self.row = above + i)?;
         }
         Ok(())
     }
 
-    /// The number of rows.
-    pub fn close(mut self, out: &mut Builder) -> Result<usize> {
-        self.settle(out)?;
+    /// The number of rows that are written, and what kept those that were held back from it.
+    pub fn close(mut self, out: &mut Builder) -> (usize, Result<()>) {
+        let settled = self.settle(out);
         self.open.close(out);
-        Ok(self.row)
+        (self.row, settled)
     }
 }

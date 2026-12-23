@@ -8,25 +8,46 @@ use super::{
     rows::clip,
 };
 use crate::spreadsheet::{address, area};
+use doctwill_core::scripts::{self, Script};
 use roxmltree::Node;
 use serde_json::json;
 use std::collections::BTreeMap;
 
 type Place = (u32, u32);
 
-/// The lines of one note, without the reading aids that East Asian text can have.
+/// The lines of one note, with tags around raised and lowered text and without the reading aids that
+/// East Asian text can have.
 fn lines(note: Node<'_, '_>) -> Vec<String> {
     let body = note.children().find(|n| n.tag_name().name() == "text");
+    // Between runs stands only the layout of the XML.
+    let runs = body.is_some_and(|body| body.children().any(|n| n.is_element()));
     let mut text = String::new();
+    // The run of the last look, if that raises or lowers it. A look stands before the texts of
+    // its run, which can be too many for each of them to search the run.
+    let mut last = None;
     for node in body.into_iter().flat_map(|body| body.descendants()) {
+        if node.tag_name().name() == "vertAlign" {
+            let run = node.parent().and_then(|look| look.parent());
+            last = run.zip(node.attribute("val").and_then(Script::named));
+        }
         let parent = node.parent().filter(|_| node.is_text());
-        let parent = parent.filter(|parent| matches!(parent.tag_name().name(), "t" | "text"));
+        let parent = parent.filter(|parent| match parent.tag_name().name() {
+            "text" => !runs,
+            name => name == "t",
+        });
         let aid = |n: &Node<'_, '_>| n.tag_name().name() == "rPh";
         if parent.is_some_and(|parent| !parent.ancestors().take(3).any(|n| aid(&n))) {
-            text.push_str(node.text().unwrap_or_default());
+            let words = node.text().unwrap_or_default();
+            let run = parent.and_then(|text| text.parent());
+            match last.filter(|(of, _)| run == Some(*of)) {
+                Some((_, script)) => text.push_str(&script.mark(words)),
+                None => text.push_str(words),
+            }
         }
     }
-    let lines = text.split(['\n', '\r']).map(str::trim);
+    let text = text.replace('\r', "\n");
+    let text = scripts::tagged(&text);
+    let lines = text.split('\n').map(str::trim);
     let lines = lines.filter(|line| !line.is_empty());
     lines.map(str::to_owned).collect()
 }
@@ -94,6 +115,7 @@ pub(super) fn passages(
             None => format!("{cell}: "),
         };
         lines[0].insert_str(0, &place);
+        lines.iter().for_each(|line| maker.saw(line));
         for (n, (text, _)) in maker.pack(&head, &lines).into_iter().enumerate() {
             let mut evidence = json!({"id": maker.id(), "sheet": sheet.name, "cell": cell});
             if n > 0 {

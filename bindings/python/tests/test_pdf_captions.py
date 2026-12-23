@@ -236,7 +236,7 @@ def test_small_name_above_its_title_belongs_to_the_caption(tmp_path):
         ("The ground-water was low. Groundwater is clear.", "ground-", "water", "ground-water"),
         ("A web-server counts. These webservers are new.", "web-", "servers", "web-servers"),
         # A part of a longer word, and two words that share their end.
-        ("The metaanalytic and analytic view.", "meta-analy-", "tic", "meta-analy-tic"),
+        ("The metaanalytic and analytic view.", "meta-analy-", "tic", "meta-analytic"),
         ("The leftand side and the left side.", "left-", "and right-hand", "left- and right-hand"),
         # The hyphen of a longer word stays, and no space comes behind it.
         ("We met them in the house.", "face-", "to-face", "face-to-face"),
@@ -364,7 +364,8 @@ def test_caption_printed_twice_is_left_alone(tmp_path):
 def test_list_of_figures_keeps_its_entries(tmp_path):
     lines = [f"Figure {n}. Growth of the plants in plot {n} {'.' * 40} {n + 10}" for n in range(1, 13)]
     result = read(tmp_path / "index.pdf", lambda page: table(page, page.lines(60, 60, lines) + 10))
-    assert re.sub(r"[ .]+", " ", " ".join(result.text())) == re.sub(r"[ .]+", " ", " ".join(lines))
+    # A tab stands for the leaders of an entry.
+    assert re.sub(r"[ .\t]+", " ", " ".join(result.text())) == re.sub(r"[ .]+", " ", " ".join(lines))
     # Listed for the text around its ruled table, which is read in paint order.
     assert result.doc.metadata.get("reflowed_pages") == [1]
 

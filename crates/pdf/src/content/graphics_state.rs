@@ -4,7 +4,7 @@
 //! This module provides the graphics state machine that tracks transformations,
 //! text positioning, colors, and other parameters as operators are executed.
 
-use crate::fonts::FontInfo;
+use crate::fonts::PageFont;
 use crate::geometry::Point;
 use std::sync::Arc;
 
@@ -143,7 +143,7 @@ pub struct GraphicsState {
     pub font_name: Option<String>,
     /// The selected font is part of the graphics state (§9.3.1). A form can
     /// inherit it even when the form binds the same name to a different font.
-    pub font: Option<Arc<FontInfo>>,
+    pub font: Option<PageFont>,
     /// The renderer also needs the selected Type 3 font's CharProcs.
     pub(crate) type3_dict: Option<Arc<crate::object::Object>>,
     /// Current font size (Tf)
@@ -296,6 +296,29 @@ pub struct SoftMaskForm {
 }
 
 impl GraphicsState {
+    /// Modified by DocTwill: count the lines of text space the other way, and write the
+    /// size and the scale of the letters with the other sign. The letters stay where they
+    /// are and as they are (ISO 32000-1, 9.4.4), and a second turn undoes the first.
+    pub(crate) fn turn_text_space(&mut self) {
+        for matrix in [
+            &mut self.text_matrix,
+            &mut self.text_line_matrix,
+            &mut self.glyph_matrix,
+        ] {
+            (matrix.c, matrix.d) = (-matrix.c, -matrix.d);
+        }
+        for value in [
+            &mut self.font_size,
+            &mut self.horizontal_scaling,
+            &mut self.char_space,
+            &mut self.word_space,
+            &mut self.text_rise,
+            &mut self.leading,
+        ] {
+            *value = -*value;
+        }
+    }
+
     /// Create a new graphics state with default values.
     pub fn new() -> Self {
         Self {
@@ -384,33 +407,89 @@ impl Default for GraphicsState {
 /// easily reverted.
 #[derive(Debug, Clone)]
 pub struct GraphicsStateStack {
-    stack: Vec<GraphicsState>,
+    current: GraphicsState,
+    saved: Saved<GraphicsState>,
+    /// Whether nothing was set since the last state was saved.
+    same: bool,
+}
+
+/// Modified by DocTwill: more different states than any page has open. One of
+/// them can take half a kilobyte, and a small file can ask for millions.
+const DEEPEST: usize = 100_000;
+
+/// Modified by DocTwill: the states that a page has saved (`q`) and not yet
+/// taken back (`Q`), each with the number of levels that saved it one after
+/// the other: a file that holds nothing but `q` must not fill the memory.
+#[derive(Debug, Clone)]
+pub struct Saved<T>(Vec<(T, usize)>);
+
+impl<T> Default for Saved<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Clone> Saved<T> {
+    /// Save a copy of the current state. If nothing has changed since the last
+    /// one was saved, it is the `same`.
+    pub fn save(&mut self, state: &T, same: bool) {
+        match self.0.last_mut().filter(|_| same) {
+            Some((_, levels)) => *levels += 1,
+            None => self.0.push((state.clone(), 1)),
+        }
+    }
+
+    /// Take the last state back. None, if nothing is saved.
+    pub fn restore(&mut self) -> Option<T> {
+        let (state, levels) = self.0.last_mut()?;
+        if *levels == 1 {
+            return self.0.pop().map(|(state, _)| state);
+        }
+        *levels -= 1;
+        Some(state.clone())
+    }
+
+    /// Whether a reader should stop here, because no page needs so many states.
+    pub fn is_full(&self) -> bool {
+        self.0.len() >= DEEPEST
+    }
+}
+
+impl<T: Clone + PartialEq> Saved<T> {
+    /// Save a copy of the current state, with a look at the last one.
+    pub fn compare_and_save(&mut self, state: &T) {
+        let same = self.0.last().is_some_and(|(last, _)| last == state);
+        self.save(state, same);
+    }
 }
 
 impl GraphicsStateStack {
     /// Create a new graphics state stack with an initial state.
     pub fn new() -> Self {
         Self {
-            stack: vec![GraphicsState::new()],
+            current: GraphicsState::new(),
+            saved: Saved::default(),
+            same: false,
         }
     }
 
     /// Get a reference to the current graphics state.
     pub fn current(&self) -> &GraphicsState {
-        self.stack.last().expect("Stack should never be empty")
+        &self.current
     }
 
     /// Get a mutable reference to the current graphics state.
     pub fn current_mut(&mut self) -> &mut GraphicsState {
-        self.stack.last_mut().expect("Stack should never be empty")
+        self.same = false;
+        &mut self.current
     }
 
     /// Save the current graphics state (q operator).
     ///
     /// Pushes a copy of the current state onto the stack.
     pub fn save(&mut self) {
-        let state = self.current().clone();
-        self.stack.push(state);
+        self.saved.save(&self.current, self.same);
+        self.same = true;
     }
 
     /// Restore the previous graphics state (Q operator).
@@ -418,21 +497,69 @@ impl GraphicsStateStack {
     /// Pops the current state from the stack. If only one state remains
     /// (the initial state), this operation has no effect.
     pub fn restore(&mut self) {
-        if self.stack.len() > 1 {
-            self.stack.pop();
+        if let Some(state) = self.saved.restore() {
+            self.current = state;
         }
+        self.same = false;
+    }
+
+    /// Modified by DocTwill: whether a reader should stop here ([`Saved::is_full`]).
+    pub fn is_full(&self) -> bool {
+        self.saved.is_full()
     }
 
     /// Get the current stack depth.
     ///
     /// The depth is always at least 1 (the initial state).
     pub fn depth(&self) -> usize {
-        self.stack.len()
+        1 + self.saved.0.iter().map(|(_, levels)| levels).sum::<usize>()
     }
 }
 
 impl Default for GraphicsStateStack {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_of_nothing_but_q_keeps_few_states() {
+        let mut states = GraphicsStateStack::new();
+        states.current_mut().font_size = 7.0;
+        states.save();
+        states.current_mut().font_size = 9.0;
+        for _ in 0..1_000_000 {
+            states.save();
+        }
+        assert_eq!(states.saved.0.len(), 2);
+        assert_eq!(states.depth(), 1_000_002);
+        // What is set above so many levels is taken back like anything else.
+        states.save();
+        states.current_mut().font_size = 11.0;
+        states.restore();
+        assert_eq!(states.current().font_size, 9.0);
+        states.current_mut().font_size = 12.0;
+        for _ in 0..1_000_000 {
+            states.restore();
+            assert_eq!(states.current().font_size, 9.0);
+        }
+        states.restore();
+        assert_eq!(states.current().font_size, 7.0);
+        assert!(!states.is_full());
+    }
+
+    #[test]
+    fn a_state_that_was_changed_is_saved_anew() {
+        let mut saved = Saved::default();
+        for state in [1, 1, 2, 2, 2, 1] {
+            saved.compare_and_save(&state);
+        }
+        assert_eq!(saved.0, [(1, 2), (2, 3), (1, 1)]);
+        let back = std::iter::from_fn(|| saved.restore());
+        assert_eq!(back.collect::<Vec<_>>(), [1, 2, 2, 2, 1, 1]);
     }
 }

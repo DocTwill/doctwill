@@ -5,22 +5,30 @@ pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
 pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
 pub use doctwill_chunking::{
-    Chunk, Passage, Piece, Room, Style, chunks, index_rows, index_text, passages, table_pieces,
+    Chunk, Passage, Piece, Room, Style, Titles, chunks, index_rows, index_text, passages,
+    table_pieces, titled_pieces,
 };
 #[doc(hidden)]
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
+#[doc(hidden)]
+pub use doctwill_core::scripts::{
+    plain as plain_marks, plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+};
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
-pub use doctwill_core::{quietly, reading, shorter_names};
+pub use doctwill_core::{plain::described, quietly, reading, shorter_names};
 #[doc(hidden)]
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
 pub use doctwill_parsers::{
-    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff,
+    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, workbooks,
+    xls_book,
 };
+#[doc(hidden)]
+pub use doctwill_parsers::{Digest, beside, page_table, picture_titles};
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;
 use input::{open_file, read_bytes};
@@ -29,7 +37,7 @@ use std::{borrow::Cow, fs::File, io::Read, path::Path};
 // What OCR reads and the standard form of its pictures.
 #[doc(hidden)]
 pub use doctwill_parsers::video_client;
-pub use doctwill_parsers::{Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
+pub use doctwill_parsers::{Beside, Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
 
 /// Reusable local document reader. The default reads visible text without OCR or a disk cache.
 #[derive(Default, Clone)]
@@ -64,12 +72,23 @@ impl Loader {
     /// Read one regular file. Inspect the returned document’s warnings for partial results.
     pub fn load(&self, path: impl AsRef<Path>) -> Result<Document> {
         let path = path.as_ref();
+        self.load_bytes(path, self.read(path)?)
+    }
+
+    fn read(&self, path: &Path) -> Result<Vec<u8>> {
         let limit = self.options.limits.max_input_bytes;
         let (file, size) = open_file(path, limit)?;
         let data = read_bytes(file, size, limit)?;
         // The content decides the reader, so an unknown or missing extension is read too.
-        let data = doctwill_parsers::project_input(path, data, self.options.limits)?;
-        self.load_bytes(path, data)
+        doctwill_parsers::project_input(path, data, self.options.limits)
+    }
+
+    /// [Self::load] for a caller that may need no more than the text. A digest that takes longer
+    /// than the document comes after it, and until then its place in the metadata is empty.
+    #[doc(hidden)]
+    pub fn begin(&self, path: impl AsRef<Path>) -> Result<(Document, Option<Digest>)> {
+        let path = path.as_ref();
+        self.services.begin(path, self.read(path)?, self.options)
     }
 
     /// Read buffered input. A signature takes precedence over the name. A known text
@@ -159,6 +178,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Document> {
 }
 pub use doctwill_parsers::lettering;
 pub use doctwill_parsers::typed;
+pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;
 pub use doctwill_parsers::workbook;
-pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};
+pub use doctwill_parsers::worksheet::{Across, Note, RawRow, Worksheet};

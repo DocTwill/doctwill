@@ -24,7 +24,7 @@ python -m pip install doctwill
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.2) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.3) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -68,9 +68,9 @@ When a search finds a part, give the model its `excerpt` and cite `cite`, such a
 stretch around the hit with the headings and column names that it needs, and `excerpt_source_ids` names the rows or blocks it was taken
 from.
 
-A passage follows the document: a section, a table with its column names, a slide, a sheet region, a macro. Small neighbours can share
-a passage, and one that is too long is split between rows, between columns or within its text. For folders with a status per file, use
-`doctwill.ingest("inbox")`.
+A passage follows the document: a section, a table with its column names and the lines beside it, a slide, a sheet region, a macro. Small
+neighbours can share a passage, and one that is too long is split between rows, between columns or within its text. For folders with a status
+per file, use `doctwill.ingest("inbox")`.
 [How to index](docs/ingestion.md)
 
 ## Excel workbooks, with what they do
@@ -106,11 +106,12 @@ where the sheet makes that certain, and says what starts it: a button on a sheet
 workbook, a sheet or a form, with the captions of the form's controls. `include_macro_source=True` adds the source
 code with its line numbers; it is off by default, because code can hold passwords and paths. The passages also hold
 conditional formatting, input rules, linked controls, named values and formulas, and Power Query queries and data
-connections. Recognized passwords and the data written into a query are left out, and a path in `File.Contents` or
-`Folder.Files` loses its folders. A path that stands elsewhere, such as in a parameter, a filter, the SQL text of
-Microsoft Query or a macro that opens or saves a file, stays as written and can hold a person's name. A formula's
-result is the one that Excel stored. Hidden sheets, rows, columns and values stay out of the text; the document counts
-the hidden sheets, and the hidden rows and columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
+connections. Recognized passwords and the data written into a query are left out, and so are the folders of local
+paths, which often hold a person's name: the words about a macro, a query, a connection or a formula say
+`[folder]\prices.xlsx`. Some names can remain; [this page](docs/industry.md#paths-of-local-files) says which. What the
+cells, notes and text boxes of a sheet show stays as written. A formula's result is the one that Excel stored. Hidden
+sheets, rows, columns and values stay out of the text; the document counts the hidden sheets, and the hidden rows and
+columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
 In the measurement, 117 questions of the blind set ask about the formulas and macros of workbooks, from 43 makers. Given
 the right file, `ingest()` answered 24.0 % of them right, Tika with its extraction of macros switched on 18.6 % and Tika
@@ -262,30 +263,31 @@ blind one, in the right file on all five sets together. Questions on formulas an
 - Only set E is blind. The other four were known, and partly used, while the reader was being developed. [The rules for this
   version](benchmarks/claims/CONDITIONS-032.md) were written before its first score; every change to them and every exception is dated
   there. About half of the public files, and the score on olmOCR-bench, were also used during development.
-- Measured: DocTwill 0.3.2, as `pip install` gives it, Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, PyMuPDF4LLM 2.2 and Docling
-  2.159.0 (made for a GPU, run without one). [All settings and counts](docs/results.md).
+- Measured: DocTwill 0.3.2, Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, PyMuPDF4LLM 2.2 and Docling 2.159.0 (made for a GPU,
+  run without one). The next measurement is that of 0.4.0. [All settings and counts](docs/results.md).
 
 ## What happens with broken files?
 
 From some damaged Office files the reader still recovers the parts that are whole. The result then has the status `partial`, with a
 warning that says what can be missing. The options of `Loader` limit the input, the output, the contents of archives, images and cells
-of one file. The unpacked contents of an archive or an Office package may take 512 MiB by default; set
-`max_archive_bytes=256 * 1024 * 1024` or lower for uploads from strangers. `max_entries` (4,096) counts the members of an archive,
-media placements and OCR readings, not the files of a folder: a folder or a list of any size is read. The limits are no hard cap
-on the time or the memory of the process, so read files from strangers in a process of its own, as with every reader.
+of one file. A worksheet, CSV file or text with more rows than they allow is read up to there, and the warning names the first missing
+one. The unpacked contents of an archive or an Office package may take 512 MiB by default; set `max_archive_bytes=256 * 1024 * 1024` or
+lower for uploads from strangers. `max_entries` (4,096) counts the members of an archive, media placements and OCR readings, not the
+files of a folder: a folder or a list of any size is read. The limits are no hard cap on the time or the memory of the process, so read
+files from strangers in a process of its own, as with every reader.
 
 ## Formats
 
 Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, and the pages below say what each format can carry.
-`convert()`, `load()` and `ingest()` read the old binary DOC, XLS, PPT and PPS too, without LibreOffice or Microsoft Office. The typed
-[`read_workbook()`](docs/loaders.md#selecting-the-xls-reader) needs LibreOffice for some XLS files.
+`convert()`, `load()`, `ingest()` and the typed [`read_workbook()`](docs/loaders.md#selecting-the-xls-reader) read the old binary DOC,
+XLS, PPT and PPS too, without LibreOffice or Microsoft Office.
 
 | Input | What is read |
 | --- | --- |
-| PDF | Text in reading order, headings, tables with and without lines, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request |
+| PDF | Text in reading order, headings, lists, tables with and without lines, forms with their boxes and values, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request |
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
-| PPTX, PPT, PPS, ODP | Slides in order, tables, grouped shapes; charts of PPTX as tables of the values that the file stores for them, while a chart in PPT and PPS stays an embedded object and one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
-| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX and XLSM as tables of the values that the file stores for them, of XLS only by their title, of ODS not at all ([Charts](docs/tables.md#charts)); formulas, conditional formatting, Power Query and macros of XLSX and XLSM, and VBA macros of XLS |
+| PPTX, PPT, PPS, ODP | Slides in the order in which one reads them, tables, grouped shapes; charts of PPTX, PPT and PPS as tables of the values that the file stores for them, while one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
+| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX, XLSM and XLS as tables of the values that the file stores for them, of ODS not at all ([Charts](docs/tables.md#charts)); formulas, conditional formatting, Power Query and macros of XLSX and XLSM, and VBA macros of XLS |
 | PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
@@ -309,7 +311,7 @@ that you choose or by a function of your own. [Video and audio](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.3.2 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.2) includes it for Linux (x86-64 and ARM64), macOS
+[0.3.3 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.3) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source). Use your own scan and ZIP for the two names;

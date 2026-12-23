@@ -6,13 +6,20 @@ use super::{
     xhtml,
 };
 use crate::services::Session;
-use doctwill_core::{Builder, Error, Format, Kind, Limits, Result, Source, invalid};
+use doctwill_core::{
+    Builder, Error, Format, Kind, Limits, Result, Source, invalid,
+    marks::{Place, markdown, opens},
+    plain::unescape,
+    scripts,
+};
 use htmd::{
     Element, HtmlToMarkdown,
     element_handler::{HandlerResult, Handlers},
+    node::Node as Dom,
 };
 use std::{
     borrow::Cow,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -136,7 +143,7 @@ fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Han
                     } else {
                         body.push(' ');
                     }
-                    body.push_str(&label);
+                    body.push_str(&markdown(&label, Place::Inside));
                 }
             }
         }
@@ -231,36 +238,10 @@ impl Reader {
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
-        // Keep recursive inline renderers away from excessively deep documents.
-        let mut node = tree.root();
-        let mut depth = 0;
-        'walk: loop {
-            if let Some(links) = &mut links {
-                links.visit(&node, limits.max_blocks)?;
-            }
-            if let Some(child) = node.first_child() {
-                if depth >= 160 {
-                    return Err(Error::Limit("markup_depth", 160));
-                }
-                depth += 1;
-                node = child;
-                continue;
-            }
-            // Leave each element whose content is done.
-            loop {
-                if let Some(next) = node.next_sibling() {
-                    node = next;
-                    break;
-                }
-                if depth == 0 {
-                    break 'walk;
-                }
-                depth -= 1;
-                node = node
-                    .parent()
-                    .ok_or_else(|| invalid("invalid HTML parent"))?;
-            }
-        }
+        walk(tree.root(), |node| match &mut links {
+            Some(links) => links.visit(node, limits.max_blocks),
+            None => Ok(()),
+        })?;
         let head = tree.root().find(|n| n.tag_name() == Some("head"));
         let stated = head.as_ref().map(stated).unwrap_or_default();
         let title = head
@@ -284,7 +265,8 @@ impl Reader {
             );
             &skipping
         };
-        let mut text = converter.convert(&tree)?;
+        let text = converter.convert(&tree)?;
+        let mut text = scripts::tagged(&text).into_owned();
         // A hint where a word may break is not part of the word.
         if text.contains('\u{ad}') {
             text = text.replace('\u{ad}', "");
@@ -313,6 +295,36 @@ impl Reader {
         self.tables
             .lock()
             .map_err(|_| invalid("invalid table collector"))
+    }
+}
+
+/// Visits each node of a page, and keeps recursive readers away from excessively deep documents.
+pub(super) fn walk<'a>(root: Dom<'a>, mut visit: impl FnMut(&Dom<'a>) -> Result<()>) -> Result<()> {
+    let (mut node, mut depth) = (root, 0);
+    loop {
+        visit(&node)?;
+        if let Some(child) = node.first_child() {
+            if depth >= 160 {
+                return Err(Error::Limit("markup_depth", 160));
+            }
+            depth += 1;
+            node = child;
+            continue;
+        }
+        // Leave each element whose content is done.
+        loop {
+            if let Some(next) = node.next_sibling() {
+                node = next;
+                break;
+            }
+            if depth == 0 {
+                return Ok(());
+            }
+            depth -= 1;
+            node = node
+                .parent()
+                .ok_or_else(|| invalid("invalid HTML parent"))?;
+        }
     }
 }
 
@@ -461,7 +473,8 @@ fn converter(
 /// The end of the warning for the hidden parts of the pages of a document.
 const UNSEEN: &str = " of the page that nothing on it shows.";
 /// The warning for a page that shows none of its words until a script runs.
-const LOADING: &str = "The page hides all its text until a script shows it; it was read whole.";
+pub(super) const LOADING: &str =
+    "The page hides all its text until a script shows it; it was read whole.";
 
 /// The number of parts in the warning for hidden parts.
 fn unseen_count(warning: &str) -> Option<usize> {
@@ -486,8 +499,13 @@ pub(super) fn note_hidden(out: &mut Builder, counts: &[(&'static str, usize)]) {
         parts = parts.saturating_add(unseen_count(&warnings[at]).unwrap_or(0));
         warnings.remove(at);
     }
+    out.warn(left_out(parts));
+}
+
+/// The warning for so many hidden parts.
+pub(super) fn left_out(parts: usize) -> String {
     let plural = if parts == 1 { "" } else { "s" };
-    out.warn(format!("Left out {parts} hidden part{plural}{UNSEEN}"));
+    format!("Left out {parts} hidden part{plural}{UNSEEN}")
 }
 
 /// Markdown with a numbered slot, between two NUL characters, for each table.
@@ -546,13 +564,8 @@ impl Page {
     /// Count what the page leaves out because nothing on it can show it, and say so once.
     /// One warning says it for all pages of a document.
     pub(super) fn note_unseen(&self, out: &mut Builder) {
-        for name in &self.changes.missing {
-            out.warn(format!(
-                "Missing HTML closing tag </{name}>. The element may have ended early."
-            ));
-        }
-        if self.changes.flat {
-            out.warn("Deeply nested HTML was flattened to keep its text.".into());
+        for notice in self.changes.notices() {
+            out.warn(notice);
         }
         if self.loading {
             if !out.doc.warnings.iter().any(|w| w == LOADING) {
@@ -621,7 +634,7 @@ impl Page {
                         if let Some(alt) = &image.alternative
                             && !read
                         {
-                            out.block(alt, Kind::Text, source, None)?;
+                            out.prose(alt, Kind::Text, source, None)?;
                         }
                     }
                     continue;
@@ -773,14 +786,19 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
     let mut brackets: Vec<(usize, bool)> = vec![];
     // False once no code span or no link ends in the rest of the text.
     let (mut spans, mut links) = (true, true);
+    // The marks that are open here, and whether one was at the start of the line. An item of a list
+    // would end them.
+    let (mut look, mut marked) = (0, false);
     let mut last = None;
-    let mut start = marks(text);
+    let (mut line, mut start) = (0, marks(text));
     let mut at = start;
     while let Some(c) = text[at..].chars().next() {
         let rest = &text[at..];
         let length = match c {
             '\n' => {
-                start = at + 1 + marks(&rest[1..]);
+                line = at + 1;
+                start = line + marks(&rest[1..]);
+                marked = look != 0;
                 Some(start - at)
             }
             '`' if spans => {
@@ -813,6 +831,9 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
             let mut end = at + width;
             while text[end..].starts_with(&rest[..width]) {
                 end += width;
+            }
+            if !escaped && sign != '`' {
+                look ^= end - at;
             }
             let next = text[end..].chars().next();
             // The rules of CommonMark for signs beside words and punctuation.
@@ -857,13 +878,19 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
                         false
                     }
                 },
+                // Typed lists read as lists, but no list begins with a year or a date.
+                '.' | ')' if (1..10).contains(&(at - start)) => {
+                    let number = text[start..at].bytes().all(|b| b.is_ascii_digit());
+                    let inside = !text[line..start].trim_matches([' ', '>']).is_empty();
+                    let words = text[start..].split('\n').next().filter(|_| number);
+                    let words = words.and_then(unescape);
+                    words.is_some_and(|words| opens(&words, inside || marked))
+                }
                 '$' | '.' | ')' => false,
-                // Typed lists read as lists, but a minus sign is none.
+                // A minus sign begins none either.
                 '-' => {
-                    first
-                        && !after
-                            .trim_start_matches(' ')
-                            .starts_with(char::is_alphabetic)
+                    let words = after.trim_start_matches(' ');
+                    first && (marked || !words.starts_with(char::is_alphabetic))
                 }
                 '+' | '>' => first,
                 '=' => {
@@ -1013,6 +1040,146 @@ fn write(out: &mut Builder, value: &str, kind: Kind, level: Option<u8>) -> Resul
     Ok(())
 }
 
+/// The text of a page as HTML, also if it is XHTML.
+fn markup(text: &str) -> Cow<'_, str> {
+    if text.trim_start().starts_with("<?xml") || text.contains(xhtml::NAMESPACE) {
+        xhtml::rewrite(text, &[]).map_or(Cow::Borrowed(text), Cow::Owned)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Whether a table of a page can tell by the places of its values what they are, by its tags alone:
+/// two rows of several cells, and a row of three or a merged cell. Most tables in mails only place
+/// the parts of the page.
+fn may_place(page: &str) -> bool {
+    // For each open table: its rows of several cells, the cells of the last row, a wide row or merge
+    let (mut open, mut at) = (Vec::<(usize, usize, bool)>::new(), 0);
+    while let Some(found) = page[at..].find('<') {
+        at += found + 1;
+        let tag = &page[at..];
+        if tag.starts_with("!--") {
+            at += tag.find("-->").unwrap_or(tag.len());
+            continue;
+        }
+        let tag = tag[..tag.find('<').unwrap_or(tag.len())].to_ascii_lowercase();
+        let name = tag.split(|c: char| !c.is_ascii_alphabetic() && c != '/');
+        match (
+            name.map(|n| n.trim_end_matches('/')).next(),
+            open.last_mut(),
+        ) {
+            (Some("table"), _) => open.push((0, 0, false)),
+            (Some("/table"), _) => drop(open.pop()),
+            (Some("tr"), Some((_, cells, _))) => *cells = 0,
+            (Some("td" | "th"), Some((rows, cells, wide))) => {
+                let tag = tag.split('>').next();
+                *cells += 1;
+                *rows += usize::from(*cells == 2);
+                *wide |= *cells > 2 || tag.is_some_and(|tag| tag.contains("span"));
+                if *wide && *rows > 1 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// What an HTML part of a message says.
+struct Told {
+    words: HashSet<String>,
+    /// Whether a table in it tells by the places of its values what they are.
+    table: bool,
+}
+
+/// Compares the HTML versions of a message with the plain ones. A version can hold others, so each
+/// part is read once.
+pub(super) struct Versions {
+    limits: Limits,
+    /// So many cells can the tables of all parts still have.
+    left: usize,
+    reader: Option<Reader>,
+    places: HashMap<usize, bool>,
+    told: HashMap<usize, Option<Told>>,
+}
+
+impl Versions {
+    pub(super) fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            left: limits.max_cells,
+            reader: None,
+            places: HashMap::new(),
+            told: HashMap::new(),
+        }
+    }
+
+    /// Whether the HTML version, these numbered parts, says more than the plain one, `said`: a table in
+    /// it tells by the places of its values what they are, and few words are missing. In plain text the
+    /// cells of a table are just words one after the other. Gives the number of words that are missing.
+    pub(super) fn tell_more(&mut self, pages: &[(usize, &str)], said: &str) -> Option<usize> {
+        let mut may = false;
+        for &(id, page) in pages {
+            may |= *self.places.entry(id).or_insert_with(|| may_place(page));
+        }
+        if !may {
+            return None;
+        }
+        for &(id, page) in pages {
+            if !self.told.contains_key(&id) {
+                let told = self.read(page);
+                self.told.insert(id, told);
+            }
+        }
+        let told = pages.iter().map(|(id, _)| self.told.get(id)?.as_ref());
+        let told = told.collect::<Option<Vec<_>>>()?;
+        let found: HashSet<&String> = told.iter().flat_map(|told| &told.words).collect();
+        let mut wanted = HashSet::new();
+        // Addresses, which an HTML version keeps in its links
+        for part in said.split_whitespace().filter(|p| !p.contains("://")) {
+            words(part, &mut wanted);
+        }
+        let missing = wanted.iter().filter(|word| !found.contains(word)).count();
+        let few = missing * 10 <= wanted.len() || wanted.len() * 2 <= found.len();
+        (few && told.iter().any(|told| told.table)).then_some(missing)
+    }
+
+    fn read(&mut self, page: &str) -> Option<Told> {
+        let reader = (self.reader).get_or_insert_with(|| Reader::new(self.limits));
+        let page = reader.read(&markup(page), self.limits, &mut self.left, None);
+        let page = page.ok()?;
+        let (mut found, mut table) = (HashSet::new(), false);
+        words(&page.text, &mut found);
+        for plan in page.tables.into_iter().flatten() {
+            let plan = plan.ok()?;
+            table |= plan.places();
+            plan.texts(&mut |text| words(text, &mut found));
+        }
+        Some(Told {
+            words: found,
+            table,
+        })
+    }
+}
+
+/// Collects the words of a text in small letters, and each sign of a script without spaces.
+fn words(text: &str, found: &mut HashSet<String>) {
+    let mut word = String::new();
+    for c in text.chars().chain([' ']) {
+        if c.is_alphanumeric() && c < '\u{2e80}' {
+            word.extend(c.to_lowercase());
+            continue;
+        }
+        if !word.is_empty() {
+            found.insert(std::mem::take(&mut word));
+        }
+        if c.is_alphanumeric() {
+            found.insert(c.into());
+        }
+    }
+}
+
 pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {
     html_reading(out, None, text)
 }
@@ -1024,11 +1191,7 @@ pub(crate) fn html_reading(
     session: Option<&mut Session>,
     text: &str,
 ) -> Result<Shows> {
-    let mut text = if text.trim_start().starts_with("<?xml") || text.contains(xhtml::NAMESPACE) {
-        xhtml::rewrite(text, &[]).map_or(Cow::Borrowed(text), Cow::Owned)
-    } else {
-        Cow::Borrowed(text)
-    };
+    let mut text = markup(text);
     let session = session.filter(|s| s.ocr());
     if session.is_some() && text.contains('\u{1}') {
         // U+0001 marks the place of a picture here; a page never shows it.

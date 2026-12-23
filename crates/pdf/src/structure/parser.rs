@@ -6,8 +6,7 @@
 use super::types::{StructChild, StructElem, StructTreeRoot, StructType};
 use crate::document::PdfDocument;
 use crate::error::Error;
-use crate::object::Object;
-use std::borrow::Cow;
+use crate::object::{Held, Object};
 use std::collections::{HashMap, HashSet};
 
 use std::time::Duration;
@@ -136,11 +135,8 @@ fn decode_pdf_text_string(bytes: &[u8]) -> String {
 }
 
 /// Helper function to resolve an object (handles both direct objects and references).
-fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Cow<'a, Object>, Error> {
-    match obj {
-        Object::Reference(obj_ref) => document.load_object(*obj_ref).map(Cow::Owned),
-        _ => Ok(Cow::Borrowed(obj)),
-    }
+fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Held<'a>, Error> {
+    document.held(obj)
 }
 
 /// Build a mapping from page object IDs to page indices.
@@ -260,7 +256,7 @@ fn parse_structure_tree_inner(
     if let Some(k_obj) = struct_tree_dict.get("K") {
         let k_obj = resolve_object(document, k_obj)?;
 
-        match k_obj.as_ref() {
+        match &*k_obj {
             Object::Array(arr) => {
                 // Multiple root elements
                 for elem_obj in arr {
@@ -335,7 +331,7 @@ fn structure_object<'a>(
     document: &PdfDocument,
     obj: &'a Object,
     visited: &mut HashSet<u32>,
-) -> Result<Option<Cow<'a, Object>>, Error> {
+) -> Result<Option<Held<'a>>, Error> {
     let mut value = resolve_object(document, obj)?;
     while let Some(dict) = value.as_dict() {
         if dict.get("Type").and_then(Object::as_name) != Some("OBJR") {
@@ -347,10 +343,10 @@ fn structure_object<'a>(
         if !visited.insert(reference.id) {
             return Ok(None);
         }
-        let Ok(next) = document.load_object(reference) else {
+        let Ok(next) = document.shared_object(reference) else {
             return Ok(None);
         };
-        value = Cow::Owned(next);
+        value = Held::Shared(next);
     }
     Ok(Some(value))
 }
@@ -506,7 +502,7 @@ fn parse_struct_elem(
         // Load it here while we still have the reference ID, insert into visited,
         // and short-circuit if it has already been visited.
         if let Object::Reference(r) = k_obj_raw {
-            let k_resolved = match document.load_object(*r) {
+            let k_resolved = match document.shared_object(*r) {
                 Ok(obj) => obj,
                 Err(e) => {
                     log::warn!("Failed to load /K reference {}: {}", r.id, e);
@@ -613,7 +609,7 @@ fn parse_k_children(
 
                 let child_obj = resolve_object(document, child_obj)?;
 
-                match child_obj.as_ref() {
+                match &*child_obj {
                     Object::Integer(mcid) => {
                         // Bare integer MCID — page's own content stream.
                         if parent.page != Some(ABSENT_PAGE) {
@@ -662,7 +658,7 @@ fn parse_k_children(
                             continue;
                         }
                         // Resolve indirect reference and try to parse as StructElem
-                        match document.load_object(*obj_ref) {
+                        match document.shared_object(*obj_ref) {
                             Ok(resolved) => {
                                 if let Some(child_elem) = parse_struct_elem(
                                     document,
@@ -735,7 +731,7 @@ fn parse_k_children(
                 return Ok(());
             }
             // Resolve indirect reference and try to parse as StructElem
-            match document.load_object(*obj_ref) {
+            match document.shared_object(*obj_ref) {
                 Ok(resolved) => {
                     if let Some(child_elem) = parse_struct_elem(
                         document,
@@ -923,6 +919,9 @@ fn parse_marked_content_ref_with_parent(
     // Check for /Type /MCR
     if let Some(type_obj) = dict.get("Type") {
         if let Some(type_name) = type_obj.as_name() {
+            if type_name == "OBJR" && document.has_form() {
+                return Ok(field_ref(document, dict, page_map, inherited_page));
+            }
             if type_name != "MCR" {
                 return Ok(None);
             }
@@ -964,6 +963,36 @@ fn parse_marked_content_ref_with_parent(
     }))
 }
 
+/// Modified by DocTwill: a form field is no marked content of its page, so an
+/// element names its object (ISO 32000-1, 14.7.4.3). What it shows is read at
+/// this place among the content of the element.
+fn field_ref(
+    document: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    page_map: &HashMap<u32, u32>,
+    inherited_page: Option<u32>,
+) -> Option<StructChild> {
+    let field = dict.get("Obj")?.as_reference()?;
+    let widget = document.load_object(field).ok()?;
+    let widget = widget.as_dict()?;
+    if widget.get("Subtype")?.as_name()? != "Widget" {
+        return None;
+    }
+    let of = |page: &Object| page_map.get(&page.as_reference()?.id).copied();
+    let page = match dict.get("Pg") {
+        Some(page) => of(page)?,
+        None => widget.get("P").and_then(of).or(inherited_page)?,
+    };
+    if page == ABSENT_PAGE {
+        return None;
+    }
+    Some(StructChild::MarkedContentRef {
+        mcid: crate::extractors::forms::field_content(field)?,
+        page,
+        scope: crate::structure::McidScope::Page(page),
+    })
+}
+
 /// Determine the `McidScope` for a marked-content reference dict.
 ///
 /// When `/Stm` is absent the MCID belongs to the enclosing page's
@@ -995,7 +1024,7 @@ fn resolve_mcr_scope(
         }
     };
 
-    let stm_obj = match document.load_object(stm_ref) {
+    let stm_obj = match document.shared_object(stm_ref) {
         Ok(o) => o,
         Err(e) => {
             log::debug!(
@@ -1009,7 +1038,7 @@ fn resolve_mcr_scope(
     };
 
     // For both streams and dictionaries, locate the dict-half.
-    let stream_dict: &HashMap<String, Object> = match &stm_obj {
+    let stream_dict: &HashMap<String, Object> = match &*stm_obj {
         Object::Stream { dict, .. } => dict,
         Object::Dictionary(d) => d,
         _ => {
@@ -1125,7 +1154,7 @@ mod tests {
             PdfDocument::from_bytes(pdf).unwrap()
         };
         let result = resolve_object(&doc, &obj).unwrap();
-        assert!(matches!(result, Cow::Borrowed(v) if std::ptr::eq(v, &obj)));
+        assert!(matches!(result, Held::Here(v) if std::ptr::eq(v, &obj)));
     }
 
     fn minimal_test_doc() -> PdfDocument {
@@ -1148,7 +1177,7 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("Type".to_string(), Object::Name("NotMCR".to_string()));
         dict.insert("MCID".to_string(), Object::Integer(5));
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let page_map = HashMap::new();
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         assert!(result.is_none());
@@ -1159,7 +1188,7 @@ mod tests {
         let doc = minimal_test_doc();
         let mut dict = HashMap::new();
         dict.insert("Type".to_string(), Object::Name("MCR".to_string()));
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let page_map = HashMap::new();
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         assert!(result.is_none());
@@ -1171,7 +1200,7 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("Type".to_string(), Object::Name("MCR".to_string()));
         dict.insert("MCID".to_string(), Object::Integer(7));
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let page_map = HashMap::new();
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         assert!(result.is_some());
@@ -1195,7 +1224,7 @@ mod tests {
             "Pg".to_string(),
             Object::Reference(crate::object::ObjectRef { id: 10, gen: 0 }),
         );
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         if let Some(StructChild::MarkedContentRef { mcid, page, scope }) = result {
             assert_eq!(mcid, 3);

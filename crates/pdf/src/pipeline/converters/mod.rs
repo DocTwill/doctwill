@@ -9,27 +9,36 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod contents;
 mod lists;
 mod markdown;
+mod marks;
+mod paragraphs;
+mod register;
+mod sections;
 mod tagged;
 
+pub use contents::{brief, entry, leaders, leading, led, listed, number, parted, values, written};
+pub use doctwill_core::titles::{caption, caption_number};
+pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
+pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
+pub use paragraphs::{Run, Text, Turn};
+pub use sections::{depth, heads_nothing, no_title, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
-
-/// Bullet glyphs commonly used as list markers in PDFs.
-const BULLET_CHARS: &[char] = &[
-    '►', '•', '▪', '▸', '‣', '◦', '●', '■', '◆', '○', '□', '❍', '❖', '✓', '✔', '➢', '➤', '\x7f',
-];
+use crate::text::ideographs::runs_on;
+use doctwill_core::parts;
+use std::collections::HashSet;
 
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
     let t = text.trim();
     let mut chars = t.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if BULLET_CHARS.contains(&c))
+    matches!((chars.next(), chars.next()), (Some(c), None) if c == '\x7f' || list_sign(c))
 }
 
 /// Whether `text` begins with a bullet glyph (inline bullet + body).
@@ -37,7 +46,7 @@ pub(crate) fn starts_with_bullet(text: &str) -> bool {
     text.trim_start()
         .chars()
         .next()
-        .is_some_and(|c| BULLET_CHARS.contains(&c))
+        .is_some_and(|c| c == '\x7f' || list_sign(c))
 }
 
 /// Parse an ordered-list marker (`1.`, `a)`, `iv.`) at the start of `text`,
@@ -153,6 +162,18 @@ pub(crate) fn base_heading_font_size(spans: &[&OrderedTextSpan], detect_headings
         .map(|(bucket, _)| bucket as f32 / 2.0)
         .unwrap_or(12.0)
         .min(12.0)
+}
+
+/// Added by DocTwill: `text` starts with a full stop, a comma or a closing
+/// bracket that belongs to the words before it. It is no row of dots, and no
+/// part of a name or a number.
+pub fn ends_clause(text: &str) -> bool {
+    let mut chars = text.chars();
+    let sign = chars.next();
+    let behind = chars.clone().next();
+    matches!(sign, Some('.' | ',' | ')' | ']'))
+        && !behind.is_some_and(char::is_alphanumeric)
+        && !(sign == Some('.') && chars.find(|c| !c.is_whitespace()) == Some('.'))
 }
 
 /// Whether a `/Link` annotation URI is safe to emit as a hyperlink.
@@ -355,6 +376,21 @@ pub(crate) fn is_reference_marker_boundary(prev: &TextSpan, current: &TextSpan) 
         && head.chars().any(|c| c.is_ascii_digit())
 }
 
+/// Whether a run is the raised number of a note and the next one its text: the
+/// number is no part of the first word. The letters behind the number of an
+/// isotope, as in ¹³C, are fewer.
+pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
+    let (em, number) = (current.font_size, prev.text.trim());
+    let height = prev.bbox.y - current.bbox.y;
+    let letter = |c: &char| c.is_alphabetic() && !is_cjk_char(*c);
+    prev.font_size < em * 0.88
+        && height > em * 0.1
+        && height < em
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+        && current.text.chars().take(3).filter(letter).count() == 3
+}
+
 /// True when a run reads as a piece of a sentence rather than a title.
 ///
 /// The heading predicates are built from typography — font size, weight, word
@@ -382,10 +418,14 @@ pub(crate) fn is_reference_marker_boundary(prev: &TextSpan, current: &TextSpan) 
 /// another language is untouched: its words match no entry in the list, and
 /// scripts without case report `is_lowercase() == false`.
 pub(crate) fn reads_as_a_sentence_fragment(text: &str) -> bool {
-    let trimmed = text.trim();
+    // Modified by DocTwill: a star at the end is the sign of a note.
+    let trimmed = text.trim_end_matches(|c: char| c == '*' || c.is_whitespace());
+    let trimmed = trimmed.trim();
 
-    // Opens lowercase, closes on a full stop.
-    if trimmed.ends_with('.') {
+    // Opens lowercase, closes on a full stop. Modified by DocTwill: the star of a note can stand
+    // behind it.
+    let words = trimmed.trim_end_matches(['*', '†', '‡']);
+    if words.ends_with('.') {
         if let Some(first) = trimmed.chars().find(|c| c.is_alphabetic()) {
             if first.is_lowercase() {
                 return true;
@@ -481,7 +521,47 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
     (-sin * dx + cos * dy).abs()
 }
 
+/// Whether a run begins where the last word of the run before it begins, or earlier. Then it is no
+/// part of that word, and the two are painted over each other, as by programs that break the line
+/// too late behind a phrase in bold type. Only for scripts whose letters stand side by side.
+///
+/// Modified by DocTwill: this function is new.
+fn begins_over_last_word(prev: &TextSpan, current: &TextSpan) -> bool {
+    let of_word =
+        |c: &char| c.is_alphanumeric() && matches!(c, '\0'..='\u{58f}' | '\u{1e00}'..='\u{1fff}');
+    let is_word = |text: &str| text.chars().filter(of_word).count() > 1;
+    let words = prev.text.trim_end();
+    let word = words.rsplit(char::is_whitespace).next().unwrap_or(words);
+    if !is_word(word) || !is_word(&current.text) {
+        return false;
+    }
+    let before = words.chars().count() - word.chars().count();
+    let all = prev.text.chars().count();
+    let start = match prev.char_widths.len() == all {
+        // From both ends: the pen can go back inside the run, over a blank that fills the line.
+        true => {
+            let (front, word) = prev.char_widths.split_at(before);
+            let end = prev.bbox.width - word.iter().sum::<f32>();
+            front.iter().sum::<f32>().min(end)
+        }
+        false => prev.bbox.width * before as f32 / all as f32,
+    };
+    let em = prev.font_size.max(current.font_size).max(1.0);
+    current.bbox.x - prev.bbox.x <= start + 0.2 * em
+}
+
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
+    if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
+        // The run that is read next can stand on either side of this one. Each
+        // knows how many letters are read before it: a blank between them can
+        // be a run of its own, which is not part of the text.
+        return from.0 != to.0 || from.1 as usize + prev.text.chars().count() != to.1 as usize;
+    }
+    if prev.rtl_place.is_some() != current.rtl_place.is_some() {
+        // Only one of them stands in a right-to-left stretch of the line, so a
+        // wide gap parts the two, on whichever side.
+        return true;
+    }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
     // space, so a 90-degree run's `bbox.width` is its advance along a
@@ -553,14 +633,17 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
             && !prev.text.chars().any(is_rtl_char)
             && !current.text.chars().any(is_rtl_char)
     } else {
-        (along + current.bbox.width <= 0.0 || gap < -backward_em)
+        (along + current.bbox.width <= 0.0
+            || gap < -backward_em
+            || begins_over_last_word(prev, current))
             && !prev.text.chars().any(is_rtl_char)
             && !current.text.chars().any(is_rtl_char)
             && (prev.text.chars().any(is_strong_ltr_char)
                 || current.text.chars().any(is_strong_ltr_char))
     };
     if gap <= threshold && !steps_backward {
-        return false;
+        // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
+        return crate::extractors::forms::parted_by_box(&prev.text, &current.text);
     }
 
     // Hangul syllables form words separated by spaces. Keep the measured
@@ -572,6 +655,9 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(p), Some(c)) = (prev_last, curr_first) {
         if matches!((p, c), ('\u{AC00}'..='\u{D7A3}', '\u{AC00}'..='\u{D7A3}')) {
             return gap > threshold;
+        }
+        if let Some(on) = runs_on(prev, current) {
+            return !on;
         }
         let p_cjk = is_cjk_char(p);
         let c_cjk = is_cjk_char(c);
@@ -617,150 +703,274 @@ pub(crate) fn divided(line: &str, next: &str) -> bool {
         && !joint
 }
 
-/// Return the index of the table whose bounding box contains the span's
-/// origin AND that has a cell whose bbox also contains the span — i.e.
-/// the table is actually going to render this span as part of a cell.
+/// The tables of a page, each one gathered once for the question which of them shows a run: the index of
+/// the table that is going to render the run as part of a cell.
 ///
-/// Returning `Some(idx)` causes `convert_semantic_mode` (md/html) to skip
-/// the span from paragraph flow on the assumption that the table render
-/// will emit it.  If the span sits inside the table's *outer* bbox but
-/// the spatial column-clustering missed the column it belongs to (a
-/// sparse / variable-width score column on wide sailing-results grids
-/// — issue 486 / 487), no cell will contain it and the table render
-/// drops the content.  Treating that span as "outside the table" lets
-/// the paragraph flow pick it up so the text is not lost.
-pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<usize> {
-    let sx = span.span.bbox.x;
-    let sy = span.span.bbox.y;
+/// `Some(idx)` causes `convert_semantic_mode` (md/html) to skip the span from paragraph flow on the
+/// assumption that the table render will emit it.  If the span sits inside the table's *outer* bbox but
+/// the spatial column-clustering missed the column it belongs to (a sparse / variable-width score column
+/// on wide sailing-results grids — issue 486 / 487), no cell will contain it and the table render drops
+/// the content.  Treating that span as "outside the table" lets the paragraph flow pick it up so the text
+/// is not lost.
+///
+/// Modified by DocTwill: a page can have as many cells as runs, so a run is not asked against each cell.
+pub(crate) struct Owners<'a>(Vec<Owner<'a>>);
 
-    // Two tiers ahead of the geometric fallback, so this predicate answers from
-    // what the table ACTUALLY renders rather than re-deriving ownership from a
-    // different test over a different span population.
-    //
-    // The detector claims a span by its **centre**, with a 3 pt snap, over
-    // *populated* cells. This function historically claimed by the span's
-    // **origin**, with a 2 pt slack, over the *full lattice* — placeholder cells
-    // included. Those disagree at the edges: a span whose centre snaps in from
-    // outside is rendered by the cell AND emitted in prose (duplication, at the
-    // left and bottom edges), while one whose origin lands in an empty lattice
-    // square is suppressed from prose and rendered by nobody (loss, at the top
-    // and right).
-    //
-    // `TableCell::spans` is the bridge: it holds the word spans the cell really
-    // renders, and a placeholder cell has none. That distinction already exists,
-    // so no field and no struct change is needed. Identity matching was tried
-    // before and reverted because the detector consumes
-    // `extract_table_word_spans` while the converters walk flow spans — two
-    // populations whose `sequence` values do not correspond. Geometry against
-    // the cell's own spans works where identity cannot.
-    //
-    // A tier that applies is **decisive** for its table: it answers both ways,
-    // so the span it declines is left to prose rather than falling through to a
-    // rule that would suppress it and leave it rendered by nobody.
-    let mut undecided: Vec<usize> = Vec::with_capacity(tables.len());
-    for (i, table) in tables.iter().enumerate() {
-        // Tier 1 — marked content. Exact for tagged PDFs, and the same test
-        // `extract_text` applies.
-        let table_has_mcids = table
-            .rows
-            .iter()
-            .any(|r| r.cells.iter().any(|c| !c.mcids.is_empty()));
-        if table_has_mcids {
-            if let Some(mcid) = span.span.mcid {
-                if table
-                    .rows
-                    .iter()
-                    .any(|r| r.cells.iter().any(|c| c.mcids.contains(&mcid)))
-                {
+struct Owner<'a> {
+    table: &'a Table,
+    mcids: HashSet<u32>,
+    /// Whether a cell has runs of its own, or a place.
+    spans: bool,
+    placed: bool,
+    inks: Inks,
+}
+
+impl<'a> Owners<'a> {
+    pub(crate) fn of(tables: &'a [Table]) -> Self {
+        let owner = |table: &'a Table| {
+            let cells = || table.rows.iter().flat_map(|row| &row.cells);
+            Owner {
+                table,
+                mcids: cells().flat_map(|c| c.mcids.iter().copied()).collect(),
+                spans: cells().any(|c| !c.spans.is_empty()),
+                placed: cells().any(|c| c.bbox.is_some()),
+                inks: Inks::of(cells().flat_map(|c| &c.spans)),
+            }
+        };
+        Self(tables.iter().map(owner).collect())
+    }
+
+    /// The table that shows a run.
+    pub(crate) fn owner(&self, span: &TextSpan) -> Option<usize> {
+        let sx = span.bbox.x;
+        let sy = span.bbox.y;
+
+        // Two tiers ahead of the geometric fallback, so this predicate answers from
+        // what the table ACTUALLY renders rather than re-deriving ownership from a
+        // different test over a different span population.
+        //
+        // The detector claims a span by its **centre**, with a 3 pt snap, over
+        // *populated* cells. This function historically claimed by the span's
+        // **origin**, with a 2 pt slack, over the *full lattice* — placeholder cells
+        // included. Those disagree at the edges: a span whose centre snaps in from
+        // outside is rendered by the cell AND emitted in prose (duplication, at the
+        // left and bottom edges), while one whose origin lands in an empty lattice
+        // square is suppressed from prose and rendered by nobody (loss, at the top
+        // and right).
+        //
+        // `TableCell::spans` is the bridge: it holds the word spans the cell really
+        // renders, and a placeholder cell has none. That distinction already exists,
+        // so no field and no struct change is needed. Identity matching was tried
+        // before and reverted because the detector consumes
+        // `extract_table_word_spans` while the converters walk flow spans — two
+        // populations whose `sequence` values do not correspond. Geometry against
+        // the cell's own spans works where identity cannot.
+        //
+        // A tier that applies is **decisive** for its table: it answers both ways,
+        // so the span it declines is left to prose rather than falling through to a
+        // rule that would suppress it and leave it rendered by nobody.
+        let mut undecided: Vec<usize> = Vec::new();
+        for (i, table) in self.0.iter().enumerate() {
+            // Tier 1 — marked content. Exact for tagged PDFs, and the same test
+            // `extract_text` applies.
+            if !table.mcids.is_empty() {
+                if let Some(mcid) = span.mcid {
+                    if table.mcids.contains(&mcid) {
+                        return Some(i);
+                    }
+                    continue;
+                }
+            }
+
+            // Tier 2 — the cell's own ink. Claim the span only where the runs the
+            // cell renders actually cover it, on the same line.
+            if table.spans {
+                let sw = span.bbox.width;
+                let band = span.font_size.max(1.0) * 0.5;
+                if sw > 0.0 && table.inks.covered(sx, sx + sw, sy, band) >= sw * 0.5 {
                     return Some(i);
                 }
                 continue;
             }
+
+            // Tier 3 — a table whose cells carry neither MCIDs nor spans
+            // (MCID-built tables and unit-test fixtures). The legacy geometric rule
+            // is all there is.
+            undecided.push(i);
         }
 
-        // Tier 2 — the cell's own ink. Claim the span only where the runs the
-        // cell renders actually cover it, on the same line.
-        let table_has_spans = table
-            .rows
-            .iter()
-            .any(|r| r.cells.iter().any(|c| !c.spans.is_empty()));
-        if table_has_spans {
-            let sw = span.span.bbox.width;
-            let s_end = sx + sw;
-            let band = span.span.font_size.max(1.0) * 0.5;
-            let mut covered = 0.0f32;
-            for row in &table.rows {
-                for cell in &row.cells {
-                    for member in &cell.spans {
-                        if (member.bbox.y - sy).abs() > band {
-                            continue;
-                        }
-                        let m_end = member.bbox.x + member.bbox.width;
-                        let lo = sx.max(member.bbox.x);
-                        let hi = s_end.min(m_end);
-                        if hi > lo {
-                            covered += hi - lo;
-                        }
-                    }
-                }
+        for i in undecided {
+            let Owner { table, placed, .. } = &self.0[i];
+            let Some(ref bbox) = table.bbox else { continue };
+            let tolerance = 2.0;
+            let in_outer_bbox = sx >= bbox.x - tolerance
+                && sx <= bbox.x + bbox.width + tolerance
+                && sy >= bbox.y - tolerance
+                && sy <= bbox.y + bbox.height + tolerance;
+            if !in_outer_bbox {
+                continue;
             }
-            if sw > 0.0 && covered >= sw * 0.5 {
+            // Span is geometrically inside the table — verify a cell will
+            // own it.  Walks all rows / cells once; tables that get through
+            // is_real_grid are typically small enough (≤30 rows × ≤25 cols)
+            // that this is negligible vs. the cost of running the conversion.
+            //
+            // Special case: a Table with no cell bboxes at all (e.g. when
+            // built from MCID-based tagged-PDF extraction, or in unit-test
+            // fixtures) carries the rendering responsibility wholesale —
+            // there is no per-cell layout to consult.  Fall back to the
+            // outer-bbox containment for that case so we don't silently
+            // skip the table rendering.
+            if !placed {
                 return Some(i);
             }
-            continue;
+            let span_owned = table.rows.iter().any(|row| {
+                row.cells.iter().any(|cell| {
+                    let Some(cb) = cell.bbox else { return false };
+                    sx >= cb.x - tolerance
+                        && sx <= cb.x + cb.width + tolerance
+                        && sy >= cb.y - tolerance
+                        && sy <= cb.y + cb.height + tolerance
+                })
+            });
+            if span_owned {
+                return Some(i);
+            }
+            // Span sits in the outer bbox but no cell claims it; fall through
+            // to paragraph flow so the content is not silently dropped.
         }
-
-        // Tier 3 — a table whose cells carry neither MCIDs nor spans
-        // (MCID-built tables and unit-test fixtures). The legacy geometric rule
-        // is all there is.
-        undecided.push(i);
+        None
     }
+}
 
-    for i in undecided {
-        let table = &tables[i];
-        let Some(ref bbox) = table.bbox else { continue };
-        let tolerance = 2.0;
-        let in_outer_bbox = sx >= bbox.x - tolerance
-            && sx <= bbox.x + bbox.width + tolerance
-            && sy >= bbox.y - tolerance
-            && sy <= bbox.y + bbox.height + tolerance;
-        if !in_outer_bbox {
-            continue;
+/// Modified by DocTwill: what the cells of a table show, by line and on a line from left to right.
+#[derive(Default)]
+struct Inks {
+    /// The height, the ends and the turn among the runs of the table.
+    all: Vec<Ink>,
+    /// How far to the right the runs of a line reach, up to each of them.
+    reach: Vec<f32>,
+    /// The height of each line and its first run.
+    lines: Vec<(f32, usize)>,
+    /// Runs without a place that can be compared.
+    odd: Vec<Ink>,
+}
+
+#[derive(Clone, Copy)]
+struct Ink {
+    y: f32,
+    left: f32,
+    right: f32,
+    turn: usize,
+}
+
+impl Ink {
+    /// How much of the way from `left` to `right` it covers, if it stands on the line `y`.
+    fn covers(&self, left: f32, right: f32, y: f32, band: f32) -> Option<f32> {
+        if (self.y - y).abs() > band {
+            return None;
         }
-        // Span is geometrically inside the table — verify a cell will
-        // own it.  Walks all rows / cells once; tables that get through
-        // is_real_grid are typically small enough (≤30 rows × ≤25 cols)
-        // that this is negligible vs. the cost of running the conversion.
-        //
-        // Special case: a Table with no cell bboxes at all (e.g. when
-        // built from MCID-based tagged-PDF extraction, or in unit-test
-        // fixtures) carries the rendering responsibility wholesale —
-        // there is no per-cell layout to consult.  Fall back to the
-        // outer-bbox containment for that case so we don't silently
-        // skip the table rendering.
-        let has_any_cell_bbox = table
-            .rows
-            .iter()
-            .any(|row| row.cells.iter().any(|c| c.bbox.is_some()));
-        if !has_any_cell_bbox {
-            return Some(i);
+        let (lo, hi) = (left.max(self.left), right.min(self.right));
+        (hi > lo).then_some(hi - lo)
+    }
+}
+
+impl Inks {
+    fn of<'a>(spans: impl Iterator<Item = &'a TextSpan>) -> Self {
+        let mut inks = Self::default();
+        for (turn, span) in spans.enumerate() {
+            let (y, left, right) = (span.bbox.y, span.bbox.x, span.bbox.x + span.bbox.width);
+            let ink = Ink {
+                y,
+                left,
+                right,
+                turn,
+            };
+            match y.is_finite() && left.is_finite() && right.is_finite() {
+                true => inks.all.push(ink),
+                false => inks.odd.push(ink),
+            }
         }
-        let span_owned = table.rows.iter().any(|row| {
-            row.cells.iter().any(|cell| {
-                let Some(cb) = cell.bbox else { return false };
-                sx >= cb.x - tolerance
-                    && sx <= cb.x + cb.width + tolerance
-                    && sy >= cb.y - tolerance
-                    && sy <= cb.y + cb.height + tolerance
-            })
+        (inks.all).sort_unstable_by(|a, b| {
+            let line = a.y.total_cmp(&b.y);
+            line.then(a.left.total_cmp(&b.left))
+                .then(a.turn.cmp(&b.turn))
         });
-        if span_owned {
-            return Some(i);
+        for (i, ink) in inks.all.iter().enumerate() {
+            let same = (inks.lines.last()).is_some_and(|line| line.0.total_cmp(&ink.y).is_eq());
+            if !same {
+                inks.lines.push((ink.y, i));
+            }
+            inks.reach.push(match same {
+                true => ink.right.max(inks.reach[i - 1]),
+                false => ink.right,
+            });
         }
-        // Span sits in the outer bbox but no cell claims it; fall through
-        // to paragraph flow so the content is not silently dropped.
+        inks
     }
-    None
+
+    /// How much of the way from `left` to `right` on the line `y` the runs cover, each counted for itself.
+    fn covered(&self, left: f32, right: f32, y: f32, band: f32) -> f32 {
+        let mut found: Vec<(usize, f32)> = Vec::new();
+        let mut add = |ink: &Ink| {
+            found.extend((ink.covers(left, right, y, band)).map(|width| (ink.turn, width)));
+        };
+        self.odd.iter().for_each(&mut add);
+        if left.is_finite() && right.is_finite() && y.is_finite() && band.is_finite() {
+            let far = |line: f32| (line - y).abs() > band;
+            let first = (self.lines).partition_point(|line| line.0 < y && far(line.0));
+            for (n, &(height, from)) in self.lines.iter().enumerate().skip(first) {
+                if height > y && far(height) {
+                    break;
+                }
+                let to = (self.lines.get(n + 1)).map_or(self.all.len(), |next| next.1);
+                let to = from + self.all[from..to].partition_point(|ink| ink.left < right);
+                let from = from + self.reach[from..to].partition_point(|reach| *reach <= left);
+                self.all[from..to].iter().for_each(&mut add);
+            }
+        } else {
+            self.all.iter().for_each(&mut add);
+        }
+        // A sum of parts depends on their order.
+        found.sort_unstable_by_key(|part| part.0);
+        found.iter().fold(0.0, |sum, part| sum + part.1)
+    }
+}
+
+/// Modified by DocTwill: stands before a running head, a running foot or a page
+/// number while the text of a page is put together. It is a control character,
+/// which shows nothing, so a file that has it in its text loses no word here.
+pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
+
+/// Modified by DocTwill: stands for a star of the page that is raised at its word
+/// or in a heading while the text of a page is put together. A heading loses its
+/// emphasis, but not the mark of its note. No text has this character: it is none
+/// of Unicode.
+pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
+
+/// Modified by DocTwill: a text with another sign for each single star between two letters or digits,
+/// "45*10". Such a star is no mark of emphasis.
+pub fn inner_stars(text: &str, sign: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = None;
+    let mut signs = text.chars().peekable();
+    while let Some(c) = signs.next() {
+        let letters = [before, signs.peek().copied()];
+        match c == '*' && letters.iter().all(|c| c.is_some_and(char::is_alphanumeric)) {
+            true => out.push_str(sign),
+            false => out.push(c),
+        }
+        before = Some(c);
+    }
+    out
+}
+
+/// Modified by DocTwill: whether a line names and numbers a part of the text and holds nothing else:
+/// "5. cikk" is no item of a list, and "1 artikla" no value.
+pub(crate) fn names_part(line: &str) -> bool {
+    let line = line.trim().trim_matches('*');
+    line.len() <= 60
+        && parts::part(line).is_some_and(|part| part.title.is_empty() && !parts::vague(part.name))
 }
 
 /// Post-process rendered text to merge key-value pairs that were split across
@@ -776,6 +986,8 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
 /// sentence continuation.  A line is considered a "label" if it ends with
 /// alphabetic text (no trailing punctuation that would indicate a complete
 /// sentence).
+///
+/// Modified by DocTwill: a line that begins with [`ASIDE_SENTINEL`] is neither.
 pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 2 {
@@ -794,7 +1006,10 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
         // is never a value — merging it into the line above would glue a list
         // item onto a heading or label. A footnote or prose sentence starting
         // with a number ("1 Footnote body text.") is not a bare value either.
-        if is_ordered_list_marker(trimmed).is_some() || starts_with_bullet(trimmed) {
+        if is_ordered_list_marker(trimmed).is_some()
+            || starts_with_bullet(trimmed)
+            || names_part(trimmed)
+        {
             return false;
         }
         if trimmed
@@ -826,7 +1041,7 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     // that are themselves value-only (to avoid merging two values).
     fn is_label_line(line: &str) -> bool {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.starts_with(ASIDE_SENTINEL) {
             return false;
         }
         // Must not itself be a value-only line
@@ -888,4 +1103,170 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     }
 
     result
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use crate::geometry::Rect;
+    use crate::structure::table_extractor::{TableCell, TableRow};
+
+    /// The answer as it was found before: each run asks each cell.
+    fn asked_of_each_cell(span: &TextSpan, tables: &[Table]) -> Option<usize> {
+        let sx = span.bbox.x;
+        let sy = span.bbox.y;
+
+        let mut undecided: Vec<usize> = Vec::with_capacity(tables.len());
+        for (i, table) in tables.iter().enumerate() {
+            let table_has_mcids = table
+                .rows
+                .iter()
+                .any(|r| r.cells.iter().any(|c| !c.mcids.is_empty()));
+            if table_has_mcids {
+                if let Some(mcid) = span.mcid {
+                    if table
+                        .rows
+                        .iter()
+                        .any(|r| r.cells.iter().any(|c| c.mcids.contains(&mcid)))
+                    {
+                        return Some(i);
+                    }
+                    continue;
+                }
+            }
+
+            let table_has_spans = table
+                .rows
+                .iter()
+                .any(|r| r.cells.iter().any(|c| !c.spans.is_empty()));
+            if table_has_spans {
+                let sw = span.bbox.width;
+                let s_end = sx + sw;
+                let band = span.font_size.max(1.0) * 0.5;
+                let mut covered = 0.0f32;
+                for row in &table.rows {
+                    for cell in &row.cells {
+                        for member in &cell.spans {
+                            if (member.bbox.y - sy).abs() > band {
+                                continue;
+                            }
+                            let m_end = member.bbox.x + member.bbox.width;
+                            let lo = sx.max(member.bbox.x);
+                            let hi = s_end.min(m_end);
+                            if hi > lo {
+                                covered += hi - lo;
+                            }
+                        }
+                    }
+                }
+                if sw > 0.0 && covered >= sw * 0.5 {
+                    return Some(i);
+                }
+                continue;
+            }
+
+            undecided.push(i);
+        }
+
+        for i in undecided {
+            let table = &tables[i];
+            let Some(ref bbox) = table.bbox else { continue };
+            let tolerance = 2.0;
+            let in_outer_bbox = sx >= bbox.x - tolerance
+                && sx <= bbox.x + bbox.width + tolerance
+                && sy >= bbox.y - tolerance
+                && sy <= bbox.y + bbox.height + tolerance;
+            if !in_outer_bbox {
+                continue;
+            }
+            let has_any_cell_bbox = table
+                .rows
+                .iter()
+                .any(|row| row.cells.iter().any(|c| c.bbox.is_some()));
+            if !has_any_cell_bbox {
+                return Some(i);
+            }
+            let span_owned = table.rows.iter().any(|row| {
+                row.cells.iter().any(|cell| {
+                    let Some(cb) = cell.bbox else { return false };
+                    sx >= cb.x - tolerance
+                        && sx <= cb.x + cb.width + tolerance
+                        && sy >= cb.y - tolerance
+                        && sy <= cb.y + cb.height + tolerance
+                })
+            });
+            if span_owned {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_run_has_the_same_table_as_if_each_cell_were_asked() {
+        let mut state = 20261223_u64;
+        let mut below = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let mut found = [0; 3];
+        for round in 0..3000 {
+            let odd = round % 10 == 0;
+            let place = |step: f32, below: &mut dyn FnMut(u64) -> u64| match below(60) {
+                0 if odd => f32::NAN,
+                1 if odd => f32::INFINITY,
+                2 => -step,
+                _ => below(30) as f32 * step + below(4) as f32 * 0.7,
+            };
+            let run = |below: &mut dyn FnMut(u64) -> u64| TextSpan {
+                bbox: Rect {
+                    x: place(7.0, below),
+                    y: place(4.0, below),
+                    width: place(1.5, below),
+                    height: 8.0,
+                },
+                font_size: [0.0, 6.0, 9.0, 14.0][below(4) as usize],
+                ..Default::default()
+            };
+            let tables: Vec<Table> = (0..below(4))
+                .map(|_| {
+                    // A table with runs, with marked content, with both or with places only.
+                    let (runs, marks, places) = (below(4) > 0, below(3) == 0, below(3) > 0);
+                    let mut table = Table::new();
+                    for _ in 0..below(6) {
+                        let mut row = TableRow::new(false);
+                        for _ in 0..below(5) {
+                            let mut cell = TableCell::new(String::new(), false);
+                            if runs {
+                                cell.spans = (0..below(4)).map(|_| run(&mut below)).collect();
+                            }
+                            if marks {
+                                cell.mcids = (0..below(3)).map(|_| below(40) as u32).collect();
+                            }
+                            cell.bbox = places.then(|| run(&mut below).bbox);
+                            row.cells.push(cell);
+                        }
+                        table.rows.push(row);
+                    }
+                    table.bbox = (below(4) > 0).then(|| Rect::new(0.0, 0.0, 150.0, 90.0));
+                    table
+                })
+                .collect();
+            let owners = Owners::of(&tables);
+            for _ in 0..12 {
+                let mut span = run(&mut below);
+                span.mcid = (below(3) == 0).then(|| below(40) as u32);
+                let owner = owners.owner(&span);
+                assert_eq!(
+                    owner,
+                    asked_of_each_cell(&span, &tables),
+                    "{span:?} {tables:?}"
+                );
+                found[owner.map_or(0, |i| 1 + i.min(1))] += 1;
+            }
+        }
+        assert!(found.iter().all(|n| *n > 500), "{found:?}");
+    }
 }

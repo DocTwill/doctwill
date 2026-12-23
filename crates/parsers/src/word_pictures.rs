@@ -10,6 +10,7 @@ use crate::{media_files::MEDIA, office::xml::Tags};
 use quick_xml::events::{BytesStart, Event};
 use roxmltree::Node;
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     io::{Read, Seek},
     ops::Range,
@@ -18,7 +19,14 @@ use zip::ZipArchive;
 
 /// What the styles of a document say about hidden runs.
 #[derive(Default)]
-struct Styles {
+pub(crate) struct Styles {
+    /// The style sheet, if it hides anything. Few documents need more of it than a look.
+    sheet: String,
+    known: OnceCell<Known>,
+}
+
+#[derive(Default)]
+struct Known {
     /// Each style with its parent and its own `w:vanish`, if it sets one.
     own: HashMap<String, (Option<String>, Option<bool>)>,
     /// `w:vanish` of the document defaults
@@ -26,51 +34,35 @@ struct Styles {
 }
 
 impl Styles {
-    fn read<R: Read + Seek>(package: &mut ZipArchive<R>) -> Self {
+    pub(crate) fn read<R: Read + Seek>(package: &mut ZipArchive<R>) -> Self {
         // Without readable styles no style hides a run, and every picture stays.
-        let Ok(xml) = crate::tree::text(package, "word/styles.xml") else {
-            return Self::default();
-        };
-        if !xml.contains("vanish") {
-            return Self::default();
+        let sheet = crate::tree::text(package, "word/styles.xml").unwrap_or_default();
+        Self {
+            sheet: match sheet.contains("vanish") {
+                true => sheet,
+                false => String::new(),
+            },
+            known: OnceCell::new(),
         }
-        let Ok(tree) = crate::tree::parse(xml.trim_start_matches('\u{feff}')) else {
-            return Self::default();
-        };
-        let mut styles = Self::default();
-        let vanish = |properties: Option<Node<'_, '_>>| {
-            properties?
-                .children()
-                .find(|n| n.tag_name().name() == "vanish")
-                .map(|n| on(value(n)))
-        };
-        for node in tree.root_element().children().filter(|n| n.is_element()) {
-            match node.tag_name().name() {
-                "docDefaults" => {
-                    let run = child(node, "rPrDefault").and_then(|n| child(n, "rPr"));
-                    styles.defaults = vanish(run);
-                }
-                "style" => {
-                    let Some(id) = node.attributes().find(|a| a.name() == "styleId") else {
-                        continue;
-                    };
-                    let parent = child(node, "basedOn").and_then(value).map(str::to_owned);
-                    let own = vanish(child(node, "rPr"));
-                    styles.own.insert(id.value().to_owned(), (parent, own));
-                }
-                _ => {}
+    }
+
+    fn known(&self) -> &Known {
+        self.known.get_or_init(|| {
+            let sheet = self.sheet.trim_start_matches('\u{feff}');
+            match crate::tree::parse(sheet) {
+                Ok(tree) => Known::of(tree.root_element()),
+                Err(_) => Known::default(),
             }
-        }
-        styles
+        })
     }
 
     /// Whether a style, or the nearest style it is based on that says so,
     /// hides its runs.
-    fn hides(&self, id: Option<&str>) -> Option<bool> {
+    pub(crate) fn hides(&self, id: Option<&str>) -> Option<bool> {
         let mut next = id;
         // A chain of styles can be a circle in a damaged file.
         for _ in 0..32 {
-            let (parent, own) = self.own.get(next?)?;
+            let (parent, own) = self.known().own.get(next?)?;
             if own.is_some() {
                 return *own;
             }
@@ -79,8 +71,71 @@ impl Styles {
         None
     }
 
-    fn can_hide(&self) -> bool {
-        self.defaults == Some(true) || self.own.values().any(|(_, own)| *own == Some(true))
+    /// Whether a style can hide something in a part of the document. Most style sheets have one
+    /// that hides, for the controls of forms from the web, and few documents use it.
+    pub(crate) fn hide_in(&self, part: &str) -> bool {
+        // XML writes some signs in more than one way, and only a reader knows them all.
+        let plain = |id: &str| {
+            let signs = |b| matches!(b, b' '..=b'~') && !b"&<>\"'".contains(&b);
+            !id.is_empty() && id.bytes().all(signs)
+        };
+        // A name can be as short as one letter, so it counts only as a whole value.
+        let named = |id: &str| places(part, id).next().is_some();
+        let parent = |id: &str| {
+            places(&self.sheet, id).any(|at| {
+                let tag = self.sheet[..at].rsplit_once('<');
+                tag.is_some_and(|(_, tag)| tag.contains("basedOn"))
+            })
+        };
+        let look = self.sheet.match_indices("vanish").any(|(at, _)| {
+            let id = self.sheet[..at].rsplit_once("styleId=");
+            let id = id.and_then(|(_, id)| id.get(1..)?.split(['"', '\'']).next());
+            // The defaults of the document stand before the first style.
+            id.is_none_or(|id| !plain(id) || named(id) || parent(id))
+        });
+        let known = |styles: &Self| {
+            let mut ids = styles.known().own.keys();
+            styles.known().defaults == Some(true)
+                || ids.any(|id| styles.hides(Some(id)) == Some(true) && (!plain(id) || named(id)))
+        };
+        look && known(self)
+    }
+}
+
+/// Where a part has `value` between quotation marks.
+fn places<'a>(part: &'a str, value: &'a str) -> impl Iterator<Item = usize> + 'a {
+    part.match_indices(value).map(|(at, _)| at).filter(|&at| {
+        part[..at].ends_with(['"', '\'']) && part[at + value.len()..].starts_with(['"', '\''])
+    })
+}
+
+impl Known {
+    fn of(root: Node<'_, '_>) -> Self {
+        let mut known = Self::default();
+        let vanish = |properties: Option<Node<'_, '_>>| {
+            properties?
+                .children()
+                .find(|n| n.tag_name().name() == "vanish")
+                .map(|n| on(value(n)))
+        };
+        for node in root.children().filter(|n| n.is_element()) {
+            match node.tag_name().name() {
+                "docDefaults" => {
+                    let run = child(node, "rPrDefault").and_then(|n| child(n, "rPr"));
+                    known.defaults = vanish(run);
+                }
+                "style" => {
+                    let Some(id) = node.attributes().find(|a| a.name() == "styleId") else {
+                        continue;
+                    };
+                    let parent = child(node, "basedOn").and_then(value).map(str::to_owned);
+                    let own = vanish(child(node, "rPr"));
+                    known.own.insert(id.value().to_owned(), (parent, own));
+                }
+                _ => {}
+            }
+        }
+        known
     }
 }
 
@@ -155,6 +210,7 @@ type Cuts = Vec<(Range<usize>, String)>;
 /// that they hide. A part that cannot be read stays as it is.
 pub(crate) fn notes<R: Read + Seek>(
     package: &mut ZipArchive<R>,
+    styles: &Styles,
     pictures: &mut usize,
     shapes: &mut usize,
     lost: &mut Vec<String>,
@@ -192,7 +248,7 @@ pub(crate) fn notes<R: Read + Seek>(
                 continue;
             }
         };
-        let edits = hidden(package, &xml, pictures, shapes);
+        let edits = hidden(styles, &xml, pictures, shapes);
         parts.push((name, xml, edits));
     }
     parts
@@ -201,38 +257,45 @@ pub(crate) fn notes<R: Read + Seek>(
 /// The edits that take the pictures and text-bearing shapes that Word does not
 /// show out of a part, and how many of each they take: a drawing or a group
 /// counts once.
-pub(crate) fn hidden<R: Read + Seek>(
-    package: &mut ZipArchive<R>,
+pub(crate) fn hidden(
+    styles: &Styles,
     xml: &str,
     pictures: &mut usize,
     shapes: &mut usize,
 ) -> Vec<(Range<usize>, String)> {
-    hidden_objects(package, xml, pictures, shapes, false)
+    match holds(xml, false) {
+        true => hidden_objects(styles, xml, pictures, shapes, false),
+        false => Vec::new(),
+    }
 }
 
 /// Apply the same run, style and shape visibility to media with no poster.
 pub(crate) fn hidden_media<R: Read + Seek>(package: &mut ZipArchive<R>, xml: &str) -> Cuts {
-    hidden_objects(package, xml, &mut 0, &mut 0, true)
+    match holds(xml, true) {
+        true => hidden_objects(&Styles::read(package), xml, &mut 0, &mut 0, true),
+        false => Vec::new(),
+    }
 }
 
-fn hidden_objects<R: Read + Seek>(
-    package: &mut ZipArchive<R>,
+/// Whether a part has a picture, media, or a shape with words. Nothing else is taken out.
+fn holds(xml: &str, media: bool) -> bool {
+    let any = |words: &[&str]| crate::media_files::names(xml, words);
+    let more: &[&str] = match media {
+        true => &MEDIA,
+        false => &["relIds", "txbxContent", "textbox", "txBody"],
+    };
+    any(&["drawing", "pict", "object"]) && (any(&["blip", "imagedata"]) || any(more))
+}
+
+fn hidden_objects(
+    styles: &Styles,
     xml: &str,
     pic_count: &mut usize,
     shape_count: &mut usize,
     media: bool,
 ) -> Cuts {
-    let any = |words: &[&str]| crate::media_files::names(xml, words);
-    // Only what holds a picture, or a shape with words, is taken out.
-    let more: &[&str] = match media {
-        true => &MEDIA,
-        false => &["relIds", "txbxContent", "textbox", "txBody"],
-    };
-    if !any(&["drawing", "pict", "object"]) || !(any(&["blip", "imagedata"]) || any(more)) {
-        return Vec::new();
-    }
-    let styles = Styles::read(package);
-    if !any(&["vanish", "hidden", "visibility"]) && !styles.can_hide() {
+    let own = crate::media_files::names(xml, &["vanish", "hidden", "visibility"]);
+    if !own && !styles.hide_in(xml) {
         return Vec::new();
     }
     let mut reader = Tags::new(xml, true);
@@ -403,7 +466,7 @@ fn hidden_objects<R: Read + Seek>(
             let hidden = run
                 .flatten()
                 .or(paragraph.flatten())
-                .or(styles.defaults)
+                .or(styles.known().defaults)
                 .unwrap_or(false);
             own_cut |= hidden && !open.iter().any(|o| o.cut);
         }

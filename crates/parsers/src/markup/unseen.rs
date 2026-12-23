@@ -142,9 +142,14 @@ pub(super) fn left_out(node: &Dom) -> bool {
     found(node).is_some()
 }
 
+/// Whether the page being read leaves out an element that is not displayed, not only invisible.
+pub(super) fn undisplayed(node: &Dom) -> bool {
+    matches!(found(node), Some((Hiding::Displayed, _)))
+}
+
 /// How an element hides itself. A child can show itself again inside an element that only
 /// `visibility:hidden` hides, never inside one that is not displayed.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hiding {
     Displayed,
     Visible,
@@ -213,6 +218,16 @@ pub(super) fn displays(style: &str) -> bool {
         };
         ends(b"displa") || ends(b"visibilit")
     })
+}
+
+/// Gives each rule of a style written on an element: its name in small letters, and its value.
+pub(super) fn rules_of(style: &str, mut give: impl FnMut(&str, &str)) {
+    for rule in uncomment(style).split(';') {
+        if let Some((name, value)) = rule.split_once(':') {
+            let value = value.split('!').next().unwrap_or_default();
+            give(&name.trim().to_ascii_lowercase(), value.trim());
+        }
+    }
 }
 
 /// What a style written on an element says: whether it is not displayed, and its visibility if

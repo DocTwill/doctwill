@@ -7,10 +7,13 @@
 //!
 //! Example content stream:
 
+use crate::content::inline_image::{inline_data, InlinePictures};
 use crate::content::operators::{Operator, TextElement};
 use crate::error::Result;
+use crate::lexer::name_text;
 use crate::object::Object;
 use crate::parser::parse_object;
+use crate::unseen::scan::Scan;
 use nom::bytes::complete::take_while1;
 use nom::character::complete::multispace0;
 use nom::IResult;
@@ -77,15 +80,50 @@ fn push_operator_cap_warning() {
 /// Includes safety limits: bails out after `MAX_OPERATORS` operators or
 /// `MAX_CONSECUTIVE_ERRORS` consecutive parse failures.
 pub fn parse_content_stream(data: &[u8]) -> Result<Vec<Operator>> {
-    operators_with_recovery(data).map(|(operators, _)| operators)
+    let mut operators = Vec::with_capacity((data.len() / 20).min(100_000));
+    let keep = |op| {
+        operators.push(op);
+        Ok(())
+    };
+    each_operator(data, |_| true, keep)?;
+    Ok(operators)
 }
 
-pub(crate) fn operators_with_recovery(data: &[u8]) -> Result<(Vec<Operator>, bool)> {
-    let estimated_capacity = data.len() / 20;
-    let mut operators = Vec::with_capacity(estimated_capacity.min(100_000));
+/// What a content stream holds and a reader did not get.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lost {
+    /// An array or a dictionary without an end.
+    pub operand: bool,
+    /// All that stands behind the last operator within the limit.
+    pub rest: bool,
+}
+
+impl std::ops::BitOrAssign for Lost {
+    fn bitor_assign(&mut self, other: Self) {
+        self.operand |= other.operand;
+        self.rest |= other.rest;
+    }
+}
+
+/// Give every operator of a content stream to `handler`, also those of its
+/// drawings. An illustration can have millions of them, which says nothing
+/// about the text of the page: only the others are held against the limit.
+pub(crate) fn execute_with_drawings<F>(data: &[u8], handler: F) -> Result<Lost>
+where
+    F: FnMut(Operator) -> Result<()>,
+{
+    each_operator(data, |op| !op.only_draws(), handler)
+}
+
+fn each_operator<F>(data: &[u8], counts: fn(&Operator) -> bool, mut handler: F) -> Result<Lost>
+where
+    F: FnMut(Operator) -> Result<()>,
+{
     let mut input = data;
     let mut consecutive_errors: usize = 0;
     let mut literals = LiteralRecovery::default();
+    let mut lost = Lost::default();
+    let mut count: usize = 0;
 
     // Parse until we consume all input
     while !input.is_empty() {
@@ -99,17 +137,23 @@ pub(crate) fn operators_with_recovery(data: &[u8]) -> Result<(Vec<Operator>, boo
             break;
         }
 
+        if count >= effective_max_operators() {
+            push_operator_cap_warning();
+            lost.rest = true;
+            break;
+        }
+
         // Parse one operator with its operands
-        match literals.parse(input) {
+        let parsed = match parse_drawing_operator(input) {
+            Some(found) => Ok(found),
+            None => literals.parse(input),
+        };
+        match parsed {
             Ok((rest, op)) => {
-                operators.push(op);
+                count += usize::from(counts(&op));
+                handler(op)?;
                 input = rest;
                 consecutive_errors = 0;
-
-                if operators.len() >= effective_max_operators() {
-                    push_operator_cap_warning();
-                    break;
-                }
             }
             Err(error) => {
                 consecutive_errors += 1;
@@ -126,7 +170,77 @@ pub(crate) fn operators_with_recovery(data: &[u8]) -> Result<(Vec<Operator>, boo
         }
     }
 
-    Ok((operators, literals.incomplete))
+    lost.operand = literals.incomplete;
+    Ok(lost)
+}
+
+/// The next operator if it is one of those that drawings consist of, with
+/// all its operands and nothing else. The whole parser reads the same, only
+/// slower, and everything that is not as plain is left to it.
+fn parse_drawing_operator(input: &[u8]) -> Option<(&[u8], Operator)> {
+    let mut numbers = [0.0; 6];
+    let (mut count, mut i) = (0, 0);
+    loop {
+        match *input.get(i)? {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'0'..=b'9' | b'.' | b'-' => {
+                let (number, length) = parse_float_fast(&input[i..])?;
+                *numbers.get_mut(count)? = number;
+                count += 1;
+                i += length;
+                input.get(i).filter(|b| b.is_ascii_whitespace())?;
+            }
+            _ => break,
+        }
+    }
+    let name = input[i..].split(|b| b.is_ascii_whitespace()).next()?;
+    let [x, y, x2, y2, x3, y3] = numbers;
+    let op = match (name, count) {
+        (b"m", 2) => Operator::MoveTo { x, y },
+        (b"l", 2) => Operator::LineTo { x, y },
+        (b"c", 6) => Operator::CurveTo {
+            x1: x,
+            y1: y,
+            x2,
+            y2,
+            x3,
+            y3,
+        },
+        (b"v", 4) => Operator::CurveToV {
+            x2: x,
+            y2: y,
+            x3: x2,
+            y3: y2,
+        },
+        (b"y", 4) => Operator::CurveToY {
+            x1: x,
+            y1: y,
+            x3: x2,
+            y3: y2,
+        },
+        (b"re", 4) => Operator::Rectangle {
+            x,
+            y,
+            width: x2,
+            height: y2,
+        },
+        (b"cm", 6) => Operator::Cm {
+            a: x,
+            b: y,
+            c: x2,
+            d: y2,
+            e: x3,
+            f: y3,
+        },
+        (b"h", 0) => Operator::ClosePath,
+        (b"f", 0) => Operator::Fill,
+        (b"S", 0) => Operator::Stroke,
+        (b"n", 0) => Operator::EndPath,
+        (b"q", 0) => Operator::SaveState,
+        (b"Q", 0) => Operator::RestoreState,
+        _ => return None,
+    };
+    Some((&input[i + name.len()..], op))
 }
 
 /// Parse a content stream for path extraction, skipping BT/ET text blocks.
@@ -384,10 +498,22 @@ fn visit_paths(data: &[u8], mut visit: impl FnMut(Operator) -> bool) {
                         b"B*" => Some(Operator::FillStrokeEvenOdd),
                         b"b*" => Some(Operator::CloseFillStrokeEvenOdd),
                         b"W*" => Some(Operator::ClipEvenOdd),
-                        // Skip text/color-space/shading operators that don't affect paths
+                        // Modified by DocTwill: a colour in a space that the page names
+                        b"cs" => {
+                            last_name(operands).map(|name| Operator::SetFillColorSpace { name })
+                        }
+                        b"CS" => {
+                            last_name(operands).map(|name| Operator::SetStrokeColorSpace { name })
+                        }
+                        b"sc" | b"scn" => Some(Operator::SetFillColor {
+                            components: all_floats(operands),
+                        }),
+                        b"SC" | b"SCN" => Some(Operator::SetStrokeColor {
+                            components: all_floats(operands),
+                        }),
+                        // Skip text/shading operators that don't affect paths
                         b"ET" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" | b"Td"
-                        | b"TD" | b"Tm" | b"Tj" | b"TJ" | b"T*" | b"cs" | b"CS" | b"sc" | b"SC"
-                        | b"scn" | b"SCN" | b"ri" | b"sh" | b"EI" => {
+                        | b"TD" | b"Tm" | b"Tj" | b"TJ" | b"T*" | b"ri" | b"sh" | b"EI" => {
                             operand_start = i;
                             continue;
                         }
@@ -565,10 +691,12 @@ pub fn parse_content_stream_text_only(data: &[u8]) -> Result<Vec<Operator>> {
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, _)) => input = rest2,
-                    Err(_) => input = rest,
-                },
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, _)) => input = rest2,
+                        Err(_) => input = rest,
+                    }
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -628,6 +756,54 @@ struct PrescanState {
     ctm: (f32, f32, f32, f32, f32, f32),
     /// Current font name and size from the most recent `Tf` operator, if any.
     font: Option<(String, f32)>,
+    text: TextState,
+}
+
+/// Modified by DocTwill: the text state that a stream has set so far, without the font. It holds from one text
+/// object to the next (ISO 32000-1 §9.3.1): without the leading, all lines after a `T*` stand on one height.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct TextState {
+    char_space: Option<f32>,
+    word_space: Option<f32>,
+    scale: Option<f32>,
+    leading: Option<f32>,
+    rise: Option<f32>,
+    render: Option<f32>,
+}
+
+impl TextState {
+    /// Take over what an operator sets with the numbers before it.
+    fn set(&mut self, op: &[u8], numbers: &[f32]) {
+        match (op, numbers) {
+            (b"Tc", &[.., n]) => self.char_space = Some(n),
+            (b"Tw", &[.., n]) => self.word_space = Some(n),
+            (b"Tz", &[.., n]) => self.scale = Some(n),
+            (b"TL", &[.., n]) => self.leading = Some(n),
+            (b"Ts", &[.., n]) => self.rise = Some(n),
+            (b"Tr", &[.., n]) => self.render = Some(n),
+            (b"TD", &[.., _, y]) => self.leading = Some(-y),
+            (b"\"", &[.., word, char]) => {
+                (self.word_space, self.char_space) = (Some(word), Some(char));
+            }
+            _ => {}
+        }
+    }
+
+    /// The operators that bring a text object into this state.
+    fn operators(self) -> impl Iterator<Item = Operator> {
+        [
+            self.char_space
+                .map(|char_space| Operator::Tc { char_space }),
+            self.word_space
+                .map(|word_space| Operator::Tw { word_space }),
+            self.scale.map(|scale| Operator::Tz { scale }),
+            self.leading.map(|leading| Operator::TL { leading }),
+            self.rise.map(|rise| Operator::Ts { rise }),
+            self.render.map(|n| Operator::Tr { render: n as u8 }),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Last valid numbers before a matrix or font operator. Keep the same
@@ -680,11 +856,11 @@ fn prescan_numbers(data: &[u8]) -> ([f32; 6], usize) {
 
 /// Lightweight forward scan that tracks graphics state across the full content stream.
 ///
-/// Scans the stream recognizing only `q`, `Q`, `cm`, and `Tf` operators, skipping
-/// all path, color, and text operators. Records the accumulated CTM and font state
+/// Scans the stream recognizing only `q`, `Q`, `cm`, `Tf`, `TD` and the text state operators, skipping
+/// all path, color, and other text operators. Records the accumulated CTM, font and text state
 /// at each position in `text_positions`.
 ///
-/// This is much cheaper than full parsing. Only `cm` and `Tf`
+/// This is much cheaper than full parsing. Only these operators
 /// consume numeric operands here, so leave curve coordinates unparsed.
 ///
 /// # Arguments
@@ -697,23 +873,26 @@ fn prescan_numbers(data: &[u8]) -> ([f32; 6], usize) {
 /// One [`PrescanState`] per entry in `text_positions` (same order).
 /// Returns `None` if the scan encounters unrecoverable problems.
 fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<PrescanState>> {
-    use crate::content::graphics_state::Matrix;
+    use crate::content::graphics_state::{Matrix, Saved};
 
     if text_positions.is_empty() {
         return Some(Vec::new());
     }
 
     // Font tracking: store (name, size) pairs in a table, reference by index
-    // in ctm_stack to avoid String cloning on every q/Q.
+    // in `saved` to avoid String cloning on every q/Q.
     let mut font_table: Vec<(String, f32)> = Vec::new();
     let mut current_font_idx: Option<usize> = None;
-    let mut ctm_stack: Vec<(Matrix, Option<usize>)> = Vec::with_capacity(32);
+    let mut saved = Saved::default();
     let mut ctm = Matrix::identity();
+    let mut text = TextState::default();
 
     let mut operand_start = 0;
+    // The numbers of a `"` stand before its string.
+    let mut before_string = 0..0;
 
     // Track last name operand for Tf (font name like /F1)
-    let mut last_name: Option<String> = None;
+    let mut last_name = None;
 
     // Sort positions so we can walk forward and match them in order
     let mut sorted_positions: Vec<(usize, usize)> =
@@ -726,6 +905,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
         .map(|_| PrescanState {
             ctm: (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             font: None,
+            text,
         })
         .collect();
 
@@ -739,6 +919,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
             results[orig_idx] = PrescanState {
                 ctm: (ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f),
                 font: current_font_idx.map(|idx| font_table[idx].clone()),
+                text,
             };
             next_tp_idx += 1;
         }
@@ -777,40 +958,31 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
 
             match op {
                 b"BI" => {
-                    // Inline image (§8.9.7): `BI key/val pairs ID
-                    // <binary data> EI`. The binary image bytes can
-                    // contain stray q/Q/cm-shaped ASCII sequences
-                    // that would corrupt the CTM stack if parsed as
-                    // operators. Skip the whole block by scanning
-                    // to the first whitespace-bounded `EI` (`EI`
-                    // embedded inside the binary data is tolerated
-                    // because the surrounding bytes are unlikely to
-                    // be whitespace).
-                    let head = &data[i..len.min(i + 1024)];
-                    let entries = memchr::memmem::find(head, b"ID").unwrap_or(0);
-                    let ascii85 = in_ascii85(&head[..entries]);
-                    let mut j = i;
-                    while j + 1 < len {
-                        if data[j] == b'E'
-                            && data[j + 1] == b'I'
-                            && ends_inline_image(data, i, j, ascii85)
-                        {
-                            j += 2;
-                            break;
-                        }
-                        j += 1;
-                    }
-                    i = j;
+                    // Inline image (§8.9.7). Its bytes can hold q, Q or
+                    // cm by chance, so skip the whole of it.
+                    let head = &data[i..len.min(i + 4096)];
+                    let entries = memchr::memmem::find_iter(head, b"ID").find(|&at| {
+                        let alone = |b: Option<&u8>| b.is_some_and(|b| is_whitespace(*b));
+                        alone(head.get(at + 2))
+                            && at
+                                .checked_sub(1)
+                                .is_some_and(|before| is_whitespace_or_delimiter(head[before]))
+                    });
+                    i = inline_data(data, i..i + entries.unwrap_or(0))
+                        .map_or(len, |found| found.after);
                     operand_start = i;
                     continue;
                 }
                 b"q" => {
-                    ctm_stack.push((ctm, current_font_idx));
+                    // The parser of the whole stream knows how to stop.
+                    if saved.is_full() {
+                        return None;
+                    }
+                    saved.compare_and_save(&(ctm, current_font_idx, text));
                 }
                 b"Q" => {
-                    if let Some((saved_ctm, saved_font_idx)) = ctm_stack.pop() {
-                        ctm = saved_ctm;
-                        current_font_idx = saved_font_idx;
+                    if let Some(state) = saved.restore() {
+                        (ctm, current_font_idx, text) = state;
                     }
                 }
                 b"cm" => {
@@ -824,21 +996,33 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     let (num_buf, num_count) = prescan_numbers(operands);
                     if num_count >= 1 {
                         let size = num_buf[num_count - 1];
-                        if let Some(ref name) = last_name {
+                        if let Some(name) = last_name {
                             let idx = font_table.len();
-                            font_table.push((name.clone(), size));
+                            font_table.push((name_text(name), size));
                             current_font_idx = Some(idx);
                         }
                     }
                     last_name = None;
                 }
+                b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"TD" => {
+                    let (numbers, count) = prescan_numbers(operands);
+                    text.set(op, &numbers[..count]);
+                }
                 _ => {}
             }
+            continue;
+        }
+        if b == b'"' {
+            let (numbers, count) = prescan_numbers(&data[before_string.clone()]);
+            text.set(b"\"", &numbers[..count]);
+            i += 1;
+            operand_start = i;
             continue;
         }
 
         // Skip string literals to avoid false matches
         if b == b'(' {
+            before_string = operand_start..i;
             i += 1;
             let mut depth = 1u32;
             while i < len && depth > 0 {
@@ -871,6 +1055,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                 }
             } else {
                 // Hex string <...>
+                before_string = operand_start..i;
                 i += 1;
                 while i < len && data[i] != b'>' {
                     i += 1;
@@ -896,9 +1081,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
             {
                 i += 1;
             }
-            last_name = std::str::from_utf8(&data[name_start..i])
-                .ok()
-                .map(|s| s.to_string());
+            last_name = Some(&data[name_start..i]);
             operand_start = i;
             continue;
         }
@@ -919,6 +1102,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
         results[orig_idx] = PrescanState {
             ctm: (ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f),
             font: current_font_idx.map(|idx| font_table[idx].clone()),
+            text,
         };
         next_tp_idx += 1;
     }
@@ -947,7 +1131,7 @@ enum PrescanResult {
 
 /// SIMD-accelerated pre-scan to identify text-bearing regions in a content stream.
 ///
-/// Finds BT/Do operators via memchr, then for each one determines the region
+/// Finds the BT/Do operators, then for each one determines the region
 /// boundaries and required graphics state. When the backward scan can capture
 /// all enclosing `q`/`cm` context within 4KB, returns [`PrescanResult::Regions`].
 /// Otherwise, runs a lightweight forward CTM scan to capture the full graphics
@@ -962,48 +1146,7 @@ enum PrescanResult {
 /// Returns `None` if the forward scan fails, signaling the caller to fall back
 /// to full stream parsing.
 fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
-    fn is_boundary(b: u8) -> bool {
-        b.is_ascii_whitespace()
-            || matches!(
-                b,
-                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-            )
-    }
-
-    let len = data.len();
-    // Collect positions of BT and Do operators (text-bearing operators)
-    let mut text_positions: Vec<usize> = Vec::new();
-    let mut offset = 0;
-
-    // Use memchr to find 'B' and 'D' candidates (SIMD-accelerated)
-    loop {
-        match memchr::memchr2(b'B', b'D', &data[offset..]) {
-            None => break,
-            Some(rel_pos) => {
-                let pos = offset + rel_pos;
-                offset = pos + 1;
-
-                // Check for "BT" at boundary
-                #[allow(clippy::if_same_then_else)]
-                if data[pos] == b'B' && pos + 1 < len && data[pos + 1] == b'T' {
-                    let before_ok = pos == 0 || is_boundary(data[pos - 1]);
-                    let after_ok = pos + 2 >= len || is_boundary(data[pos + 2]);
-                    if before_ok && after_ok {
-                        text_positions.push(pos);
-                    }
-                }
-                // Check for "Do" at boundary
-                else if data[pos] == b'D' && pos + 1 < len && data[pos + 1] == b'o' {
-                    let before_ok = pos == 0 || is_boundary(data[pos - 1]);
-                    let after_ok = pos + 2 >= len || is_boundary(data[pos + 2]);
-                    if before_ok && after_ok {
-                        text_positions.push(pos);
-                    }
-                }
-            }
-        }
-    }
-
+    let (text_positions, ends) = text_objects(data)?;
     if text_positions.is_empty() {
         return Some(PrescanResult::Empty);
     }
@@ -1015,10 +1158,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
     // producer draws through re-used blocks — a CAD sheet keeps its schedules,
     // notes and title block there, and discarding those positions reports the
     // page as having no text regions at all.
-    let bt_count = text_positions
-        .iter()
-        .filter(|&&p| p + 1 < len && data[p] == b'B')
-        .count();
+    let bt_count = text_positions.iter().filter(|&&p| data[p] == b'B').count();
     let do_count = text_positions.len() - bt_count;
     if do_count > 50 && do_count > bt_count * 10 {
         return None;
@@ -1033,7 +1173,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
     const BACKTRACK: usize = 4096;
     let mut needs_forward_ctm = text_positions.last().is_some_and(|&p| p > BACKTRACK);
 
-    for &tp in &text_positions {
+    for (&tp, &region_end) in text_positions.iter().zip(&ends) {
         if needs_forward_ctm {
             break;
         }
@@ -1044,17 +1184,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
             needs_forward_ctm = true;
         }
 
-        // Find region end: for BT, find matching ET; for Do, end after "Do"
-        let region_end = if data[tp] == b'B' {
-            // Find matching ET
-            find_matching_et(data, tp + 2).unwrap_or(len)
-        } else {
-            // Do operator: include operands before and the operator itself
-            tp + 2
-        };
-
-        let end = region_end.min(len);
-        regions.push((region_start, end));
+        regions.push((region_start, region_end));
     }
 
     // Merge overlapping/adjacent regions
@@ -1117,33 +1247,43 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
         let states = forward_scan_ctm(data, &region_starts)?;
 
         let mut ctm_regions: Vec<(usize, usize)> = Vec::new();
-        for (&tp, &region_start) in text_positions.iter().zip(&region_starts) {
+        for ((&tp, &region_start), &end) in text_positions.iter().zip(&region_starts).zip(&ends) {
             let region_end = if data[tp] == b'B' {
-                let et_end = find_matching_et(data, tp + 2).unwrap_or(len);
-                find_following_emc(data, et_end)
+                find_following_emc(data, end)
             } else {
-                tp + 2
+                end
             };
-            ctm_regions.push((region_start, region_end.min(len)));
+            ctm_regions.push((region_start, region_end));
         }
 
         // Merge overlapping regions and track which state goes with each.
-        let mut indexed: Vec<((usize, usize), PrescanState)> =
-            ctm_regions.into_iter().zip(states).collect();
-        indexed.sort_by_key(|&(r, _)| r.0);
+        let mut indexed: Vec<_> = ctm_regions.into_iter().zip(states).zip(ends).collect();
+        indexed.sort_by_key(|&((r, _), _)| r.0);
 
         let mut merged: Vec<(usize, usize)> = Vec::new();
         let mut merged_states: Vec<PrescanState> = Vec::new();
+        // Of the last region: where its last text object ends, how far its
+        // saves and restores were followed, and the saves that are open there.
+        let (mut closed, mut followed, mut saves) = (0, 0, 0);
 
-        for (r, state) in indexed {
+        for ((r, state), end) in indexed {
             if let Some(last) = merged.last_mut() {
                 if r.0 <= last.1 {
-                    last.1 = last.1.max(r.1);
-                    continue; // Merged — keep the state from the first region
+                    // Modified by DocTwill: a `Q` between two texts can end
+                    // the matrix of the first one, which was set before the
+                    // region. The region drops it, and the second text would
+                    // stand in both matrices, often outside the page.
+                    if r.0 < closed || follow_saves(&data[followed..r.0], &mut saves) {
+                        last.1 = last.1.max(r.1);
+                        (closed, followed) = (closed.max(end), r.0);
+                        continue; // Merged — keep the state from the first region
+                    }
+                    last.1 = r.0;
                 }
             }
             merged.push(r);
             merged_states.push(state);
+            (closed, followed, saves) = (end, r.0, 0);
         }
 
         return Some(PrescanResult::RegionsWithCtm {
@@ -1365,6 +1505,21 @@ fn has_unbalanced_restore(data: &[u8], start: usize, end: usize) -> bool {
     false
 }
 
+/// Follow the saved states through a part of a stream, from the number of
+/// those open before it to those open after it. False at a `Q` without a `q`.
+fn follow_saves(data: &[u8], saves: &mut usize) -> bool {
+    let mut scan = Scan::new(data);
+    while let Some((operator, _)) = scan.next() {
+        match operator {
+            b"q" => *saves += 1,
+            b"Q" if *saves == 0 => return false,
+            b"Q" => *saves -= 1,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Scan forward from `pos` to find any immediately following EMC operator.
 /// Returns the position after the EMC if found within 256 bytes, otherwise `pos`.
 fn find_following_emc(data: &[u8], pos: usize) -> usize {
@@ -1382,28 +1537,28 @@ fn find_following_emc(data: &[u8], pos: usize) -> usize {
     pos
 }
 
-/// Find the position after matching "ET" for a BT starting at `start`.
-fn find_matching_et(data: &[u8], start: usize) -> Option<usize> {
-    let mut offset = start;
-    let len = data.len();
-    // Use memchr to find 'E' candidates
-    loop {
-        let rel = memchr::memchr(b'E', &data[offset..])?;
-        let pos = offset + rel;
-        offset = pos + 1;
-        if pos + 1 < len && data[pos + 1] == b'T' {
-            let before_ok = pos == 0
-                || data[pos - 1].is_ascii_whitespace()
-                || matches!(data[pos - 1], b')' | b'>' | b']' | b'}' | b'/' | b'%');
-            let after_ok = pos + 2 >= len || {
-                let next = data[pos + 2];
-                next.is_ascii_whitespace() || matches!(next, b'(' | b'<' | b'[' | b'/' | b'%')
-            };
-            if before_ok && after_ok {
-                return Some(pos + 2);
+/// Where the text objects of a stream begin and end, from each `BT` to behind
+/// its `ET`, and the operators that draw a form. The same letters in a string,
+/// a name, a comment or a picture are no operators. `None` if a string or a
+/// picture has no end, so that the page is read in full, as a short one is.
+fn text_objects(data: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    let mut scan = Scan::new(data);
+    while let Some((operator, operands)) = scan.next() {
+        // Text objects do not nest: each has an end before the next begins.
+        let inside = starts.len() > ends.len();
+        match operator {
+            b"BT" if !inside => starts.push(operands.end),
+            b"ET" if inside => ends.push(scan.at),
+            b"Do" if !inside => {
+                starts.push(operands.end);
+                ends.push(scan.at);
             }
+            _ => {}
         }
     }
+    ends.resize(starts.len(), data.len());
+    (!scan.is_broken()).then_some((starts, ends))
 }
 
 /// Streaming text-only parser: parse operators and call handler immediately.
@@ -1426,9 +1581,9 @@ where
     execute_with_recovery(data, handler).map(|_| ())
 }
 
-/// Return whether an unclosed operand was left out, also for a nested
-/// form or one of the independently parsed text regions.
-pub(crate) fn execute_with_recovery<F>(data: &[u8], mut handler: F) -> Result<bool>
+/// Return what was left out, also in a nested form or in one of the
+/// independently parsed text regions.
+pub(crate) fn execute_with_recovery<F>(data: &[u8], mut handler: F) -> Result<Lost>
 where
     F: FnMut(Operator) -> Result<()>,
 {
@@ -1436,15 +1591,14 @@ where
     // This avoids byte-by-byte scanning of megabytes of path/color operators.
     if data.len() > 256 * 1024 {
         if let Some(result) = prescan_text_regions(data) {
-            let mut incomplete = false;
+            let mut lost = Lost::default();
             match result {
-                PrescanResult::Empty => return Ok(false),
+                PrescanResult::Empty => return Ok(lost),
                 PrescanResult::Regions(regions) => {
                     for (start, end) in &regions {
-                        incomplete |=
-                            parse_region_text_only(&data[*start..*end], &mut handler, false)?;
+                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, false)?;
                     }
-                    return Ok(incomplete);
+                    return Ok(lost);
                 }
                 PrescanResult::RegionsWithCtm {
                     regions,
@@ -1467,11 +1621,13 @@ where
                                 size: font_size,
                             })?;
                         }
-                        incomplete |=
-                            parse_region_text_only(&data[*start..*end], &mut handler, true)?;
+                        for op in state.text.operators() {
+                            handler(op)?;
+                        }
+                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, true)?;
                         handler(Operator::RestoreState)?;
                     }
-                    return Ok(incomplete);
+                    return Ok(lost);
                 }
             }
         }
@@ -1481,6 +1637,7 @@ where
     let mut input = data;
     let mut consecutive_errors: usize = 0;
     let mut literals = LiteralRecovery::default();
+    let mut lost = Lost::default();
     let mut inside_text = false;
     let mut op_count: usize = 0;
 
@@ -1497,6 +1654,7 @@ where
 
         if op_count >= effective_max_operators() {
             push_operator_cap_warning();
+            lost.rest = true;
             break;
         }
 
@@ -1545,10 +1703,12 @@ where
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, _)) => input = rest2,
-                    Err(_) => input = rest,
-                },
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, _)) => input = rest2,
+                        Err(_) => input = rest,
+                    }
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1597,7 +1757,8 @@ where
         }
     }
 
-    Ok(literals.incomplete)
+    lost.operand = literals.incomplete;
+    Ok(lost)
 }
 
 /// Parse a sub-region of a content stream for text operators.
@@ -1614,13 +1775,14 @@ where
 /// safer half of a full cross-region marked-content-state carry, which
 /// isn't needed for the reported failure mode: it can only ever end scopes
 /// this region opened, never fabricate a scope's original tag/properties).
-fn parse_region_text_only<F>(data: &[u8], handler: &mut F, bracketed: bool) -> Result<bool>
+fn parse_region_text_only<F>(data: &[u8], handler: &mut F, bracketed: bool) -> Result<Lost>
 where
     F: FnMut(Operator) -> Result<()>,
 {
     let mut input = data;
     let mut consecutive_errors: usize = 0;
     let mut literals = LiteralRecovery::default();
+    let mut lost = Lost::default();
     let mut inside_text = false;
     let mut op_count: usize = 0;
     let mut mc_depth: u32 = 0;
@@ -1663,6 +1825,7 @@ where
         }
 
         if op_count >= effective_max_operators() {
+            lost.rest = true;
             break;
         }
 
@@ -1704,10 +1867,12 @@ where
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, _)) => input = rest2,
-                    Err(_) => input = rest,
-                },
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, _)) => input = rest2,
+                        Err(_) => input = rest,
+                    }
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1766,7 +1931,8 @@ where
         handler(Operator::RestoreState)?;
     }
 
-    Ok(literals.incomplete)
+    lost.operand = literals.incomplete;
+    Ok(lost)
 }
 
 /// Image-only content stream parser: skips BT/ET text blocks entirely.
@@ -1812,13 +1978,15 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, op)) => {
-                        operators.push(op);
-                        input = rest2;
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, op)) => {
+                            operators.push(op);
+                            input = rest2;
+                        }
+                        Err(_) => input = rest,
                     }
-                    Err(_) => input = rest,
-                },
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1917,6 +2085,7 @@ fn scan_to_et(data: &[u8]) -> Option<&[u8]> {
 fn parse_operator_with_operands<'a>(
     input: &'a [u8],
     mut operand: impl FnMut(&'a [u8]) -> IResult<&'a [u8], Object>,
+    pictures: &InlinePictures,
 ) -> IResult<&'a [u8], Operator> {
     // Collect operands until we hit an operator name.
     // SmallVec<[Object; 6]>: stack-allocated for <= 6 operands (covers all
@@ -1949,7 +2118,7 @@ fn parse_operator_with_operands<'a>(
             // Special handling for inline images (BI...ID...EI sequence)
             if op_name == "BI" {
                 // Parse inline image: BI <dict entries> ID <binary data> EI
-                return parse_inline_image(rest);
+                return parse_inline_image(rest, pictures);
             }
 
             let op = build_operator(op_name, operands);
@@ -2457,7 +2626,10 @@ fn get_array(operands: &[Object], index: usize) -> Option<&Vec<Object>> {
 /// for "EI" could appear in the image data itself. Per spec, EI must be:
 /// - Preceded by whitespace (space, tab, CR, LF)
 /// - Followed by whitespace or end of stream
-fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
+fn parse_inline_image<'a>(
+    input: &'a [u8],
+    pictures: &InlinePictures,
+) -> IResult<&'a [u8], Operator> {
     let mut dict = HashMap::new();
     let mut remaining = input;
 
@@ -2501,65 +2673,23 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
         }
     }
 
-    let ascii85 = in_ascii85(&input[..input.len() - remaining.len()]);
+    // Step 2: Find the end of the data by the entries and by what follows
+    let entries = 0..input.len() - remaining.len() - 2;
+    let found = pictures.data(input, entries).ok_or_else(|| {
+        nom::Err::Error(nom::error::Error::new(
+            remaining,
+            nom::error::ErrorKind::Tag,
+        ))
+    })?;
 
-    // Step 2: Skip whitespace after ID
-    let (inp, _) = multispace0.parse(remaining)?;
-    remaining = inp;
-
-    // Step 3: Read binary image data until we find EI
-    // EI must be preceded and followed by whitespace
-    let (_inp, end) = find_ei_operator(remaining, ascii85)?;
-    let data = remaining[..end].to_vec();
-
-    // Step 4: Skip the whitespace behind the data and the EI operator
-    remaining = &remaining[end + 3..];
-
-    // Step 5: Return the InlineImage operator
+    // Step 3: Return the InlineImage operator
     Ok((
-        remaining,
+        &input[found.after..],
         Operator::InlineImage {
             dict: Box::new(dict),
-            data,
+            data: input[found.bytes].to_vec(),
         },
     ))
-}
-
-/// Whether the entries of an inline image name the filter of ASCII85 data.
-pub(crate) fn in_ascii85(entries: &[u8]) -> bool {
-    let named = |name: &[u8]| memchr::memmem::find(entries, name).is_some();
-    named(b"/A85") || named(b"/ASCII85Decode")
-}
-
-/// Whether the `EI` at a place ends the data of an inline image, which begin
-/// at `start`. A line of ASCII85 data can begin with `EI`, and a bracket or a
-/// slash can follow it there: such data end behind their own mark.
-pub(crate) fn ends_inline_image(data: &[u8], start: usize, at: usize, ascii85: bool) -> bool {
-    let marked = || data[start..at].trim_ascii_end().ends_with(b"~>");
-    at > 0
-        && is_whitespace(data[at - 1])
-        && data.get(at + 2).is_none_or(|b| {
-            is_whitespace(*b) || is_whitespace_or_delimiter(*b) && (!ascii85 || marked())
-        })
-}
-
-/// Find the EI operator in the input, which must be preceded by whitespace.
-/// Returns the position of the whitespace before EI.
-fn find_ei_operator(input: &[u8], ascii85: bool) -> IResult<&[u8], usize> {
-    for i in 0..input.len().saturating_sub(2) {
-        // Check if we have whitespace followed by "EI"
-        if is_whitespace(input[i])
-            && &input[i + 1..i + 3] == b"EI"
-            && ends_inline_image(input, 0, i + 1, ascii85)
-        {
-            return Ok((input, i));
-        }
-    }
-
-    Err(nom::Err::Error(nom::error::Error::new(
-        input,
-        nom::error::ErrorKind::Tag,
-    )))
 }
 
 /// Check if a byte is whitespace (null, tab, LF, FF, CR, space — PDF spec Table 1).
@@ -2633,6 +2763,22 @@ fn parse_floats<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
         *val = parse_float(iter.next()?)?;
     }
     Some(result)
+}
+
+/// Modified by DocTwill: the name before an operator.
+fn last_name(operands: &[u8]) -> Option<String> {
+    let at = operands.iter().rposition(|&byte| byte == b'/')?;
+    let name = operands[at + 1..].split(u8::is_ascii_whitespace).next()?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
+/// Modified by DocTwill: the numbers before an operator. A colour has 32 parts at most, and a pattern
+/// has none.
+fn all_floats(operands: &[u8]) -> Vec<f32> {
+    let tokens = operands.split(u8::is_ascii_whitespace);
+    let numbers = tokens.filter(|token| !token.is_empty()).map(parse_float);
+    let numbers: Option<Vec<f32>> = numbers.take(33).collect();
+    numbers.unwrap_or_default()
 }
 
 /// The number that `str::parse` gives. A drawing has millions of them, nearly
@@ -2731,6 +2877,7 @@ struct LiteralRecovery {
     no_angle: usize,
     // Where the next '>' stands, counted from the end.
     angle: usize,
+    pictures: InlinePictures,
 }
 
 impl LiteralRecovery {
@@ -2788,12 +2935,14 @@ impl LiteralRecovery {
         }
         // Keep the ordinary operand loop unchanged. Only a stream that
         // already failed needs a lookup at each following operand.
+        let pictures = std::mem::take(&mut self.pictures);
         let result =
             if self.containers.is_empty() && self.no_angle == 0 && self.unmatched.is_empty() {
-                parse_operator_with_operands(input, parse_object)
+                parse_operator_with_operands(input, parse_object, &pictures)
             } else {
-                parse_operator_with_operands(input, |s| self.operand(s))
+                parse_operator_with_operands(input, |s| self.operand(s), &pictures)
             };
+        self.pictures = pictures;
         if let Err(nom::Err::Error(err) | nom::Err::Failure(err)) = &result {
             self.record_failure(input, err.input);
         }
@@ -3537,8 +3686,7 @@ fn parse_name_fast(data: &[u8], start: usize) -> (String, usize) {
     while i < data.len() && !is_whitespace_or_delimiter(data[i]) {
         i += 1;
     }
-    let name = String::from_utf8_lossy(&data[name_start..i]).to_string();
-    (name, i)
+    (name_text(&data[name_start..i]), i)
 }
 
 /// Fast parser for a single operator inside a BT/ET text block.
@@ -4345,6 +4493,73 @@ fn scan_graphics_region<'a>(
 }
 
 #[cfg(test)]
+mod drawing_tests {
+    use super::*;
+
+    /// The short way for drawings must read what the whole parser reads, or
+    /// leave it to that one.
+    #[test]
+    fn drawing_operators_are_read_like_all_others() {
+        let numbers = [
+            "0",
+            "7",
+            "-7",
+            "+7",
+            "007",
+            "0.5",
+            ".5",
+            "-.5",
+            "5.",
+            "1234567.891",
+            "0.0000001",
+            "99999999999",
+            "-0",
+            ".",
+            "-",
+            "-.",
+            "--5",
+            "5-",
+            "12-5",
+            "1.2.3",
+            "1e5",
+            "#41",
+            "(a)",
+            "/N",
+            "<41>",
+            "[1]",
+        ];
+        let names = [
+            "m", "l", "c", "v", "y", "re", "cm", "h", "f", "S", "n", "q", "Q", "F", "f*", "B", "W",
+            "Tj", "mm", "m%", "m[", "m/N", "m(", "l1",
+        ];
+        let mut short = 0;
+        for name in names {
+            for count in 0..=7 {
+                for number in numbers {
+                    for blank in [" ", "\n", "\r\n", "\t ", "\0", "\x0c", ""] {
+                        let mut parts = vec!["3"; count];
+                        if let Some(last) = parts.last_mut() {
+                            *last = number;
+                        }
+                        let text =
+                            [parts.join(" "), blank.into(), name.into(), " 1 0 l".into()].concat();
+                        let input = text.as_bytes();
+                        let Some((rest, op)) = parse_drawing_operator(input) else {
+                            continue;
+                        };
+                        short += 1;
+                        let all = LiteralRecovery::default().parse(input);
+                        let (all_rest, all_op) = all.unwrap();
+                        assert_eq!((rest, op), (all_rest, all_op), "{text:?}");
+                    }
+                }
+            }
+        }
+        assert!(short > 500);
+    }
+}
+
+#[cfg(test)]
 mod literal_tests {
     use super::*;
 
@@ -4425,6 +4640,61 @@ mod literal_tests {
     }
 
     #[test]
+    fn a_long_page_ends_its_text_objects_where_a_short_one_does() {
+        let shown = |data: &[u8]| {
+            let mut shown = Vec::new();
+            let mut visit = |op| {
+                match op {
+                    Operator::Tj { text } => shown.push(text),
+                    Operator::TJ { array } => {
+                        shown.extend(array.into_iter().filter_map(|t| match t {
+                            TextElement::String(text) => Some(text),
+                            TextElement::Offset(_) => None,
+                        }))
+                    }
+                    _ => (),
+                }
+                Ok(())
+            };
+            execute_with_recovery(data, &mut visit).unwrap();
+            shown
+        };
+        let drawing = b"1 2 m 3 4 l S\n".repeat(20_000);
+        let picture = "ET BI /W 1 /H 1 /F /A85 ID\n5sdq\nBT]x(y~>\nEI BT (a) Tj";
+        for text in [
+            picture,
+            "(at 5:30 p.m. ET on Friday) Tj",
+            "[(QUATRE DOMAINES ET ) -20 (DES MISSIONS)] TJ",
+            r"(a \) ET b) Tj",
+            "((a) ET (b)) Tj",
+            "/ET gs (a) Tj",
+            "% ET is a comment\n(a) Tj",
+            "/P <</ActualText (x ET y)>> BDC (a) Tj EMC",
+            "(BT and Do and ET are commands) Tj",
+            // Two strings and a picture without an end.
+            "(open ET (a) Tj",
+            "<41 ET (a) Tj",
+            "ET BI /W 9 /H 9 /BPC 8 /CS /G ID xEIx BT (a) Tj",
+        ] {
+            let objects = format!("q BT /F 9 Tf {text} (last) Tj ET Q\nBT (next) Tj ET\n");
+            let short = shown(objects.as_bytes());
+            assert!(short.len() > 2, "{text}");
+            assert!(
+                short.ends_with(&[b"last".to_vec(), b"next".to_vec()]),
+                "{text}"
+            );
+            for (before, after) in [(&drawing[..], &b""[..]), (b"", &drawing)] {
+                let long = [before, objects.as_bytes(), after].concat();
+                assert_eq!(shown(&long), short, "{text}");
+            }
+        }
+        // Without any end the page is not read to its own end for each of them.
+        let start = std::time::Instant::now();
+        assert_eq!(shown(&b"BT (a) Tj ".repeat(50_000)).len(), 50_000);
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
     fn forward_scan_only_uses_the_last_matrix_and_font_operands() {
         let bytes = b"1 2 3 4 5 6 c 90 1 0 % 33 44\n 0 1 8-9 1..2 cm /F 22 + 13.5 Tf BT q 2 0 0 2 1 2 cm /G 8 Tf BT Q BT";
         let pos: Vec<_> = memchr::memmem::find_iter(bytes, b"BT").collect();
@@ -4449,6 +4719,41 @@ mod literal_tests {
             let state = forward_scan_ctm(bytes.as_bytes(), &[bytes.len() - 2]).unwrap();
             assert_eq!(state[0].ctm, (1., 0., 0., 1., 0., 0.), "{delimiter}");
         }
+
+        // The same name written in two ways, and a picture that holds its own end.
+        let bytes = b"/A#20B 7 Tf BI /W 2 /H 4 /BPC 8 /CS /G ID q EI 5 Q EI BT";
+        let state = forward_scan_ctm(bytes, &[bytes.len() - 2]).unwrap();
+        assert_eq!(state[0].font, Some(("A B".into(), 7.)));
+    }
+
+    #[test]
+    fn forward_scan_keeps_the_text_state_of_earlier_text_objects() {
+        let bytes = b"BT 1 Tc 2 Tw 90 Tz 3 Ts 3 Tr ET BT q 0 -12 TD Q ET BT 0 -14 TD 0 Tr ET \
+            BT 5 6 (words) \" ET BT 7 8 <4142> \" 16 TL ET BT ET";
+        let pos: Vec<_> = memchr::memmem::find_iter(bytes, b"BT").collect();
+        let states = forward_scan_ctm(bytes, &pos).unwrap();
+        let told: Vec<_> = states
+            .iter()
+            .map(|s| {
+                [
+                    s.text.char_space,
+                    s.text.word_space,
+                    s.text.leading,
+                    s.text.render,
+                ]
+            })
+            .collect();
+        let first = [Some(1.), Some(2.), None, Some(3.)];
+        assert_eq!(told[..3], [[None; 4], first, first]);
+        assert_eq!(told[3], [Some(1.), Some(2.), Some(14.), Some(0.)]);
+        assert_eq!(told[4], [Some(6.), Some(5.), Some(14.), Some(0.)]);
+        assert_eq!(told[5], [Some(8.), Some(7.), Some(16.), Some(0.)]);
+        assert_eq!(
+            (states[5].text.scale, states[5].text.rise),
+            (Some(90.), Some(3.))
+        );
+        assert_eq!(states[5].text.operators().count(), 6);
+        assert_eq!(states[0].text.operators().count(), 0);
     }
 
     #[test]
@@ -4633,21 +4938,30 @@ mod literal_tests {
             matches!(op, Operator::TJ { array } if matches!(array.as_slice(),
                 [TextElement::String(text)] if text == b"later"))
         };
-        let (ops, incomplete) = operators_with_recovery(&bytes).unwrap();
-        assert!(incomplete && ops.iter().any(check));
         let mut got = false;
         let mut visit = |op| {
             got |= check(&op);
             Ok(())
         };
-        assert!(execute_with_recovery(&bytes, &mut visit).unwrap());
+        assert!(execute_with_drawings(&bytes, &mut visit).unwrap().operand);
         assert!(got);
         let mut got = false;
         let mut visit = |op| {
             got |= check(&op);
             Ok(())
         };
-        assert!(parse_region_text_only(&bytes, &mut visit, false).unwrap());
+        assert!(execute_with_recovery(&bytes, &mut visit).unwrap().operand);
+        assert!(got);
+        let mut got = false;
+        let mut visit = |op| {
+            got |= check(&op);
+            Ok(())
+        };
+        assert!(
+            parse_region_text_only(&bytes, &mut visit, false)
+                .unwrap()
+                .operand
+        );
         assert!(got);
     }
 

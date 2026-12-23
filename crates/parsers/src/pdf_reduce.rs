@@ -194,9 +194,8 @@ pub(super) fn chain(
     else {
         return None;
     };
-    let mut items = super::names(pdf, page)?;
     let first = only(data)?;
-    let mut id = items.get(first)?.as_reference()?;
+    let mut id = super::names(pdf, page)?.get(first)?.as_reference()?;
     let mut bbox = None;
     let mut left = super::CONTENT;
     for depth in 1..=super::DEPTH {
@@ -233,8 +232,9 @@ pub(super) fn chain(
             {
                 return None;
             }
-            items.insert(first.into(), Object::Reference(id));
-            resources.insert("XObject".into(), Object::Dictionary(items));
+            // The page draws nothing else.
+            let form = [(first.to_owned(), Object::Reference(id))];
+            resources.insert("XObject".into(), Object::Dictionary(form.into()));
             return Some(Object::Dictionary(resources));
         };
         id = super::names(pdf, &object)?.get(next)?.as_reference()?;

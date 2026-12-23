@@ -5,8 +5,9 @@
 //! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
 //! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
 //! everything unrecognized come back unchanged.
-use doctwill_core::is_amount;
+use doctwill_core::{is_amount, is_covered, scripts};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Between two cells. A boundary for encoders that read spacing, free for those that do not.
@@ -15,12 +16,14 @@ pub(super) const GAP: &str = "  ";
 /// Returns a passage without its layout marks and amounts, in linear time.
 ///
 /// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
-///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
-/// - A cell that only holds an amount or a dash is dropped. The names of the columns stay, and so
-///   do years, dates, codes such as `007` and a whole number that opens a row. A passage that has
-///   nothing else keeps its amounts.
+///   escapes a table needs (`\|`, `\*`, `<br>`) are undone.
+/// - A cell that only holds an amount or a dash is dropped, and so is `←` or `↑`, the sign that a
+///   merged cell covers it. The names of the columns stay, and so do years, dates, codes such as
+///   `007` and a whole number that opens a row. A passage that has nothing else keeps its amounts.
 /// - The flat `<tr>` rows DocTwill writes for merged tables are treated the same way.
 /// - Paired `**strong**` marks are dropped where no formula or path could use them.
+/// - Raised and lowered text stands as people type it: `m2`, `CO2`, but `10^3` and `1,234^2`, as a
+///   number must not run into its exponent or the mark of a note.
 ///
 /// A passage can start or end inside a row. Fenced code is never edited, and neither is a
 /// passage whose fences do not show where the code is. Apart from the escapes, tags and amounts
@@ -39,7 +42,10 @@ pub fn plain_index_text(text: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn prose(text: &str, written: Written) -> Cow<'_, str> {
-    if !["|", "**", "<t", "</t"].iter().any(|s| text.contains(s)) {
+    if !["|", "**", "<t", "</t", "<su"]
+        .iter()
+        .any(|s| text.contains(s))
+    {
         return Cow::Borrowed(text);
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -163,7 +169,12 @@ fn unless_blank(out: String, text: &str) -> Cow<'_, str> {
 fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep, written: Written) -> String {
     let mut out = String::new();
     let mut first = true;
+    // The lines before it are read.
+    let mut next = 0;
     for (i, (line, role)) in lines.iter().zip(roles).enumerate() {
+        if i < next {
+            continue;
+        }
         let end = out.len();
         if !first {
             out.push('\n');
@@ -192,7 +203,20 @@ fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep, written: Writte
             }
             Role::Other => {
                 out.truncate(start);
-                inline(&mut out, line, &[]);
+                // Marked text can go on behind a line break of its paragraph.
+                let goes_on = |at: &usize| {
+                    let below = lines.get(at + 1).filter(|below| !below.starts_with('<'));
+                    lines[*at].ends_with("  ") && below.is_some() && roles[at + 1] == Role::Other
+                };
+                let more = match line.contains("**") {
+                    true => (i..lines.len()).take_while(goes_on).count(),
+                    false => 0,
+                };
+                next = i + 1 + more;
+                match more {
+                    0 => inline(&mut out, line, &[]),
+                    _ => inline(&mut out, &lines[i..next].join("\n"), &[]),
+                }
                 true
             }
         };
@@ -389,6 +413,14 @@ type Escapes = &'static [(&'static str, &'static str)];
 const CELL: Escapes = &[
     ("\\\\", "\\"),
     ("\\|", "|"),
+    ("\\*", "*"),
+    ("\\_", "_"),
+    ("\\`", "`"),
+    ("\\~", "~"),
+    ("\\[", "["),
+    ("\\]", "]"),
+    ("\\<", "<"),
+    ("\\&", "&"),
     ("&lt;", "<"),
     ("&gt;", ">"),
     ("&amp;", "&"),
@@ -438,10 +470,13 @@ pub(super) fn plain(text: &str) -> String {
     out
 }
 
-/// A text as a cell of a Markdown row.
+/// A text as a cell of a Markdown row, with the tags of raised and lowered text. No reader of Markdown
+/// gets it: `plain` and `plain_rows` undo the rest.
 pub(super) fn escape(text: &str) -> String {
+    let text = scripts::untagged(text);
     let text = text.replace('\\', "\\\\").replace('|', "\\|");
-    text.replace('&', "&amp;").replace('<', "&lt;")
+    let text = text.replace('&', "\\&").replace('<', "\\<");
+    scripts::tagged(&text).into_owned()
 }
 
 /// A line of prose.
@@ -451,10 +486,10 @@ pub(super) fn line(text: &str) -> String {
     out
 }
 
-/// Appends a cell, and tells whether it is filled.
+/// Appends a cell, and tells whether it is filled. The sign that a merged cell covers it is no text.
 fn cell(out: &mut String, start: usize, text: &str, escapes: &[(&str, &str)], keep: Keep) -> bool {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() || is_covered(text) {
         return false;
     }
     let end = out.len();
@@ -481,8 +516,9 @@ fn frame(line: &str) -> bool {
 }
 
 /// Appends the cells of one `<tr>` line, which can lack its start or end where `cut` allows it.
-/// Returns false for any other markup. Cell text is escaped, so a bare `<` or `>` can only
-/// belong to a tag. A row whose cells are all left out adds nothing.
+/// Returns false for any other markup. Cell text is escaped, so a `<` before a letter or a slash
+/// can only belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left
+/// out adds nothing.
 fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep) -> bool {
     let line = line.trim();
     let head = line.starts_with("<tr><t");
@@ -501,18 +537,25 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
     let mut at = 0;
     let mut from = 0;
     while let Some(open) = line[at..].find('<').map(|i| at + i) {
+        let after = line.as_bytes().get(open + 1);
+        if after.is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'/') {
+            // `p < 0.05`
+            at = open + 1;
+            continue;
+        }
         let Some(close) = line[open..].find('>').map(|i| open + i + 1) else {
             // The end of the passage cuts this tag.
             cell(out, start, &line[from..open], HTML, keep(filled));
             return last;
         };
-        if &line[open..close] != "<br>" {
+        if !INSIDE.contains(&&line[open..close]) {
             if !tag(&line[open + 1..close - 1]) {
                 return false;
             }
             let mut text = &line[from..open];
             if from == 0
-                && let Some((_, rest)) = text.split_once('>')
+                && let Some((cut, rest)) = text.split_once('>')
+                && ends_tag(cut)
             {
                 // The passage begins inside a tag.
                 text = rest;
@@ -523,6 +566,19 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
         at = close;
     }
     filled | cell(out, start, &line[from..], HTML, keep(filled))
+}
+
+/// The tags of the text of a cell.
+const INSIDE: [&str; 5] = ["<br>", "<sup>", "</sup>", "<sub>", "</sub>"];
+
+/// Whether a text before a `>` can be what a cut leaves of a tag: `d`, `/td`, `colspan="3"`.
+fn ends_tag(text: &str) -> bool {
+    let spans = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =\"".contains(&b);
+    let name = text.strip_prefix('/').unwrap_or(text);
+    matches!(
+        name,
+        "d" | "h" | "r" | "td" | "th" | "tr" | "br" | "sup" | "sub"
+    ) || text.ends_with('"') && text.bytes().all(spans)
 }
 
 fn tag(name: &str) -> bool {
@@ -544,9 +600,67 @@ fn tag(name: &str) -> bool {
 fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     // Most cells have none of the signs that mean something, and stay as they are.
     let sign = |b: &u8| matches!(b, b'\\' | b'`' | b'*' | b'&' | b'<');
-    match text.as_bytes().iter().any(sign) {
-        true => marked(out, text, escapes),
-        false => out.push_str(text),
+    if !text.as_bytes().iter().any(sign) {
+        return out.push_str(text);
+    }
+    match scripted(text) {
+        Cow::Borrowed(text) => marked(out, text, escapes),
+        Cow::Owned(text) => {
+            let mut words = String::with_capacity(text.len());
+            marked(&mut words, &text, escapes);
+            out.push_str(&scripts::typed(&words));
+        }
+    }
+}
+
+/// The text with marks around its raised and lowered figures. In code a tag is text. Backticks that
+/// never close open none: people write Oahu with one.
+fn scripted(text: &str) -> Cow<'_, str> {
+    if !text.contains("<su") || !text.contains('`') {
+        return scripts::untagged(text);
+    }
+    // Where the last backticks of each length stand, so that none looks through the rest in vain.
+    let mut last = HashMap::new();
+    let mut end = 0;
+    while let Some(at) = text[end..].find('`').map(|at| end + at) {
+        let size = backticks(text, at);
+        last.insert(size, at);
+        end = at + size;
+    }
+    let mut out = String::with_capacity(text.len());
+    // Everything before `done` is written.
+    let (mut done, mut at) = (0, 0);
+    while let Some(next) = text[at..].find('`').map(|next| at + next) {
+        let size = backticks(text, next);
+        at = next + size;
+        if last.get(&size).is_some_and(|&last| last > next)
+            && let Some(end) = code(text, next)
+        {
+            out.push_str(&scripts::untagged(&text[done..next]));
+            out.push_str(&text[next..end]);
+            (done, at) = (end, end);
+        }
+    }
+    out.push_str(&scripts::untagged(&text[done..]));
+    out.into()
+}
+
+/// How many backticks stand at `at`.
+fn backticks(text: &str, at: usize) -> usize {
+    text[at..].bytes().take_while(|b| *b == b'`').count()
+}
+
+/// The end of the code that the backticks at `at` open, if as many close it.
+fn code(text: &str, at: usize) -> Option<usize> {
+    let size = backticks(text, at);
+    let mut end = at + size;
+    loop {
+        let next = end + text[end..].find('`')?;
+        let n = backticks(text, next);
+        end = next + n;
+        if n == size {
+            return Some(end);
+        }
     }
 }
 
@@ -557,6 +671,8 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
         bytes[at..].iter().take_while(same).count()
     };
     let mut open: Option<(usize, usize)> = None;
+    // The star of italic text that is open. It stays.
+    let mut italic: Option<usize> = None;
     // Everything before `done` is written. A pending opening mark holds back the rest.
     let mut done = 0;
     let mut at = 0;
@@ -564,24 +680,11 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
         match bytes[at] {
             b'\\' => at += 2,
             b'`' => {
-                let size = run(at);
-                let mut end = at + size;
-                let closed = loop {
-                    let Some(next) = text[end..].find('`').map(|i| end + i) else {
-                        break false;
-                    };
-                    let n = run(next);
-                    end = next + n;
-                    if n == size {
-                        break true;
-                    }
-                };
                 unescape(out, &text[done..at], escapes);
                 open = None;
-                if !closed {
-                    out.push_str(&text[at..]);
-                    return;
-                }
+                let Some(end) = code(text, at) else {
+                    return out.push_str(&text[at..]);
+                };
                 out.push_str(&text[at..end]);
                 (done, at) = (end, end);
             }
@@ -601,7 +704,25 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
                         done = end;
                         open = None;
                     }
-                    _ if size == 1 => {}
+                    // `*one, **two***` and `***one,** two*`.
+                    Some((from, n))
+                        if ((n, size) == (3, 2) || (n, size) == (2, 3) && italic.is_some())
+                            && closes(before, after)
+                            && text[from + n..at].contains(char::is_alphanumeric) =>
+                    {
+                        unescape(out, &text[done..from + n - 2], escapes);
+                        unescape(out, &text[from + n..at], escapes);
+                        done = at + 2;
+                        open = None;
+                        italic = (n == 3).then_some(from);
+                    }
+                    _ if size == 1 => {
+                        italic = match italic {
+                            Some(_) if closes(before, after) => None,
+                            None if opens(before, after) => Some(at),
+                            open => open,
+                        };
+                    }
                     _ => open = (size < 4 && opens(before, after)).then_some((at, size)),
                 }
                 at = end;
@@ -733,7 +854,7 @@ impl Parts {
 pub(super) fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for name in names {
-        cell(&mut out, 0, name, &[], Keep::All);
+        cell(&mut out, 0, &scripts::typed_of(name), &[], Keep::All);
     }
     out.replace(['\r', '\n'], " ")
 }

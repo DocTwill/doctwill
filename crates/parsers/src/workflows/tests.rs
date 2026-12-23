@@ -1000,7 +1000,7 @@ End Sub"#,
         "• gives the email the text “Dear” & who & “, Your order is late. Help” (line 9)",
         "• attaches to the email folder & “\\” & who & “.pdf” (line 10)",
         "• shows a message (line 11)",
-        "• deletes a file (line 19)",
+        "• deletes the file “[folder]\\” & who (line 19)",
         "• asks for input “How many copies?” with 5 as the default (line 22)",
         "• sets region to the answer to “Which region?” (by default who) (line 23)",
         "• asks for input (line 24)",
@@ -1072,7 +1072,7 @@ End Sub"#,
         "• sets sign to “\\b” (line 15)",
         "• sets finder.Pattern to “^(\\d{4})[-/](\\d{1,2})$” (line 16)",
         "• writes home & “\\logs\\vba\\” to B11 (line 32)",
-        "• writes Environ(“TEMP”) & “\\Slips” to B12 (line 33)",
+        "• writes Environ(“TEMP”) & “\\[folder]” to B12 (line 33)",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -1814,6 +1814,291 @@ End Sub"#,
         "{}",
         p[2].description
     );
+}
+
+#[test]
+fn words_for_a_password_count_in_any_language() {
+    let names = "비밀번호 새비밀번호 비번 패스워드 비밀키 API키 토큰 パスワード ﾊﾟｽﾜｰﾄﾞ 暗証番号 暗号キー \
+                 APIキー トークン 密码 密碼 密钥 金鑰 授权码 令牌 sifre yeniSifre SIFRE ŞİFRE şifresi parola haslo \
+                 noweHasło heslo jelszó lozinka wachtwoord lösenord losenord adgangskode kodeord passord \
+                 salasana contrasena contrasenya MatKhau kataSandi passcode accessCode Пароль НовыйПароль \
+                 סיסמה كلمة_المرور รหัสผ่าน";
+    for name in names.split_whitespace() {
+        assert!(values::private(name), "{name}");
+        // Names come in small letters too.
+        assert!(values::private(&name.to_lowercase()), "{name}");
+    }
+    let harmless = "설비번호 장비번호 비밀 번호 키 番号 暗号化 パス 品番キー 密度 授权日期 编码 金額 hasLower \
+                    classIfRequested throwsifrequested parole heslogan passengers compass accessCount \
+                    keyFigure Количество";
+    for name in harmless.split_whitespace() {
+        assert!(!values::private(name), "{name}");
+    }
+    for prompt in [
+        "비밀번호를 입력하세요",
+        "비밀 번호?",
+        "暗証番号を入力してください",
+        "请输入授权码",
+        "密 码",
+        "Şifreyi giriniz",
+        "ŞİFRE",
+        "Podaj hasło",
+        "Kérem a jelszót",
+        "Voer het wachtwoord in",
+        "Masukkan kata sandi baru:",
+        "Nhập mật khẩu",
+        "Проверка пароля",
+        "أدخل كلمة المرور",
+        "Enter access code",
+    ] {
+        assert!(values::asks(prompt), "{prompt}");
+    }
+    for prompt in [
+        "설비번호를 입력",
+        "品番を入力",
+        "Closes if ready",
+        "Une parole",
+        "Pass or defer?",
+    ] {
+        assert!(!values::asks(prompt), "{prompt}");
+    }
+    for text in [
+        "비밀번호: 1234",
+        "sifre=1234",
+        "yeni_sifre: 1234",
+        "Hasło 1234",
+        "Closes if ready, sifre 12",
+    ] {
+        assert!(!values::safe(text), "{text}");
+    }
+    for text in [
+        "설비번호: 1234",
+        "Pass or defer",
+        "Closes if ready",
+        "Has location",
+        "ThrowsIfRequested",
+    ] {
+        assert!(values::safe(text), "{text}");
+    }
+}
+
+#[test]
+fn names_that_speak_of_a_password_by_their_capitals() {
+    for name in [
+        "gmailPw",
+        "strUserPin",
+        "cfgAdminPass",
+        "SAPPin",
+        "PINCode",
+        "oldPinCode",
+        "passCount",
+    ] {
+        assert!(values::private(name), "{name}");
+    }
+    for name in [
+        "UpWindow",
+        "SpinCount",
+        "compassNorth",
+        "HTTPInput",
+        "bookwork",
+    ] {
+        assert!(!values::private(name), "{name}");
+    }
+    for shape in [
+        "{} = \"LEAK\"\nMsgBox {}",
+        "{} = \"LEAK\"\nRange(\"A1\").Value = {}",
+        "{} = \"LEAK\"\nWorkbooks.Open ThisWorkbook.Path & \"\\\" & {} & \".xlsx\"",
+        "Const {} = \"LEAK\"\nRange(\"A1\").Value = {}",
+        "Dim {}\nIf {} = \"LEAK\" Then MsgBox \"SEEN\"",
+        "Dim {}\nIf {} = 90210 Then MsgBox \"SEEN\"",
+        "Dim {}(3)\n{}(1) = \"LEAK\"\nIf {}(2) = \"LEAK\" Then MsgBox \"SEEN\"",
+        "Dim {}\nSelect Case {}\nCase 1, \"LEAK\"\nMsgBox \"SEEN\"\nEnd Select",
+        "Settings.{} = \"LEAK\"",
+        "{} = 90210",
+        "For Each {} In Array(\"LEAK\", \"b\")\nMsgBox \"SEEN\"\nNext",
+        "Set {} = CreateObject(\"Scripting.Dictionary\")\n{}.Add \"x\", \"LEAK\"",
+        "cfg(\"{}\") = \"LEAK\"\nIf cfg(\"{}\") = \"LEAK\" Then MsgBox \"SEEN\"",
+        "Range(\"{}\").Value = \"LEAK\"\nMe.Controls(\"{}\").Text = \"LEAK\"",
+        "SaveValue \"App\", \"{}\", \"LEAK\"",
+    ] {
+        for name in [
+            "gmailPw",
+            "strUserPin",
+            "SAPPwProd",
+            "txtHasloNowe",
+            "userPassword",
+        ] {
+            let code = format!("Sub Runs()\n{}\nEnd Sub", shape.replace("{}", name));
+            let text = &read(&code).unwrap()[0].description;
+            assert!(
+                !text.contains("LEAK") && !text.contains("90210"),
+                "{code}: {text}"
+            );
+            assert!(
+                !shape.contains("SEEN") || text.contains("SEEN"),
+                "{code}: {text}"
+            );
+        }
+    }
+    for name in ["gmailPw", "user_pin", "adminPass", "pw", "txtLoginPw"] {
+        assert!(values::entry(name), "{name}");
+    }
+    for name in [
+        "PASS",
+        "PassCount",
+        "lastLogin",
+        "claveProducto",
+        "KW",
+        "Header",
+        "TokenKeys",
+    ] {
+        assert!(!values::entry(name), "{name}");
+    }
+    let p = read(
+        r#"Function GetUserPassword() As String
+GetUserPassword = "LEAK"
+End Function
+Function IsPasswordValid(entry) As Boolean
+IsPasswordValid = True
+End Function
+Sub Tests()
+Dim passCount As Long
+passCount = 0
+passCount = passCount + 1
+If passCount > 3 Then MsgBox "done"
+Select Case passCount
+Case 1, 2: MsgBox "few"
+End Select
+gmailPw = "LEAK"
+If gmailPw = "" Then MsgBox "none"
+End Sub"#,
+    )
+    .unwrap();
+    assert!(!p[0].description.contains("LEAK"), "{}", p[0].description);
+    let text = &p[1].description;
+    assert!(text.contains("sets the return value to true"), "{text}");
+    let text = &p[2].description;
+    for expected in [
+        "sets passCount to 0",
+        "adds 1 to passCount",
+        "if passCount is more than 3, shows a message “done”",
+        "if passCount is 1 or 2",
+        "sets gmailPw to a value that is not shown",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
+fn names_hold_all_characters_of_a_code_page() {
+    let p = read(
+        r#"Sub เพิ่มข้อมูล(№ As Long)
+ค่า = Sheets("Plan").Range("B1").Value
+Sheets("Plan").Cells(№, 2).Value = ค่า
+Me.Label€.Caption = "x"
+№Row = 4
+Sheets("Plan").Cells(№ROW, 3).Value = 1
+End Sub
+Sub Start1()
+เพิ่มข้อมูล 3
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for expected in [
+        "Macro Actions.เพิ่มข้อมูล (lines 1–7)",
+        "Called by Actions.Start1",
+        "Gets №",
+        "writes ค่า to column B of sheet Plan, row №",
+        "Label€.Caption",
+        "writes 1 to Plan!C4",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
+fn a_long_folder_with_a_number_hides_no_name_of_a_file() {
+    let p = read(
+        r#"Sub Opens()
+Workbooks.Open "C:\Users\maria\Documents\Reports2026\prices2026.xlsx"
+MsgBox "4f2a9c1b7e3d5a8f0c6b2e9d4a7f1c3b5e8d0a6f"
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    assert!(text.contains(r"[folder]\prices2026.xlsx"), "{text}");
+    assert!(
+        !text.contains("4f2a9c1b") && !text.contains("maria"),
+        "{text}"
+    );
+}
+
+#[test]
+fn numbers_before_statements_change_nothing_but_the_places_of_jumps() {
+    let numbered = r#"Sub Check()
+10
+20    On Error GoTo 900
+30:   Sheets("Plan").Range("B2").Value = 5
+40    If Sheets("Plan").Range("A1").Value > 3 Then Sheets("Plan").Range("C2").Value = "big"
+50    If Sheets("Plan").Range("A1").Value > 4 Then
+60       Sheets("Plan").Range("C3").Value = "bigger"
+70    ElseIf Sheets("Plan").Range("A1").Value > 2 Then
+80       Sheets("Plan").Range("C4").Value = "small"
+90    End If
+100   Select Case Sheets("Plan").Range("A3").Value
+110      Case 1
+120         Sheets("Plan").Range("C7").Value = "one"
+130   End Select
+140   If Sheets("Plan").Range("A4").Value > 1 Then: Sheets("Plan").Range("C8").Value = 1
+150   Exit Sub
+900
+160   MsgBox "Error"
+170 End Sub
+Sub Next1()
+1   Sheets("Plan").Range("D2").Value = 7
+2 End Sub"#;
+    let items = read(numbered).unwrap();
+    let told: Vec<_> = items[0].description.lines().skip(2).collect();
+    assert_eq!(
+        told,
+        [
+            "• from here on, goes to 900 after an error (line 3)",
+            "• writes 5 to Plan!B2 (line 4)",
+            "• if Plan!A1 is more than 3, writes “big” to Plan!C2 (line 5)",
+            "• if Plan!A1 is more than 4 (line 6):",
+            "  • writes “bigger” to Plan!C3 (line 7)",
+            "• otherwise, if Plan!A1 is more than 2 (line 8):",
+            "  • writes “small” to Plan!C4 (line 9)",
+            "• if Plan!A3 is 1 (line 12):",
+            "  • writes “one” to Plan!C7 (line 13)",
+            "• if Plan!A4 is more than 1, writes 1 to Plan!C8 (line 15)",
+            "• exits the procedure (line 16)",
+            "• 900: (line 17)",
+            "• shows a message “Error” (line 18)",
+        ]
+    );
+    for (item, lines) in items.iter().zip(["(lines 1–19)", "(lines 20–22)"]) {
+        assert!(item.description.contains(lines), "{}", item.description);
+    }
+    assert!(
+        items[1]
+            .description
+            .ends_with("• writes 7 to Plan!D2 (line 21)")
+    );
+    // The same without numbers, apart from the place that the handler has.
+    let plain: Vec<_> = numbered
+        .lines()
+        .map(|line| match line {
+            "900" => "Failed:",
+            line => line.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':'),
+        })
+        .collect();
+    let plain = plain.join("\n").replace("GoTo 900", "GoTo Failed");
+    let plain = read(&plain).unwrap();
+    for (one, other) in items.iter().zip(&plain) {
+        assert_eq!(one.description, other.description.replace("Failed", "900"));
+    }
 }
 
 #[test]

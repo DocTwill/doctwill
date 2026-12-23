@@ -49,10 +49,11 @@ const PICTURES: [u16; 8] = [
     0xF01A, 0xF01B, 0xF01C, 0xF01D, 0xF01E, 0xF01F, 0xF029, 0xF02A,
 ];
 pub(crate) const FSP: u16 = 0xF00A;
-const CHILD_ANCHOR: u16 = 0xF00F;
-const CLIENT_ANCHOR: u16 = 0xF010;
-const DRAWING: u16 = 0x040C;
-const DG_CONTAINER: u16 = 0xF002;
+pub(crate) const CHILD_ANCHOR: u16 = 0xF00F;
+pub(crate) const CLIENT_ANCHOR: u16 = 0xF010;
+pub(crate) const GROUP_SPACE: u16 = 0xF009;
+pub(crate) const DRAWING: u16 = 0x040C;
+pub(crate) const DG_CONTAINER: u16 = 0xF002;
 const MAX_EDIT_CHAIN: usize = 4096;
 /// How many masters office_oxide follows from one to the next.
 const MAX_MASTER_CHAIN: usize = 8;
@@ -66,6 +67,9 @@ const PIB: u16 = 0x0104;
 const FILL: u16 = 0x0186;
 /// What fills a shape ([MS-ODRAW] `fillType`): a texture and a picture, among others.
 const FILL_TYPE: u16 = 0x0180;
+/// How much of what stands behind the fill it hides, and the value of one that hides all.
+const FILL_OPACITY: u16 = 0x0182;
+const OPAQUE: u32 = 0x0001_0000;
 const PICTURE_FILLS: [u32; 2] = [2, 3];
 /// The flags of a fill: `fFilled`, and the bit that says it is set.
 const FILL_FLAGS: u16 = 0x01BF;
@@ -76,11 +80,11 @@ pub(crate) const FLAGS: u16 = 0x03BF;
 pub(crate) const HIDDEN: u32 = 0x0002_0002;
 const USES_HIDDEN: u32 = 0x0002_0000;
 /// `OfficeArtFSP.grfPersistent` bits 2 and 3 (`fPatriarch`, `fDeleted`, [MS-ODRAW] §2.2.40).
-const PATRIARCH: u8 = 0x04;
+pub(crate) const PATRIARCH: u8 = 0x04;
 /// `OfficeArtFSP.fBackground`, in its second byte: the shape is the background of its slide.
 const BACKGROUND: u8 = 0x04;
 /// What a slide shows of its master ([MS-PPT] 2.5.10 `slideFlags`): its shapes, its background.
-const MASTER_OBJECTS: u16 = 0x0001;
+pub(crate) const MASTER_OBJECTS: u16 = 0x0001;
 const MASTER_BACKGROUND: u16 = 0x0004;
 /// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
 const PICTURE_FRAME: u16 = 75;
@@ -131,24 +135,83 @@ pub(crate) struct Shapes {
     pub(crate) covered: Covered,
 }
 
+/// What holds the place of the picture of a shape among the elements of its slide until it is known
+/// whether the picture shows: a picture without a file that has its place among those of the slide for
+/// its width. `object` is the name of the embedded object that the picture stands for, which then has a
+/// height too, and `words` is what somebody wrote about the picture.
+pub(crate) fn mark(place: usize, object: Option<Element>, words: Option<String>) -> Element {
+    let named = object.is_some();
+    let mut own = object.unwrap_or_else(|| Element::Image(Image::default()));
+    if let Element::Image(image) = &mut own {
+        image.pixel_width = u32::try_from(place).ok();
+        image.pixel_height = named.then_some(0);
+        image.alt_text = image.alt_text.take().or(words);
+    }
+    own
+}
+
+/// A picture of a slide, and its place among those of the shapes of the slide if it is one of them.
+type Own<'a> = (Option<u32>, &'a PptImage);
+
 /// The pictures of each slide, and behind the last slide those of the masters.
 #[derive(Default)]
-pub(crate) struct Placed<'a>(Vec<Vec<&'a PptImage>>);
+pub(crate) struct Placed<'a>(Vec<Vec<Own<'a>>>);
 
 impl Placed<'_> {
-    /// Put the pictures of a slide behind its text, before what stands for an embedded object.
-    pub(crate) fn put(&self, slide: usize, elements: &mut Vec<Element>) {
-        let start = (elements.iter())
-            .position(|element| matches!(element, Element::Image(_) | Element::Endnote(_)))
-            .unwrap_or(elements.len());
-        let pictures = self.0.get(slide).into_iter().flatten().map(|image| {
-            Element::Image(Image {
-                data: Some(image.data.clone()),
-                format: ImageFormat::from_blip(&image.format),
-                ..Image::default()
-            })
+    /// Put the pictures of a slide to their [marks](mark), and those without one behind its text, before
+    /// what stands for an embedded object. The name of an object stands before its picture if `apart`
+    /// says so of it, or is its description. Gives the place of each picture among those of the shapes.
+    pub(crate) fn put(
+        &self,
+        slide: usize,
+        elements: &mut Vec<Element>,
+        apart: impl Fn(&str) -> bool,
+    ) -> Vec<Option<u32>> {
+        let fill = |image: &mut Image, own: &PptImage| {
+            image.data = Some(own.data.clone());
+            image.format = ImageFormat::from_blip(&own.format);
+        };
+        let own = self.0.get(slide).map_or(&[][..], Vec::as_slice);
+        // Those of the shapes stand before the others, in the order of their places.
+        let named = own.partition_point(|own| own.0.is_some());
+        let mut left = vec![true; own.len()];
+        let mut places = Vec::with_capacity(elements.len() + own.len());
+        for mut element in std::mem::take(elements) {
+            let mut place = None;
+            if let Element::Image(image) = &mut element
+                && let Some(marked) = image.pixel_width.take_if(|_| image.data.is_none())
+            {
+                let found = own[..named].binary_search_by_key(&Some(marked), |own| own.0);
+                let found = found.ok().filter(|&at| std::mem::take(&mut left[at]));
+                if image.pixel_height.take().is_some()
+                    && image.alt_text.as_deref().is_some_and(&apart)
+                {
+                    places.push(None);
+                    elements.push(Element::Image(std::mem::take(image)));
+                }
+                if let Some(at) = found {
+                    fill(image, own[at].1);
+                    place = Some(marked);
+                } else if image.alt_text.is_none() {
+                    continue;
+                }
+            }
+            places.push(place);
+            elements.push(element);
+        }
+        let behind = (elements.iter().rev())
+            .take_while(|element| matches!(element, Element::Image(_) | Element::Endnote(_)))
+            .count();
+        let start = elements.len() - behind;
+        let own = || own.iter().zip(&left).filter(|own| *own.1).map(|own| own.0);
+        places.splice(start..start, own().map(|own| own.0));
+        let pictures = own().map(|(_, own)| {
+            let mut image = Image::default();
+            fill(&mut image, own);
+            Element::Image(image)
         });
         elements.splice(start..start, pictures);
+        places
     }
 }
 
@@ -266,34 +329,31 @@ impl Shapes {
             self.masks(refs(), &unseen)
         };
         let mut hidden = 0;
-        let mut numbers: Vec<Vec<usize>> = Vec::new();
+        // The pictures of each slide, those of its shapes with their places.
+        let mut numbers: Vec<Vec<(Option<u32>, usize)>> = Vec::new();
         for (index, (slide, mask)) in deck.slides.iter().zip(&masks).enumerate() {
             let (mut here, mut units) = (Vec::new(), HashSet::new());
             if slide.hidden {
                 numbers.push(here);
                 continue;
             }
-            for (&number, hide) in slide.image_refs.iter().zip(mask) {
+            for (place, (&number, hide)) in (0..).zip(slide.image_refs.iter().zip(mask)) {
                 match hide {
                     Some(Hide::Unit(unit)) => drop(units.insert(*unit)),
                     Some(Hide::Picture) => hidden += 1,
-                    None => here.push(number),
+                    None => here.push((Some(place), number)),
                 }
             }
             if same {
-                once(
-                    &self.fills[index],
-                    &mut HashSet::new(),
-                    &mut here,
-                    &mut units,
-                );
+                let mut before = here.iter().map(|own| own.1).collect();
+                once(&self.fills[index], &mut before, &mut here, &mut units);
             }
             hidden += units.len();
             numbers.push(here);
         }
         // What stands on a master is on every slide that follows it.
         let (mut here, mut units) = (Vec::new(), HashSet::new());
-        let mut before = numbers.iter().flatten().copied().collect();
+        let mut before = numbers.iter().flatten().map(|own| own.1).collect();
         once(&self.masters, &mut before, &mut here, &mut units);
         hidden += units.len();
         if !here.is_empty() && sections.len() == deck.slides.len() {
@@ -312,14 +372,19 @@ impl Shapes {
             }
             found
         };
-        let placed: Vec<Vec<&PptImage>> = (numbers.into_iter())
-            .map(|numbers| numbers.into_iter().filter_map(&mut find).collect())
+        let placed: Vec<Vec<Own>> = (numbers.into_iter())
+            .map(|numbers| {
+                let numbers = numbers.into_iter();
+                numbers
+                    .filter_map(|(place, number)| Some((place, find(number)?)))
+                    .collect()
+            })
             .collect();
         let mut loose = 0;
         if !(same && self.drawing_complete) {
             // A shape that cannot be read may show a picture that no other shape shows.
             let unseen = (unseen.iter()).filter_map(|&number| self.find(number, &images));
-            let told: HashSet<usize> = (placed.iter().flatten().copied().chain(unseen))
+            let told: HashSet<usize> = (placed.iter().flatten().map(|own| own.1).chain(unseen))
                 .map(|image| image.index)
                 .collect();
             loose = images.len() - told.len();
@@ -407,14 +472,13 @@ impl Shapes {
 fn once(
     named: &[Named],
     before: &mut HashSet<usize>,
-    here: &mut Vec<usize>,
+    here: &mut Vec<(Option<u32>, usize)>,
     units: &mut HashSet<usize>,
 ) {
-    before.extend(here.iter());
     for &(number, hides) in named {
         match hides {
             Some(unit) => drop(units.insert(unit)),
-            None if before.insert(number) => here.push(number),
+            None if before.insert(number) => here.push((None, number)),
             None => {}
         }
     }
@@ -578,16 +642,38 @@ pub(crate) fn shape(body: &[u8]) -> (Vec<usize>, bool, bool) {
 
 /// The picture that office_oxide puts on the slide of a shape: the first `pib` of its first
 /// primary table, counted from one.
-fn pib(body: &[u8]) -> Option<usize> {
+pub(crate) fn pib(body: &[u8]) -> Option<usize> {
     let table = records(body).find(|record| record.2 == PROPERTIES[0]);
     let (_, _, value) =
         properties(table.into_iter()).find(|&(id, complex, _)| id == PIB && !complex)?;
     (value as usize).checked_sub(1)
 }
 
+/// What somebody wrote about a shape ([MS-ODRAW] 2.3.4.17, `wzDescription`).
+pub(crate) fn description(body: &[u8]) -> Option<String> {
+    const DESCRIPTION: u16 = 0x0381;
+    let mut tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    tables.find_map(|(version, count, kind, data)| {
+        // What a complex property holds stands behind all entries of its table, in their order.
+        let mut held = data.get(6 * usize::from(count)..)?;
+        let entries = properties(std::iter::once((version, count, kind, data)));
+        for (id, _, length) in entries.filter(|own| own.1) {
+            let (own, rest) = held.split_at_checked(length as usize)?;
+            if id == DESCRIPTION {
+                let units = own.as_chunks::<2>().0.iter();
+                let units: Vec<u16> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
+                let words = String::from_utf16_lossy(&units);
+                return Some(words.trim_end_matches('\0').to_owned());
+            }
+            held = rest;
+        }
+        None
+    })
+}
+
 /// The picture that fills a shape, counted from one, and whether the shape is the background of its
 /// slide. Patterns are none.
-fn fill(body: &[u8]) -> Option<(usize, bool)> {
+pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
     let flags = (records(body).find(|record| record.2 == FSP))
         .and_then(|record| record.3.get(4..6))
         .unwrap_or(&[0, 0]);
@@ -604,6 +690,22 @@ fn fill(body: &[u8]) -> Option<(usize, bool)> {
     let shows = filled && PICTURE_FILLS.contains(&kind) && flags[0] & 1 == 0;
     let picture = picture.checked_sub(1).filter(|_| shows)?;
     Some((picture, flags[1] & BACKGROUND != 0))
+}
+
+/// Whether a shape hides what stands wholly behind it, by a picture or by its fill. One that does not say
+/// whether it is filled counts as such, unless it is `held` by a place of the master.
+pub(crate) fn covers(body: &[u8], held: bool) -> bool {
+    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let (mut filled, mut opaque, mut picture) = (!held, true, false);
+    for (property, complex, value) in properties(tables) {
+        match property {
+            PIB if !complex => picture |= value != 0,
+            FILL_OPACITY if !complex => opaque = value >= OPAQUE,
+            FILL_FLAGS if !complex && value & USES_FILLED != 0 => filled = value & FILLED != 0,
+            _ => {}
+        }
+    }
+    filled && opaque || picture
 }
 
 /// Whether a slide is hidden, as its `SlideShowSlideInfoAtom` says ([MS-PPT] 2.13.24).
@@ -662,6 +764,42 @@ fn cut_off(pictures: &mut HashMap<usize, Option<Crop>>, picture: usize, crop: Op
     (pictures.entry(picture).and_modify(|c| *c = both(*c, crop))).or_insert(crop);
 }
 
+/// The sides of a shape on its slide from its anchor: left, top, right and bottom. The short form holds
+/// 16 bits for each. LibreOffice writes it for every group and cuts what is larger, as for a table that
+/// is higher than seven slides. Then the `space` in which the members of the group count tells its size.
+pub(crate) fn sides_on_slide(anchor: &[u8], space: Option<&[u8]>) -> Option<[i32; 4]> {
+    let long = |data: &[u8], at: usize| {
+        let four = data.get(4 * at..4 * at + 4)?;
+        Some(i32::from_le_bytes(four.try_into().ok()?))
+    };
+    if anchor.len() >= 16 {
+        return Some([
+            long(anchor, 1)?,
+            long(anchor, 0)?,
+            long(anchor, 2)?,
+            long(anchor, 3)?,
+        ]);
+    }
+    let short = |at: usize| {
+        let two = anchor.get(2 * at..2 * at + 2)?;
+        Some(i16::from_le_bytes(two.try_into().ok()?))
+    };
+    let end = |from: i16, to: i16, axis: usize| {
+        let own = space.and_then(|space| long(space, axis + 2)?.checked_sub(long(space, axis)?));
+        // The two differ by a unit or so: 8 of them are a point.
+        let off = |own: i32| (own as i16).wrapping_sub(to.wrapping_sub(from));
+        let own = own.filter(|&own| own > i16::MAX.into() && off(own).unsigned_abs() <= 8);
+        own.map_or(to.into(), |own| i32::from(from).saturating_add(own))
+    };
+    let [top, left, right, bottom] = [short(0)?, short(1)?, short(2)?, short(3)?];
+    Some([
+        left.into(),
+        top.into(),
+        end(left, right, 0),
+        end(top, bottom, 1),
+    ])
+}
+
 /// Whether a non-patriarch shape's anchor has zero, negative, or sub-point (< 1 pt = 8 master units) width or height.
 pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
     let patriarch = records(body)
@@ -682,21 +820,12 @@ pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
                     return true;
                 }
             }
-            CLIENT_ANCHOR if data.len() == 8 => {
-                let top = i16::from_le_bytes([data[0], data[1]]);
-                let left = i16::from_le_bytes([data[2], data[3]]);
-                let right = i16::from_le_bytes([data[4], data[5]]);
-                let bottom = i16::from_le_bytes([data[6], data[7]]);
-                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
-                    return true;
-                }
-            }
-            CLIENT_ANCHOR if data.len() == 16 => {
-                let top = i32::from_le_bytes(data[0..4].try_into().unwrap());
-                let left = i32::from_le_bytes(data[4..8].try_into().unwrap());
-                let right = i32::from_le_bytes(data[8..12].try_into().unwrap());
-                let bottom = i32::from_le_bytes(data[12..16].try_into().unwrap());
-                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
+            CLIENT_ANCHOR if matches!(data.len(), 8 | 16) => {
+                let space = records(body).find(|record| record.2 == GROUP_SPACE);
+                let sides = sides_on_slide(data, space.map(|record| record.3));
+                if let Some([left, top, right, bottom]) = sides
+                    && (right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8)
+                {
                     return true;
                 }
             }
@@ -720,7 +849,7 @@ fn group_zero_size(body: &[u8]) -> bool {
 
 /// `masterIdRef` that a slide or title master follows for `what`: its shapes or its background.
 /// `[MS-PPT] §2.5.2`: `geom`(4)@0, `rgPlaceholderTypes`(8)@4, `masterIdRef`(4)@12, `notesIdRef`(4)@16, `slideFlags`(2)@20.
-fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
+pub(crate) fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
     let (_, _, _, data) = records(body).find(|r| r.2 == SLIDE_ATOM)?;
     if data.len() < 22 {
         return None;

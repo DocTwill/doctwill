@@ -3,15 +3,19 @@
 
 use crate::encryption::EncryptionHandler;
 use crate::error::{Error, Result};
+use crate::extractors::raised::Scripts;
+use crate::extractors::scopes::Key;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
-use crate::object::{Object, ObjectRef};
+use crate::object::{Dict, Held, Object, ObjectRef};
 use crate::parser::parse_object;
+use bytes::Bytes;
 
 use crate::pipeline::{
     converters::OutputConverter, MarkdownOutputConverter, ReadingOrderContext, TextPipeline,
     TextPipelineConfig,
 };
 
+use crate::text::rtl_columns;
 use crate::xref::{find_xref_offset, parse_xref, CrossRefTable};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +38,21 @@ const MAX_RECURSION_DEPTH: u32 = 100;
 // Largest measured debug frame on AArch64 was 4,288 bytes. Allow 8 KiB
 // per level and leave half of the 2 MiB stack for parsing and callers.
 const MAX_PAGE_DEPTH: usize = (2 << 20) / 2 / (8 << 10);
+
+/// Modified by DocTwill: what a node hands down to the pages below it. There can
+/// be a hundred thousand, and each gets a copy, so nothing long goes with it but
+/// a dictionary, whose copies share their entries. A box has four sides.
+fn handed_down(value: &Object) -> Object {
+    let short = |value: &Object| match value {
+        Object::Integer(_) | Object::Real(_) | Object::Reference(_) => value.clone(),
+        _ => Object::Null,
+    };
+    match value {
+        Object::Dictionary(_) => value.clone(),
+        Object::Array(sides) => Object::Array(sides.iter().take(4).map(short).collect()),
+        _ => short(value),
+    }
+}
 
 /// Page information for rendering.
 #[derive(Debug, Clone)]
@@ -94,7 +113,10 @@ pub(crate) use crate::cache::BoundedEntryCache;
 /// insert-once-read-once — higher-level caches (font caches, xobject stream
 /// cache) serve repeated lookups, so recency is not a useful signal here.
 struct BoundedObjectCache {
-    map: HashMap<ObjectRef, Object>,
+    /// Modified by DocTwill: shared, so that nobody has to copy an object, which
+    /// can be a dictionary with thousands of names, while others wait for the
+    /// cache.
+    map: HashMap<ObjectRef, Arc<Object>>,
     insertion_order: std::collections::VecDeque<ObjectRef>,
     current_bytes: usize,
     max_bytes: usize,
@@ -108,6 +130,14 @@ struct BoundedObjectCache {
     /// extract its first pages, then fail silently on every later call once the
     /// cache turned over.
     pinned: HashSet<ObjectRef>,
+    /// Modified by DocTwill: the object streams whose objects were all put in.
+    unpacked: HashSet<u32>,
+    /// The unpacked data of streams that had to be unpacked again, because
+    /// objects of them had left the cache. From then on only the object that is
+    /// asked for is parsed. They are part of the memory of this cache.
+    packed: HashMap<u32, Arc<crate::objstm::Unpacked>>,
+    packed_order: std::collections::VecDeque<u32>,
+    packed_bytes: usize,
 }
 
 impl BoundedObjectCache {
@@ -118,7 +148,38 @@ impl BoundedObjectCache {
             current_bytes: 0,
             max_bytes,
             pinned: HashSet::new(),
+            unpacked: HashSet::new(),
+            packed: HashMap::new(),
+            packed_order: std::collections::VecDeque::new(),
+            packed_bytes: 0,
         }
+    }
+
+    /// Keep the unpacked data of an object stream. The oldest ones go when all
+    /// take more than half of the cache.
+    fn keep_packed(&mut self, stream: u32, data: &Arc<crate::objstm::Unpacked>) {
+        let bytes = data.bytes();
+        if bytes > self.max_bytes / 2 || self.packed.contains_key(&stream) {
+            return;
+        }
+        while self.packed_bytes + bytes > self.max_bytes / 2 {
+            let Some(oldest) = self.packed_order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.packed.remove(&oldest) {
+                self.packed_bytes -= gone.bytes();
+            }
+        }
+        self.packed.insert(stream, Arc::clone(data));
+        self.packed_order.push_back(stream);
+        self.packed_bytes += bytes;
+    }
+
+    fn drop_packed(&mut self) {
+        self.unpacked.clear();
+        self.packed.clear();
+        self.packed_order.clear();
+        self.packed_bytes = 0;
     }
 
     /// Insert an object that has no backing bytes and so must never be evicted.
@@ -127,11 +188,12 @@ impl BoundedObjectCache {
         self.insert(key, value);
     }
 
-    fn get(&self, key: &ObjectRef) -> Option<&Object> {
+    fn get(&self, key: &ObjectRef) -> Option<&Arc<Object>> {
         self.map.get(key)
     }
 
-    fn insert(&mut self, key: ObjectRef, value: Object) {
+    fn insert(&mut self, key: ObjectRef, value: impl Into<Arc<Object>>) {
+        let value = value.into();
         let entry_size = Self::estimate_size(&value);
 
         // Don't cache objects that alone exceed the budget
@@ -155,7 +217,7 @@ impl BoundedObjectCache {
         // examined without evicting anything, the queue is all pinned (or all
         // this key) and there is nothing left to reclaim.
         let mut examined = 0usize;
-        while self.current_bytes + entry_size > self.max_bytes {
+        while self.current_bytes + self.packed_bytes + entry_size > self.max_bytes {
             if examined > self.insertion_order.len() {
                 break;
             }
@@ -203,6 +265,9 @@ impl BoundedObjectCache {
             .sum::<usize>()
             .min(self.current_bytes);
         self.insertion_order.retain(|key| !gone(key));
+        if numbers.iter().any(|id| self.unpacked.contains(id)) {
+            self.drop_packed();
+        }
     }
 
     fn len(&self) -> usize {
@@ -222,8 +287,9 @@ impl BoundedObjectCache {
         let pinned = std::mem::take(&mut self.pinned);
         self.map.retain(|k, _| pinned.contains(k));
         self.insertion_order.retain(|k| pinned.contains(k));
-        self.current_bytes = self.map.values().map(Self::estimate_size).sum();
+        self.current_bytes = self.map.values().map(|v| Self::estimate_size(v)).sum();
         self.pinned = pinned;
+        self.drop_packed();
     }
 
     fn estimate_size(obj: &Object) -> usize {
@@ -305,6 +371,17 @@ pub type BandRuns = std::sync::Arc<Vec<Vec<(crate::geometry::Rect, String)>>>;
 /// lines (`MAX_ROWS` in doctwill-parsers) looks at no more than these.
 pub const BAND_RUNS: usize = 5_000;
 
+/// Modified by DocTwill: the depth of these bands, in parts of the height of
+/// the page. Deeper than the band of the signatures: a letterhead or the head
+/// of a form has several lines.
+const BAND_DEPTH: f32 = 0.2;
+
+/// Modified by DocTwill: the least depth of the upper band in points, as on a
+/// sheet of A4 laid across, and the most in parts of the height. Letters do
+/// not shrink with the sheet: a title of three lines reaches far down a page
+/// of the size of a hand.
+const BAND_POINTS: (f32, f32) = (120.0, 0.6);
+
 /// One registered running-header/footer signature: the earliest page it was
 /// observed on (kept intact — often a cover-page title echoed by later
 /// pages), and every `(page, bbox)` it was recorded at. The latter backs
@@ -327,6 +404,8 @@ struct UnreadableText {
     count: usize,
     fonts: Vec<String>,
     adjacent: bool,
+    /// Modified by DocTwill: where these signs are painted.
+    places: Vec<crate::geometry::Point>,
 }
 
 #[derive(Default)]
@@ -334,21 +413,47 @@ struct RawPage {
     spans: Vec<TextSpan>,
     drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<Vec<TextChar>>,
+    raised: Option<Scripts>,
+    figures: Vec<(usize, f32)>,
 }
+
+/// What a page gives before any reader looks at it.
+struct PageSpans {
+    spans: Arc<Vec<TextSpan>>,
+    rest: PageRest,
+}
+
+/// What a page has beside its spans.
+#[derive(Clone, Debug)]
+pub struct PageRest {
+    pub drawings: Arc<Vec<Vec<TextSpan>>>,
+    /// The raised and lowered runs, which the spans no longer tell: they stand
+    /// on the line of their word.
+    pub raised: Option<Arc<Scripts>>,
+}
+
+/// Modified by DocTwill: a page as the pass for running headers reads it, if
+/// it can be read, and whether a later pass can use it again.
+pub struct HeaderPage(Option<(RawPage, bool)>);
 
 /// A pending page is handed to the caller only once. After merging
 /// a page may have many fewer spans than the buffer originally held.
 struct PendingPage {
     spans: Box<[TextSpan]>,
+    drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<PendingGlyphs>,
+    raised: Option<Scripts>,
+    figures: Vec<(usize, f32)>,
 }
 
 impl PendingPage {
     fn into_raw(self) -> RawPage {
         RawPage {
             spans: self.spans.into_vec(),
-            drawings: Vec::new(),
+            drawings: self.drawings,
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
+            raised: self.raised,
+            figures: self.figures,
         }
     }
 }
@@ -488,15 +593,28 @@ impl PendingSpans {
         }
     }
 
-    fn keep(&mut self, page: usize, spans: Vec<TextSpan>, glyphs: Option<Vec<TextChar>>) {
-        if spans.is_empty() {
+    fn keep(&mut self, page: usize, raw: RawPage) {
+        let RawPage {
+            spans,
+            drawings,
+            glyphs,
+            raised,
+            figures,
+        } = raw;
+        if spans.is_empty() && drawings.is_empty() {
             return;
         }
         // Budget the backing store and each owned buffer, not just the glyphs.
         // Allow for the hash bucket, slack in the index and allocator headers.
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
-            + spans.len() * std::mem::size_of::<TextSpan>();
-        for span in &spans {
+            + spans.len() * std::mem::size_of::<TextSpan>()
+            + raised.as_ref().map_or(0, Scripts::bytes)
+            + figures.capacity() * std::mem::size_of::<(usize, f32)>();
+        for drawing in &drawings {
+            bytes += drawing.capacity() * std::mem::size_of::<TextSpan>()
+                + 4 * std::mem::size_of::<Vec<TextSpan>>();
+        }
+        for span in spans.iter().chain(drawings.iter().flatten()) {
             bytes += span.text.capacity()
                 + span.font_name.capacity()
                 + (span.char_widths.capacity() + span.char_x_offsets.capacity())
@@ -522,11 +640,115 @@ impl PendingSpans {
             page,
             PendingPage {
                 spans: spans.into_boxed_slice(),
+                drawings,
                 glyphs,
+                raised,
+                figures,
             },
         );
     }
 }
+
+/// Sort the letters of a page by their height, the lowest first, letters of one
+/// height in the order that they have. They come line by line from the top, so
+/// mostly the lines only have to change places.
+fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
+    let compare = |a: u32, b: u32| crate::utils::safe_float_cmp(y(a), y(b));
+    if letters.is_sorted_by(|&a, &b| compare(a, b).is_ge()) {
+        letters.reverse();
+        letters
+            .chunk_by_mut(|&a, &b| compare(a, b).is_eq())
+            .for_each(<[u32]>::reverse);
+    } else {
+        letters.sort_by(|&a, &b| compare(a, b));
+    }
+}
+
+/// How many of the heights, which are numbers in rising order, lie closer than `reach` to a place.
+fn count_near(heights: &[f32], place: f32, reach: f32) -> usize {
+    let start = heights.partition_point(|y| y - place <= -reach);
+    heights[start..].partition_point(|y| y - place < reach)
+}
+
+/// Modified by DocTwill: the letters of a page by their height, to find those
+/// that stand on the line of a piece of text.
+struct Baselines<'a> {
+    letters: &'a [TextChar],
+    /// Places of the letters, the lowest first, and their heights.
+    by_y: Vec<u32>,
+    ys: Vec<f32>,
+    /// The letters between two heights, from the left. All pieces of a line ask
+    /// for the same ones, also where a raised sign divides it, so each line is
+    /// put in order once.
+    lines: HashMap<(usize, usize), Vec<&'a TextChar>>,
+    /// Letters in `lines`. Those of one height stand in one line only, but lines
+    /// of several heights can share letters.
+    kept: usize,
+}
+
+impl<'a> Baselines<'a> {
+    /// How many times the letters of a page can stand in the lines that stay.
+    const TIMES: usize = 8;
+
+    fn new(letters: &'a [TextChar], slanted: bool) -> Self {
+        let mut by_y: Vec<u32> = (0..letters.len() as u32).collect();
+        if slanted {
+            by_y.retain(|&i| !crate::layout::is_slanted(letters[i as usize].rotation_degrees));
+        }
+        let y = |i: u32| letters[i as usize].origin_y;
+        from_the_lowest(&mut by_y, y);
+        let ys = by_y.iter().map(|&i| y(i)).collect();
+        Self {
+            letters,
+            by_y,
+            ys,
+            lines: HashMap::new(),
+            kept: 0,
+        }
+    }
+
+    /// The letters at most `off` above or below `y`, from the left, those of one
+    /// place in the order of the page. Nothing stands at a height without end.
+    fn line(&mut self, y: f32, off: f32) -> &[&'a TextChar] {
+        // A difference grows with the height, also when it is rounded.
+        let from = self.ys.partition_point(|&at| at - y < -off);
+        let to = self.ys.partition_point(|&at| at - y <= off);
+        if from >= to || !y.is_finite() {
+            return &[];
+        }
+        if !self.lines.contains_key(&(from, to)) {
+            if self.kept > Self::TIMES * self.ys.len() {
+                self.lines.clear();
+                self.kept = 0;
+            }
+            let letters = self.letters;
+            let x = |i: u32| letters[i as usize].origin_x;
+            let mut order = self.by_y[from..to].to_vec();
+            order.sort_unstable_by(|&a, &b| {
+                crate::utils::safe_float_cmp(x(a), x(b)).then(a.cmp(&b))
+            });
+            let line = order.iter().map(|&i| &letters[i as usize]).collect();
+            self.lines.insert((from, to), line);
+            self.kept += to - from;
+        }
+        &self.lines[&(from, to)]
+    }
+}
+
+/// Modified by DocTwill: whether content can draw a picture, by its name or
+/// inline. An operator cannot be there without its letters, and most pages of
+/// text have neither. Those are not parsed to look for pictures.
+fn may_draw_pictures(content: &[u8]) -> bool {
+    let holds = |operator: &[u8]| memchr::memmem::find(content, operator).is_some();
+    holds(b"Do") || holds(b"BI")
+}
+
+/// Modified by DocTwill: pages whose runs and letters stay. Threads read pages
+/// up to twelve ahead of the one that is needed, and ask for each again.
+const KEPT_PAGES: usize = 16;
+
+/// The marked content of each page, in the order of the structure tree.
+type StructureContent = HashMap<u32, Vec<crate::structure::OrderedContent>>;
 
 /// PDF document.
 ///
@@ -546,7 +768,7 @@ pub struct PdfDocument {
     load_lock: Mutex<()>,
     /// The source is shared by all readers. A lookup has no shared cursor
     /// that another thread inspecting an XObject could move.
-    pub source_bytes: Vec<u8>,
+    pub source_bytes: Bytes,
     /// Live uncompressed objects in file order. This also bounds recovery
     /// when a stream declares the wrong length or is missing its terminator.
     object_offsets: Vec<u64>,
@@ -584,44 +806,56 @@ pub struct PdfDocument {
     program_cmaps: Mutex<
         BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<Option<crate::fonts::TrueTypeCMap>>>>,
     >,
+    /// And what it tells about the weight of the letters.
+    program_weights:
+        Mutex<BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<crate::fonts::weight::Told>>>>,
     /// Cached font sets keyed by /Font dictionary ObjectRef.
     /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
     /// Bounded at 256 entries.
-    font_set_cache: Mutex<BoundedEntryCache<ObjectRef, Vec<(String, Arc<crate::fonts::FontInfo>)>>>,
+    /// Modified by DocTwill: or by the resources, if these are an object and the
+    /// dictionary stands in them (false). Neither these nor the next ones are
+    /// copied for each page or form.
+    font_set_cache: Mutex<BoundedEntryCache<(ObjectRef, bool), Arc<crate::fonts::FontList>>>,
+    /// Modified by DocTwill: the same by the entries of the dictionary, which
+    /// pages can take from the node above them without a reference.
+    known_fonts: Mutex<BoundedEntryCache<usize, (Dict, Arc<crate::fonts::FontList>)>>,
     /// Fingerprint-based font set cache for direct /Font dictionaries.
     /// Keyed by sorted font ObjectRefs hash, catches pages with different
     /// /Resources but same font references. Bounded at 256 entries.
-    font_fingerprint_cache:
-        Mutex<BoundedEntryCache<u64, Vec<(String, Arc<crate::fonts::FontInfo>)>>>,
+    font_fingerprint_cache: Mutex<BoundedEntryCache<u64, Arc<crate::fonts::FontList>>>,
     /// Name-based font set cache keyed by hash of sorted font names.
     /// Catches pages with different font ObjectRefs but the same font name→base font
     /// mapping (common in PDFs that create new font objects per page).
     /// Stores the resolved font set (Arc-wrapped to avoid cloning) plus a combined
     /// identity hash over ALL fonts for verification before reuse. Bounded at 256 entries.
-    font_name_set_cache:
-        Mutex<BoundedEntryCache<u64, (Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>, u64)>>,
+    font_name_set_cache: Mutex<BoundedEntryCache<u64, (Arc<crate::fonts::FontList>, u64)>>,
     /// Per-font identity cache keyed by font_identity_hash (BaseFont + Subtype + Encoding +
     /// ToUnicode + FontDescriptor + DescendantFonts references). Skips expensive
     /// `FontInfo::from_dict()` when a structurally identical font was already parsed.
     /// Bounded at 512 entries.
     font_identity_cache: Mutex<BoundedEntryCache<u64, Arc<crate::fonts::FontInfo>>>,
+    /// Modified by DocTwill: the fonts that are in use, by their identity. Runs
+    /// of text join, and a placed form is known again, by the copy of a font in
+    /// memory. Equal fonts are one copy, so that it makes no difference which
+    /// page or thread read them first and what has left the caches.
+    fonts_in_use: Mutex<HashMap<u64, std::sync::Weak<crate::fonts::FontInfo>>>,
     /// Per-object `font_identity_hash_cheap`, memoized. An object's content is
     /// fixed within a document, so the Layer-4 cache guard (#408) need not
     /// re-load and re-hash each font's `/Widths` on every page.
     font_id_hash_cache: Mutex<HashMap<ObjectRef, u64>>,
-    /// Cached structure tree (None = not yet checked, Some(None) = untagged, Some(Some) = tagged).
+    /// Cached structure tree (`None` = untagged).
     /// Uses Arc to avoid expensive deep clones on every page extraction.
-    /// Mutex provides interior mutability for `&self` read-path methods (#398).
-    structure_tree_cache: Mutex<Option<Option<Arc<crate::structure::StructTreeRoot>>>>,
+    /// Modified by DocTwill: the threads that read the first pages ask for it
+    /// at the same time. One of them parses it and the others wait, instead of
+    /// each parsing all of it. The same holds for what is made of it.
+    structure_tree_cache: std::sync::OnceLock<Option<Arc<crate::structure::StructTreeRoot>>>,
     /// Cached per-page structure tree traversal results.
     /// Built once from the structure tree, then O(1) lookup per page.
-    /// Mutex provides interior mutability for `&self` read-path methods (#398).
-    structure_content_cache: Mutex<Option<HashMap<u32, Vec<crate::structure::OrderedContent>>>>,
+    structure_content_cache: std::sync::OnceLock<StructureContent>,
     /// Cached resolved structure-tree `/ActualText` scopes.
     ///
-    /// `None` = not yet built, `Some(None)` = built and the document has
-    /// no resolvable ActualText (untagged, or every bearing element
-    /// dropped during finalisation), `Some(Some(idx))` = built.
+    /// `None` = the document has no resolvable ActualText (untagged, or every
+    /// bearing element dropped during finalisation).
     ///
     /// Mirrors `structure_tree_cache` so every extraction surface
     /// applies tree-scope ActualText consistently without re-walking the
@@ -629,7 +863,7 @@ pub struct PdfDocument {
     /// supplied ActualText is trusted regardless of Suspects (it is
     /// content replacement, not reading order — see
     /// `actualtext_index`).
-    actualtext_index_cache: Mutex<Option<Option<Arc<crate::structure::ActualTextIndex>>>>,
+    actualtext_index_cache: std::sync::OnceLock<Option<Arc<crate::structure::ActualTextIndex>>>,
     /// Per-page set of MCIDs whose marked-content sequence carried an
     /// inline `/ActualText` property (ISO 32000-1:2008 §14.6).
     ///
@@ -655,6 +889,19 @@ pub struct PdfDocument {
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
     tag_ordered: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: how the last regions of pages were divided for their reading order.
+    pub(crate) divided: Arc<crate::pipeline::reading_order::Divided>,
+    /// Modified by DocTwill: the pages that are known to have no form field.
+    pub(crate) without_fields: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: how many filled fields a viewer hides, by page.
+    pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
+    /// How many typed notes of each page say something that nobody sees there.
+    pub(crate) hidden_notes: Mutex<HashMap<usize, usize>>,
+    /// Modified by DocTwill: whether the file says that it has a form.
+    pub(crate) has_form: std::sync::OnceLock<bool>,
+    /// Modified by DocTwill: the paths of the pages whose runs were read last, for the one who asks
+    /// for them next.
+    page_paths: Mutex<crate::cache::PagePaths>,
     /// The first rows of tagged tables that go on over the page, by the number
     /// of the table. A later page can print them again.
     table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
@@ -693,6 +940,9 @@ pub struct PdfDocument {
     /// (reference and rounded CTM) also checks the inherited font on reuse.
     pub(crate) xobject_spans_cache:
         Mutex<BoundedEntryCache<(ObjectRef, [i64; 6]), crate::extractors::text::FormSpans>>,
+    /// Modified by DocTwill: the work on forms that single pages may do, and the
+    /// pages on which a form was left out since they had none left.
+    form_work: Mutex<(HashMap<usize, usize>, HashSet<usize>)>,
     /// LRU cache of decompressed page content streams, keyed by page index.
     page_content_cache: Mutex<crate::cache::PageContents>,
     /// Contents of pages from before an update (see [`Self::take_over`]).
@@ -701,8 +951,7 @@ pub struct PdfDocument {
     /// reach `extract_spans` twice per page — once directly, once via
     /// `extract_page_tables` → `extract_words` → `page_reading_order`; this serves
     /// the second from cache.
-    page_spans_cache:
-        Mutex<BoundedEntryCache<usize, (Arc<Vec<TextSpan>>, Arc<Vec<Vec<TextSpan>>>)>>,
+    page_spans_cache: Mutex<BoundedEntryCache<usize, PageSpans>>,
     /// Per-page character cache for the unfiltered (`extract_chars`) result.
     /// `postprocess_spans` needs the same char sequence the public API returns,
     /// so without this every span extraction re-parses the content stream a
@@ -739,7 +988,7 @@ pub struct PdfDocument {
     /// Document-wide article threads (`/Threads`), parsed once. Reading-order
     /// resolution consults them per page, and parsing walks the whole page
     /// tree — so without this the cost per page scaled with the document.
-    article_threads_cache: Mutex<Option<std::sync::Arc<Vec<crate::structure::ArticleThread>>>>,
+    article_threads_cache: std::sync::OnceLock<Arc<Vec<crate::structure::ArticleThread>>>,
     /// Memoised result of [`PdfDocument::output_intent_cmyk_profile`].
     ///
     /// The accessor walks `/OutputIntents` and decodes + parses the ICC
@@ -765,6 +1014,10 @@ pub struct PdfDocument {
     warning_sink: crate::extractors::warnings::WarningSink,
     flattened_tags: AtomicBool,
     incomplete_operands: AtomicBool,
+    /// Modified by DocTwill: the steps left to look at the forms of glyphs.
+    pub(crate) glyph_steps: crate::fonts::Allowance,
+    /// Modified by DocTwill: the pages with more operators than are read.
+    unread_rest: Mutex<std::collections::BTreeSet<usize>>,
 }
 
 // Compile-time verification that PdfDocument is Send + Sync.
@@ -1208,6 +1461,17 @@ enum SoftHyphenSeam {
     Contiguous,
 }
 
+/// How the Markdown of a page finds the order of its columns.
+#[derive(Clone, Copy)]
+enum Columns<'a> {
+    /// The gutter in the middle of the page, if it has one.
+    Found,
+    /// The gutters of three and more columns.
+    Many,
+    /// None of them: the runs come in the order in which they are read, and these are the tables.
+    Given(&'a [crate::structure::Table]),
+}
+
 /// A gutter that parts a page of columns, with the gutters that part the half
 /// on its left and the half on its right once more.
 struct Gutter {
@@ -1226,8 +1490,8 @@ impl PdfDocument {
     /// # Errors
     ///
     /// Returns an error if the PDF data is invalid, unsupported, or cannot be parsed.
-    pub fn from_bytes(data: Vec<u8>) -> Result<Self> {
-        Self::open_bytes(data)
+    pub fn from_bytes(data: impl Into<Bytes>) -> Result<Self> {
+        Self::open_bytes(data.into())
     }
 
     /// Deprecated alias for `from_bytes`.
@@ -1254,7 +1518,7 @@ impl PdfDocument {
         Self::from_bytes(data)
     }
 
-    fn open_bytes(source_bytes: Vec<u8>) -> Result<Self> {
+    fn open_bytes(source_bytes: Bytes) -> Result<Self> {
         let mut reader = Cursor::new(&source_bytes[..]);
         // Parse header with lenient mode by default (handle PDFs with binary prefixes)
         let (major, minor, header_offset) = parse_header(&mut reader, true)?;
@@ -1406,6 +1670,7 @@ impl PdfDocument {
         // We now initialize eagerly to ensure the handler is ready when needed.
         let document = Self {
             load_lock: Mutex::new(()),
+            glyph_steps: crate::fonts::Allowance::new(source_bytes.len()),
             source_bytes,
             object_offsets,
             version,
@@ -1420,14 +1685,17 @@ impl PdfDocument {
             font_turns: Default::default(),
             font_programs: Mutex::default(),
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
+            program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
+            known_fonts: Mutex::new(BoundedEntryCache::new(256)),
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_identity_cache: Mutex::new(BoundedEntryCache::new(512)),
+            fonts_in_use: Mutex::default(),
             font_id_hash_cache: Mutex::new(HashMap::new()),
-            structure_tree_cache: Mutex::new(None),
-            structure_content_cache: Mutex::new(None),
-            actualtext_index_cache: Mutex::new(None),
+            structure_tree_cache: std::sync::OnceLock::new(),
+            structure_content_cache: std::sync::OnceLock::new(),
+            actualtext_index_cache: std::sync::OnceLock::new(),
             mc_actualtext_mcids: Mutex::new(HashMap::new()),
             unmapped_fonts: Mutex::default(),
             default_off: std::sync::OnceLock::new(),
@@ -1435,6 +1703,12 @@ impl PdfDocument {
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
+            divided: Arc::default(),
+            without_fields: Mutex::default(),
+            hidden_fields: Mutex::default(),
+            hidden_notes: Mutex::default(),
+            has_form: std::sync::OnceLock::new(),
+            page_paths: Mutex::default(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
@@ -1446,24 +1720,26 @@ impl PdfDocument {
             xobject_text_free_cache: Mutex::new(HashSet::new()),
             xobject_stream_cache: Mutex::new(HashMap::new()),
             xobject_stream_cache_bytes: AtomicUsize::new(0),
+            form_work: Mutex::default(),
             xobject_spans_cache: Mutex::new(BoundedEntryCache::new(
                 DEFAULT_XOBJECT_CACHE_MAX_ENTRIES,
             )),
             page_content_cache: Mutex::new(crate::cache::PageContents::new()),
             earlier_contents: Mutex::default(),
-            page_spans_cache: Mutex::new(BoundedEntryCache::new(8)),
-            page_chars_cache: Mutex::new(BoundedEntryCache::new(8)),
+            page_spans_cache: Mutex::new(BoundedEntryCache::new(KEPT_PAGES)),
+            page_chars_cache: Mutex::new(BoundedEntryCache::new(KEPT_PAGES)),
             reuse_header_spans: false,
             pending_spans: Mutex::default(),
             running_artifact_signatures: Mutex::new(None),
             running_band: Mutex::new(None),
             running_text_size: Mutex::new(None),
-            article_threads_cache: Mutex::new(None),
+            article_threads_cache: std::sync::OnceLock::new(),
             output_intent_cmyk_profile_cache: Mutex::new(None),
             accumulated_warnings: Mutex::new(Vec::new()),
             warning_sink: crate::extractors::warnings::WarningSink::new(),
             flattened_tags: AtomicBool::new(false),
             incomplete_operands: AtomicBool::new(false),
+            unread_rest: Mutex::default(),
         };
 
         // Seed any SYNTHETIC recovery objects (a Catalog / page-tree root rebuilt
@@ -1533,7 +1809,7 @@ impl PdfDocument {
         // Get trailer dictionary
         let trailer = if let Some(trailer_dict) = xref.trailer() {
             // XRef stream: trailer is already in the xref table
-            Object::Dictionary(trailer_dict.clone())
+            Object::Dictionary(trailer_dict.clone().into())
         } else {
             // Traditional xref: parse trailer separately
             reader.seek(SeekFrom::Start(xref_offset))?;
@@ -1650,7 +1926,7 @@ impl PdfDocument {
                     }
                 }
             }
-            Object::Dictionary(resolved_dict)
+            Object::Dictionary(resolved_dict.into())
         } else {
             encrypt_obj
         };
@@ -1763,6 +2039,7 @@ impl PdfDocument {
         if compact && program.len() > 4 && program[0] == 1 {
             program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
         }
+        crate::fonts::font_dict::sort_tables(&mut program);
         let program = Arc::new(program);
         programs().insert((id, compact), Arc::downgrade(&program));
         Ok(program)
@@ -2019,10 +2296,13 @@ impl PdfDocument {
         if fonts {
             take(&self.font_cache, &before.font_cache);
             take(&self.program_cmaps, &before.program_cmaps);
+            take(&self.program_weights, &before.program_weights);
             take(&self.font_set_cache, &before.font_set_cache);
+            take(&self.known_fonts, &before.known_fonts);
             take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
             take(&self.font_name_set_cache, &before.font_name_set_cache);
             take(&self.font_identity_cache, &before.font_identity_cache);
+            take(&self.fonts_in_use, &before.fonts_in_use);
             take(&self.font_id_hash_cache, &before.font_id_hash_cache);
         }
     }
@@ -2036,6 +2316,33 @@ impl PdfDocument {
                 Ok(_) => false,
                 Err(_) => true,
             }
+    }
+
+    /// Let a page do this much work on the forms that it draws (see
+    /// [`FORM_WORK`](crate::extractors::text::FORM_WORK)), if that is more than
+    /// every page may do.
+    pub fn allow_forms(&self, page: usize, work: usize) {
+        self.form_work.lock_or_recover().0.insert(page, work);
+    }
+
+    /// The same for all pages of a document that has them too.
+    pub fn allow_same_forms(&self, other: &Self) {
+        let work = other.form_work.lock_or_recover().0.clone();
+        self.form_work.lock_or_recover().0 = work;
+    }
+
+    pub(crate) fn form_work(&self, page: usize) -> Option<usize> {
+        self.form_work.lock_or_recover().0.get(&page).copied()
+    }
+
+    pub(crate) fn leave_out_forms(&self, page: usize) {
+        self.form_work.lock_or_recover().1.insert(page);
+    }
+
+    /// Whether the text of a page that was read is not whole, since its forms
+    /// were more work than the page may do.
+    pub fn left_out_forms(&self, page: usize) -> bool {
+        self.form_work.lock_or_recover().1.contains(&page)
     }
 
     /// The content of a form, if a reader has unpacked it already.
@@ -2191,7 +2498,7 @@ impl PdfDocument {
                 // Only overwrite entries we'd otherwise have resolved to
                 // Null (the free-entry short-circuit caches Null). Never
                 // clobber a real object loaded through the normal path.
-                match cache.get(&cache_ref) {
+                match cache.get(&cache_ref).map(|known| &**known) {
                     Some(Object::Null) | None => {
                         cache.insert(cache_ref, object);
                         recovered += 1;
@@ -2230,6 +2537,22 @@ impl PdfDocument {
     /// - A circular reference is detected
     /// - The recursion depth limit is exceeded
     pub fn load_object(&self, obj_ref: ObjectRef) -> Result<Object> {
+        self.shared_object(obj_ref).map(Arc::unwrap_or_clone)
+    }
+
+    /// Modified by DocTwill: whether the table of the file lists an object.
+    pub fn lists_object(&self, number: u32) -> bool {
+        self.xref.contains(number)
+    }
+
+    /// Modified by DocTwill: an object that is in the cache.
+    fn cached_object(&self, id: ObjectRef) -> Option<Arc<Object>> {
+        self.object_cache.lock_or_recover().get(&id).cloned()
+    }
+
+    /// Modified by DocTwill: the same without a copy, for those who only look
+    /// at it.
+    pub(crate) fn shared_object(&self, obj_ref: ObjectRef) -> Result<Arc<Object>> {
         log::debug!("Loading object {} gen {}", obj_ref.id, obj_ref.gen);
 
         // Check recursion depth (per-thread counter; no lock needed)
@@ -2259,8 +2582,7 @@ impl PdfDocument {
         }
 
         // Check cache first (warm path: fully parallel, no serialization).
-        let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
-        if let Some(cached) = cached_opt {
+        if let Some(cached) = self.cached_object(obj_ref) {
             return Ok(cached);
         }
 
@@ -2273,7 +2595,7 @@ impl PdfDocument {
             let guard = self.load_lock.lock_or_recover();
             // Double-checked: another thread may have loaded and cached
             // this object while we were blocked on the guard.
-            if let Some(cached) = self.object_cache.lock_or_recover().get(&obj_ref).cloned() {
+            if let Some(cached) = self.cached_object(obj_ref) {
                 return Ok(cached);
             }
             Some(guard)
@@ -2315,7 +2637,7 @@ impl PdfDocument {
                         self.object_cache
                             .lock_or_recover()
                             .insert(obj_ref, Object::Null);
-                        return Ok(Object::Null);
+                        return Ok(Arc::new(Object::Null));
                     }
                 }
             }
@@ -2365,8 +2687,8 @@ impl PdfDocument {
             // mis-flag every compressed object's xref slot as free, so
             // sweep the object streams once and recheck the cache.
             self.recover_from_object_streams();
-            if let Some(obj) = self.object_cache.lock_or_recover().get(&obj_ref).cloned() {
-                if !matches!(obj, Object::Null) {
+            if let Some(obj) = self.cached_object(obj_ref) {
+                if !matches!(*obj, Object::Null) {
                     log::debug!("Object {} recovered from object-stream sweep", obj_ref.id);
                     return Ok(obj);
                 }
@@ -2381,7 +2703,7 @@ impl PdfDocument {
             self.object_cache
                 .lock_or_recover()
                 .insert(obj_ref, Object::Null);
-            return Ok(Object::Null);
+            return Ok(Arc::new(Object::Null));
         }
 
         // Mark as being resolved (per-thread cycle detection)
@@ -2419,7 +2741,7 @@ impl PdfDocument {
                 self.object_cache
                     .lock_or_recover()
                     .insert(obj_ref, Object::Null);
-                Ok(Object::Null)
+                Ok(Arc::new(Object::Null))
             }
         }
     }
@@ -2483,7 +2805,7 @@ impl PdfDocument {
                     let resolved_value = self.resolve_references(value, max_depth - 1)?;
                     resolved_dict.insert(key.clone(), resolved_value);
                 }
-                Ok(Object::Dictionary(resolved_dict))
+                Ok(Object::Dictionary(resolved_dict.into()))
             }
 
             Object::Array(arr) => {
@@ -2536,8 +2858,7 @@ impl PdfDocument {
         }
 
         // If already in object cache, check directly
-        let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
-        if let Some(cached) = cached_opt {
+        if let Some(cached) = self.cached_object(obj_ref) {
             let is_form = cached
                 .as_dict()
                 .and_then(|d| d.get("Subtype"))
@@ -2578,35 +2899,15 @@ impl PdfDocument {
     }
 
     /// Load an uncompressed object (Type 1 xref entry).
-    fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Object> {
+    fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Arc<Object>> {
         self.load_uncompressed_object_impl(obj_ref, offset, false)
     }
 
-    /// Promote labels in rowspan-sparse columns so they sort at the top
-    /// of their data-row block instead of landing mid-group.
-    ///
-    /// A "label" here is a span in an X-cluster that contains far fewer
-    /// spans than the most populous X-cluster (i.e., it spans multiple
-    /// rows of the adjacent data column). Labels are typically vertically
-    /// centred in their block, so a strict Y sort places them between
-    /// the rows they describe. This post-processor detects the pattern
-    /// and rewrites each label's effective sort Y to sit just above the
-    /// topmost data row it visually covers.
-    ///
-    /// Data rows are partitioned between adjacent labels at the midpoint
-    /// of their Y coordinates (nearest-label assignment). The topmost
-    /// data row in a label's partition becomes the anchor for promotion.
-    ///
-    /// Nothing is mutated if there are no sparse columns or not enough
-    /// data rows to confidently infer row-grouping (min 6 rows in the
-    /// dense reference column).
     /// Identify span indices that look like multi-row-spanning labels —
     /// sparse-X-column spans whose Y values sit inside the data Y range
-    /// of the dense columns on the page. These are the same spans that
-    /// `reorder_rowspan_labels` would promote to the top of their row
-    /// block, except this function returns them **before** the spatial
-    /// table detector's retain filter has a chance to drop them from
-    /// the flow span list.
+    /// of the dense columns on the page. This function returns them
+    /// **before** the spatial table detector's retain filter has a chance
+    /// to drop them from the flow span list.
     ///
     /// The retain filter in `extract_text_with_options` removes every
     /// span whose bbox is contained in a detected table's bbox. On CJK
@@ -2614,10 +2915,12 @@ impl PdfDocument {
     /// narrow and vertically centred within each multi-row data block,
     /// so its spans are inside the table bbox and would be dropped
     /// without replacement — the spatial table extractor does not emit
-    /// these labels as `TableCell`s either. Preserving the identified
-    /// labels through the retain filter lets `reorder_rowspan_labels`
-    /// promote them to their proper reading-order position alongside
-    /// the surviving flow spans.
+    /// these labels as `TableCell`s either.
+    ///
+    /// Modified by DocTwill: the labels stay between the rows that they
+    /// stand between. They went to the first of these rows, and with them
+    /// went lines of paragraphs, the words behind raised endings and the
+    /// headings of groups in the first column.
     ///
     /// Returns a `HashSet` of indices into the provided `spans` slice.
     /// Callers must use the returned indices **before** any reordering
@@ -2632,8 +2935,7 @@ impl PdfDocument {
             return out;
         }
 
-        // Cluster by X proximity (15pt gap threshold) — same heuristic
-        // as `reorder_rowspan_labels`.
+        // Cluster by X proximity (15pt gap threshold).
         let mut by_x: Vec<usize> = (0..spans.len()).collect();
         by_x.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.x, spans[b].bbox.x));
         const X_GAP: f32 = 15.0;
@@ -2750,303 +3052,6 @@ impl PdfDocument {
         spans.clone_from_slice(&reordered);
     }
 
-    pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
-        use std::collections::HashMap;
-
-        if spans.len() < 10 {
-            return;
-        }
-
-        // Cluster by X proximity (15pt gap threshold). Walk spans ordered
-        // by left edge; start a new cluster whenever the gap exceeds the
-        // threshold.
-        let mut by_x: Vec<usize> = (0..spans.len()).collect();
-        by_x.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.x, spans[b].bbox.x));
-        const X_GAP: f32 = 15.0;
-        let mut columns: Vec<Vec<usize>> = Vec::new();
-        let mut cur: Vec<usize> = Vec::new();
-        let mut last_x = f32::NEG_INFINITY;
-        for &idx in &by_x {
-            let x = spans[idx].bbox.x;
-            if !cur.is_empty() && x - last_x > X_GAP {
-                columns.push(std::mem::take(&mut cur));
-            }
-            cur.push(idx);
-            last_x = x;
-        }
-        if !cur.is_empty() {
-            columns.push(cur);
-        }
-        if columns.len() < 2 {
-            return;
-        }
-
-        // Max column size is our reference for "dense".
-        let max_count = columns.iter().map(|c| c.len()).max().unwrap_or(0);
-        if max_count < 6 {
-            return;
-        }
-
-        // Sort columns by span count descending so we can pick the top
-        // dense cluster for anchor detection.
-        let mut col_order: Vec<usize> = (0..columns.len()).collect();
-        col_order.sort_by(|&a, &b| columns[b].len().cmp(&columns[a].len()));
-
-        // A column is "dense" when it holds a strict majority of the
-        // most populous column's spans. Pages with multiple dense data
-        // columns (three or more) let us derive the data-row range by
-        // intersecting their Y bands — headers and sub-headers populate
-        // only a subset of columns at their Y and fall out.
-        let dense_cols_count = columns.iter().filter(|c| c.len() * 2 > max_count).count();
-
-        // Most populous column, used for anchor Y lookups regardless.
-        let dense_col = &columns[col_order[0]];
-        let mut dense_ys: Vec<f32> = dense_col.iter().map(|&i| spans[i].bbox.y).collect();
-        dense_ys.sort_by(|a, b| crate::utils::safe_float_cmp(*b, *a));
-
-        // Compute the set of Y bands that count as "data". When several
-        // dense columns are available, require a band to have support in
-        // the top three; otherwise fall back to the single dense column's
-        // own Y values.
-        let band_of = |y: f32| (y / crate::utils::ROW_BAND_TOLERANCE_PT).round() as i32;
-        use std::collections::{BTreeSet, HashMap as StdHashMap, HashSet};
-
-        let data_bands: BTreeSet<i32> = if dense_cols_count >= 3 {
-            let top: Vec<&Vec<usize>> = col_order.iter().take(3).map(|&i| &columns[i]).collect();
-            let mut support: StdHashMap<i32, usize> = StdHashMap::new();
-            for col in &top {
-                let bands: HashSet<i32> = col.iter().map(|&i| band_of(spans[i].bbox.y)).collect();
-                for b in bands {
-                    *support.entry(b).or_insert(0) += 1;
-                }
-            }
-            support
-                .into_iter()
-                .filter(|(_, c)| *c >= 3)
-                .map(|(b, _)| b)
-                .collect()
-        } else if dense_cols_count == 2 {
-            let a: HashSet<i32> = columns[col_order[0]]
-                .iter()
-                .map(|&i| band_of(spans[i].bbox.y))
-                .collect();
-            let b: HashSet<i32> = columns[col_order[1]]
-                .iter()
-                .map(|&i| band_of(spans[i].bbox.y))
-                .collect();
-            a.intersection(&b).copied().collect()
-        } else {
-            dense_col
-                .iter()
-                .map(|&i| band_of(spans[i].bbox.y))
-                .collect()
-        };
-
-        if data_bands.len() < 4 {
-            return;
-        }
-        let band_pt = crate::utils::ROW_BAND_TOLERANCE_PT;
-        let data_top = (*data_bands.iter().next_back().unwrap() as f32) * band_pt + band_pt / 2.0;
-        let data_bot = (*data_bands.iter().next().unwrap() as f32) * band_pt - band_pt / 2.0;
-
-        // Y-bands occupied by the dense column. Genuine rowspan labels are
-        // vertically centred *between* data rows, so their Y-band must NOT
-        // appear in this set. Spans whose Y aligns with the dense column are
-        // line-continuation text on the same logical line, not labels.
-        let dense_bands: HashSet<i32> = dense_col
-            .iter()
-            .map(|&i| band_of(spans[i].bbox.y))
-            .collect();
-
-        // Numbered reference/bibliography lists render the leading marker
-        // ("1.", "2.", "3.") in a narrow column to the left of the body
-        // text. That marker column is sparse (one per entry) and its markers
-        // sit between body rows, so they look exactly like rowspan labels to
-        // the heuristic below — but they are NOT: each number belongs to its
-        // own entry and promoting them scrambles the reference order. Detect
-        // the pattern (>=3 numbered markers sharing a tight left-edge cluster
-        // and spread down >=3 distinct rows = a vertical numbered list) and
-        // exclude those markers from label promotion.
-        let is_numbered_marker = |i: usize| -> bool {
-            let t = spans[i].text.trim_start();
-            let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
-            (1..=3).contains(&digits) && t[digits..].starts_with(['.', ')'])
-        };
-        let numbered_excluded: HashSet<usize> = {
-            let markers: Vec<usize> = (0..spans.len())
-                .filter(|&i| is_numbered_marker(i))
-                .collect();
-            if markers.len() >= 3 {
-                let mut xs: Vec<f32> = markers.iter().map(|&i| spans[i].bbox.x).collect();
-                xs.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-                let median_x = xs[xs.len() / 2];
-                let cluster: Vec<usize> = markers
-                    .iter()
-                    .copied()
-                    .filter(|&i| (spans[i].bbox.x - median_x).abs() <= 6.0)
-                    .collect();
-                let rows: HashSet<i32> =
-                    cluster.iter().map(|&i| band_of(spans[i].bbox.y)).collect();
-                if cluster.len() >= 3 && rows.len() >= 3 {
-                    cluster.into_iter().collect()
-                } else {
-                    HashSet::new()
-                }
-            } else {
-                HashSet::new()
-            }
-        };
-
-        // Collect "label" candidates: spans that sit in a "sparse"
-        // column — one that holds meaningfully fewer spans than the
-        // most populous column. A candidate only qualifies when it
-        // sits strictly inside the data Y range AND the sparse column
-        // it belongs to has at least two entries inside that range —
-        // single-span sparse cells are almost always stray annotations,
-        // not labels.
-        let mut labels: Vec<usize> = Vec::new();
-        for col in &columns {
-            if col.len() < 2 || col.len() * 2 >= max_count {
-                continue;
-            }
-            let in_data: Vec<usize> = col
-                .iter()
-                .copied()
-                .filter(|&i| {
-                    let y = spans[i].bbox.y;
-                    // Exclude spans on the same Y-band as the dense column:
-                    // those are line-continuation text, not rowspan labels.
-                    // Also exclude numbered-list markers (reference numbers),
-                    // which would otherwise be hoisted out of reading order.
-                    y > data_bot
-                        && y < data_top
-                        && !dense_bands.contains(&band_of(y))
-                        && !numbered_excluded.contains(&i)
-                })
-                .collect();
-            if in_data.len() >= 2 {
-                labels.extend(in_data);
-            }
-        }
-        if labels.is_empty() {
-            return;
-        }
-
-        // A stub label is a word. The clustering reasons in table terms — a
-        // sparse column against a dense one — and on prose it finds that shape
-        // anyway: a mathematics page whose lines are cut into many runs by
-        // inline symbols offered three single glyphs of a display equation as
-        // its sparse column, and promoting them to the head of their block
-        // reordered the paragraph around them, so a trailing line came out
-        // ahead of the line it continues (`criterionThe ridge regression ...`).
-        //
-        // ISO 32000-1:2008 §14.8.4.3.4 makes a table's row (TR) the element
-        // that holds its cells (TD), and a stub cell carries the row's name —
-        // text, not a lone glyph. Requiring most candidates to be more than one
-        // character keeps the promotion on the shape it was written for.
-        let multi_char = labels
-            .iter()
-            .filter(|&&i| spans[i].text.trim().chars().count() > 1)
-            .count();
-        if multi_char * 2 <= labels.len() {
-            return;
-        }
-        labels.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
-
-        // Labels that sit at near-identical Y values almost always
-        // annotate the same logical row block (e.g. a test-name in the
-        // "name" column alongside a unit "×10⁹/L" in the "unit" column,
-        // both vertically centred in the same 6-row group). Cluster
-        // labels by Y proximity so each logical block is promoted as a
-        // unit.
-        const CLUSTER_GAP: f32 = 10.0;
-        let mut clusters: Vec<Vec<usize>> = Vec::new();
-        let mut cur: Vec<usize> = Vec::new();
-        let mut last_y = f32::NAN;
-        for &idx in &labels {
-            let y = spans[idx].bbox.y;
-            if !cur.is_empty() && (last_y - y).abs() > CLUSTER_GAP {
-                clusters.push(std::mem::take(&mut cur));
-            }
-            cur.push(idx);
-            last_y = y;
-        }
-        if !cur.is_empty() {
-            clusters.push(cur);
-        }
-        let cluster_ys: Vec<f32> = clusters
-            .iter()
-            .map(|c| c.iter().map(|&i| spans[i].bbox.y).sum::<f32>() / c.len() as f32)
-            .collect();
-
-        // For each cluster, compute the midpoint partition boundaries
-        // against its immediate neighbour clusters and find the topmost
-        // dense-column Y that falls inside the partition. Promote every
-        // member of the cluster to the same anchor so they sort together
-        // at the top of their row block.
-        let mut promoted: HashMap<usize, f32> = HashMap::new();
-        for (k, cluster) in clusters.iter().enumerate() {
-            let c_y = cluster_ys[k];
-            let upper = if k > 0 {
-                (cluster_ys[k - 1] + c_y) / 2.0
-            } else {
-                f32::INFINITY
-            };
-            let lower = if k + 1 < clusters.len() {
-                (c_y + cluster_ys[k + 1]) / 2.0
-            } else {
-                f32::NEG_INFINITY
-            };
-            let upper_clamped = upper.min(data_top);
-            let lower_clamped = lower.max(data_bot - 1.0);
-            let mut anchor = f32::NEG_INFINITY;
-            for &y in &dense_ys {
-                if y <= upper_clamped && y > lower_clamped && y > anchor {
-                    anchor = y;
-                }
-            }
-            if anchor.is_finite() {
-                for &i in cluster {
-                    promoted.insert(i, anchor + 1.0);
-                }
-            }
-        }
-        if promoted.is_empty() {
-            return;
-        }
-
-        // Re-sort spans using the promoted Ys for labels and, for everything
-        // else, the baseline of the row the span is printed on. Keep the
-        // row-aware comparator so the ordering stays consistent with the rest
-        // of the pipeline.
-        //
-        // The unpromoted spans take their key from `snap_baselines_to_rows`
-        // rather than `bbox.y`: this re-sort covers the whole page, so reading
-        // the raw baseline here would undo the row grouping the caller just
-        // established and split a mixed-size row apart again.
-        let all: Vec<usize> = (0..spans.len()).collect();
-        let row_baseline = crate::utils::snap_baselines_to_rows(spans, &all);
-        let mut order: Vec<usize> = all;
-        order.sort_by(|&a, &b| {
-            let ya = promoted.get(&a).copied().unwrap_or(row_baseline[a]);
-            let yb = promoted.get(&b).copied().unwrap_or(row_baseline[b]);
-            // Band and x come from the promoted key — that is what lifts a
-            // label to the head of its row block. The final baseline tiebreak
-            // must come from the baseline the page actually draws: a promoted
-            // key is `anchor + 1.0`, an offset chosen to land inside the
-            // anchor's band, and it is bookkeeping rather than a position. Let
-            // it break the tie and it outranks a real baseline — a wrapped
-            // table cell's continuation line, promoted to `anchor + 1.0` and
-            // sharing its column's x exactly, sorted ahead of the line it
-            // continues and split that row apart.
-            crate::utils::row_band_then_x(ya, spans[a].bbox.x, yb, spans[b].bbox.x)
-                .then_with(|| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y))
-        });
-        let reordered: Vec<crate::layout::TextSpan> =
-            order.into_iter().map(|i| spans[i].clone()).collect();
-        *spans = reordered;
-    }
-
     /// Recursively decrypt every `Object::String` inside `obj` using the
     /// per-object key derived from `obj_num`/`gen_num`. Streams are left
     /// untouched — they are decrypted lazily at read time through
@@ -3152,7 +3157,7 @@ impl PdfDocument {
         obj_ref: ObjectRef,
         offset: u64,
         already_corrected: bool,
-    ) -> Result<Object> {
+    ) -> Result<Arc<Object>> {
         // ISO 32000-1 §7.3.10: the header ends with the keyword obj. The
         // dictionary can follow immediately, including on a CR-only line.
         // Never decode a potentially multi-megabyte line to read two numbers.
@@ -3276,9 +3281,10 @@ impl PdfDocument {
         self.settle_filters(&mut obj);
 
         // Cache the object
+        let obj = Arc::new(obj);
         self.object_cache
             .lock_or_recover()
-            .insert(obj_ref, obj.clone());
+            .insert(obj_ref, Arc::clone(&obj));
 
         Ok(obj)
     }
@@ -3295,14 +3301,24 @@ impl PdfDocument {
         obj_ref: ObjectRef,
         stream_obj_num: u32,
         _index_in_stream: u16,
-    ) -> Result<Object> {
-        use crate::objstm::parse_object_stream_with_decryption;
+    ) -> Result<Arc<Object>> {
+        use crate::objstm::unpack;
 
         log::debug!(
             "[load_compressed_debug] Loading obj {} from stream {}",
             obj_ref.id,
             stream_obj_num
         );
+        // Modified by DocTwill: the data is kept from the second time on.
+        let kept = self
+            .object_cache
+            .lock_or_recover()
+            .packed
+            .get(&stream_obj_num)
+            .cloned();
+        if let Some(kept) = kept {
+            return Ok(self.packed_object(&kept, obj_ref, stream_obj_num));
+        }
 
         // Per PDF §7.6.3, object streams (/Type /ObjStm) shall NOT be individually
         // encrypted. Encryption initialization is therefore not required to read an
@@ -3334,7 +3350,7 @@ impl PdfDocument {
                     self.object_cache
                         .lock_or_recover()
                         .insert(obj_ref, Object::Null);
-                    return Ok(Object::Null);
+                    return Ok(Arc::new(Object::Null));
                 }
             };
 
@@ -3362,48 +3378,49 @@ impl PdfDocument {
         // (non-standard), the unencrypted parse will fail and we fall back to
         // trying with decryption.
         let handler_ref = self.encryption_handler.lock_or_recover();
-        let objects_map = if handler_ref.is_some() {
+        let unpacked = if handler_ref.is_some() {
             // First try without decryption (spec-compliant path)
-            match parse_object_stream_with_decryption(&stream_obj, None, 0, 0) {
-                Ok(map) => map,
+            match unpack(&stream_obj, None, 0, 0) {
+                Ok(unpacked) => unpacked,
                 Err(_no_decrypt_err) => {
                     // Fallback: try with decryption for non-standard producers
                     let handler = handler_ref.as_ref().unwrap();
                     let decrypt_fn = |data: &[u8]| -> Result<Vec<u8>> {
                         handler.decrypt_stream(data, stream_obj_num, 0)
                     };
-                    parse_object_stream_with_decryption(
-                        &stream_obj,
-                        Some(&decrypt_fn),
-                        stream_obj_num,
-                        0,
-                    )?
+                    unpack(&stream_obj, Some(&decrypt_fn), stream_obj_num, 0)?
                 }
             }
         } else {
-            parse_object_stream_with_decryption(&stream_obj, None, 0, 0)?
+            unpack(&stream_obj, None, 0, 0)?
         };
         drop(handler_ref);
 
-        // Extract the requested object
-        let obj = match objects_map.get(&obj_ref.id) {
-            Some(o) => o.clone(),
-            None => {
-                // PDF Spec §7.3.10: treat as null
-                log::warn!(
-                    "Object {} not found in object stream {}, treating as Null",
-                    obj_ref.id,
-                    stream_obj_num
-                );
-                Object::Null
-            }
-        };
+        // Modified by DocTwill: objects of this stream have left the cache.
+        // In a large document that happens again and again. Parse one object
+        // instead of all, and do not push others out of the cache.
+        let mut cache = self.object_cache.lock_or_recover();
+        let again = !cache.unpacked.insert(stream_obj_num);
+        if again {
+            let unpacked = Arc::new(unpacked);
+            cache.keep_packed(stream_obj_num, &unpacked);
+            drop(cache);
+            return Ok(self.packed_object(&unpacked, obj_ref, stream_obj_num));
+        }
+        drop(cache);
+        let objects_map = unpacked.objects();
+        drop(unpacked);
 
+        let mut requested = None;
         // Cache all objects from the stream for future access
         // IMPORTANT: Only cache objects whose xref entry points to THIS stream.
         // In incremental updates, the same object number may exist in multiple streams,
         // and we must not cache a stale version from an older stream.
         for (obj_num, object) in objects_map {
+            let object = Arc::new(object);
+            if obj_num == obj_ref.id {
+                requested = Some(Arc::clone(&object));
+            }
             let cache_ref = ObjectRef::new(obj_num, 0);
             let should_cache = if let Some(entry) = self.xref.get(obj_num) {
                 // Only cache if the xref says this object belongs to this stream
@@ -3426,7 +3443,39 @@ impl PdfDocument {
             }
         }
 
-        Ok(obj)
+        Ok(requested.unwrap_or_else(|| {
+            // PDF Spec §7.3.10: treat as null
+            log::warn!(
+                "Object {} not found in object stream {}, treating as Null",
+                obj_ref.id,
+                stream_obj_num
+            );
+            Arc::new(Object::Null)
+        }))
+    }
+
+    /// Modified by DocTwill: parse one object of a stream that the xref table
+    /// names for it, and cache it.
+    fn packed_object(
+        &self,
+        stream: &crate::objstm::Unpacked,
+        obj_ref: ObjectRef,
+        stream_obj_num: u32,
+    ) -> Arc<Object> {
+        let Some(object) = stream.object(obj_ref.id) else {
+            // PDF Spec §7.3.10: treat as null
+            log::warn!(
+                "Object {} not found in object stream {}, treating as Null",
+                obj_ref.id,
+                stream_obj_num
+            );
+            return Arc::new(Object::Null);
+        };
+        let object = Arc::new(object);
+        self.object_cache
+            .lock_or_recover()
+            .insert(ObjectRef::new(obj_ref.id, 0), Arc::clone(&object));
+        object
     }
 
     /// Find object header by searching backwards from a given offset.
@@ -3663,24 +3712,7 @@ impl PdfDocument {
         if mark.suspects {
             return None;
         }
-        let cached = self.structure_tree_cache.lock_or_recover().clone();
-        match cached {
-            Some(tree) => tree,
-            None => {
-                let has_struct_tree_root = self
-                    .catalog()
-                    .ok()
-                    .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
-                    .unwrap_or(false);
-                let tree = if mark.marked || has_struct_tree_root {
-                    self.structure_tree().ok().flatten().map(Arc::new)
-                } else {
-                    None
-                };
-                *self.structure_tree_cache.lock_or_recover() = Some(tree.clone());
-                tree
-            }
-        }
+        self.struct_tree_marked()
     }
 
     /// Returns the document's structure tree whenever it is **available**,
@@ -3700,25 +3732,26 @@ impl PdfDocument {
     /// Shares `structure_tree_cache` with `struct_tree_trustworthy`, so
     /// both predicates cost a single cached parse.
     pub(crate) fn struct_tree_marked(&self) -> Option<Arc<crate::structure::StructTreeRoot>> {
-        let cached = self.structure_tree_cache.lock_or_recover().clone();
-        match cached {
-            Some(tree) => tree,
-            None => {
-                let mark = self.mark_info().unwrap_or_default();
-                let has_struct_tree_root = self
-                    .catalog()
-                    .ok()
-                    .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
-                    .unwrap_or(false);
-                let tree = if mark.marked || has_struct_tree_root {
-                    self.structure_tree().ok().flatten().map(Arc::new)
-                } else {
-                    None
-                };
-                *self.structure_tree_cache.lock_or_recover() = Some(tree.clone());
-                tree
+        let tree = self.structure_tree_cache.get_or_init(|| {
+            let mark = self.mark_info().unwrap_or_default();
+            let has_struct_tree_root = self
+                .catalog()
+                .ok()
+                .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
+                .unwrap_or(false);
+            if mark.marked || has_struct_tree_root {
+                self.structure_tree().ok().flatten().map(Arc::new)
+            } else {
+                None
             }
-        }
+        });
+        tree.clone()
+    }
+
+    /// The marked content of each page in the order of the structure tree.
+    fn structure_content(&self, tree: &crate::structure::StructTreeRoot) -> &StructureContent {
+        self.structure_content_cache
+            .get_or_init(|| crate::structure::traverse_structure_tree_all_pages(tree))
     }
 
     /// Returns the cached [`ActualTextIndex`] for this document.
@@ -3729,20 +3762,16 @@ impl PdfDocument {
     ///
     /// Decoupled from `/MarkInfo /Suspects` — see [`struct_tree_marked`].
     pub(crate) fn actualtext_index(&self) -> Option<Arc<crate::structure::ActualTextIndex>> {
-        if let Some(cached) = self.actualtext_index_cache.lock_or_recover().clone() {
-            return cached;
-        }
-        let tree = self.struct_tree_marked();
-        let built = tree.and_then(|t| {
-            let idx = crate::structure::traversal::build_actualtext_index(&t);
+        let built = self.actualtext_index_cache.get_or_init(|| {
+            let tree = self.struct_tree_marked()?;
+            let idx = crate::structure::traversal::build_actualtext_index(&tree);
             if idx.is_empty() {
                 None
             } else {
                 Some(Arc::new(idx))
             }
         });
-        *self.actualtext_index_cache.lock_or_recover() = Some(built.clone());
-        built
+        built.clone()
     }
 
     /// Find the document's default CMYK output-intent profile.
@@ -4514,7 +4543,7 @@ impl PdfDocument {
                 }
                 self.page_cache
                     .lock_or_recover()
-                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict)));
+                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict.into())));
                 *page_index += 1;
             }
             "Pages" => {
@@ -4532,7 +4561,7 @@ impl PdfDocument {
                             attr_name,
                             attr_value
                         );
-                        inherited.insert(attr_name.to_string(), attr_value.clone());
+                        inherited.insert(attr_name.to_string(), handed_down(attr_value));
                     }
                 }
 
@@ -4737,7 +4766,7 @@ impl PdfDocument {
         if !visited.insert(node_ref) {
             return Err(Error::CircularReference(node_ref));
         }
-        let node = self.load_object(node_ref)?;
+        let node = self.shared_object(node_ref)?;
         let node_dict = match node.as_dict() {
             Some(d) => d,
             None => {
@@ -4810,7 +4839,7 @@ impl PdfDocument {
                         }
                     }
 
-                    Ok(Object::Dictionary(page_dict))
+                    Ok(Object::Dictionary(page_dict.into()))
                 } else {
                     *current_index += 1;
                     Err(Error::InvalidPdf(format!(
@@ -4844,7 +4873,7 @@ impl PdfDocument {
 
                 for attr_name in &inheritable_attrs {
                     if let Some(attr_value) = node_dict.get(*attr_name) {
-                        inherited.insert(attr_name.to_string(), attr_value.clone());
+                        inherited.insert(attr_name.to_string(), handed_down(attr_value));
                     }
                 }
 
@@ -5271,9 +5300,7 @@ impl PdfDocument {
         // AND /MarkInfo /Suspects is not true. Suspect documents fall through to
         // the geometric `else` arm below, the spec-correct behaviour.
         let cached_tree = self.struct_tree_trustworthy();
-        let widget_spans = self.widget_spans_in_frame(page_index, reading_frame);
 
-        // Table detection uses base spans only (no widget spans).
         let tables = if options.extract_tables {
             // text_fallback=false: extract_text preserves the pre-v0.3.47 behaviour
             // where line-less pages return no tables. Only the structured-output
@@ -5286,9 +5313,7 @@ impl PdfDocument {
             Vec::new()
         };
 
-        let mut all_spans = base_spans;
-        Self::append_dedup_widget_spans(&mut all_spans, widget_spans);
-
+        let all_spans = base_spans;
         if all_spans.is_empty() {
             let page = self.page(page_index)?;
             let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
@@ -5313,10 +5338,7 @@ impl PdfDocument {
 
         let text = if let Some(ref struct_tree) = cached_tree {
             // Build per-page traversal cache once, then O(1) lookup per page.
-            if self.structure_content_cache.lock_or_recover().is_none() {
-                let all_content = crate::structure::traverse_structure_tree_all_pages(struct_tree);
-                *self.structure_content_cache.lock_or_recover() = Some(all_content);
-            }
+            self.structure_content(struct_tree);
             self.extract_text_structure_order_cached_with_spans(
                 page_index,
                 all_spans,
@@ -5345,10 +5367,8 @@ impl PdfDocument {
             // them because their bbox is inside the table,
             // `table.render_text()` would not re-emit them because the
             // extractor never captured them as cells. Before running
-            // the retain filter we identify these rowspan labels (same
-            // heuristic `reorder_rowspan_labels` uses) and keep them in
-            // the span list so `reorder_rowspan_labels` below can
-            // promote them to the top of their row block.
+            // the retain filter we identify these rowspan labels and
+            // keep them in the span list.
             if !tables.is_empty() {
                 // Absorb floating-point accumulation error in the
                 // difference between a span's directly-computed
@@ -5623,9 +5643,7 @@ impl PdfDocument {
                             // column is a genuine multi-row-spanning
                             // column that the extractor did NOT
                             // capture, the set is empty and every
-                            // identified label stays in flow where
-                            // `reorder_rowspan_labels` below can
-                            // promote it.
+                            // identified label stays in flow.
                             let t = spans[idx].text.trim();
                             !t.is_empty() && !table_cell_texts.contains(t)
                         })
@@ -5870,7 +5888,7 @@ impl PdfDocument {
                 // `is_multi_column_page`) is reordered instead of interleaved;
                 // both gutter detectors return None on single-column pages, which
                 // then fall through to the row-aware branch unchanged.
-                Self::reorder_column_major_with_bands(&mut spans, gutter_x, None);
+                Self::reorder_column_major_with_bands(&mut spans, gutter_x, None, false);
                 // NB: do NOT run reorder_same_line_runs here. The column emit
                 // already orders each column by (y desc, x asc); a same-line
                 // X-sort would re-merge vertically-adjacent lines whenever the
@@ -5932,22 +5950,6 @@ impl PdfDocument {
                     a.sequence.cmp(&b.sequence)
                 });
 
-                // Promote multi-row-spanning labels (sparse-column spans
-                // vertically centred across several dense-column data rows)
-                // to sort at the top of their row block.
-                //
-                // Only where the page actually has a table. The promotion
-                // reasons in table terms — a sparse stub column against dense
-                // data columns — and clusters spans by their left edge to find
-                // them. On prose it finds clusters anyway: a mathematics page
-                // whose lines are cut into many runs by inline symbols gave a
-                // densest cluster starting mid-measure, and three glyphs of a
-                // display equation were promoted to the head of their block.
-                // That reordered the paragraph around them, and a trailing
-                // line came out ahead of the line it continues —
-                // `criterionThe ridge regression ...`.
-                Self::reorder_rowspan_labels(&mut spans);
-
                 // Restore intra-line reading order after the row-aware band sort.
                 // Off-baseline glyphs (e.g. superscripts/subscripts) can land in
                 // adjacent bands and be emitted out of X order; fix that per line.
@@ -5971,6 +5973,7 @@ impl PdfDocument {
             }
 
             // RTL correction
+            Self::order_placed_lines(&mut spans);
             Self::reverse_rtl_visual_order_runs(&mut spans);
 
             // Filter out invalid spans
@@ -6084,7 +6087,9 @@ impl PdfDocument {
                     }
                 }
 
-                if let Some(prev) = &prev_span {
+                if (prev_span.as_ref()).is_some_and(|prev| Self::follows_in_line(prev, span)) {
+                    // Nothing stands between them.
+                } else if let Some(prev) = &prev_span {
                     let prev_end_x = prev.bbox.x + prev.bbox.width;
                     let span_end_x = span.bbox.x + span.bbox.width;
                     // Containment check: skip a span only if it is geometrically
@@ -6279,6 +6284,7 @@ impl PdfDocument {
                                 text.push('\n');
                             }
                         } else if prev.font_name != span.font_name
+                            && !Self::one_formula(prev, span, gap)
                             && span_end_x > prev_end_x + 0.5
                             && !text.ends_with(' ')
                             && !text.ends_with('\n')
@@ -6351,6 +6357,11 @@ impl PdfDocument {
                         if !text.ends_with('\n') {
                             text.push('\n');
                         }
+                    } else if gap > 0.0
+                        && prev.font_name != span.font_name
+                        && Self::one_formula(prev, span, gap)
+                    {
+                        // Modified by DocTwill: less than a blank.
                     } else if prev.font_name != span.font_name
                         && gap > 0.5
                         && gap < prev.font_size.max(span.font_size).max(6.0) * 3.0
@@ -6583,6 +6594,29 @@ impl PdfDocument {
             .collect()
     }
 
+    /// Put the runs of each line that the extractor has read as a whole, with
+    /// its numbers, signs and Latin words, one after the other as they are read.
+    fn order_placed_lines(spans: &mut [TextSpan]) {
+        let same_line = |a: &TextSpan, b: &TextSpan| {
+            let em = a.font_size.max(b.font_size).max(1.0);
+            a.rtl_place.is_some() == b.rtl_place.is_some()
+                && (a.bbox.y - b.bbox.y).abs() <= 0.5 * em
+        };
+        for line in spans.chunk_by_mut(same_line) {
+            if line[0].rtl_place.is_some() {
+                line.sort_by_key(|s| s.rtl_place);
+            }
+        }
+    }
+
+    /// Whether `next` goes on in the stretch of a right-to-left line where
+    /// `prev` ends. The two hold the blank between them, if there is one.
+    fn follows_in_line(prev: &TextSpan, next: &TextSpan) -> bool {
+        (prev.rtl_place.zip(next.rtl_place)).is_some_and(|((line, at), (other, start))| {
+            line == other && at as usize + prev.text.chars().count() == start as usize
+        })
+    }
+
     /// Reverse visual-order RTL character runs to logical reading order.
     ///
     /// Some PDFs position Arabic/Hebrew characters individually left-to-right
@@ -6623,6 +6657,7 @@ impl PdfDocument {
             // whitespace so per-word logical spans are left untouched.
             let has_internal_whitespace = span.text.trim().chars().any(|c| c.is_whitespace());
             if !span.rtl_draw_logical
+                && span.rtl_place.is_none()
                 && has_presentation_form
                 && has_internal_whitespace
                 && total >= 4
@@ -6643,7 +6678,7 @@ impl PdfDocument {
         let is_rtl_word = |s: &TextSpan| {
             let mut has_rtl = false;
             for c in s.text.chars() {
-                if c.is_ascii_alphabetic() {
+                if c.is_ascii_alphabetic() || s.rtl_place.is_some() {
                     return false; // Latin letter → not a pure-RTL word
                 }
                 if is_rtl_text(c as u32) {
@@ -6687,6 +6722,7 @@ impl PdfDocument {
         while i < spans.len() {
             // Check if this span starts an RTL single-char run
             let is_short_rtl = !spans[i].rtl_draw_logical
+                && spans[i].rtl_place.is_none()
                 && spans[i].text.chars().count() <= 2
                 && spans[i].text.chars().any(|c| is_rtl_text(c as u32));
 
@@ -7168,6 +7204,22 @@ impl PdfDocument {
             }
     }
 
+    /// Modified by DocTwill: whether two runs in different fonts stand together
+    /// without a blank, as in a formula. TeX adds the slant of a letter behind it
+    /// and half a point behind an index. That is less than a blank, and a bracket,
+    /// a comma or an exponent goes on with the letter. An exponent begins where
+    /// the index of its letter does, and an accent where its letter does.
+    fn one_formula(prev: &TextSpan, span: &TextSpan, gap: f32) -> bool {
+        if gap < 0.0 {
+            return span.bbox.x - prev.bbox.x <= 0.35 * span.font_size;
+        }
+        let em = prev.font_size.max(span.font_size);
+        gap <= 0.15 * em
+            && (span.font_size < 0.85 * em
+                || span.text.starts_with(|c| "()[]{}⟨⟩,.;:!?′″".contains(c))
+                || prev.text.ends_with(['(', '[', '{', '⟨']))
+    }
+
     /// # Returns
     /// `true` if a space should be inserted between the spans
     fn should_insert_space(prev: &TextSpan, current: &TextSpan) -> bool {
@@ -7198,6 +7250,10 @@ impl PdfDocument {
         let y_diff = (prev.bbox.y - current.bbox.y).abs();
         if y_diff > Self::same_line_threshold(prev, current) {
             return false; // Different lines - no space needed
+        }
+
+        if let Some(on) = crate::text::ideographs::runs_on(prev, current) {
+            return !on;
         }
 
         // CJK scripts (Chinese, Japanese, Korean) do not use spaces between
@@ -8115,7 +8171,7 @@ impl PdfDocument {
         // the same document, so a blanket word reversal would corrupt the
         // logical ones.) A visual string that has already been put into
         // reading order also has its first character at the right.
-        if span.rtl_draw_logical || Self::has_rtl_origins(span) {
+        if span.rtl_draw_logical || span.rtl_place.is_some() || Self::has_rtl_origins(span) {
             Self::push_span_text(out, span);
             return;
         }
@@ -8441,77 +8497,6 @@ impl PdfDocument {
         10.0 // default
     }
 
-    /// Extract widget annotation values as TextSpans positioned at their /Rect locations.
-    ///
-    /// Converts each widget annotation's field value into a `TextSpan` with the annotation's
-    /// bounding box. These spans merge naturally with content stream spans and get positioned
-    /// correctly by existing layout algorithms.
-    /// Widget annotation spans in the same frame as the caller's page spans.
-    ///
-    /// A widget's `/Rect` is page-space (ISO 32000-1:2008 §12.5.2), so on a page
-    /// whose spans were mapped into a rotated reading frame the two are not
-    /// comparable: appending unmapped widget spans to mapped page spans puts
-    /// two coordinate frames in one vector, and the field value sorts into a
-    /// position belonging to some other field.
-    fn widget_spans_in_frame(
-        &self,
-        page_index: usize,
-        frame: Option<ReadingFrame>,
-    ) -> Vec<TextSpan> {
-        let mut spans = self.extract_widget_spans(page_index);
-        if let Some(f) = frame {
-            for s in &mut spans {
-                f.map_span_origin(s);
-            }
-        }
-        spans
-    }
-
-    /// Append widget spans while skipping any widget whose text duplicates text
-    /// already painted by the page content stream inside the same widget `/Rect`
-    /// (e.g. pdflatex/Acrobat pushbuttons whose caption is both drawn in the page
-    /// stream and stored in `/MK /CA` or `/AP /N`).
-    fn append_dedup_widget_spans(spans: &mut Vec<TextSpan>, widget_spans: Vec<TextSpan>) {
-        if widget_spans.is_empty() {
-            return;
-        }
-        let norm = |s: &str| -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") };
-        let base_len = spans.len();
-        for w in widget_spans {
-            let w_norm = norm(&w.text);
-            if w_norm.is_empty() {
-                continue;
-            }
-            let wx0 = w.bbox.x - 2.0;
-            let wx1 = w.bbox.x + w.bbox.width + 2.0;
-            let wy0 = w.bbox.y - 2.0;
-            let wy1 = w.bbox.y + w.bbox.height + 2.0;
-            let mut overlapping: Vec<&TextSpan> = spans[..base_len]
-                .iter()
-                .filter(|s| {
-                    !s.text.trim().is_empty()
-                        && s.bbox.x < wx1
-                        && s.bbox.x + s.bbox.width > wx0
-                        && s.bbox.y < wy1
-                        && s.bbox.y + s.bbox.height > wy0
-                })
-                .collect();
-            let already_painted = overlapping.iter().any(|s| norm(&s.text) == w_norm)
-                || (overlapping.len() >= 2 && {
-                    overlapping.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
-                    let parts: Vec<&str> = overlapping
-                        .iter()
-                        .map(|s| s.text.trim())
-                        .filter(|t| !t.is_empty())
-                        .collect();
-                    norm(&parts.join(" ")) == w_norm || norm(&parts.join("")) == w_norm
-                });
-            if !already_painted {
-                spans.push(w);
-            }
-        }
-    }
-
     /// Returns true when an annotation or widget dictionary is hidden via its
     /// `/F` flags (ISO 32000-1 §12.5.3: Invisible 0x1, Hidden 0x2, NoView 0x20,
     /// direct or indirect) or its `/OC` optional-content entry (§12.5.2).
@@ -8535,347 +8520,14 @@ impl PdfDocument {
         false
     }
 
-    fn extract_widget_spans(&self, page_index: usize) -> Vec<TextSpan> {
-        use crate::extractors::forms::field_flags;
-        use crate::geometry::Rect;
-
-        let page_obj = match self.page(page_index) {
-            Ok(o) => o,
-            Err(_) => return Vec::new(),
-        };
-        let page_dict = match page_obj.as_dict() {
-            Some(d) => d,
-            None => return Vec::new(),
-        };
-
-        // Get /Annots array (may be direct or indirect)
-        let annots_arr = match page_dict.get("Annots") {
-            Some(Object::Array(arr)) => arr.clone(),
-            Some(Object::Reference(r)) => match self.load_object(*r) {
-                Ok(Object::Array(arr)) => arr,
-                _ => return Vec::new(),
-            },
-            _ => return Vec::new(),
-        };
-
-        let mut spans = Vec::new();
-        let base_sequence = 1_000_000; // high sequence number so widget spans sort after content spans at same Y
-
-        for (idx, annot_obj) in annots_arr.iter().enumerate() {
-            let annot_ref = match annot_obj {
-                Object::Reference(r) => *r,
-                _ => continue,
-            };
-            let dict = match self.load_object(annot_ref) {
-                Ok(obj) => match obj.as_dict() {
-                    Some(d) => d.clone(),
-                    None => continue,
-                },
-                Err(_) => continue,
-            };
-
-            // Only process Widget annotations
-            let subtype = match dict.get("Subtype").and_then(|s| s.as_name()) {
-                Some(s) => s.to_string(),
-                None => continue,
-            };
-            if !subtype.eq_ignore_ascii_case("widget") {
-                continue;
-            }
-
-            // Check /F flags (direct or indirect) and /OC optional-content visibility.
-            if self.annotation_is_hidden(&dict) {
-                continue;
-            }
-
-            // Parse /Rect [x1, y1, x2, y2] → Rect { x, y, width, height }
-            let rect = match dict.get("Rect") {
-                Some(Object::Array(arr)) if arr.len() == 4 => {
-                    let mut coords = [0.0f32; 4];
-                    let mut ok = true;
-                    for (i, item) in arr.iter().enumerate() {
-                        match item {
-                            Object::Integer(n) => coords[i] = *n as f32,
-                            Object::Real(f) => coords[i] = *f as f32,
-                            _ => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if !ok {
-                        continue;
-                    }
-                    let x = coords[0].min(coords[2]);
-                    let y = coords[1].min(coords[3]);
-                    let w = (coords[2] - coords[0]).abs();
-                    let h = (coords[3] - coords[1]).abs();
-                    if w < 0.1 || h < 0.1 {
-                        continue;
-                    } // skip zero-area rects
-                    Rect::new(x, y, w, h)
-                }
-                Some(Object::Reference(r)) => match self.load_object(*r) {
-                    Ok(Object::Array(arr)) if arr.len() == 4 => {
-                        let mut coords = [0.0f32; 4];
-                        let mut ok = true;
-                        for (i, item) in arr.iter().enumerate() {
-                            match item {
-                                Object::Integer(n) => coords[i] = *n as f32,
-                                Object::Real(f) => coords[i] = *f as f32,
-                                _ => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if !ok {
-                            continue;
-                        }
-                        let x = coords[0].min(coords[2]);
-                        let y = coords[1].min(coords[3]);
-                        let w = (coords[2] - coords[0]).abs();
-                        let h = (coords[3] - coords[1]).abs();
-                        if w < 0.1 || h < 0.1 {
-                            continue;
-                        }
-                        Rect::new(x, y, w, h)
-                    }
-                    _ => continue,
-                },
-                _ => continue,
-            };
-
-            // Get field type via /FT (with parent-chain inheritance)
-            let ft = dict
-                .get("FT")
-                .and_then(|o| o.as_name())
-                .map(|s| s.to_string())
-                .or_else(|| self.resolve_inherited_ft(&dict));
-
-            // Get field flags /Ff (with parent-chain inheritance)
-            let ff = dict
-                .get("Ff")
-                .and_then(|o| match o {
-                    Object::Integer(i) => Some(*i as u32),
-                    _ => None,
-                })
-                .or_else(|| self.resolve_inherited_ff(&dict));
-            let ff = ff.unwrap_or(0);
-
-            // Text from an appearance stream is painted; every other value
-            // is a text string of the file.
-            let mut painted = false;
-            // Determine display text based on field type
-            let display_text = match ft.as_deref() {
-                Some("Tx") => {
-                    // Text field: use /V string value
-                    if ff & field_flags::PASSWORD != 0 {
-                        // Password field: render as asterisks
-                        Some("********".to_string())
-                    } else {
-                        let value = Self::parse_string_value_static(dict.get("V"))
-                            .or_else(|| self.resolve_inherited_field_value(&dict));
-                        match value {
-                            Some(v) if !v.trim().is_empty() => {
-                                // Bound the value to the widget's visual
-                                // capacity. Multi-line text-area fields
-                                // can hold scrollable content far larger
-                                // than the bbox visually renders; per
-                                // spec §12.7.4.3 `/V` is the field's
-                                // data, but `extract_text` semantics
-                                // target what would be visible on the
-                                // page. Truncate keeps the rendered
-                                // portion and drops the overflow.
-                                Some(Self::truncate_to_widget_capacity(
-                                    v.trim().to_string(),
-                                    &rect,
-                                ))
-                            }
-                            _ => {
-                                // Fallback: try AP stream text. Truncate
-                                // to bbox capacity — some PDFs reuse a
-                                // single Form XObject for many widgets'
-                                // `/AP /N`, pointing every widget's
-                                // appearance at the page-background
-                                // content; without the cap each widget
-                                // would extract that content once.
-                                painted = true;
-                                self.extract_text_from_ap_stream(page_index, &dict)
-                                    .and_then(|t| {
-                                        let t = t.trim().to_string();
-                                        if t.is_empty() {
-                                            return None;
-                                        }
-                                        Some(Self::truncate_to_widget_capacity(t, &rect))
-                                    })
-                            }
-                        }
-                    }
-                }
-                Some("Btn") => {
-                    if ff & field_flags::PUSH_BUTTON != 0 {
-                        // Push button: caption is in /MK /CA per PDF Spec
-                        // ISO 32000-1:2008 §12.5.6.19 (Appearance Characteristics
-                        // Dictionary). Extracting it lets screen readers
-                        // text-extraction consumers see the button label.
-                        dict.get("MK")
-                            .and_then(|mk| mk.as_dict())
-                            .and_then(|mk| Self::parse_string_value_static(mk.get("CA")))
-                            .and_then(|s| {
-                                let t = s.trim().to_string();
-                                if t.is_empty() {
-                                    None
-                                } else {
-                                    Some(t)
-                                }
-                            })
-                    } else {
-                        // Checkbox or radio button
-                        let value = Self::parse_string_value_static(dict.get("V"))
-                            .or_else(|| self.resolve_inherited_field_value(&dict));
-                        let is_checked = match &value {
-                            Some(v) => {
-                                let v_lower = v.to_ascii_lowercase();
-                                v_lower != "off" && !v_lower.is_empty()
-                            }
-                            None => false,
-                        };
-                        if is_checked {
-                            // A checked box is meaningful state worth surfacing.
-                            Some("[x]".to_string())
-                        } else {
-                            // An UNCHECKED box carries no text. Emitting "[ ]"
-                            // here injected noise that pdftotext/PyMuPDF never
-                            // produce — the dominant cause of pdf_oxide being
-                            // the sole outlier on AcroForm-heavy PDFs in the
-                            // cross-corpus sweep (CORPUS-1). Emit nothing.
-                            None
-                        }
-                    }
-                }
-                Some("Ch") => {
-                    // Choice field (ISO 32000-1 §12.7.4.4 Table 231): resolve
-                    // /Opt [export, display] pairs (with /Parent inheritance) so
-                    // selected /V export values emit the user-visible display
-                    // label rather than an internal export code. Fall back to
-                    // /I selected indices when /V is absent.
-                    self.extract_choice_display_text(&dict)
-                }
-                Some("Sig") => {
-                    // Signature field: skip (no user-visible text)
-                    None
-                }
-                _ => {
-                    // Unknown field type: try /V as text
-                    Self::parse_string_value_static(dict.get("V"))
-                        .or_else(|| self.resolve_inherited_field_value(&dict))
-                        .and_then(|v| {
-                            let t = v.trim().to_string();
-                            if t.is_empty() {
-                                None
-                            } else {
-                                Some(t)
-                            }
-                        })
-                }
-            };
-
-            let text = match display_text {
-                Some(t) if !t.is_empty() => t,
-                _ => {
-                    // CORPUS-5: a widget with no extractable /V value (notably a
-                    // signature field, /FT /Sig) often carries its VISIBLE text
-                    // in the /AP/N appearance stream (e.g. "Firmato
-                    // elettronicamente da ..."). pdftotext / PyMuPDF surface it;
-                    // fall back to the appearance stream so it isn't dropped.
-                    // Fields that DO yield a /V value take the arm above, so this
-                    // never double-extracts.
-                    painted = true;
-                    match self.extract_text_from_ap_stream(page_index, &dict) {
-                        Some(ap) if !ap.trim().is_empty() => ap.trim().to_string(),
-                        _ => continue,
-                    }
-                }
-            };
-
-            // Parse font size from /DA string
-            let font_size = {
-                let da = dict
-                    .get("DA")
-                    .and_then(|o| match o {
-                        Object::String(s) => Some(Self::decode_pdf_text_string(s)),
-                        _ => None,
-                    })
-                    .or_else(|| self.resolve_inherited_da(&dict));
-
-                match da {
-                    Some(da_str) => {
-                        let size = Self::parse_font_size_from_da(&da_str);
-                        if size <= 0.0 {
-                            // Auto-size: estimate from rect height
-                            (rect.height * 0.7).clamp(6.0, 24.0)
-                        } else {
-                            size
-                        }
-                    }
-                    None => {
-                        // No DA at all: estimate from rect height
-                        (rect.height * 0.7).clamp(6.0, 24.0)
-                    }
-                }
-            };
-            // A text string of the file is stored in reading order (§7.9.2.2).
-            let rtl_draw_logical = !painted && text.chars().any(crate::text::bidi::rtl_letter);
-
-            spans.push(TextSpan {
-                provenance: None,
-                artifact_type: None,
-                text,
-                bbox: rect,
-                font_name: String::new(),
-                font_size,
-                font_weight: crate::layout::text_block::FontWeight::Normal,
-                is_italic: false,
-                is_monospace: false,
-                color: crate::layout::text_block::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                },
-                mcid: None,
-                mcid_scope: None,
-                sequence: base_sequence + idx,
-                split_boundary_before: false,
-                offset_semantic: false,
-                char_spacing: 0.0,
-                word_spacing: 0.0,
-                horizontal_scaling: 100.0,
-                primary_detected: false,
-                char_widths: vec![],
-                char_x_offsets: Vec::new(),
-                heading_level: None,
-                rotation_degrees: 0.0,
-                wmode: 0,
-                text_rise: 0.0,
-                rtl_draw_logical,
-                rtl_keep_order: false,
-                mirrored: false,
-                page_rotation_applied: 0,
-                is_invisible: false,
-            });
-        }
-
-        spans
-    }
-
     /// Build TextSpan objects from the /Contents field of content-bearing annotations.
     ///
     /// Sticky note (/Subtype/Text), FreeText, Stamp, and markup annotations carry
     /// human-readable text in their /Contents field. Widget annotations are already
     /// handled by `extract_widget_spans`; Popup annotations hold no independent
     /// content (their text belongs to the parent annotation).
-    fn annotation_content_spans(&self, page_index: usize) -> Vec<TextSpan> {
+    /// `joined` are the numbers of those that are read among the words of the page, ascending.
+    fn annotation_content_spans(&self, page_index: usize, joined: &[usize]) -> Vec<TextSpan> {
         use crate::geometry::Rect;
 
         let page_obj = match self.page(page_index) {
@@ -8897,9 +8549,13 @@ impl PdfDocument {
         };
 
         let mut spans: Vec<TextSpan> = Vec::new();
+        let (mut looks, mut hidden) = (crate::extractors::forms::MAX_LOOKS, 0);
         let base_sequence = 2_000_000usize; // sort after widget spans
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
+            if joined.binary_search(&idx).is_ok() {
+                continue;
+            }
             let Some(annot) = self.deref_object(annot_obj) else {
                 continue;
             };
@@ -8920,6 +8576,13 @@ impl PdfDocument {
 
             // Skip invisible / hidden / NoView annotations and hidden /OC layers.
             if self.annotation_is_hidden(&dict) {
+                // Modified by DocTwill: typed text is counted, like the value of a hidden field.
+                if let (Some(Object::String(text)), "freetext") =
+                    (dict.get("Contents"), subtype_lc.as_str())
+                {
+                    let text = Self::decode_pdf_text_string(text);
+                    hidden += usize::from(!text.trim().is_empty());
+                }
                 continue;
             }
 
@@ -8927,8 +8590,7 @@ impl PdfDocument {
             // Text (sticky-note) /Contents is reviewer comment text shown in a pop-up
             // window, not rendered on the page — exclude it to avoid injecting popup
             // notes into the body text stream.
-            // For FreeText/Stamp: try /Contents first; fall back to AP stream so that
-            // Stamp annotations with empty /Contents but a rendered AP stream are included.
+            // Modified by DocTwill: what its look paints is what a reader of the page sees.
             let is_visible = matches!(subtype_lc.as_str(), "freetext" | "stamp");
             if !is_visible {
                 continue;
@@ -8945,15 +8607,11 @@ impl PdfDocument {
                 } else {
                     None
                 };
-                if let Some(t) = from_contents {
-                    (t, true)
-                } else {
-                    match self.extract_text_from_ap_stream(page_index, &dict) {
-                        Some(ap_text) if !ap_text.trim().is_empty() => {
-                            (ap_text.trim().to_string(), false)
-                        }
-                        _ => continue,
-                    }
+                let said =
+                    self.text_of_note(page_index, &dict, from_contents, &mut looks, &mut hidden);
+                match said {
+                    Some(said) => said,
+                    None => continue,
                 }
             };
             // A text string of the file is stored in reading order (§7.9.2.2);
@@ -9033,105 +8691,53 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
             });
         }
+        if hidden > 0 {
+            let mut pages = self.hidden_notes.lock_or_recover();
+            pages.insert(page_index, hidden);
+        }
 
         spans
     }
 
-    /// Walk /Parent chain to find inherited /Ff (field flags) value.
-    fn resolve_inherited_ff(
-        &self,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<u32> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(Object::Integer(ff)) = parent_dict.get("Ff") {
-                        return Some(*ff as u32);
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
-    }
-
     /// Walk /Parent chain (and AcroForm) to find inherited /DA (Default Appearance) string.
+    ///
+    /// Modified by DocTwill: a parent and the form name all of their fields, thousands at times, so none
+    /// of them is copied.
     pub(crate) fn resolve_inherited_da(
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
-        // First check parent chain
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
+        const PARENTS: usize = 10;
+        let own = |entries: &std::collections::HashMap<String, Object>| match entries.get("DA") {
+            Some(Object::String(da)) => Some(Self::decode_pdf_text_string(da)),
             _ => None,
         };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
+        let mut next = dict.get("Parent").and_then(Object::as_reference);
+        for _ in 0..PARENTS {
+            let Some(parent) = next.and_then(|id| self.shared_object(id).ok()) else {
                 break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(Object::String(da)) = parent_dict.get("DA") {
-                        return Some(Self::decode_pdf_text_string(da));
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
+            };
+            let Some(entries) = parent.as_dict() else {
                 break;
+            };
+            if let Some(da) = own(entries) {
+                return Some(da);
             }
+            next = entries.get("Parent").and_then(Object::as_reference);
         }
-
         // Fall back to AcroForm-level /DA
-        if let Some(trailer_dict) = self.trailer.as_dict() {
-            if let Some(root_ref) = trailer_dict.get("Root").and_then(|o| o.as_reference()) {
-                if let Ok(root_obj) = self.load_object(root_ref) {
-                    if let Some(root_dict) = root_obj.as_dict() {
-                        let acroform = match root_dict.get("AcroForm") {
-                            Some(Object::Reference(r)) => self.load_object(*r).ok(),
-                            Some(obj) => Some(obj.clone()),
-                            None => None,
-                        };
-                        if let Some(acroform_obj) = acroform {
-                            if let Some(af_dict) = acroform_obj.as_dict() {
-                                if let Some(Object::String(da)) = af_dict.get("DA") {
-                                    return Some(Self::decode_pdf_text_string(da));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        None
+        let root = self.held(self.trailer.as_dict()?.get("Root")?).ok()?;
+        let form = self.held(root.as_dict()?.get("AcroForm")?).ok()?;
+        own(form.as_dict()?)
     }
 
     /// Append text from non-widget annotations on a page.
@@ -9305,70 +8911,12 @@ impl PdfDocument {
     /// AP streams are content streams with their own /Resources. This creates
     /// a temporary TextExtractor, loads fonts from the AP stream resources,
     /// and extracts text spans from the decoded stream data.
-    fn extract_text_from_ap_stream(
+    pub(crate) fn extract_text_from_ap_stream(
         &self,
         page_index: usize,
         annot_dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
-        use crate::extractors::TextExtractor;
-
-        // Get /AP dictionary
-        let ap_obj = annot_dict.get("AP")?;
-        let ap = if let Some(r) = ap_obj.as_reference() {
-            self.load_object(r).ok()?
-        } else {
-            ap_obj.clone()
-        };
-        let ap_dict = ap.as_dict()?;
-
-        // Get /N (Normal appearance) — can be a stream ref or a dictionary of states
-        let n_obj = ap_dict.get("N")?;
-        let (n_stream, n_ref) = match n_obj {
-            Object::Reference(r) => (self.load_object(*r).ok()?, *r),
-            _ => return None, // N must be a reference to a stream
-        };
-
-        // Verify it's a stream (has a dict with stream data)
-        let n_dict = n_stream.as_dict()?;
-
-        // Decode the AP/N stream
-        let stream_data = match self.decode_stream_with_encryption(&n_stream, n_ref) {
-            Ok(data) => data,
-            Err(_) => return None,
-        };
-
-        // Quick check: does the stream contain text operators?
-        if !Self::may_contain_text(&stream_data) {
-            return None;
-        }
-
-        // Create a temporary text extractor for this AP stream
-        let mut extractor = TextExtractor::new();
-        extractor.set_appearance(page_index, n_ref);
-
-        // Load fonts from the AP/N stream's own /Resources. No resources on
-        // the AP stream — try the annotation's /DR or parent page resources
-        // — means we can't decode fonts, so bail.
-        {
-            let resources = n_dict.get("Resources")?;
-            let res_obj = if let Some(r) = resources.as_reference() {
-                self.load_object(r)
-                    .ok()
-                    .unwrap_or_else(|| resources.clone())
-            } else {
-                resources.clone()
-            };
-            extractor.set_resources(res_obj.clone());
-            extractor.set_document(self);
-            let _ = self.load_fonts(&res_obj, &mut extractor);
-        }
-
-        // Extract text spans from the AP stream
-        let spans = extractor.extract_text_spans(&stream_data).ok()?;
-        if spans.is_empty() {
-            return None;
-        }
-
+        let (spans, _) = self.appearance_runs(page_index, annot_dict, &mut { usize::MAX })?;
         // Collect span text
         let text: String = spans
             .iter()
@@ -9379,6 +8927,77 @@ impl PdfDocument {
             return None;
         }
         Some(text)
+    }
+
+    /// Modified by DocTwill: the runs that the normal appearance of an annotation paints, in its
+    /// own coordinates, and the form that paints them. `most` is the number of bytes to read.
+    pub(crate) fn appearance_runs(
+        &self,
+        page_index: usize,
+        annot_dict: &std::collections::HashMap<String, Object>,
+        most: &mut usize,
+    ) -> Option<(Vec<TextSpan>, Object)> {
+        use crate::extractors::TextExtractor;
+
+        if *most == 0 {
+            return None;
+        }
+        let (n_ref, n_stream) = self.look_of(annot_dict)?;
+
+        // Verify it's a stream (has a dict with stream data)
+        let n_dict = n_stream.as_dict()?;
+
+        // Decode the AP/N stream
+        let stream_data = match self.decode_stream_with_encryption(&n_stream, n_ref) {
+            Ok(data) => data,
+            Err(_) => return None,
+        };
+        // One that is too long takes the time to unpack it. Shorter ones behind it are read.
+        let whole = most.checked_sub(stream_data.len());
+        *most = whole.unwrap_or(most.saturating_sub(stream_data.len() / 16));
+        whole?;
+
+        // Quick check: does the stream contain text operators?
+        if !Self::may_contain_text(&stream_data) {
+            return None;
+        }
+
+        // Create a temporary text extractor for this AP stream
+        let mut extractor = TextExtractor::new();
+        extractor.set_appearance(page_index, n_ref);
+
+        // Load fonts from the AP/N stream's own /Resources.
+        {
+            let res_obj = match n_dict.get("Resources") {
+                Some(resources) => self
+                    .resolve_object(resources)
+                    .unwrap_or_else(|_| resources.clone()),
+                None => self.get_page_resources(page_index).ok()?,
+            };
+            extractor.set_resources(res_obj.clone());
+            extractor.set_document(self);
+            // Modified by DocTwill: a form keeps the fonts that its looks share (12.7.2).
+            let fonts = |resources: &Object| resources.as_dict()?.get("Font").map(|_| ());
+            if n_dict
+                .get("Resources")
+                .and_then(|_| fonts(&res_obj))
+                .is_none()
+            {
+                let form = self.catalog().ok().and_then(|root| {
+                    let form = root.as_dict()?.get("AcroForm")?;
+                    self.resolve_object(form).ok()
+                });
+                let shared = form.as_ref().and_then(|form| form.as_dict()?.get("DR"));
+                if let Some(shared) = shared {
+                    let _ = self.load_fonts(shared, &mut extractor);
+                }
+            }
+            let _ = self.load_fonts(&res_obj, &mut extractor);
+        }
+
+        // Extract text spans from the AP stream
+        let spans = extractor.extract_text_spans(&stream_data).ok()?;
+        (!spans.is_empty()).then_some((spans, n_stream))
     }
 
     /// Char-count capacity for what physically fits inside a widget
@@ -9406,47 +9025,16 @@ impl PdfDocument {
     /// extraction (and other content paths) so a single widget can't
     /// dump page-background prose or scrollable field internals into
     /// the page text.
-    fn truncate_to_widget_capacity(text: String, bbox: &crate::geometry::Rect) -> String {
+    pub(crate) fn truncate_to_widget_capacity(
+        text: String,
+        bbox: &crate::geometry::Rect,
+    ) -> String {
         let cap = Self::widget_text_capacity(bbox);
         let n = text.chars().count();
         if n <= cap {
             return text;
         }
         text.chars().take(cap).collect()
-    }
-
-    /// Walk /Parent chain to find inherited /FT (field type) value.
-    fn resolve_inherited_ft(
-        &self,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<String> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(ft) = parent_dict.get("FT").and_then(|o| o.as_name()) {
-                        return Some(ft.to_string());
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
     }
 
     /// Resolve an inheritable field entry (such as `/Opt`, `/V`, `/I`) on the
@@ -9457,28 +9045,26 @@ impl PdfDocument {
         dict: &std::collections::HashMap<String, Object>,
         key: &str,
     ) -> Option<Object> {
-        if let Some(obj) = dict.get(key) {
-            return self.deref_object(obj);
-        }
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
+        self.at_field_entry(dict, key, Object::clone)
+    }
+
+    /// Modified by DocTwill: the same for those who only look at the entry. The parent of thousands of
+    /// buttons names them all, so neither it nor the entry is copied.
+    pub(crate) fn at_field_entry<T>(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+        key: &str,
+        look: impl FnOnce(&Object) -> T,
+    ) -> Option<T> {
+        const PARENTS: usize = 10;
+        let mut parent: Option<Arc<Object>> = None;
+        for _ in 0..=PARENTS {
+            let entries = parent.as_ref().map_or(Some(dict), |own| own.as_dict())?;
+            if let Some(entry) = entries.get(key) {
+                return self.held(entry).ok().map(|entry| look(&entry));
             }
-            depth += 1;
-            let parent_obj = self.load_object(pref).ok()?;
-            let parent_dict = parent_obj.as_dict()?;
-            if let Some(obj) = parent_dict.get(key) {
-                return self.deref_object(obj);
-            }
-            parent_ref = match parent_dict.get("Parent") {
-                Some(Object::Reference(r)) => Some(*r),
-                _ => None,
-            };
+            let next = entries.get("Parent").and_then(Object::as_reference)?;
+            parent = Some(self.shared_object(next).ok()?);
         }
         None
     }
@@ -9489,46 +9075,49 @@ impl PdfDocument {
     /// Maps selected `/V` export values through `/Opt` `[export, display]`
     /// pairs so users see the rendered dropdown/listbox labels instead of raw
     /// export codes. Falls back to `/I` selected indices when `/V` is absent.
-    fn extract_choice_display_text(
+    ///
+    /// Modified by DocTwill: the list is looked at where it stands, for thousands of fields can share
+    /// one with thousands of entries. `most` is how many of them may still be compared.
+    pub(crate) fn extract_choice_display_text(
         &self,
         dict: &std::collections::HashMap<String, Object>,
+        most: &mut usize,
     ) -> Option<String> {
-        // Parse /Opt into (export_value, display_text) pairs.
-        let options: Vec<(String, String)> = match self.resolve_inherited_field_object(dict, "Opt")
-        {
-            Some(Object::Array(arr)) => arr
-                .iter()
-                .filter_map(|entry| {
-                    let resolved = self.deref_object(entry)?;
-                    match resolved {
-                        Object::Array(pair) if !pair.is_empty() => {
-                            let export = self
-                                .deref_object(&pair[0])
-                                .and_then(|o| Self::parse_string_value_static(Some(&o)))?;
-                            let display = pair
-                                .get(1)
-                                .and_then(|o| self.deref_object(o))
-                                .and_then(|o| Self::parse_string_value_static(Some(&o)))
-                                .unwrap_or_else(|| export.clone());
-                            Some((export, display))
-                        }
-                        other => {
-                            let text = Self::parse_string_value_static(Some(&other))?;
-                            Some((text.clone(), text))
-                        }
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
+        let chosen = |options: &Object| {
+            let options = options.as_array().map_or(&[][..], Vec::as_slice);
+            self.chosen_options(dict, options, most)
+        };
+        let chosen = self.at_field_entry(dict, "Opt", chosen);
+        chosen.unwrap_or_else(|| self.chosen_options(dict, &[], &mut 0))
+    }
+
+    fn chosen_options(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+        options: &[Object],
+        most: &mut usize,
+    ) -> Option<String> {
+        let text = |entry: &Object| {
+            let entry = self.held(entry).ok()?;
+            Self::parse_string_value_static(Some(&*entry))
+        };
+        // An entry is a text, or a pair of the value and the text that a viewer shows for it.
+        let value_and_text = |entry: &Object, shown: bool| {
+            let entry = self.held(entry).ok()?;
+            match entry.as_array().filter(|pair| !pair.is_empty()) {
+                Some(pair) if shown => pair.get(1).and_then(text).or_else(|| text(&pair[0])),
+                Some(pair) => text(&pair[0]),
+                None => text(&entry),
+            }
         };
 
-        let map_value = |raw: String| -> Option<String> {
-            let mapped = options
-                .iter()
-                .find(|(export, _)| export == &raw)
-                .map(|(_, display)| display.as_str())
-                .unwrap_or(raw.as_str());
-            let trimmed = mapped.trim();
+        let mut map_value = |raw: String| -> Option<String> {
+            let known = &options[..options.len().min(*most)];
+            let same = |entry: &Object| value_and_text(entry, false).as_ref() == Some(&raw);
+            let at = known.iter().position(same);
+            *most -= at.map_or(known.len(), |at| at + 1);
+            let mapped = at.and_then(|at| value_and_text(&options[at], true));
+            let trimmed = mapped.as_deref().unwrap_or(&raw).trim();
             if trimmed.is_empty() {
                 let raw_trim = raw.trim();
                 if raw_trim.is_empty() {
@@ -9576,7 +9165,8 @@ impl PdfDocument {
                 .filter_map(|idx_obj| match self.deref_object(idx_obj)? {
                     Object::Integer(i) if i >= 0 => options
                         .get(i as usize)
-                        .map(|(_, display)| display.trim().to_string())
+                        .and_then(|entry| value_and_text(entry, true))
+                        .map(|text| text.trim().to_string())
                         .filter(|s| !s.is_empty()),
                     _ => None,
                 })
@@ -9589,38 +9179,9 @@ impl PdfDocument {
         None
     }
 
-    /// Walk /Parent chain to find inherited /V value (PDF spec 12.7.3.1).
-    fn resolve_inherited_field_value(
-        &self,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<String> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(v) = Self::parse_string_value_static(parent_dict.get("V")) {
-                        return Some(v);
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
+    /// Modified by DocTwill: the text of a name or string, for the forms.
+    pub(crate) fn name_or_text(obj: &Object) -> Option<String> {
+        Self::parse_string_value_static(Some(obj))
     }
 
     /// Parse a string value from a PDF object with proper PDF string decoding.
@@ -9839,7 +9400,9 @@ impl PdfDocument {
         let has_latin = spans
             .iter()
             .any(|s| s.text.chars().any(|c| c.is_ascii_alphabetic()));
-        if !has_rtl {
+        if spans.iter().all(|s| s.rtl_place.is_some()) {
+            ordered.sort_by_key(|s| s.rtl_place);
+        } else if !has_rtl {
             // LTR multi-span MCID: left-to-right row-aware reading order.
             ordered.sort_by(|a, b| {
                 crate::utils::row_aware_span_cmp(a.bbox.y, a.bbox.x, b.bbox.y, b.bbox.x)
@@ -9973,7 +9536,8 @@ impl PdfDocument {
         let mut any_gated = false;
         let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(spans.len());
         for line in &lines {
-            if Self::rtl_line_needs_glyph_reorder(line) {
+            let ordered = line.iter().all(|s| s.rtl_place.is_some());
+            if !ordered && Self::rtl_line_needs_glyph_reorder(line) {
                 any_gated = true;
                 out.push(Self::merge_positioned_rtl_line(line));
             } else {
@@ -10054,6 +9618,7 @@ impl PdfDocument {
             let span_chars: Vec<char> = if (s.rtl_draw_logical
                 || crate::text::bidi::plain_hebrew(&s.text))
                 && !Self::has_rtl_origins(s)
+                && s.glyphs_as_read().is_none()
             {
                 Self::reverse_rtl_keeping_marks(&s.text).chars().collect()
             } else {
@@ -10224,7 +9789,10 @@ impl PdfDocument {
     /// Word-level reading order for pure RTL lines after layout.
     /// Individual Arabic and mixed runs have already been resolved from
     /// the painting positions, including separately positioned marks.
-    fn apply_rtl_logical_order_to_ordered_spans(spans: &mut [crate::pipeline::OrderedTextSpan]) {
+    fn apply_rtl_logical_order_to_ordered_spans(
+        spans: &mut [crate::pipeline::OrderedTextSpan],
+        columns: bool,
+    ) {
         use crate::text::rtl_detector::is_rtl_text;
         use crate::utils::safe_float_cmp;
 
@@ -10242,17 +9810,9 @@ impl PdfDocument {
         // dominantly right-to-left, re-sort by Y first so each visual line is
         // contiguous; Y-descending IS the reading order there. Mixed / LTR-
         // dominant pages keep the pipeline order so LTR runs are not disturbed.
-        let rtl_letters = spans
-            .iter()
-            .flat_map(|s| s.span.text.chars())
-            .filter(|c| is_rtl_text(*c as u32))
-            .count();
-        let latin_letters = spans
-            .iter()
-            .flat_map(|s| s.span.text.chars())
-            .filter(|c| c.is_ascii_alphabetic())
-            .count();
-        if rtl_letters > latin_letters.max(1) * 2 {
+        // Modified by DocTwill: not if its columns have been put one after the other.
+        let texts = spans.iter().map(|s| &*s.span.text);
+        if !columns && rtl_columns::reads_from_right(texts) {
             spans.sort_by(|a, b| safe_float_cmp(b.span.bbox.y, a.span.bbox.y));
         }
 
@@ -10279,6 +9839,16 @@ impl PdfDocument {
             let line = &mut spans[i..j];
 
             let has_rtl = line.iter().any(has_any_rtl);
+            if has_rtl && line.iter().all(|s| s.span.rtl_place.is_some()) {
+                // The extractor has read the whole line, with its numbers,
+                // signs and Latin words, from the places of its glyphs.
+                line.sort_by_key(|s| s.span.rtl_place);
+                for s in line.iter_mut() {
+                    s.span.bbox.y = anchor_y;
+                }
+                i = j;
+                continue;
+            }
             let has_latin = line
                 .iter()
                 .any(|s| s.span.text.chars().any(|c| c.is_ascii_alphabetic()));
@@ -10444,43 +10014,21 @@ impl PdfDocument {
         ordered: &mut Vec<crate::pipeline::OrderedTextSpan>,
         frame: Option<ReadingFrame>,
     ) {
-        use crate::annotation_types::AnnotationSubtype;
-        use crate::annotations::LinkAction;
-
-        let annots = match self.get_annotations(page_index) {
-            Ok(a) => a,
-            Err(_) => return,
-        };
-        let mut links: Vec<([f32; 4], std::sync::Arc<str>)> = Vec::new();
-        for a in &annots {
-            if a.subtype_enum != AnnotationSubtype::Link {
-                continue;
-            }
-            let uri = match &a.action {
-                Some(LinkAction::Uri(u)) if !u.is_empty() => {
-                    std::sync::Arc::<str>::from(u.as_str())
-                }
-                _ => continue,
-            };
-            if let Some(r) = a.rect {
-                let (x0, y0) = (r[0].min(r[2]) as f32, r[1].min(r[3]) as f32);
-                let (x1, y1) = (r[0].max(r[2]) as f32, r[1].max(r[3]) as f32);
-                let rect = match frame {
-                    Some(f) => {
-                        let mapped =
-                            f.map_rect(&crate::geometry::Rect::new(x0, y0, x1 - x0, y1 - y0));
-                        [
-                            mapped.x,
-                            mapped.y,
-                            mapped.x + mapped.width,
-                            mapped.y + mapped.height,
-                        ]
-                    }
-                    None => [x0, y0, x1, y1],
-                };
-                links.push((rect, uri));
-            }
-        }
+        let page = self
+            .get_page_ref(page_index)
+            .and_then(|id| self.load_object(id));
+        let page = page.ok();
+        let annots = page.as_ref().and_then(|page| page.as_dict()?.get("Annots"));
+        let links = annots.map_or_else(Vec::new, |annots| self.web_links(annots));
+        // Modified by DocTwill: one reader of the links for both ways to read a page.
+        let links: Vec<([f32; 4], std::sync::Arc<str>)> = links
+            .into_iter()
+            .map(|(area, address)| {
+                let area = frame.map_or(area, |f| f.map_rect(&area));
+                let sides = [area.x, area.y, area.x + area.width, area.y + area.height];
+                (sides, address.into())
+            })
+            .collect();
         if links.is_empty() {
             return;
         }
@@ -10496,15 +10044,31 @@ impl PdfDocument {
         let mut out: Vec<crate::pipeline::OrderedTextSpan> = Vec::with_capacity(ordered.len());
 
         for mut s in ordered.drain(..) {
+            // Modified by DocTwill: a blank has no words that lead anywhere. An
+            // area over nothing else made a link that nobody sees.
+            if s.span.text.trim().is_empty() {
+                out.push(s);
+                continue;
+            }
             let b = s.span.bbox;
             let (sx0, sy0, sx1, sy1) = (b.x, b.y, b.x + b.width, b.y + b.height);
+            // Modified by DocTwill: an area is drawn a little higher than its
+            // line and reaches into the next one. The middle of a line lies in
+            // the area of its link, or the middle of a flat area in the line.
+            let level = s.span.rotation_degrees.abs() < 1.0 && s.span.wmode == 0;
+            let within = |low: f32, high: f32, y: f32| low <= y && y <= high;
+            let own = |r: &[f32; 4]| {
+                !level
+                    || within(r[1], r[3], (sy0 + sy1) * 0.5)
+                    || within(sy0, sy1, (r[1] + r[3]) * 0.5)
+            };
             // Collect all link rects overlapping this span, with vertical overlap
             // and total overlap area.
             let mut overlapping: Vec<([f32; 4], f32, f32, &std::sync::Arc<str>)> = Vec::new();
             for (r, uri) in &links {
                 let wide = sx1.min(r[2]) - sx0.max(r[0]);
                 let high = sy1.min(r[3]) - sy0.max(r[1]);
-                if wide > 0.0 && high > 0.0 {
+                if wide > 0.0 && high > 0.0 && own(r) {
                     overlapping.push((*r, high, wide * high, uri));
                 }
             }
@@ -10606,6 +10170,16 @@ impl PdfDocument {
                         Vec::new();
                     for &(bi, ci, wx0, wx1, has_alnum) in &words {
                         let owner = word_owner(wx0, wx1);
+                        // Modified by DocTwill: the sign that ends the clause
+                        // behind a link, or the bracket that opens before it,
+                        // is none of its words if it stands beside the area.
+                        let of_text = !has_alnum
+                            && owner.is_none()
+                            && match runs.last() {
+                                Some(prev) => prev.2.is_some() && ".,;:!?)]".contains(chars[ci].1),
+                                None => "([".contains(chars[ci].1),
+                            };
+                        let has_alnum = has_alnum || of_text;
                         if let Some(prev) = runs.last_mut() {
                             if !has_alnum {
                                 continue;
@@ -10666,6 +10240,14 @@ impl PdfDocument {
                         out.push(s);
                         continue;
                     }
+                } else {
+                    // Modified by DocTwill: an area that begins over the blank
+                    // behind a word is the link of what follows. That of a word
+                    // lies over one of its letters at least.
+                    let letters = chars.iter().zip(&edges);
+                    let letters = letters.filter(|((_, c), _)| !c.is_whitespace());
+                    let middles: Vec<f32> = letters.map(|(_, (a, b))| (a + b) * 0.5).collect();
+                    overlapping.retain(|(r, ..)| middles.iter().any(|&x| within(r[0], r[2], x)));
                 }
             }
 
@@ -10796,9 +10378,15 @@ impl PdfDocument {
     /// Legitimate ActualText — the spec's hyphenation EXAMPLE `(c)`→`k-`,
     /// ligature/soft-hyphen substitution (NOTE 3), any real-character
     /// replacement — is alphanumeric and passes.
+    ///
+    /// Modified by DocTwill: so is a value that holds only a part of the words, as where Word gives
+    /// a run the first ones of its line. Glyphs that say the same again, as those of a shadow do,
+    /// are no other words.
     fn actual_text_is_destructive(replacement: &str, covered_glyphs: &str) -> bool {
-        covered_glyphs.chars().any(char::is_alphanumeric)
-            && !replacement.chars().any(char::is_alphanumeric)
+        let words =
+            |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+        let (said, shown) = (words(replacement), words(covered_glyphs));
+        shown.contains(&said) && !shown.replace(&said, "").is_empty()
     }
 
     fn actualtext_actions_for_page<F: Fn(&crate::structure::McidScope, u32) -> bool>(
@@ -10935,8 +10523,8 @@ impl PdfDocument {
         &self,
         page_index: u32,
     ) -> std::collections::HashSet<(crate::structure::McidScope, u32)> {
-        let cache = self.structure_content_cache.lock_or_recover();
-        let content = cache.as_ref().and_then(|pages| pages.get(&page_index));
+        let pages = self.structure_content_cache.get();
+        let content = pages.and_then(|pages| pages.get(&page_index));
         content
             .into_iter()
             .flatten()
@@ -10956,13 +10544,27 @@ impl PdfDocument {
             return Default::default();
         };
         let page = page_index as u32;
-        if self.structure_content_cache.lock_or_recover().is_none() {
-            let pages = crate::structure::traverse_structure_tree_all_pages(&tree);
-            *self.structure_content_cache.lock_or_recover() = Some(pages);
-        }
-        let cache = self.structure_content_cache.lock_or_recover();
-        let content = cache.as_ref().and_then(|pages| pages.get(&page));
+        let content = self.structure_content(&tree).get(&page);
         crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
+    }
+
+    /// Modified by DocTwill: the form fields of a page that the structure tree names.
+    pub(crate) fn tagged_fields(&self, page: usize) -> std::collections::HashSet<u32> {
+        let tree = self.struct_tree_trustworthy();
+        let content = tree.map(|tree| self.cached_mcid_order_for_page(&tree, page as u32));
+        let content = content.into_iter().flatten().map(|(_, content)| content);
+        content
+            .filter(|content| *content >= crate::extractors::forms::FIELD_CONTENT)
+            .collect()
+    }
+
+    /// Modified by DocTwill: the pages (0-based) on which the tags name a heading, so that the levels are the
+    /// author's. Ask after the pages have been read.
+    pub fn pages_with_tagged_headings(&self) -> HashSet<u32> {
+        let pages = self.structure_content_cache.get().into_iter().flatten();
+        let named =
+            pages.filter(|(_, parts)| parts.iter().any(|part| part.heading_level.is_some()));
+        named.map(|(page, _)| *page).collect()
     }
 
     /// Page's MCID reading order from the all-pages traversal cache
@@ -10974,14 +10576,8 @@ impl PdfDocument {
         struct_tree: &crate::structure::StructTreeRoot,
         page_index: u32,
     ) -> Vec<(crate::structure::McidScope, u32)> {
-        if self.structure_content_cache.lock_or_recover().is_none() {
-            let all_content = crate::structure::traverse_structure_tree_all_pages(struct_tree);
-            *self.structure_content_cache.lock_or_recover() = Some(all_content);
-        }
-        self.structure_content_cache
-            .lock_or_recover()
-            .as_ref()
-            .and_then(|c| c.get(&page_index))
+        self.structure_content(struct_tree)
+            .get(&page_index)
             .map(|content| {
                 content
                     .iter()
@@ -11070,15 +10666,11 @@ impl PdfDocument {
         }
 
         // Step 3: Get pre-computed ordered content for this page (O(1) lookup)
-        let ordered_content_owned: Vec<crate::structure::OrderedContent>;
-        let ordered_content = {
-            let cache = self.structure_content_cache.lock_or_recover();
-            ordered_content_owned = cache
-                .as_ref()
-                .and_then(|c| c.get(&(page_index as u32)))
-                .cloned()
-                .unwrap_or_default();
-            &ordered_content_owned as &[crate::structure::OrderedContent]
+        let ordered_content: &[crate::structure::OrderedContent] = {
+            let pages = self.structure_content_cache.get();
+            pages
+                .and_then(|pages| pages.get(&(page_index as u32)))
+                .map_or(&[], Vec::as_slice)
         };
 
         // Resolve struct-tree-scope `/ActualText` via the mcid-driven
@@ -11362,7 +10954,7 @@ impl PdfDocument {
     ///
     /// Vector of TextSpan objects in reading order
     pub fn extract_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
-        let (mut spans, drawings) = self.page_spans(page_index)?;
+        let (mut spans, PageRest { drawings, .. }) = self.page_spans(page_index)?;
         if !drawings.is_empty() {
             let side = spans.split_off(body_len(&spans));
             spans.extend(drawings.iter().flatten().cloned());
@@ -11374,21 +10966,22 @@ impl PdfDocument {
         Ok(spans)
     }
 
-    /// Body, diagonal lines and placed drawings for the document loader.
+    /// Body, diagonal lines, placed drawings and raised runs for the document
+    /// loader.
     pub fn page_layout(
         &self,
         page_index: usize,
-    ) -> Result<(Vec<TextSpan>, Vec<TextSpan>, Arc<Vec<Vec<TextSpan>>>)> {
-        let (mut spans, drawings) = self.page_spans(page_index)?;
+    ) -> Result<(Vec<TextSpan>, Vec<TextSpan>, PageRest)> {
+        let (mut spans, rest) = self.page_spans(page_index)?;
         let side = spans.split_off(body_len(&spans));
-        Ok((spans, side, drawings))
+        Ok((spans, side, rest))
     }
 
-    fn page_spans(&self, page_index: usize) -> Result<(Vec<TextSpan>, Arc<Vec<Vec<TextSpan>>>)> {
+    fn page_spans(&self, page_index: usize) -> Result<(Vec<TextSpan>, PageRest)> {
         // Serve repeat per-page extractions from cache (the converters reach
         // here twice per page; see `page_spans_cache`).
         if let Some(cached) = self.page_spans_cache.lock_or_recover().get(&page_index) {
-            return Ok(((*cached.0).clone(), Arc::clone(&cached.1)));
+            return Ok(((*cached.spans).clone(), cached.rest.clone()));
         }
         let pending = self
             .pending_spans
@@ -11402,12 +10995,19 @@ impl PdfDocument {
         if let Some(chars) = page.glyphs {
             self.cache_chars(page_index, chars);
         }
-        let spans = self.postprocess_spans(page_index, page.spans)?;
-        let drawings = Arc::new(page.drawings);
-        self.page_spans_cache
-            .lock_or_recover()
-            .insert(page_index, (Arc::new(spans.clone()), Arc::clone(&drawings)));
-        Ok((spans, drawings))
+        let spans = self.postprocess_spans(page_index, page.spans, &page.figures)?;
+        let rest = PageRest {
+            drawings: Arc::new(page.drawings),
+            raised: page.raised.map(Arc::new),
+        };
+        self.page_spans_cache.lock_or_recover().insert(
+            page_index,
+            PageSpans {
+                spans: Arc::new(spans.clone()),
+                rest: rest.clone(),
+            },
+        );
+        Ok((spans, rest))
     }
 
     /// Return the runs that can share page axes and those read separately.
@@ -11802,6 +11402,15 @@ impl PdfDocument {
         (count, fonts)
     }
 
+    /// Modified by DocTwill: the middles of the runs of a page whose signs have no letter.
+    pub(crate) fn unread_signs(&self, page_index: usize) -> Vec<crate::geometry::Point> {
+        let pages = self.unmapped_fonts.lock_or_recover();
+        let own = pages
+            .get(&page_index)
+            .and_then(|sources| sources.get(&None));
+        own.map(|source| source.places.clone()).unwrap_or_default()
+    }
+
     /// A missing word warrants reading the page again. An isolated sign
     /// still gets a warning but does not displace a good native reading.
     pub fn has_unreadable_run(&self, page: usize) -> bool {
@@ -11844,17 +11453,19 @@ impl PdfDocument {
         page_index: usize,
         appearance: Option<ObjectRef>,
         spans: &mut Vec<crate::layout::TextSpan>,
-        fonts: &[Option<Arc<crate::fonts::FontInfo>>],
+        fonts: &[Option<crate::fonts::PageFont>],
     ) {
         if !spans.iter().any(|s| s.text.contains('\u{fffd}')) {
             return;
         }
+        crate::fonts::torn_text::leave_out(spans, fonts);
         // Only test visibility for the warning. Running the page crop early
         // would change how unrelated runs on this page are grouped.
         let visible = self.on_page(page_index);
         let mut missing = Vec::new();
         let mut count = 0;
         let mut adjacent = false;
+        let mut places = Vec::new();
         let mut end: Option<(f32, f32, f32)> = None;
         spans.retain_mut(|span| {
             let prior = end.take();
@@ -11866,6 +11477,9 @@ impl PdfDocument {
                 return false;
             }
             count += span.text.matches('\u{fffd}').count();
+            if places.len() < 1_000 {
+                places.push(span.bbox.center());
+            }
             adjacent |= span.text.contains("\u{fffd}\u{fffd}");
             // Two show operators may meet at the same pen position.
             // Allow less than a word space, not a column or a new line.
@@ -11902,7 +11516,8 @@ impl PdfDocument {
             // Two operands must not silently become a single number. In
             // a run of signs, leave the original spacing alone.
             if span.text.chars().any(char::is_alphanumeric) {
-                span.text = span.text.trim_matches('\u{fffd}').replace('\u{fffd}', " ");
+                trim_unmapped(span);
+                span.text = span.text.replace('\u{fffd}', " ");
             } else {
                 span.text.retain(|c| c != '\u{fffd}');
             }
@@ -11919,6 +11534,7 @@ impl PdfDocument {
                         count,
                         fonts: missing,
                         adjacent,
+                        places,
                     },
                 );
         }
@@ -11928,11 +11544,12 @@ impl PdfDocument {
         &self,
         page_index: usize,
         raw_spans: Vec<crate::layout::TextSpan>,
+        figures: &[(usize, f32)],
     ) -> Result<Vec<crate::layout::TextSpan>> {
         let mut spans = raw_spans;
 
         self.drop_offpage_spans(page_index, &mut spans);
-        let side = spans.split_off(body_len(&spans));
+        let mut side = spans.split_off(body_len(&spans));
 
         // Recover decimal points mis-decoded as `¬` (U+00AC) in Computer-Modern
         // math subsets, where the `/Differences` names the decimal slot
@@ -11948,6 +11565,9 @@ impl PdfDocument {
         // Re-attach oversized lone leading capitals to their word before the
         // reading-order sort can strand them (drop-cap / table-title initials).
         Self::merge_drop_cap_initials(&mut spans);
+
+        // Modified by DocTwill: what a field shows stands in the lines of the page.
+        let joined = self.join_fields(page_index, &mut spans, &mut side);
 
         // Apply page /Rotate to span geometry BEFORE reading-order sorting.
         //
@@ -12018,59 +11638,12 @@ impl PdfDocument {
             }
         }
 
-        // Tategaki (vertical writing) intercept. Pages whose majority of
-        // spans were emitted under WMode 1 (font /Encoding ends in -V or
-        // the CMap declares /WMode 1) need right-to-left, top-to-bottom
-        // ordering. Row-aware / XY-cut sorts assume horizontal flow and
-        // scramble vertical text; per-span wmode lets us route just those
-        // pages through a tategaki comparator while leaving every existing
-        // horizontal corpus untouched.
-        let vertical_count = spans.iter().filter(|s| s.wmode == 1).count();
-        if !spans.is_empty() && vertical_count * 2 >= spans.len() {
-            // See `crate::utils::sort_vertical_tategaki` for the
-            // column-clustering algorithm and the total-order rationale.
-            spans = crate::utils::sort_vertical_tategaki(spans, |s| &s.bbox);
-        } else if let Some(ordered) = Self::sidebar_body_reading_order(&spans) {
-            // RW-1: narrow-sidebar + wide-body first pages (full-width title band
-            // over a metadata sidebar + body). Handled before the XY-cut so the
-            // title is not sliced along the body gutter (§14.8.3).
-            spans = ordered;
-        } else if Self::is_multi_column_page(&spans) {
-            use crate::pipeline::reading_order::{
-                ReadingOrderContext as ROContext, ReadingOrderStrategy, XYCutStrategy,
-            };
-            let strategy = XYCutStrategy::new();
-            let context = ROContext::new().with_page(page_index as u32);
-            // Clone needed: apply() takes ownership, and the Err branch
-            // falls back to sorting the original vec in place.
-            match strategy.apply(spans.clone(), &context) {
-                Ok(ordered) => {
-                    spans = ordered.into_iter().map(|o| o.span).collect();
-                }
-                Err(e) => {
-                    log::debug!(
-                        "XY-cut reading order failed on page {page_index} ({e}), \
-                         falling back to row-aware sort"
-                    );
-                    Self::sort_spans_by_snapped_rows(&mut spans);
-                    Self::reorder_rowspan_labels(&mut spans);
-                }
-            }
-        } else {
-            // Row-aware sort: Y-band descending (top→bottom), X ascending
-            // within a row.
-            //
-            // The row key is `snap_baselines_to_rows`, not each span's own
-            // baseline. Banding a baseline on its own puts a row that mixes
-            // font sizes into two rows: the larger run's baseline sits below
-            // the smaller run's by the difference in their descent, which on a
-            // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
-            // spacing itself, so the name banded with the row below the one it
-            // is printed on.
-            Self::sort_spans_by_snapped_rows(&mut spans);
-            // Lift multi-row-spanning labels to the top of their block.
-            Self::reorder_rowspan_labels(&mut spans);
-        }
+        // Modified by DocTwill: what stands above or below all words of the page
+        // itself does not decide how these are read.
+        let [above, below] = crate::extractors::forms::take_outside(&mut spans);
+        let mut spans = Self::in_reading_order(spans, page_index);
+        spans.splice(0..0, Self::in_reading_order(above, page_index));
+        spans.extend(Self::in_reading_order(below, page_index));
 
         // Per-span rotation firewall. Runs drawn with a rotated text matrix
         // (the vertical `arXiv:…` margin stamp, figure/axis labels, rotated
@@ -12101,7 +11674,7 @@ impl PdfDocument {
         // Annotation text is horizontal (rotation_degrees == 0), so on a 90°/270°
         // page it stays raw, matching the horizontal content spans above.
         let pre_annotation_len = spans.len();
-        spans.extend(self.annotation_content_spans(page_index));
+        spans.extend(self.annotation_content_spans(page_index, &joined));
         if let Some((rot, llx, lly, w, h)) = page_rotation {
             for s in spans[pre_annotation_len..].iter_mut() {
                 if s.rotation_degrees == 0.0 && !half_turn {
@@ -12158,7 +11731,9 @@ impl PdfDocument {
         // ground truth keeps in ASCII; gating on token-internal
         // context keeps the desired cases without regressing the
         // affiliation-block pages.
-        Self::apply_super_sub_script_substitutions(&mut spans);
+        // On a page that is turned round, what stood above is below.
+        let figures = if half_turn { &[] } else { figures };
+        Self::apply_super_sub_script_substitutions(&mut spans, figures);
 
         // Resolve spacing accents while the actual positions and design
         // advances of the page's glyphs are available.
@@ -12263,7 +11838,12 @@ impl PdfDocument {
             }
             *count -= 1;
         }
-        span.text = run.iter().rev().map(|c| c.char).collect();
+        let turned: String = run.iter().rev().map(|c| c.char).collect();
+        if span.rtl_place.is_some() && turned != span.text {
+            // Its line is in order, with what stands beside this run in view.
+            return false;
+        }
+        span.text = turned;
         span.char_x_offsets = run.iter().rev().map(|c| c.origin_x).collect();
         span.char_widths = run.iter().rev().map(|c| c.advance_width).collect();
         true
@@ -12327,27 +11907,7 @@ impl PdfDocument {
             _ => return,
         };
 
-        // Baseline index: char positions ordered by `origin_y`, so each span's
-        // baseline slice is a binary-searched range rather than a linear scan
-        // over every glyph on the page (that scan made this pass
-        // O(spans x chars) — the dominant per-page cost on long documents).
-        let mut by_y: Vec<u32> = (0..accurate.len() as u32).collect();
-        if slanted {
-            by_y.retain(|&i| !crate::layout::is_slanted(accurate[i as usize].rotation_degrees));
-        }
-        by_y.sort_by(|&a, &b| {
-            crate::utils::safe_float_cmp(
-                accurate[a as usize].origin_y,
-                accurate[b as usize].origin_y,
-            )
-        });
-        let ys: Vec<f32> = by_y
-            .iter()
-            .map(|&i| accurate[i as usize].origin_y)
-            .collect();
-        // Equal baselines are disjoint runs. Sort each once even if
-        // thousands of vertical columns revisit it, one glyph at a time.
-        let mut lines: HashMap<usize, Vec<&TextChar>> = HashMap::new();
+        let mut baselines = Baselines::new(&accurate, slanted);
 
         for i in 0..spans.len() {
             let (before, after) = spans.split_at_mut(i + 1);
@@ -12372,6 +11932,10 @@ impl PdfDocument {
             // Start clean: any offsets carried over via struct-update from a
             // source span must not be trusted for this (possibly edited) text.
             span.char_x_offsets.clear();
+            // Modified by DocTwill: the page has no glyphs for what a field shows.
+            if crate::extractors::forms::is_field(span) {
+                continue;
+            }
 
             if span.text.is_empty() {
                 continue;
@@ -12379,36 +11943,7 @@ impl PdfDocument {
 
             // Accurate chars sharing this span's baseline, left-to-right.
             let baseline_tol = 0.6 * span.font_size.max(1.0);
-            // Chars sharing this span's baseline, left-to-right. The y-sorted
-            // index brackets a candidate range; the exact `abs()` predicate then
-            // selects from it, so the result matches a full linear scan even
-            // where the bracket arithmetic rounds differently. The widened
-            // bracket keeps that range a superset. Ordering by
-            // (origin_x, source index) reproduces the previous stable
-            // filter-then-sort: ties on origin_x keep their `accurate` order.
-            let bracket = baseline_tol + baseline_tol.abs() * 1e-6 + f32::EPSILON;
-            let lo = ys.partition_point(|&y| y < span.bbox.y - bracket);
-            let hi = ys.partition_point(|&y| y <= span.bbox.y + bracket);
-            if lo == hi {
-                continue;
-            }
-            let mut separate = Vec::new();
-            let line = if ys[lo] == ys[hi - 1] && (ys[lo] - span.bbox.y).abs() <= baseline_tol {
-                lines.entry(lo).or_default()
-            } else {
-                &mut separate
-            };
-            if line.is_empty() {
-                let mut idx: Vec<_> = (lo..hi)
-                    .filter(|&p| (ys[p] - span.bbox.y).abs() <= baseline_tol)
-                    .map(|p| by_y[p])
-                    .collect();
-                let x = |p: u32| accurate[p as usize].origin_x;
-                idx.sort_unstable_by(|&a, &b| {
-                    crate::utils::safe_float_cmp(x(a), x(b)).then(a.cmp(&b))
-                });
-                line.extend(idx.into_iter().map(|p| &accurate[p as usize]));
-            }
+            let line = baselines.line(span.bbox.y, baseline_tol);
             if line.is_empty() {
                 continue;
             }
@@ -12436,9 +11971,28 @@ impl PdfDocument {
             if !span.rtl_keep_order && Self::stamp_hebrew_origins(span, &glyphs, line, start) {
                 continue;
             }
+            let cw = &span.char_widths;
+            let width_at = |i: usize| -> f32 {
+                if cw.len() == n {
+                    cw[i]
+                } else {
+                    span.bbox.width / n as f32
+                }
+            };
             let mut assigned: Vec<Option<f32>> = vec![None; n];
             let mut li = start;
+            // The glyphs that the last match went past.
+            let mut passed = 0..0;
             for (k, &g) in glyphs.iter().enumerate() {
+                // Added by DocTwill: an accent and its letter are drawn at one place, so either of
+                // them can be the first of the two there.
+                let accent = |c: char| crate::extractors::loose_accents::mark(c).is_some();
+                if !passed.is_empty() && (accent(g) || k > 0 && accent(glyphs[k - 1])) {
+                    if let Some(j) = passed.clone().find(|&j| line[j].char == g) {
+                        assigned[k] = Some(line[j].origin_x);
+                        continue;
+                    }
+                }
                 let mut j = li;
                 let mut steps = 0;
                 // A synthetic word-boundary space inserted by span merging has
@@ -12450,11 +12004,27 @@ impl PdfDocument {
                 while j < line.len() && steps < max_steps {
                     if line[j].char == g {
                         assigned[k] = Some(line[j].origin_x);
+                        passed = li..j;
                         li = j + 1;
                         break;
                     }
                     j += 1;
                     steps += 1;
+                }
+                // Modified by DocTwill: a field gives the box that is printed below it a sign of its
+                // own. The page still has another one in the same place.
+                if assigned[k].is_none() && crate::extractors::forms::is_state(g) {
+                    let known = (0..k).rev().take(8).find_map(|i| Some((i, assigned[i]?)));
+                    let known = known.or((k <= 8).then_some((0, span.bbox.x)));
+                    let place = known.map(|(i, x)| x + (i..k).map(width_at).sum::<f32>());
+                    let there = |c: &&TextChar| {
+                        !c.char.is_whitespace()
+                            && place.is_some_and(|x| (c.origin_x - x).abs() < 0.25 * span.font_size)
+                    };
+                    if let Some(j) = line[li..].iter().take(6).position(there) {
+                        assigned[k] = Some(line[li + j].origin_x);
+                        li += j + 1;
+                    }
                 }
             }
 
@@ -12464,20 +12034,19 @@ impl PdfDocument {
                 // < 60% matched
                 continue;
             }
+            // A script that was put on the line of its letter keeps its glyphs
+            // where they are drawn, too far off to be in `line`. The first
+            // equal glyph then stands behind the end of the run, in another one.
+            let end = span.bbox.x + span.bbox.width + 0.5;
+            if assigned.iter().flatten().next().is_some_and(|x| *x > end) {
+                continue;
+            }
 
             // Fill the gaps: each unmatched glyph takes the nearest preceding
             // anchor plus the prefix sum of the (locally accurate) char_widths
             // between them; if there is no preceding anchor, walk back from the
             // nearest following one. Over the short spans between anchors the
             // cumulative drift these interpolations reintroduce is sub-point.
-            let cw = &span.char_widths;
-            let width_at = |i: usize| -> f32 {
-                if cw.len() == n {
-                    cw[i]
-                } else {
-                    span.bbox.width / n as f32
-                }
-            };
             let mut offs = vec![0.0f32; n];
             // forward pass from preceding anchors
             let mut last: Option<(usize, f32)> = None;
@@ -12501,6 +12070,9 @@ impl PdfDocument {
                 }
             }
             span.char_x_offsets = offs;
+        }
+        if !half_turn {
+            crate::extractors::loose_accents::join(spans, &accurate);
         }
     }
 
@@ -12612,7 +12184,13 @@ impl PdfDocument {
     /// or single-letter superscript callouts (e.g. footnote "a")
     /// fall through unchanged so the existing citation-handling
     /// path stays in control.
-    fn apply_super_sub_script_substitutions(spans: &mut [crate::layout::TextSpan]) {
+    ///
+    /// Modified by DocTwill: `figures` tells how far the runs that were put on
+    /// the line of their word were drawn above it, by number.
+    fn apply_super_sub_script_substitutions(
+        spans: &mut [crate::layout::TextSpan],
+        figures: &[(usize, f32)],
+    ) {
         fn super_for_char(c: char) -> Option<char> {
             Some(match c {
                 '0' => '\u{2070}',
@@ -12673,7 +12251,7 @@ impl PdfDocument {
         sorted_by_y
             .sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.y, spans[b].bbox.y));
         let band_anchor = Self::compute_band_anchors(spans, &sorted_by_y, LINE_BAND_PT);
-        // Spatial index: bucket spans by Y-band so `span_is_token_internal`
+        // Spatial index: bucket spans by Y-band so `rise_in_token`
         // queries only nearby spans instead of all of them (its same-line
         // neighbour scan was O(n) per candidate → O(n²) on dense pages).
         let y_index = Self::build_y_band_index(spans, LINE_BAND_PT);
@@ -12690,8 +12268,9 @@ impl PdfDocument {
             if !raised && !lowered {
                 continue;
             }
-            let map: fn(char) -> Option<char> = if raised { super_for_char } else { sub_for_char };
-            if spans[i].text.is_empty() || !spans[i].text.chars().all(|c| map(c).is_some()) {
+            if spans[i].text.is_empty()
+                || !spans[i].text.chars().all(|c| super_for_char(c).is_some())
+            {
                 continue;
             }
             // Leave a signed numeric exponent (scientific unit notation such as
@@ -12715,9 +12294,25 @@ impl PdfDocument {
             // runs keeps the chemistry / exponent cases that the
             // GT does want as Unicode (S², H₂O, k₁) and skips the
             // trailing footnote callouts.
-            if !Self::span_is_token_internal(spans, i, &y_index, LINE_BAND_PT) {
+            let Some(above) = Self::rise_in_token(spans, i, &y_index, LINE_BAND_PT) else {
                 continue;
-            }
+            };
+            // Modified by DocTwill: the largest letters within four points can
+            // be those of the column beside this one, or the pieces of a bracket
+            // around two lines. The word before the run tells its side.
+            let level = curr_fs * 0.05;
+            let above = match above.abs() > level {
+                true => above,
+                false => figures
+                    .binary_search_by_key(&spans[i].sequence, |(number, _)| *number)
+                    .map_or(0.0, |at| figures[at].1),
+            };
+            let map: fn(char) -> Option<char> = match above.abs() > level {
+                true if above > 0.0 => super_for_char,
+                true => sub_for_char,
+                // It stands on the line of that word.
+                false => continue,
+            };
             let substituted: String = spans[i].text.chars().map(|c| map(c).unwrap()).collect();
             spans[i].text = substituted;
         }
@@ -12819,12 +12414,14 @@ impl PdfDocument {
         (k - 2..=k + 2).flat_map(move |b| y_index.get(&b).into_iter().flatten().copied())
     }
 
-    fn span_is_token_internal(
+    /// Modified by DocTwill: how far it stands above the word before it, or
+    /// `None` without such neighbours.
+    fn rise_in_token(
         spans: &[crate::layout::TextSpan],
         i: usize,
         y_index: &HashMap<i32, Vec<usize>>,
         band: f32,
-    ) -> bool {
+    ) -> Option<f32> {
         let curr = &spans[i];
         let curr_y = curr.bbox.y;
         let curr_x = curr.bbox.x;
@@ -12836,7 +12433,7 @@ impl PdfDocument {
             .max(1.0);
         let neighbour_fs_min = body_fs * 0.85;
         let max_em = body_fs;
-        let mut has_left = false;
+        let mut left: Option<(f32, f32)> = None;
         let mut has_right = false;
         for j in Self::y_band_candidates(y_index, curr_y, band) {
             if j == i {
@@ -12864,7 +12461,10 @@ impl PdfDocument {
                     .next_back()
                     .is_some_and(|c| c.is_alphabetic())
             {
-                has_left = true;
+                let gap = dx_left.abs();
+                if left.is_none_or(|(least, _)| gap < least) {
+                    left = Some((gap, curr_y - s.bbox.y));
+                }
             }
             let dx_right = s.bbox.x - curr_right;
             if s.bbox.x > curr_x
@@ -12875,7 +12475,7 @@ impl PdfDocument {
                 has_right = true;
             }
         }
-        has_left && has_right
+        left.filter(|_| has_right).map(|(_, above)| above)
     }
 
     /// Return all extraction warnings accumulated since this document was opened.
@@ -12984,6 +12584,15 @@ impl PdfDocument {
 
     pub(crate) fn note_incomplete_operands(&self) {
         self.incomplete_operands.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_unread_rest(&self, page: usize) {
+        self.unread_rest.lock_or_recover().insert(page);
+    }
+
+    /// The pages whose text was read up to the limit of operators only.
+    pub fn unread_rest(&self) -> Vec<usize> {
+        self.unread_rest.lock_or_recover().iter().copied().collect()
     }
 
     /// A text or form stream contained an unclosed array or dictionary.
@@ -13302,7 +12911,7 @@ impl PdfDocument {
                 close(run_start, x, &mut corridors, &mut best_w, &mut best_mid);
                 in_run = false;
             }
-            x += step;
+            x = Self::beyond(x, step)?;
         }
         if in_run {
             close(run_start, hi, &mut corridors, &mut best_w, &mut best_mid);
@@ -13731,7 +13340,10 @@ impl PdfDocument {
     /// corpus discriminator PDFs (see `examples/classify_probe.rs`). Returns the
     /// gutter X on accept, else `None` (caller keeps prior behaviour).
     fn classifier_column_gutter(spans: &[crate::layout::TextSpan]) -> Option<f32> {
-        Self::classifier_columns(spans).map(|(gutter, ..)| gutter)
+        let (gutter, left, right) = Self::classifier_columns(spans)?;
+        // A half with a gutter of its own is no column: the page has more than two.
+        let parted = |half: &[usize]| Self::gutter_within(spans, half, 1).is_some();
+        (!parted(&left) && !parted(&right)).then_some(gutter)
     }
 
     /// The same gutter with the spans on its left and on its right.
@@ -13857,10 +13469,19 @@ impl PdfDocument {
                 }
             }
         }
-        let inside = starts
+        // Modified by DocTwill: without the boxes to tick before them.
+        let words = starts
             .iter()
-            .filter(|start| start.text.trim_start().starts_with(char::is_lowercase));
+            .map(|&run| crate::extractors::forms::words_of(run).1);
+        let inside = words.filter(|words| words.starts_with(char::is_lowercase));
         2 * inside.count() > starts.len()
+    }
+
+    /// The next place of a scan across a page. There is none where the numbers stand further
+    /// apart than a step: a scan at 100,000,000,000 points would stay where it is for ever.
+    fn beyond(x: f32, step: f32) -> Option<f32> {
+        let next = x + step;
+        (next > x).then_some(next)
     }
 
     /// The gutter in the middle of some column-content spans between two
@@ -13931,7 +13552,7 @@ impl PdfDocument {
                 }
                 in_run = false;
             }
-            x += step;
+            x = Self::beyond(x, step)?;
         }
         if in_run {
             let w = hi - run_start;
@@ -14245,14 +13866,20 @@ impl PdfDocument {
         // consecutive same-baseline spans into one line. That is what splices a
         // right column into the middle of a left column's sentence —
         // `is a less toxic properties against several RNA viruses`.
-        match Self::prose_two_column_gutter(spans).or_else(|| Self::classifier_column_gutter(spans))
-        {
+        match Self::gutter_of_two_columns(spans) {
             Some(gutter_x) => {
-                Self::reorder_column_major_with_bands(spans, gutter_x, None);
+                Self::reorder_column_major_with_bands(spans, gutter_x, None, false);
                 true
             }
             None => false,
         }
+    }
+
+    /// The gutter of a two-column body.
+    ///
+    /// Added by DocTwill.
+    fn gutter_of_two_columns(spans: &[TextSpan]) -> Option<f32> {
+        Self::prose_two_column_gutter(spans).or_else(|| Self::classifier_column_gutter(spans))
     }
 
     /// Reorder a confirmed two-column-prose page **column-major with band
@@ -14264,11 +13891,13 @@ impl PdfDocument {
     /// block position, so a mid-body heading is NOT split across the gutter.
     ///
     /// With the `gutter` that stands at `gutter_x` each half is put in order by
-    /// the gutters that it holds, and a column that runs on stays whole.
+    /// the gutters that it holds, and a column that runs on stays whole. The right
+    /// column comes first if the page is read `from_right`.
     fn reorder_column_major_with_bands(
         spans: &mut Vec<crate::layout::TextSpan>,
         gutter_x: f32,
         gutter: Option<&Gutter>,
+        from_right: bool,
     ) {
         use crate::layout::TextSpan;
         let ink_left = |s: &TextSpan| -> f32 {
@@ -14326,8 +13955,14 @@ impl PdfDocument {
         });
         let mut out: Vec<TextSpan> = Vec::with_capacity(src.len());
         let mut col_buf: Vec<TextSpan> = Vec::new();
-        let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>| {
+        // `next` is the place of the full-width line that follows.
+        let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>, next: Option<f32>| {
             if buf.is_empty() {
+                return;
+            }
+            // Added by DocTwill: a table or verses between the columns.
+            if from_right && !rtl_columns::in_columns(buf, gutter_x) {
+                out.append(buf);
                 return;
             }
             // A full line-height, used to decide when a block sits clearly
@@ -14364,36 +13999,36 @@ impl PdfDocument {
             let left_bottom = bottom_y(&left);
             // A column that runs on below the end of the other one is a column
             // still, as on the last page of an article. The block stands apart
-            // from it, by more than a blank line between two paragraphs.
-            let apart = |column: &[TextSpan], bottom: f32| {
-                if gutter.is_none() {
-                    return true;
-                }
+            // from it, by more than a blank line between two paragraphs. So does
+            // the title of a full-width text, which stands nearer to that text.
+            let apart = |column: &[TextSpan], bottom: f32| -> Option<f32> {
                 let mut lines: Vec<f32> = column.iter().map(|s| s.bbox.y).collect();
                 lines.sort_by(|a, b| b.total_cmp(a));
                 lines.dedup_by(|lower, upper| *upper - *lower <= 3.0);
                 let below = lines.partition_point(|y| *y >= bottom - line_h);
-                if below == 0 || below == lines.len() {
-                    return true;
+                if below == 0 {
+                    return lines.first().copied();
                 }
-                let over = lines[below - 1] - lines[below];
                 let mut steps: Vec<f32> = lines.windows(2).map(|w| w[0] - w[1]).collect();
                 steps.sort_by(f32::total_cmp);
-                over > 2.2 * steps[steps.len() / 2]
+                let usual = *steps.get(steps.len() / 2)?;
+                let under = lines.last().zip(next).map(|(last, next)| last - next);
+                let begins = |&k: &usize| {
+                    let over = lines[k - 1] - lines[k];
+                    let nearer = under.is_some_and(|under| over > under);
+                    over > 2.2 * usual && (k == below || nearer)
+                };
+                (below..lines.len()).find(begins).map(|k| lines[k])
             };
             let mut trailing: Vec<TextSpan> = Vec::new();
-            if right.len() >= 2 && apart(&left, right_bottom) {
-                left.retain(|s| {
-                    let below = s.bbox.y < right_bottom - line_h;
-                    if below {
-                        trailing.push(s.clone());
-                    }
-                    !below
-                });
-            }
-            if left.len() >= 2 && apart(&right, left_bottom) {
-                right.retain(|s| {
-                    let below = s.bbox.y < left_bottom - line_h;
+            let (lefts, rights) = (left.len(), right.len());
+            for (column, others, bottom) in [
+                (&mut left, rights, right_bottom),
+                (&mut right, lefts, left_bottom),
+            ] {
+                let top = apart(column, bottom).filter(|_| others >= 2);
+                column.retain(|s| {
+                    let below = top.is_some_and(|top| s.bbox.y <= top);
                     if below {
                         trailing.push(s.clone());
                     }
@@ -14407,8 +14042,11 @@ impl PdfDocument {
             let within_right = gutter.and_then(|gutter| gutter.right.as_deref());
             for (half, within) in [(&mut left, within_left), (&mut right, within_right)] {
                 if let Some(within) = within {
-                    Self::reorder_column_major_with_bands(half, within.x, Some(within));
+                    Self::reorder_column_major_with_bands(half, within.x, Some(within), from_right);
                 }
+            }
+            if from_right {
+                std::mem::swap(&mut left, &mut right);
             }
             out.append(&mut left);
             out.append(&mut right);
@@ -14477,13 +14115,13 @@ impl PdfDocument {
             if is_band {
                 // Full-width band row: flush the columns above it, then emit the
                 // band whole (left→right), keeping it out of the column stream.
-                flush(&mut col_buf, &mut out);
+                flush(&mut col_buf, &mut out, Some(y0));
                 out.append(&mut row);
             } else {
                 col_buf.append(&mut row);
             }
         }
-        flush(&mut col_buf, &mut out);
+        flush(&mut col_buf, &mut out, None);
         *spans = out;
     }
 
@@ -15051,6 +14689,70 @@ impl PdfDocument {
         multi_gap_lines * 2 <= eff_lines
     }
 
+    /// Put the runs of a page, or of a part of it, into reading order.
+    // Modified by DocTwill: a function, for the parts of a page.
+    fn in_reading_order(
+        mut spans: Vec<crate::layout::TextSpan>,
+        page_index: usize,
+    ) -> Vec<crate::layout::TextSpan> {
+        // Tategaki (vertical writing) intercept. Pages whose majority of
+        // spans were emitted under WMode 1 (font /Encoding ends in -V or
+        // the CMap declares /WMode 1) need right-to-left, top-to-bottom
+        // ordering. Row-aware / XY-cut sorts assume horizontal flow and
+        // scramble vertical text; per-span wmode lets us route just those
+        // pages through a tategaki comparator while leaving every existing
+        // horizontal corpus untouched.
+        let vertical_count = spans.iter().filter(|s| s.wmode == 1).count();
+        if !spans.is_empty() && vertical_count * 2 >= spans.len() {
+            // See `crate::utils::sort_vertical_tategaki` for the
+            // column-clustering algorithm and the total-order rationale.
+            spans = crate::utils::sort_vertical_tategaki(spans, |s| &s.bbox);
+        } else if let Some(ordered) = Self::sidebar_body_reading_order(&spans) {
+            // RW-1: narrow-sidebar + wide-body first pages (full-width title band
+            // over a metadata sidebar + body). Handled before the XY-cut so the
+            // title is not sliced along the body gutter (§14.8.3).
+            spans = ordered;
+        } else if Self::is_multi_column_page(&spans) {
+            use crate::pipeline::reading_order::{
+                ReadingOrderContext as ROContext, ReadingOrderStrategy, XYCutStrategy,
+            };
+            let strategy = XYCutStrategy::new();
+            let context = ROContext::new().with_page(page_index as u32);
+            // Clone needed: apply() takes ownership, and the Err branch
+            // falls back to sorting the original vec in place.
+            match strategy.apply(spans.clone(), &context) {
+                Ok(ordered) => {
+                    spans = ordered.into_iter().map(|o| o.span).collect();
+                }
+                Err(e) => {
+                    log::debug!(
+                        "XY-cut reading order failed on page {page_index} ({e}), \
+                         falling back to row-aware sort"
+                    );
+                    Self::sort_spans_by_snapped_rows(&mut spans);
+                }
+            }
+        } else {
+            // Row-aware sort: Y-band descending (top→bottom), X ascending
+            // within a row.
+            //
+            // The row key is `snap_baselines_to_rows`, not each span's own
+            // baseline. Banding a baseline on its own puts a row that mixes
+            // font sizes into two rows: the larger run's baseline sits below
+            // the smaller run's by the difference in their descent, which on a
+            // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
+            // spacing itself, so the name banded with the row below the one it
+            // is printed on.
+            //
+            // Modified by DocTwill: every run stays where it stands. A run
+            // between two rows was taken for a label of several rows here and
+            // went to the first of them. Most of them were lines of a paragraph,
+            // raised endings and the first column of a table without rules.
+            Self::sort_spans_by_snapped_rows(&mut spans);
+        }
+        spans
+    }
+
     /// RW-1: reading order for a **narrow-sidebar + wide-body** page (the MDPI /
     /// academic first-page layout: a full-width title band on top, a narrow left
     /// metadata column — Citation / Editor / Received / copyright — beside a wide
@@ -15069,148 +14771,232 @@ impl PdfDocument {
     fn sidebar_body_reading_order(
         spans: &[crate::layout::TextSpan],
     ) -> Option<Vec<crate::layout::TextSpan>> {
-        use crate::utils::safe_float_cmp;
         if spans.len() < 30 {
             return None;
         }
-        let x_min = spans.iter().map(|s| s.bbox.left()).fold(f32::MAX, f32::min);
-        let x_max = spans
-            .iter()
-            .map(|s| s.bbox.right())
-            .fold(f32::MIN, f32::max);
-        let y_min = spans.iter().map(|s| s.bbox.top()).fold(f32::MAX, f32::min);
-        let y_max = spans
-            .iter()
-            .map(|s| s.bbox.bottom())
-            .fold(f32::MIN, f32::max);
+        Self::sidebar_beside(spans, Some(&mut None))
+    }
+
+    /// The order of the first page of a paper that has its side column beside the abstract alone, and the
+    /// text below them in columns. A white band over the whole width parts the two. What stands above it
+    /// is read as a page of its own, with the side column last, and the text behind it. None for every
+    /// other page.
+    fn beside_abstract(spans: &[crate::layout::TextSpan]) -> Option<Vec<crate::layout::TextSpan>> {
+        if spans.len() < 30 {
+            return None;
+        }
+        // The place of the first line of a further column.
+        let mut text = None;
+        if Self::sidebar_beside(spans, Some(&mut text)).is_some() {
+            return None;
+        }
+        let y = text?;
+        let mut rows: Vec<(f32, f32)> = (spans.iter())
+            .filter(|s| s.rotation_degrees == 0.0 && !s.text.trim().is_empty())
+            .map(|s| (s.bbox.y, s.font_size))
+            .collect();
+        rows.sort_by(|a, b| crate::utils::safe_float_cmp(a.1, b.1));
+        let em = rows.get(rows.len() / 2)?.1;
+        rows.sort_by(|a, b| crate::utils::safe_float_cmp(b.0, a.0));
+        // The first column can begin with a title above that line. From there on up to the band one line
+        // follows the other.
+        let line = rows.iter().position(|row| row.0 <= y)?;
+        let apart = |at: &usize| rows[at - 1].0 - rows[*at].0 > 2.0 * em;
+        let first = (1..=line).rev().find(apart)?;
+        let band = (rows[first - 1].0 + rows[first].0) / 2.0;
+        let above = |s: &&crate::layout::TextSpan| s.rotation_degrees == 0.0 && s.bbox.y > band;
+        let upper: Vec<_> = spans.iter().filter(above).cloned().collect();
+        let mut out = Self::sidebar_beside(&upper, None)?;
+        let mut lower: Vec<_> = spans.iter().filter(|s| !above(s)).cloned().collect();
+        if !Self::reorder_two_column_prose(&mut lower) {
+            lower = Self::in_columns(lower)?;
+        }
+        out.extend(lower);
+        Some(out)
+    }
+
+    /// The order of a page with a side column. `text` becomes the place of the first line of a further
+    /// column, if the page has one. Without it these are the runs above the columns of the text.
+    fn sidebar_beside(
+        spans: &[crate::layout::TextSpan],
+        text: Option<&mut Option<f32>>,
+    ) -> Option<Vec<crate::layout::TextSpan>> {
+        use crate::utils::safe_float_cmp;
+        // Text that runs up the page, as on a strip at its edge, says nothing about
+        // its columns.
+        let upright = || spans.iter().filter(|s| s.rotation_degrees == 0.0);
+        let x_min = upright().map(|s| s.bbox.left()).fold(f32::MAX, f32::min);
+        let x_max = upright().map(|s| s.bbox.right()).fold(f32::MIN, f32::max);
+        let y_min = upright().map(|s| s.bbox.top()).fold(f32::MAX, f32::min);
+        let y_max = upright().map(|s| s.bbox.bottom()).fold(f32::MIN, f32::max);
         let width = (x_max - x_min).max(1.0);
         let height = (y_max - y_min).max(1.0);
         if !(width.is_finite() && height.is_finite()) {
             return None;
         }
 
-        // Cluster spans into baseline lines (top→bottom).
-        let mut order: Vec<usize> = (0..spans.len()).collect();
-        order.sort_by(|&a, &b| {
-            safe_float_cmp(spans[b].bbox.bottom(), spans[a].bbox.bottom())
-                .then_with(|| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()))
-        });
-        struct Line {
-            top_y: f32,
-            min_left: f32,
-            max_right: f32,
-            members: Vec<usize>,
-        }
-        let mut lines: Vec<Line> = Vec::new();
-        for &i in &order {
-            let s = &spans[i];
-            let h = (s.bbox.bottom() - s.bbox.top()).abs().max(1.0);
-            match lines.last_mut() {
-                Some(l) if (l.top_y - s.bbox.bottom()).abs() <= h * 0.6 => {
-                    l.min_left = l.min_left.min(s.bbox.left());
-                    l.max_right = l.max_right.max(s.bbox.right());
-                    l.members.push(i);
+        // Cluster spans into baseline lines (top→bottom). The baseline and not the
+        // upper edge, which is lower for the small number behind a name.
+        let in_lines = |mut order: Vec<usize>| {
+            order.sort_by(|&a, &b| {
+                safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y)
+                    .then_with(|| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()))
+            });
+            let mut lines: Vec<Vec<usize>> = Vec::new();
+            for &i in &order {
+                let s = &spans[i];
+                let h = s.bbox.height.abs().max(1.0);
+                // Two runs on one baseline are on one line, however small the second one is.
+                let below = |at: usize| spans[at].bbox.y - s.bbox.y;
+                match lines.last_mut() {
+                    Some(line)
+                        if below(line[0]) <= h * 0.6 || below(line[line.len() - 1]) <= 0.05 =>
+                    {
+                        line.push(i)
+                    }
+                    _ => lines.push(vec![i]),
                 }
-                _ => lines.push(Line {
-                    top_y: s.bbox.bottom(),
-                    min_left: s.bbox.left(),
-                    max_right: s.bbox.right(),
-                    members: vec![i],
-                }),
             }
-        }
+            lines
+        };
+        let mut order: Vec<usize> = (0..spans.len()).collect();
+        order.retain(|&i| spans[i].rotation_degrees == 0.0);
+        let lines = in_lines(order);
         if lines.len() < 12 {
             return None;
         }
 
-        // Find the body-column left edge: the most common line-start that sits
+        // The parts of a line that stand apart, each with its edges and the size of its
+        // letters: `wide` em from each other, or half an em if the letters differ in size,
+        // as those of a side column and of the body do.
+        struct Part {
+            left: f32,
+            right: f32,
+            em: f32,
+            /// Its place in the runs of the line.
+            runs: std::ops::Range<usize>,
+        }
+        let parts = |line: &[usize], wide: f32| {
+            let mut runs = line.to_vec();
+            runs.retain(|&i| !spans[i].text.trim().is_empty());
+            runs.sort_by(|&a, &b| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()));
+            let mut parts: Vec<Part> = Vec::new();
+            for (at, s) in runs.iter().map(|&i| &spans[i]).enumerate() {
+                let (left, right, em) = (s.bbox.left(), s.bbox.right(), s.font_size);
+                if let Some(last) = parts.last_mut() {
+                    let (gap, big) = (left - last.right, last.em.max(em));
+                    let alike = (last.em - em).abs() <= big * 0.1;
+                    if gap < big * wide && (alike || gap < big * 0.5) {
+                        (last.right, last.em) = (last.right.max(right), big);
+                        last.runs.end = at + 1;
+                        continue;
+                    }
+                }
+                let runs = at..at + 1;
+                parts.push(Part {
+                    left,
+                    right,
+                    em,
+                    runs,
+                });
+            }
+            (runs, parts)
+        };
+
+        const BIN: f32 = 5.0;
+        // The first line of a column. A line above it can begin near its edge by chance, but none of
+        // the next two begins at the same place then.
+        let first = |rows: &[Vec<Part>], edge: f32| {
+            let near = edge - 1.0..=edge + BIN + 1.0;
+            let begins = |row: &Vec<Part>| row.iter().map(|p| p.left).find(|x| near.contains(x));
+            let starts = (rows.iter().enumerate()).filter_map(|(at, row)| Some((at, begins(row)?)));
+            let starts: Vec<(usize, f32)> = starts.collect();
+            let goes_on = |&at: &usize| {
+                let same = |next: &(usize, f32)| (next.1 - starts[at].1).abs() <= 2.0;
+                starts[at + 1..].iter().take(2).any(same)
+            };
+            let found = (0..starts.len()).find(goes_on);
+            found.map(|at| starts[at].0)
+        };
+        let height_of = |edge: f32| {
+            let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 0.75).1).collect();
+            first(&rows, edge).map(|at| spans[lines[at][0]].bbox.y)
+        };
+
+        // Find the body-column left edge: the most common start of a part that sits
         // well right of the page left margin (excludes the sidebar/title cluster
-        // anchored at x_min). The gutter is just left of it.
-        let body_left = {
-            const BIN: f32 = 5.0;
-            let nbins = ((width / BIN).ceil() as usize).clamp(1, 4096);
-            let mut hist = vec![0usize; nbins];
-            for l in &lines {
-                if l.min_left > x_min + width * 0.10 {
-                    let b = (((l.min_left - x_min) / BIN) as usize).min(nbins - 1);
-                    hist[b] += 1;
+        // anchored at x_min). A start with a part left of it counts twice: below the
+        // side column the text can begin further left. The gutter is just left of it.
+        let nbins = ((width / BIN).ceil() as usize).clamp(1, 4096);
+        let mut hist = vec![(0usize, 0usize); nbins];
+        for line in &lines {
+            for (at, part) in parts(line, 0.75).1.iter().enumerate() {
+                if part.left > x_min + width * 0.10 {
+                    let bin = (((part.left - x_min) / BIN) as usize).min(nbins - 1);
+                    hist[bin] = (hist[bin].0 + 1, hist[bin].1 + 1 + usize::from(at > 0));
                 }
             }
-            let (peak, &cnt) = hist.iter().enumerate().max_by_key(|(_, &c)| c)?;
-            if cnt < 5 {
-                return None; // no consistent body-column start
-            }
-            x_min + peak as f32 * BIN
-        };
+        }
+        let (peak, &(count, weight)) = hist.iter().enumerate().max_by_key(|(_, bin)| bin.1)?;
+        if count < 5 {
+            return None; // no consistent body-column start
+        }
+        let body_left = x_min + peak as f32 * BIN;
         // Gutter must be left-of-centre (a narrow sidebar, not a centred 2-col).
         let gutter = body_left - width * 0.02;
         if !(gutter > x_min + width * 0.12 && gutter < x_min + width * 0.45) {
+            if let Some(text) = text.filter(|_| gutter >= x_min + width * 0.45) {
+                *text = height_of(body_left);
+            }
             return None;
         }
-
-        // A full-width TITLE/heading row is typeset as many narrow word spans, so
-        // no single span satisfies the per-span band test below; its leftmost words
-        // (right edge ≤ gutter) would be miswept into the SIDEBAR and emitted last,
-        // shattering the title (e.g. an MDPI first page where the title sits in a
-        // large font across the full width, above the metadata sidebar + body).
-        // Detect these per LINE: a baseline line whose member words FLOW
-        // CONTINUOUSLY across the gutter (collective extent crosses it, ≥40% of the
-        // page width, and no large internal gap straddling the gutter) is a true
-        // full-width band — its words are evenly spaced, unlike a sidebar-label +
-        // body-line that merely SHARE a baseline (e.g. "Accepted: 1 March 2021"
-        // next to "1. Introduction"), which leaves a wide empty gutter corridor
-        // between the two columns. Members of such band lines are forced into the
-        // BAND group so the whole title row stays together at its vertical slot.
-        // The straddling-gap gate keeps shared sidebar/body baselines split.
-        let mut band_line_members: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
-        const MAX_STRADDLE_GAP_FRAC: f32 = 0.06; // ≈ gutter-corridor width
-                                                 // The title/author band sits ABOVE the body column (the body starts at the
-                                                 // affiliations/abstract). Restrict band promotion to lines above the
-                                                 // topmost PURE-BODY line (a line whose words all begin at/right of the
-                                                 // gutter, with no left-of-gutter member). Below that Y the page is the
-                                                 // two-column sidebar+body region, where a wide crossing line is a
-                                                 // sidebar-label + body-line sharing a baseline (e.g. "Switzerland." next to
-                                                 // "cancer, atrial fibrillation…") whose tight gutter corridor would
-                                                 // otherwise pass the straddle-gap gate and wrongly glue the sidebar inline.
-                                                 // Larger bottom-y == higher on the page (PDF user space).
-        let body_top_y = lines
+        // The edge of its next column, if the body has columns of its own.
+        let later = hist
             .iter()
-            .filter(|l| l.min_left >= gutter)
-            .map(|l| l.top_y)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for line in &lines {
-            if !(line.min_left < gutter
-                && line.max_right > gutter
-                && (line.max_right - line.min_left) > width * 0.40)
-            {
-                continue;
-            }
-            // Only the top-of-page title/author band, above the body column.
-            if body_top_y.is_finite() && line.top_y < body_top_y {
-                continue;
-            }
-            // Largest gap between consecutive members that straddles the gutter.
-            let mut xs: Vec<(f32, f32)> = line
-                .members
-                .iter()
-                .map(|&i| (spans[i].bbox.left(), spans[i].bbox.right()))
-                .collect();
-            xs.sort_by(|a, b| safe_float_cmp(a.0, b.0));
-            let mut max_straddle_gap = 0.0f32;
-            let mut prev_right = f32::NEG_INFINITY;
-            for &(l, r) in &xs {
-                if prev_right.is_finite() && prev_right < gutter && l > gutter {
-                    max_straddle_gap = max_straddle_gap.max(l - prev_right);
-                }
-                prev_right = prev_right.max(r);
-            }
-            if max_straddle_gap < width * MAX_STRADDLE_GAP_FRAC {
-                for &i in &line.members {
-                    band_line_members.insert(i);
-                }
-            }
+            .enumerate()
+            .skip(peak + (nbins * 3).div_ceil(20));
+        let later = later.max_by_key(|(_, bin)| bin.1);
+        let next = later.filter(|(_, bin)| bin.1 * 4 > weight);
+        let next = next.map(|(at, _)| x_min + at as f32 * BIN);
+        let above_columns = text.is_none();
+        let next = text.and_then(|text| {
+            *text = next.and_then(height_of);
+            next
+        });
+
+        // The lines above a column: those above the first one that begins at its edge,
+        // and the last of them that goes on into it with no more space than between words.
+        let head = |rows: &[Vec<Part>], edge: f32| {
+            let across = |part: &Part| part.left < edge - width * 0.02 && part.right > edge;
+            let above = first(rows, edge).unwrap_or(rows.len());
+            let last = rows[..above].iter().rposition(|row| row.iter().any(across));
+            (above, last.map_or(0, |last| last + 1))
+        };
+        // The title and the authors stand above the body over the full width, word by
+        // word, and their words left of the gutter are no side column. All that stands
+        // above such a line belongs to the title too, however short it is, and so does
+        // the last line of its paragraph, below it.
+        let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 1.3).1).collect();
+        let (above, mut title) = head(&rows, body_left);
+        // Beside an abstract alone the column has only what stands beside the abstract and the title. The
+        // name of the journal above them comes first.
+        if above_columns {
+            title = above;
         }
+        let goes_on = |at: usize| {
+            let first = |at: usize| rows[at].first();
+            let step = spans[lines[at - 1][0]].bbox.y - spans[lines[at][0]].bbox.y;
+            first(at - 1).zip(first(at)).is_some_and(|(a, b)| {
+                (a.left - b.left).abs() <= 2.0
+                    && (a.em - b.em).abs() <= a.em * 0.1
+                    && step <= a.em * 1.6
+            })
+        };
+        while (1..above).contains(&title) && goes_on(title) {
+            title += 1;
+        }
+        let band_line_members: std::collections::HashSet<usize> =
+            lines[..title].iter().flatten().copied().collect();
 
         // Classify each SPAN by the gutter. A publisher-metadata sidebar and the
         // body usually SHARE baselines (the metadata column interleaves with body
@@ -15218,7 +15004,20 @@ impl PdfDocument {
         // line and hide the sidebar — classify per span instead. BAND = a span
         // genuinely spanning the gutter (a wide full-width title/heading), or a
         // member of a continuous full-width band LINE (above). SIDEBAR = a span
-        // entirely left of the gutter. BODY = everything at/right of it.
+        // entirely left of the gutter, or of a part of a line that begins there and
+        // ends before the body, however near. BODY = everything at/right of it.
+        let mut beside = vec![false; spans.len()];
+        for line in &lines {
+            let (runs, parts) = parts(line, 0.75);
+            for part in parts
+                .iter()
+                .filter(|p| p.left < gutter && p.right <= body_left)
+            {
+                runs[part.runs.clone()]
+                    .iter()
+                    .for_each(|&i| beside[i] = true);
+            }
+        }
         let mut band: Vec<usize> = Vec::new();
         let mut sidebar: Vec<usize> = Vec::new();
         let mut body: Vec<usize> = Vec::new();
@@ -15229,7 +15028,7 @@ impl PdfDocument {
                 || (l < gutter && r > gutter && (r - l) > width * 0.40)
             {
                 band.push(i);
-            } else if r <= gutter {
+            } else if r <= gutter || beside[i] {
                 sidebar.push(i);
             } else {
                 body.push(i);
@@ -15261,6 +15060,10 @@ impl PdfDocument {
         let bw = col_width(&body);
         if sw >= width * 0.45 || sw >= bw * 0.70 {
             return None; // left column not a narrow sidebar relative to the body
+        }
+        // A column about as wide as those of the body is one of them.
+        if next.is_some_and(|next| sw > (next - body_left) * 0.6) {
+            return None;
         }
         // ANTI-FORM discriminator. A bare narrow left column is geometrically
         // indistinguishable from a label:value form (Name:/Address:/Date:) or a
@@ -15298,28 +15101,48 @@ impl PdfDocument {
 
         // Emit: band + body merged top→bottom (title stays on top, body flows,
         // any mid-body full-width element keeps its vertical slot), then the
-        // sidebar furniture last. Spans within a line read left→right.
-        let mut main: Vec<usize> = band;
-        main.extend(body);
-        let key = |idx: &usize| {
-            let s = &spans[*idx];
-            (s.bbox.bottom(), s.bbox.left())
+        // sidebar furniture last. The runs of a line share its row, whatever
+        // their size: by their upper edges, the small numbers behind the names
+        // of the authors came after the whole line.
+        let in_rows = |runs: Vec<usize>| {
+            let mut runs: Vec<_> = runs.into_iter().map(|i| spans[i].clone()).collect();
+            Self::sort_spans_by_snapped_rows(&mut runs);
+            runs
         };
-        main.sort_by(|a, b| {
-            let (ay, ax) = key(a);
-            let (by, bx) = key(b);
-            safe_float_cmp(by, ay).then_with(|| safe_float_cmp(ax, bx))
-        });
-        sidebar.sort_by(|a, b| {
-            let (ay, ax) = key(a);
-            let (by, bx) = key(b);
-            safe_float_cmp(by, ay).then_with(|| safe_float_cmp(ax, bx))
-        });
-        let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(spans.len());
-        for i in main.into_iter().chain(sidebar) {
-            out.push(spans[i].clone());
+        band.extend(body);
+        let mut below = Vec::new();
+        if let Some(next) = next {
+            // Below the lines above its next column, the body is read in columns.
+            let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 0.75).1).collect();
+            let lines = lines[..head(&rows, next).1].iter().flatten();
+            let above: std::collections::HashSet<usize> = lines.copied().collect();
+            (band, below) = band.into_iter().partition(|i| above.contains(i));
         }
+        let mut out = if above_columns {
+            // The mark of an author can stand high behind a picture, and the title can have more runs
+            // than the names: a row of its own would take the names behind it.
+            let mut lines = in_lines(band);
+            let left = |i: usize| spans[i].bbox.left();
+            (lines.iter_mut())
+                .for_each(|line| line.sort_by(|&a, &b| safe_float_cmp(left(a), left(b))));
+            lines.iter().flatten().map(|&i| spans[i].clone()).collect()
+        } else {
+            in_rows(band)
+        };
+        out.extend(Self::in_columns(
+            below.iter().map(|&i| spans[i].clone()).collect(),
+        )?);
+        out.extend(in_rows(sidebar));
         Some(out)
+    }
+
+    /// The runs of a page in the order of its columns.
+    fn in_columns(spans: Vec<crate::layout::TextSpan>) -> Option<Vec<crate::layout::TextSpan>> {
+        use crate::pipeline::reading_order::{
+            ReadingOrderContext, ReadingOrderStrategy, XYCutStrategy,
+        };
+        let ordered = XYCutStrategy::new().apply(spans, &ReadingOrderContext::new());
+        Some(ordered.ok()?.into_iter().map(|run| run.span).collect())
     }
 
     /// Order spans by a topological sort over text BLOCKS (a precede relation),
@@ -15967,12 +15790,10 @@ impl PdfDocument {
     pub(crate) fn cached_article_threads(
         &self,
     ) -> std::sync::Arc<Vec<crate::structure::ArticleThread>> {
-        if let Some(cached) = self.article_threads_cache.lock_or_recover().as_ref() {
-            return std::sync::Arc::clone(cached);
-        }
-        let threads = std::sync::Arc::new(crate::structure::parse_article_threads(self));
-        *self.article_threads_cache.lock_or_recover() = Some(std::sync::Arc::clone(&threads));
-        threads
+        let threads = self
+            .article_threads_cache
+            .get_or_init(|| Arc::new(crate::structure::parse_article_threads(self)));
+        Arc::clone(threads)
     }
 
     /// Greedily cluster a signature's `(page, bbox)` occurrences by
@@ -16087,6 +15908,33 @@ impl PdfDocument {
                 return Ok(std::sync::Arc::clone(map));
             }
         }
+        self.look_for_running_headers(Some(current_page), &mut |page| match page {
+            page if page == current_page => HeaderPage(self.extract_spans_raw(page, 0).ok()),
+            page => self.header_page(page),
+        })
+    }
+
+    /// Modified by DocTwill: read a page for [`Self::find_running_headers`].
+    /// Threads may read several pages at once where the order of the pages
+    /// cannot change the fonts.
+    pub fn header_page(&self, page: usize) -> HeaderPage {
+        let room = self.pending_spans.lock_or_recover().glyph_room();
+        HeaderPage(self.extract_spans_raw(page, room).ok())
+    }
+
+    /// Modified by DocTwill: look through all pages for running headers and
+    /// footers before the first page needs them. `read` is asked for each page
+    /// once, in their order.
+    pub fn find_running_headers(&self, read: &mut dyn FnMut(usize) -> HeaderPage) -> Result<()> {
+        self.look_for_running_headers(None, read).map(|_| ())
+    }
+
+    /// `current` is a page that the caller has read already.
+    fn look_for_running_headers(
+        &self,
+        current: Option<usize>,
+        read: &mut dyn FnMut(usize) -> HeaderPage,
+    ) -> Result<std::sync::Arc<std::collections::HashMap<String, RunningArtifactSignature>>> {
         let page_count = self.page_count()?;
         if page_count < 2 {
             let empty = std::sync::Arc::new(std::collections::HashMap::new());
@@ -16124,7 +15972,7 @@ impl PdfDocument {
             String,
             Vec<(usize, crate::geometry::Rect, String)>,
         > = std::collections::HashMap::new();
-        let mut pending = PendingSpans {
+        *self.pending_spans.lock_or_recover() = PendingSpans {
             remaining: PendingSpans::LIMIT,
             ..Default::default()
         };
@@ -16132,21 +15980,19 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let room = if pi == current_page {
-                0
-            } else {
-                pending.glyph_room()
+            let Some((page, reusable)) = read(pi).0 else {
+                continue;
             };
-            let (RawPage { spans, glyphs, .. }, reusable) = match self.extract_spans_raw(pi, room) {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            let (page_width, page_height) = match self.get_page_media_box(pi) {
-                Ok((_, _, w, h)) if h > 0.0 => (w, h),
+            let spans = &page.spans;
+            let (page_bottom, page_width, page_height) = match self.get_page_media_box(pi) {
+                Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
+            let tall = (page_height - page_bottom).max(0.0);
+            let deep = BAND_DEPTH * tall;
+            let head = deep.max(BAND_POINTS.0.min(BAND_POINTS.1 * tall));
             // The header pass uses raw runs, before postprocess_spans.
-            let body = &spans[..body_len(&spans)];
+            let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
             // Require that the page has CONTENT outside the chrome band(s)
             // before counting band spans as candidate artifacts. Otherwise, a
@@ -16169,18 +16015,36 @@ impl PdfDocument {
             }
             let mut seen_this_page: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
-            for s in body {
+            // Modified by DocTwill: a field in a margin can say the same on every page.
+            let fields = self.fields_in_margins(pi, |place| {
+                Self::in_chrome_band(place, page_width, page_height, vertical)
+            });
+            for s in body.iter().chain(&fields) {
                 let trimmed = s.text.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
-                if !Self::in_chrome_band(&s.bbox, page_width, page_height, vertical) {
-                    continue;
-                }
+                // Modified by DocTwill: the head of a form or a letter has
+                // several lines and reaches deeper than the signatures do,
+                // and a line that the file tags as pagination can stand
+                // anywhere on the page.
+                let said = matches!(
+                    s.artifact_type,
+                    Some(crate::extractors::text::ArtifactType::Pagination(_))
+                );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
-                if !vertical && s.rotation_degrees == 0.0 && finite && band[pi].len() < BAND_RUNS {
+                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
+                if (margin || said)
+                    && !vertical
+                    && s.rotation_degrees == 0.0
+                    && finite
+                    && band[pi].len() < BAND_RUNS
+                {
                     band[pi].push((s.bbox, trimmed.to_string()));
+                }
+                if !Self::in_chrome_band(&s.bbox, page_width, page_height, vertical) {
+                    continue;
                 }
                 let sig = Self::normalize_artifact_signature(trimmed);
                 if sig.is_empty() || sig.chars().count() < 2 {
@@ -16201,8 +16065,9 @@ impl PdfDocument {
                     .or_default()
                     .insert(literal.clone());
             }
-            if self.reuse_header_spans && reusable && pi != current_page {
-                pending.keep(pi, spans, glyphs);
+            if self.reuse_header_spans && reusable && current != Some(pi) {
+                let mut pending = self.pending_spans.lock_or_recover();
+                pending.keep(pi, page);
             }
             if !has_body_content {
                 continue;
@@ -16266,7 +16131,6 @@ impl PdfDocument {
                 )
             })
             .collect();
-        *self.pending_spans.lock_or_recover() = pending;
         let signatures = std::sync::Arc::new(signatures);
         *self.running_artifact_signatures.lock_or_recover() =
             Some(std::sync::Arc::clone(&signatures));
@@ -16277,10 +16141,11 @@ impl PdfDocument {
     }
 
     /// Modified by DocTwill: the horizontal runs in the top and bottom bands
-    /// of each page, with their boxes, as the running header pass read them
-    /// before any later step. `None` until that pass has run, which it does
-    /// when the first page of a document with two or more pages is read; an
-    /// empty list for a document of one page.
+    /// of each page, and those that the file tags as pagination, with their
+    /// boxes, as the running header pass read them before any later step.
+    /// `None` until that pass has run, which it does when the first page of a
+    /// document with two or more pages is read; an empty list for a document
+    /// of one page.
     pub fn band_runs(&self) -> Option<BandRuns> {
         self.running_band.lock_or_recover().clone()
     }
@@ -16335,11 +16200,12 @@ impl PdfDocument {
         // rule can require a candidate to stand ALONE on its line (#553): a
         // digit adjacent to other text — e.g. the "8" in "8th" — is content,
         // not a page number.
-        let occupied_baselines: Vec<f32> = spans
+        let mut occupied_baselines: Vec<f32> = spans
             .iter()
             .filter(|s| !s.text.trim().is_empty())
             .map(|s| s.bbox.y)
             .collect();
+        let mut in_order = false;
         // Signature set may be empty (no repeated headers/footers); the
         // bare-page-number rule below still runs.
         let signatures = self.ensure_running_artifact_signatures(page_index)?;
@@ -16366,11 +16232,13 @@ impl PdfDocument {
             // never dropped.
             if Self::is_bare_page_number_text(trimmed) {
                 let line_tol = s.font_size.max(6.0);
-                let on_line = occupied_baselines
-                    .iter()
-                    .filter(|&&oy| (oy - s.bbox.y).abs() < line_tol)
-                    .count();
-                if on_line <= 1 {
+                // Modified by DocTwill: a long page can have a number in every row.
+                if !in_order {
+                    occupied_baselines.retain(|y| !y.is_nan());
+                    occupied_baselines.sort_unstable_by(f32::total_cmp);
+                    in_order = true;
+                }
+                if count_near(&occupied_baselines, s.bbox.y, line_tol) <= 1 {
                     // Modified by DocTwill: marked as a guess, not as a tag.
                     s.artifact_type = Some(crate::extractors::text::ArtifactType::Pagination(
                         crate::extractors::text::PaginationSubtype::Guessed,
@@ -16472,18 +16340,10 @@ impl PdfDocument {
             }
         }
 
-        // The marked-content replacement path uses a separate character
-        // cursor. Skip speculative work before the first such operator.
-        // A false match can only force the normal character reading.
-        if reusable
-            && self.reuse_header_spans
-            && glyph_bytes > 0
-            && memchr::memmem::find(&content_data, b"/ActualText").is_none()
-        {
+        if reusable && self.reuse_header_spans && glyph_bytes > 0 {
             extractor.collect_glyphs(glyph_bytes);
         }
         let (spans, drawings) = extractor.read_spans(&content_data, true)?;
-        // A partially captured form cannot supply the character layer.
         let reusable = reusable && extractor.can_reuse_spans();
         let glyphs = if reusable {
             extractor.take_glyphs()
@@ -16500,13 +16360,13 @@ impl PdfDocument {
         } else {
             guard.insert(page_index, mc_set);
         }
-        // The pending header cache only budgets ordinary page spans.
-        let reusable = reusable && drawings.is_empty();
         Ok((
             RawPage {
                 spans,
                 glyphs,
                 drawings,
+                raised: extractor.take_raised(),
+                figures: extractor.take_figures(),
             },
             reusable,
         ))
@@ -16568,7 +16428,7 @@ impl PdfDocument {
                 Some(rr) => self.load_object(rr)?,
                 None => r.clone(),
             },
-            None => Object::Dictionary(std::collections::HashMap::new()),
+            None => Object::Dictionary(Default::default()),
         };
         Ok(resources)
     }
@@ -16786,12 +16646,17 @@ impl PdfDocument {
         &self,
         page_index: usize,
     ) -> Result<(Vec<crate::layout::Word>, Vec<bool>, Vec<bool>)> {
+        use crate::extractors::forms::is_lone_box;
         use crate::layout::{clustering, Word};
         // Keep the ordered body in place. Moving each span into another
         // buffer would copy the page just to discard its order metadata.
-        let spans = crate::pipeline::page_order::body_order(self, page_index)?;
+        let mut spans = crate::pipeline::page_order::body_order(self, page_index)?;
         if spans.is_empty() {
             return Ok(Default::default());
+        }
+        let stretch = |s: &crate::pipeline::OrderedTextSpan| s.span.rtl_place.map(|p| p.0);
+        for runs in spans.chunk_by_mut(|a, b| stretch(a).is_some() && stretch(a) == stretch(b)) {
+            runs.sort_by_key(|run| run.span.rtl_place);
         }
 
         // Materialize each span's chars ONCE (to_chars allocates + decodes); the
@@ -16860,7 +16725,18 @@ impl PdfDocument {
             // follows the first's highest — a dropped whitespace char (or a
             // glyph of another word) in between would occupy that index.
             let mut word_src_ranges: Vec<(usize, usize)> = Vec::new();
-            if clustering::ordered_line(span_chars) {
+            let place = span.rtl_place.filter(|_| span.glyphs_as_read().is_some());
+            if let Some((stretch, before)) = place {
+                // The text of such a run holds its blanks, and its words stand
+                // in it as they are read.
+                for range in clustering::word_ranges(span_chars, f32::INFINITY) {
+                    word_src_ranges.push((range.start, range.end - 1));
+                    let mut word = Word::from_span(span, &span_chars[range.clone()]);
+                    word.rtl_place = Some((stretch, before + range.start as u32));
+                    words.push(word);
+                    continues_prev.push(false);
+                }
+            } else if clustering::ordered_line(span_chars) {
                 for range in clustering::word_ranges(span_chars, word_gap) {
                     word_src_ranges.push((range.start, range.end - 1));
                     words.push(Word::from_span(span, &span_chars[range]));
@@ -16898,10 +16774,14 @@ impl PdfDocument {
             }
             // Only horizontal runs use source-order adjacency for word continuation.
             if !is_rotated_run && span.wmode == 0 {
+                // Modified by DocTwill: a box to tick is no cell beside its label.
+                let boxed = |k: usize| is_lone_box(&words[first_word_idx + k].text);
                 for k in 1..word_src_ranges.len() {
                     let (_, prev_hi) = word_src_ranges[k - 1];
                     let (cur_lo, _) = word_src_ranges[k];
-                    if cur_lo == prev_hi + 1 {
+                    let labelled =
+                        boxed(k - 1) || k + 1 == word_src_ranges.len() && boxed(k) && !boxed(0);
+                    if cur_lo == prev_hi + 1 || labelled && cur_lo == prev_hi + 2 {
                         continues_prev[first_word_idx + k] = true;
                     }
                 }
@@ -16962,8 +16842,17 @@ impl PdfDocument {
         for (idx, (word, word_continues)) in words.into_iter().zip(continues_prev).enumerate() {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
+            // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
+            let after_box = merged.last().is_some_and(|prev| is_lone_box(&prev.text));
+            let boxed = after_box || is_lone_box(&word.text);
+            let mut continues = word_continues;
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
-                if let Some(prev) = merged.last_mut() {
+                let goes_on = merged.last().and_then(|prev| prev.goes_on_in(&word));
+                if let (Some(true), Some(prev)) = (goes_on, merged.last_mut()) {
+                    prev.absorb(word);
+                    continue;
+                }
+                if let Some(prev) = merged.last_mut().filter(|_| goes_on.is_none()) {
                     let gap = word.bbox.x - (prev.bbox.x + prev.bbox.width);
                     let y_diff = (word.bbox.y - prev.bbox.y).abs();
                     let delta_x = word.bbox.x - prev.bbox.x;
@@ -16993,17 +16882,20 @@ impl PdfDocument {
                         // Incremental merge — O(k) per merge, O(total_chars) overall.
                         // Avoids the O(n²) clone+from_chars pattern that caused
                         // catastrophic slowdown on TOC dot-leader pages.
-                        prev.absorb(word);
-                        if let Some(flag) = merged_rtl.last_mut() {
-                            *flag |= word_rtl;
+                        if !boxed {
+                            prev.absorb(word);
+                            if let Some(flag) = merged_rtl.last_mut() {
+                                *flag |= word_rtl;
+                            }
+                            continue;
                         }
-                        continue;
+                        continues |= after_box;
                     }
                 }
             }
             merged.push(word);
             merged_rtl.push(word_rtl);
-            merged_continues.push(word_continues);
+            merged_continues.push(continues);
             merged_turned.push(turned_word_indices.contains(&idx));
             prev_rotated = cur_rotated;
         }
@@ -17182,6 +17074,27 @@ impl PdfDocument {
     ///
     /// A vector of `PathContent` objects representing all paths on the page.
     pub fn extract_paths(&self, page_index: usize) -> Result<Vec<crate::elements::PathContent>> {
+        let kept = self.page_paths.lock_or_recover().take(page_index);
+        match kept {
+            Some(paths) => Ok(paths),
+            None => self.read_paths(page_index),
+        }
+    }
+
+    /// Modified by DocTwill: look at the paths of a page, which are kept for the next one who asks
+    /// for them.
+    pub(crate) fn with_paths<T>(
+        &self,
+        page_index: usize,
+        look: impl FnOnce(&[crate::elements::PathContent]) -> T,
+    ) -> Option<T> {
+        let paths = self.extract_paths(page_index).ok()?;
+        let seen = look(&paths);
+        self.page_paths.lock_or_recover().keep(page_index, paths);
+        Some(seen)
+    }
+
+    fn read_paths(&self, page_index: usize) -> Result<Vec<crate::elements::PathContent>> {
         use crate::content::{parse_content_stream_paths_only, Operator};
         use crate::elements::{LineCap, LineJoin};
         use crate::extractors::paths::{FillRule, PathExtractor, PathGraphicsStateStack};
@@ -17251,16 +17164,49 @@ impl PdfDocument {
                     extractor.set_ctm(state.ctm);
                 }
 
+                // Modified by DocTwill: a colour in a space that the page names.
+                Operator::SetStrokeColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.stroke_space = space;
+                    state.stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.fill_space = space;
+                    state.fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+                Operator::SetStrokeColor { components }
+                | Operator::SetStrokeColorN { components, .. } => {
+                    let color = state_stack.current().stroke_space.color(&components);
+                    state_stack.current_mut().stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColor { components }
+                | Operator::SetFillColorN { components, .. } => {
+                    let color = state_stack.current().fill_space.color(&components);
+                    state_stack.current_mut().fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+
                 // Color operators (stroke)
                 Operator::SetStrokeRgb { r, g, b } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetStrokeGray { gray } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (gray, gray, gray);
                     extractor.set_stroke_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetStrokeCmyk { c, m, y, k } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
@@ -17268,14 +17214,17 @@ impl PdfDocument {
 
                 // Color operators (fill)
                 Operator::SetFillRgb { r, g, b } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
                 }
                 Operator::SetFillGray { gray } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (gray, gray, gray);
                     extractor.set_fill_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetFillCmyk { c, m, y, k } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
@@ -17404,6 +17353,11 @@ impl PdfDocument {
                         None
                     };
                     extractor.push_oc_layer(layer);
+                    if tag == "OC"
+                        && self.is_switched_off(extractor.current_resources(), &properties)
+                    {
+                        extractor.switch_off();
+                    }
                 }
                 Operator::EndMarkedContent => {
                     extractor.pop_oc_layer();
@@ -17415,6 +17369,30 @@ impl PdfDocument {
         }
 
         Ok(extractor.finish())
+    }
+
+    /// Modified by DocTwill: whether the layer that `BDC /OC <properties>` begins is switched off.
+    fn is_switched_off(&self, resources: Option<&Object>, properties: &Object) -> bool {
+        let off = |layer: &Object| {
+            crate::optional_content::annotation_is_excluded(layer, self, self.default_off())
+        };
+        self.at_layer(resources, properties, off).unwrap_or(false)
+    }
+
+    /// Modified by DocTwill: look at the layer that `BDC /OC <properties>` begins. A page can name
+    /// thousands of them, so their list is looked at where it stands.
+    fn at_layer<T>(
+        &self,
+        resources: Option<&Object>,
+        properties: &Object,
+        look: impl FnOnce(&Object) -> T,
+    ) -> Option<T> {
+        if properties.as_dict().is_some() {
+            return Some(look(properties));
+        }
+        let resources = self.held(resources?).ok()?;
+        let layers = self.held(resources.as_dict()?.get("Properties")?).ok()?;
+        layers.as_dict()?.get(properties.as_name()?).map(look)
     }
 
     /// Resolve a `BDC /OC <properties>` property operand to the human-readable
@@ -17451,13 +17429,11 @@ impl PdfDocument {
 
         // Case 2: name reference (e.g. `/MC0`) — resolve through the current
         // resource dict's `/Properties` subdictionary.
-        let prop_name = properties.as_name()?;
-        let resources_obj = self.deref_object(resources?)?;
-        let properties_dict = resources_obj.as_dict()?.get("Properties")?;
-        let properties_obj = self.deref_object(properties_dict)?;
-        let target = properties_obj.as_dict()?.get(prop_name)?;
-        let target_obj = self.deref_object(target)?;
-        self.read_oc_name(target_obj.as_dict()?, OC_NAME_MAX_DEPTH)
+        let name = |target: &Object| {
+            let target = self.held(target).ok()?;
+            self.read_oc_name(target.as_dict()?, OC_NAME_MAX_DEPTH)
+        };
+        self.at_layer(resources, properties, name)?
     }
 
     /// Read the human-readable layer name from an Optional Content dictionary.
@@ -17529,7 +17505,11 @@ impl PdfDocument {
     /// from per-glyph advance evidence can come back in fragments and
     /// surface as spaces inside a table cell. Re-glue the fragments the
     /// merger marked as boundary-free before handing spans to the detector.
-    fn extract_table_word_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
+    pub(crate) fn extract_table_word_spans(
+        &self,
+        page_index: usize,
+    ) -> Result<Vec<crate::layout::TextSpan>> {
+        use crate::extractors::forms::is_lone_box;
         let (words, continues_prev, turned) = self.extract_words_inner(page_index)?;
         let mut fused: Vec<crate::layout::Word> = Vec::with_capacity(words.len());
         for ((word, continues), turned) in words.into_iter().zip(continues_prev).zip(turned) {
@@ -17553,6 +17533,10 @@ impl PdfDocument {
             // A sub-em kerned seam — the case this whole path exists for — is
             // ~0.2 em, comfortably inside the band from either side.
             match fused.last_mut() {
+                Some(prev) if continues && (is_lone_box(&prev.text) || is_lone_box(&word.text)) => {
+                    prev.text.push(' ');
+                    prev.absorb(word)
+                }
                 Some(prev)
                     if continues
                         && (word.bbox.x - (prev.bbox.x + prev.bbox.width)).abs()
@@ -17595,8 +17579,12 @@ impl PdfDocument {
                 rotation_degrees: 0.0,
                 wmode: 0,
                 text_rise: 0.0,
-                rtl_draw_logical: false,
+                rtl_draw_logical: w.rtl_place.is_some(),
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: w.rtl_place,
+                rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -17630,11 +17618,10 @@ impl PdfDocument {
         use crate::extractors::paths::FillRule;
         use crate::layout::Color;
 
-        let xobject_ref =
-            match extractor.resolve_xobject_ref(name, |ref_obj| self.load_object(ref_obj)) {
-                Some(r) => r,
-                None => return Ok(()),
-            };
+        let xobject_ref = match extractor.resolve_xobject_ref(name, self) {
+            Some(r) => r,
+            None => return Ok(()),
+        };
 
         // Cycle detection
         if !extractor.can_process_xobject(xobject_ref) {
@@ -17643,7 +17630,7 @@ impl PdfDocument {
         extractor.push_xobject(xobject_ref);
 
         // Load XObject
-        let xobject = match self.load_object(xobject_ref) {
+        let xobject = match self.shared_object(xobject_ref) {
             Ok(obj) => obj,
             Err(e) => {
                 extractor.pop_xobject_failed();
@@ -17779,21 +17766,23 @@ impl PdfDocument {
         // parent scope can pick up unrelated sibling forms with colliding
         // names, which turns sibling Form XObjects into a cross-recursive tree
         // (O(N!) traversals and unbounded path accumulation).
-        let saved_scope = if let Some(xobj_resources) = xobject_dict.get("Resources") {
-            let resolved = if let Some(res_ref) = xobj_resources.as_reference() {
-                self.load_object(res_ref)
-                    .unwrap_or_else(|_| xobj_resources.clone())
-            } else {
-                xobj_resources.clone()
-            };
-            Some(extractor.swap_resources(Some(resolved)))
-        } else {
-            None
-        };
+        let saved_scope = xobject_dict.get("Resources").map(|own| {
+            let resolved = || self.resolve_object(own).unwrap_or_else(|_| own.clone());
+            extractor.swap_resources(Key::of(xobject_ref, own), resolved)
+        });
 
         // Remember the marked-content nesting depth on entry so we can drop
         // anything this XObject leaves unbalanced (see truncate below).
         let oc_base_depth = extractor.oc_layer_depth();
+        // Modified by DocTwill: the whole of it can be in a layer that is switched off.
+        let layer = xobject_dict.get("OC");
+        let off = |layer| {
+            crate::optional_content::annotation_is_excluded(layer, self, self.default_off())
+        };
+        if layer.is_some_and(off) {
+            extractor.push_oc_layer(None);
+            extractor.switch_off();
+        }
 
         // Process operators from the XObject
         for op in operators {
@@ -17814,30 +17803,66 @@ impl PdfDocument {
                     extractor.set_ctm(state.ctm);
                 }
 
+                // Modified by DocTwill: a colour in a space that the page names.
+                Operator::SetStrokeColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.stroke_space = space;
+                    state.stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.fill_space = space;
+                    state.fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+                Operator::SetStrokeColor { components }
+                | Operator::SetStrokeColorN { components, .. } => {
+                    let color = state_stack.current().stroke_space.color(&components);
+                    state_stack.current_mut().stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColor { components }
+                | Operator::SetFillColorN { components, .. } => {
+                    let color = state_stack.current().fill_space.color(&components);
+                    state_stack.current_mut().fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+
                 // Color and line style operators — must update both state_stack
                 // and extractor so q/Q save/restore works correctly.
                 Operator::SetStrokeRgb { r, g, b } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetStrokeGray { gray } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (gray, gray, gray);
                     extractor.set_stroke_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetStrokeCmyk { c, m, y, k } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetFillRgb { r, g, b } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
                 }
                 Operator::SetFillGray { gray } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (gray, gray, gray);
                     extractor.set_fill_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetFillCmyk { c, m, y, k } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
@@ -17936,6 +17961,11 @@ impl PdfDocument {
                         None
                     };
                     extractor.push_oc_layer(layer);
+                    if tag == "OC"
+                        && self.is_switched_off(extractor.current_resources(), &properties)
+                    {
+                        extractor.switch_off();
+                    }
                 }
                 Operator::EndMarkedContent => {
                     extractor.pop_oc_layer();
@@ -18066,7 +18096,7 @@ impl PdfDocument {
         let resources = page_dict
             .get("Resources")
             .cloned()
-            .unwrap_or(Object::Dictionary(std::collections::HashMap::new()));
+            .unwrap_or(Object::Dictionary(Default::default()));
 
         // If it's a reference, resolve it
         if let Some(ref_val) = resources.as_reference() {
@@ -18088,17 +18118,40 @@ impl PdfDocument {
         }
     }
 
+    /// Modified by DocTwill: the same without a copy, for those who only look
+    /// at it.
+    pub fn held<'a>(&self, object: &'a Object) -> Result<Held<'a>> {
+        match object.as_reference() {
+            Some(id) => self.shared_object(id).map(Held::Shared),
+            None => Ok(Held::Here(object)),
+        }
+    }
+
     pub(crate) fn program_cmap(
         &self,
         id: ObjectRef,
     ) -> Arc<std::sync::OnceLock<Option<crate::fonts::TrueTypeCMap>>> {
-        let mut cache = self.program_cmaps.lock_or_recover();
-        if let Some(existing) = cache.get(&id) {
+        Self::of_program(&self.program_cmaps, id)
+    }
+
+    pub(crate) fn program_weight(
+        &self,
+        id: ObjectRef,
+    ) -> Arc<std::sync::OnceLock<crate::fonts::weight::Told>> {
+        Self::of_program(&self.program_weights, id)
+    }
+
+    fn of_program<T>(
+        known: &Mutex<BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<T>>>>,
+        id: ObjectRef,
+    ) -> Arc<std::sync::OnceLock<T>> {
+        let mut known = known.lock_or_recover();
+        if let Some(existing) = known.get(&id) {
             return Arc::clone(existing);
         }
-        let map = Arc::new(std::sync::OnceLock::new());
-        cache.insert(id, Arc::clone(&map));
-        map
+        let new = Arc::new(std::sync::OnceLock::new());
+        known.insert(id, Arc::clone(&new));
+        new
     }
 
     /// Look up a font from the per-document `font_cache`, parsing and inserting
@@ -18222,7 +18275,20 @@ impl PdfDocument {
             // so such fonts get distinct keys, while genuinely identical
             // encodings still dedup.
             if let Some(enc) = d.get("Encoding") {
-                if let Some(enc_obj) = self.resolve_indirect_for_hash(enc) {
+                let resolved = self.resolve_indirect_for_hash(enc);
+                // Modified by DocTwill: an object of its own can be a name, and
+                // in a damaged file anything else or nothing at all.
+                if enc.as_reference().is_some() {
+                    match &resolved {
+                        None => 24u8.hash(&mut hasher),
+                        Some(name) if name.as_dict().is_none() => {
+                            23u8.hash(&mut hasher);
+                            Self::hash_pdf_object_deterministic(name, &mut hasher);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(enc_obj) = resolved {
                     // Modified by DocTwill: a CMap of the font's own (§9.7.5.3).
                     if matches!(enc_obj, Object::Stream { .. }) {
                         Self::hash_pdf_object_deterministic(&enc_obj, &mut hasher);
@@ -18301,6 +18367,10 @@ impl PdfDocument {
             let descendants = d
                 .get("DescendantFonts")
                 .and_then(|fonts| self.resolve_indirect_for_hash(fonts));
+            // Modified by DocTwill: a font without this entry can be a simple one.
+            if d.contains_key("DescendantFonts") {
+                25u8.hash(&mut hasher);
+            }
             if let Some(Object::Array(arr)) = &descendants {
                 // Domain separator for the descendant section.
                 11u8.hash(&mut hasher);
@@ -18677,6 +18747,27 @@ impl PdfDocument {
         bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(|b| b.is_ascii_uppercase())
     }
 
+    /// Modified by DocTwill: the copy of a font that somebody uses.
+    fn font_in_use(&self, identity: u64) -> Option<Arc<crate::fonts::FontInfo>> {
+        let fonts = self.fonts_in_use.lock_or_recover();
+        fonts.get(&identity).and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Modified by DocTwill: the copy of a font that all have to use: this one,
+    /// unless there is another one.
+    fn one_font(
+        &self,
+        identity: u64,
+        font: Arc<crate::fonts::FontInfo>,
+    ) -> Arc<crate::fonts::FontInfo> {
+        let mut fonts = self.fonts_in_use.lock_or_recover();
+        let known = fonts.entry(identity).or_default();
+        known.upgrade().unwrap_or_else(|| {
+            *known = Arc::downgrade(&font);
+            font
+        })
+    }
+
     /// Load fonts from a Resources dictionary into the extractor.
     pub(crate) fn load_fonts(
         &self,
@@ -18686,11 +18777,7 @@ impl PdfDocument {
         use crate::fonts::FontInfo;
 
         // Resources can be a reference or a dictionary
-        let resources_obj = if let Some(res_ref) = resources.as_reference() {
-            &self.load_object(res_ref)?
-        } else {
-            resources
-        };
+        let resources_obj = self.held(resources)?;
 
         let resources_dict = match resources_obj.as_dict() {
             Some(d) => d,
@@ -18706,11 +18793,26 @@ impl PdfDocument {
         // Get Font dictionary if present
         if let Some(font_obj) = resources_dict.get("Font") {
             // Font can be a reference or direct dictionary - need to dereference
-            let font_dict_ref = font_obj.as_reference();
-            let font_dict_obj = if let Some(font_ref) = font_dict_ref {
-                &self.load_object(font_ref)?
-            } else {
-                font_obj
+            let font_dict_ref = match (font_obj, resources) {
+                (Object::Reference(id), _) => Some((*id, true)),
+                (_, Object::Reference(id)) => Some((*id, false)),
+                _ => None,
+            };
+            let font_dict_obj = self.held(font_obj)?;
+            let entries = font_dict_obj.entries();
+            if let Some(entries) = entries {
+                let mut known = self.known_fonts.lock_or_recover();
+                if let Some((_, fonts)) = known.get(&entries.address()) {
+                    extractor.add_fonts(Arc::clone(fonts));
+                    return Ok(());
+                }
+            }
+            let know = |fonts: &Arc<crate::fonts::FontList>| {
+                if let Some(entries) = entries {
+                    let known = (entries.clone(), Arc::clone(fonts));
+                    let mut all = self.known_fonts.lock_or_recover();
+                    all.insert(entries.address(), known);
+                }
             };
 
             // Layer 2: Check font set cache for the /Font dictionary.
@@ -18722,9 +18824,8 @@ impl PdfDocument {
                     .get(&font_dict_ref)
                     .cloned();
                 if let Some(cached_set) = cached_set_opt {
-                    for (name, font_arc) in &cached_set {
-                        extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                    }
+                    know(&cached_set);
+                    extractor.add_fonts(cached_set);
                     return Ok(());
                 }
             }
@@ -18765,9 +18866,8 @@ impl PdfDocument {
                     None
                 };
                 if let Some(cached_set) = cached_fingerprint_opt {
-                    for (name, font_arc) in &cached_set {
-                        extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                    }
+                    know(&cached_set);
+                    extractor.add_fonts(cached_set);
                     return Ok(());
                 }
 
@@ -18819,9 +18919,8 @@ impl PdfDocument {
                         h.finish()
                     };
                     if current_combined == check_hash {
-                        for (name, font_arc) in cached_set.iter() {
-                            extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                        }
+                        know(&cached_set);
+                        extractor.add_fonts(cached_set);
                         return Ok(());
                     }
                     // Hash mismatch: fonts differ — fall through to full load.
@@ -18869,7 +18968,9 @@ impl PdfDocument {
                             .lock_or_recover()
                             .get(&id_hash)
                             .cloned();
-                        if let Some(cached) = cached_identity_opt {
+                        if let Some(cached) =
+                            cached_identity_opt.or_else(|| self.font_in_use(id_hash))
+                        {
                             self.font_cache
                                 .lock_or_recover()
                                 .insert(font_ref, Arc::clone(&cached));
@@ -18884,6 +18985,7 @@ impl PdfDocument {
                             if let Some(cached) =
                                 crate::fonts::global_cache::global_font_cache_get(id_hash)
                             {
+                                let cached = self.one_font(id_hash, cached);
                                 self.font_identity_cache
                                     .lock_or_recover()
                                     .insert(id_hash, Arc::clone(&cached));
@@ -18897,7 +18999,7 @@ impl PdfDocument {
 
                         match FontInfo::from_dict(&font, self) {
                             Ok(font_info) => {
-                                let arc = Arc::new(font_info);
+                                let arc = self.one_font(id_hash, Arc::new(font_info));
                                 // Populate the document-level caches always; the
                                 // global cross-document cache only for fonts that
                                 // are safe to share across documents (#597).
@@ -18927,10 +19029,26 @@ impl PdfDocument {
                     } else {
                         // Direct font object — parse without caching (no stable key)
                         all_from_cache = false;
+                        // Modified by DocTwill: the pages with this dictionary
+                        // have the same font.
+                        let place = font_dict_ref.map(|dict| {
+                            use std::hash::{Hash, Hasher};
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            ("direct font", dict, name).hash(&mut hasher);
+                            hasher.finish()
+                        });
+                        if let Some(known) = place.and_then(|place| self.font_in_use(place)) {
+                            extractor.add_font_shared((*name).clone(), known);
+                            continue;
+                        }
                         let font = *font_obj;
                         match FontInfo::from_dict(font, self) {
                             Ok(font_info) => {
-                                extractor.add_font((*name).clone(), font_info);
+                                let mut font = Arc::new(font_info);
+                                if let Some(place) = place {
+                                    font = self.one_font(place, font);
+                                }
+                                extractor.add_font_shared((*name).clone(), font);
                             }
                             Err(e) => {
                                 log::error!(
@@ -18946,19 +19064,22 @@ impl PdfDocument {
 
                 // Cache exactly this dictionary's bindings, including names
                 // which shadow a caller's font.
-                let mut font_set = extractor.get_font_set();
-                font_set.retain(|(name, _)| font_dict.contains_key(name));
+                let mut font_set = extractor.font_list();
+                if font_set.keys().any(|name| !font_dict.contains_key(name)) {
+                    Arc::make_mut(&mut font_set).retain(|name, _| font_dict.contains_key(name));
+                }
+                know(&font_set);
                 if let Some(fdr) = font_dict_ref {
                     self.font_set_cache
                         .lock_or_recover()
-                        .insert(fdr, font_set.clone());
+                        .insert(fdr, Arc::clone(&font_set));
                 }
                 if !all_indirect {
                     return Ok(());
                 }
                 self.font_fingerprint_cache
                     .lock_or_recover()
-                    .insert(fingerprint, font_set.clone());
+                    .insert(fingerprint, Arc::clone(&font_set));
 
                 if !all_from_cache {
                     let combined_check_hash = {
@@ -18976,7 +19097,7 @@ impl PdfDocument {
                     };
                     self.font_name_set_cache
                         .lock_or_recover()
-                        .insert(name_hash, (Arc::new(font_set), combined_check_hash));
+                        .insert(name_hash, (font_set, combined_check_hash));
                 }
 
                 return Ok(());
@@ -19047,28 +19168,7 @@ impl PdfDocument {
         rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Vec<crate::structure::Table> {
         // Strategy 1: Structure tree (tagged PDFs)
-        let struct_tree_opt = {
-            let cached = self.structure_tree_cache.lock_or_recover().clone();
-            match cached {
-                Some(tree) => tree,
-                None => {
-                    let is_marked = self.mark_info().map(|m| m.marked).unwrap_or(false);
-                    let has_struct_tree_root = !is_marked
-                        && self
-                            .catalog()
-                            .ok()
-                            .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
-                            .unwrap_or(false);
-                    let tree = if is_marked || has_struct_tree_root {
-                        self.structure_tree().ok().flatten().map(Arc::new)
-                    } else {
-                        None
-                    };
-                    *self.structure_tree_cache.lock_or_recover() = Some(tree.clone());
-                    tree
-                }
-            }
-        };
+        let struct_tree_opt = self.struct_tree_marked();
         if let Some(ref struct_tree) = struct_tree_opt {
             let index = self
                 .table_elements_cache
@@ -19179,11 +19279,13 @@ impl PdfDocument {
         // every real rule. The two paths agreed on nothing before this: the
         // same page yields a table through this filter and none through
         // `extract_tables`.
-        let table_paths = rules.unwrap_or_else(|| {
+        let mut table_paths = rules.unwrap_or_else(|| {
             let mut paths = self.extract_paths(page_index).unwrap_or_default();
             paths.retain(|p| p.is_table_primitive());
             paths
         });
+        // Modified by DocTwill: the frame of a box to tick is no line of a table.
+        crate::extractors::forms::drop_frames(&mut table_paths, spans);
 
         // A page with thousands of line/rect paths is a drawing or chart, not a
         // ruled table; skip the O(E²) collinear-join + intersection sweep. Real
@@ -19290,9 +19392,22 @@ impl PdfDocument {
         // value pairs that align horizontally, form fillable boxes drawn
         // with thin lines). Drop tables that don't look like real grids.
         let raw_count = raw_tables.len();
+        // Modified by DocTwill: the entries of a table of contents are no grid, unless rules
+        // between their fields draw one.
+        let ruled = paths.iter().any(|p| p.is_vertical_line(2.0));
+        let listed = |t: &crate::structure::Table| {
+            let lines = t.rows.iter().map(|row| {
+                let cells: Vec<&str> = row.cells.iter().map(|c| c.text.trim()).collect();
+                cells.join(" ")
+            });
+            !ruled && crate::pipeline::converters::listed(lines)
+        };
+        // Modified by DocTwill: the bars that may be looked at on this page.
+        let bars = std::cell::Cell::new(100_usize);
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
+            .filter(|t| !listed(t))
             // Prose-shape filter — applies to line-based detection too: a
             // PDF with decorative horizontal rules (newsletter mastheads,
             // press-release banners) can hand `is_real_grid` a "wide data
@@ -19300,7 +19415,9 @@ impl PdfDocument {
             // word x-alignment. Reject those before they reach the
             // converter. See `looks_like_prose_table` for the heuristic.
             .filter(|t| !looks_like_prose_table(t))
+            .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
             .collect();
+        crate::structure::table_extractor::forget_wide_marks(&mut tables, spans);
 
         if raw_count != tables.len() {
             log::debug!(
@@ -19457,6 +19574,8 @@ impl PdfDocument {
                 // running sentences), so a high comma-tail ratio is the
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
+                .filter(|t| !listed(t))
+                .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -19525,7 +19644,7 @@ impl PdfDocument {
         // read earlier on this thread cannot claim them.
         let _sink = self.sink_scope();
         let (spans, side) = self.layout_spans(page_index)?;
-        let mut text = self.to_markdown_inner(page_index, options, spans, None, false)?;
+        let mut text = self.to_markdown_inner(page_index, options, spans, None, Columns::Found)?;
         self.append_slanted(page_index, side, options, &mut text);
         Ok(text)
     }
@@ -19545,25 +19664,78 @@ impl PdfDocument {
             options,
             self.page_layout(page_index)?.0,
             rules,
-            false,
+            Columns::Found,
         )
     }
 
+    /// The same for the runs of a page that `keep` takes, without looking for tables among them.
+    pub fn part_markdown(
+        &self,
+        page_index: usize,
+        keep: impl FnMut(&TextSpan) -> bool,
+    ) -> Result<String> {
+        let _sink = self.sink_scope();
+        let options = crate::converters::ConversionOptions {
+            extract_tables: false,
+            ..Default::default()
+        };
+        let mut spans = self.page_layout(page_index)?.0;
+        spans.retain(keep);
+        self.to_markdown_inner(
+            page_index,
+            &options,
+            spans,
+            Some(Vec::new()),
+            Columns::Found,
+        )
+    }
+
+    /// Whether the `spans` of a page stand in three or more columns.
+    pub fn has_columns(spans: &[TextSpan]) -> bool {
+        Self::many_column_gutters(spans).is_some()
+    }
+
     /// The same for a page whose `spans` stand in three or more columns, read
-    /// one after the other. None for every other page.
+    /// one after the other, or for a first page with its side column beside the
+    /// abstract alone. None for every other page.
     pub fn columns_markdown(
         &self,
         page_index: usize,
         options: &crate::converters::ConversionOptions,
         spans: &[TextSpan],
     ) -> Result<Option<String>> {
-        if Self::many_column_gutters(spans).is_none() {
+        if !Self::has_columns(spans) && Self::beside_abstract(spans).is_none() {
             return Ok(None);
         }
         let _sink = self.sink_scope();
         let spans = self.page_layout(page_index)?.0;
-        self.to_markdown_inner(page_index, options, spans, None, true)
+        self.to_markdown_inner(page_index, options, spans, None, Columns::Many)
             .map(Some)
+    }
+
+    /// Markdown of a page whose runs come in the order in which they are read, with these `tables` in it.
+    pub fn ordered_markdown(
+        &self,
+        page_index: usize,
+        options: &crate::converters::ConversionOptions,
+        spans: Vec<TextSpan>,
+        tables: &[crate::structure::Table],
+    ) -> Result<String> {
+        let _sink = self.sink_scope();
+        self.to_markdown_inner(page_index, options, spans, None, Columns::Given(tables))
+    }
+
+    /// The tables of a page, as its first Markdown finds them.
+    pub fn page_tables(
+        &self,
+        page_index: usize,
+        spans: &[TextSpan],
+    ) -> Vec<crate::structure::Table> {
+        if Self::prose_two_column_gutter(spans).is_some() {
+            return Vec::new();
+        }
+        let _sink = self.sink_scope();
+        self.extract_page_tables(page_index, spans, &Default::default(), true, None)
     }
 
     fn to_markdown_inner(
@@ -19572,16 +19744,11 @@ impl PdfDocument {
         options: &crate::converters::ConversionOptions,
         base_spans: Vec<TextSpan>,
         rules: Option<Vec<crate::elements::PathContent>>,
-        many_columns: bool,
+        columns: Columns<'_>,
     ) -> Result<String> {
         if self.is_encrypted_unreadable() {
             log::warn!("PDF is encrypted and could not be decrypted; returning empty markdown");
             return Ok(String::new());
-        }
-        // A stand-alone rule can get merged into a table during layout.
-        // Signal an ambiguous page so the caller can use the text layer.
-        if base_spans.iter().any(|span| span.text.trim() == "|") {
-            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
         }
         // Apply caller-specified region filters up front so excluded content is
         // gone from EVERY downstream path — tables, headings, reading order
@@ -19606,27 +19773,32 @@ impl PdfDocument {
         // tables, so when it fires suppress the text-only spatial table
         // fallback: a short-cell two-column body must read column-major as
         // prose, not be re-gridded row-wise into a table.
-        let two_col_prose = Self::prose_two_column_gutter(&base_spans).is_some();
-        let tables = if options.extract_tables && !two_col_prose {
+        // Modified by DocTwill: or a two-column body whose first column is the right one.
+        let given = match columns {
+            Columns::Given(tables) => Some(tables),
+            _ => None,
+        };
+        let two_col_prose = given.is_none()
+            && (Self::prose_two_column_gutter(&base_spans).is_some()
+                || rtl_columns::gutter(&base_spans, Self::prose_two_column_gutter).is_some());
+        let tables = if let Some(tables) = given {
+            Self::tables_in_frame(tables.to_vec(), reading_frame)
+        } else if options.extract_tables && !two_col_prose {
             // text_fallback=true: to_markdown explicitly targets structured output,
             // so we enable the text-only spatial fallback for line-less tables
             // (e.g. sailing-score grids with no ruling lines — issue #486).
-            Self::tables_in_frame(
-                self.extract_page_tables(page_index, &base_spans, options, true, rules),
-                reading_frame,
-            )
+            let mut found = self.extract_page_tables(page_index, &base_spans, options, true, rules);
+            self.add_tables_of_boxes(page_index, &base_spans, &mut found);
+            Self::tables_in_frame(found, reading_frame)
         } else {
             Vec::new()
         };
-
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.
-        spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
-        if options.include_form_fields {
-            Self::append_dedup_widget_spans(
-                &mut spans,
-                self.widget_spans_in_frame(page_index, reading_frame),
-            );
+        let headers: Vec<_> = tables.iter().filter_map(|t| t.repeated()).collect();
+        if !headers.is_empty() {
+            use crate::structure::table_extractor::repeats;
+            spans.retain(|span| !headers.iter().any(|header| repeats(header, span)));
         }
 
         // B1: stitch a full-width line that the producer drew as adjacent
@@ -19635,8 +19807,10 @@ impl PdfDocument {
         // into different columns and split it mid-word. Mirrors the plain-text
         // path's pre-column `merge_adjacent_spans`; no-op (byte-identical) on any
         // page without such a gutter-crossing run.
-        if let Some(coalesced) = Self::coalesce_gutter_crossing_runs(&spans) {
-            spans = coalesced;
+        if given.is_none() {
+            if let Some(coalesced) = Self::coalesce_gutter_crossing_runs(&spans) {
+                spans = coalesced;
+            }
         }
 
         // Two-column-prose column-major reorder (#734): same gate + emit as the
@@ -19644,9 +19818,24 @@ impl PdfDocument {
         // than interleaving rows. When it fires (untagged pages only), the
         // pipeline preserves this order instead of re-deriving a row-major one;
         // a trustworthy struct tree's mcid order still wins.
-        let gutter = many_columns.then(|| Self::many_column_gutters(&spans));
-        let prose_reordered = if let Some(gutter) = gutter.flatten() {
-            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter));
+        let many = matches!(columns, Columns::Many);
+        let gutter = many.then(|| Self::many_column_gutters(&spans));
+        // Whether the columns stand one after the other, with the right one first.
+        let mut from_right = false;
+        let prose_reordered = if given.is_some() {
+            true
+        } else if let Some(gutter) = gutter.flatten() {
+            from_right = rtl_columns::starts_right_of(&spans, gutter.x);
+            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), from_right);
+            true
+        } else if let Some(gutter_x) = rtl_columns::gutter(&spans, Self::gutter_of_two_columns)
+            .or_else(|| rtl_columns::hidden_gutter(&spans))
+        {
+            from_right = true;
+            Self::reorder_column_major_with_bands(&mut spans, gutter_x, None, true);
+            true
+        } else if let Some(ordered) = many.then(|| Self::beside_abstract(&spans)).flatten() {
+            spans = ordered;
             true
         } else {
             Self::reorder_two_column_prose(&mut spans)
@@ -19677,20 +19866,10 @@ impl PdfDocument {
 
             if let Some(ref struct_tree) = cached_tree {
                 // Build per-page traversal cache once, then O(1) lookup per page
-                if self.structure_content_cache.lock_or_recover().is_none() {
-                    let all_content =
-                        crate::structure::traverse_structure_tree_all_pages(struct_tree);
-                    *self.structure_content_cache.lock_or_recover() = Some(all_content);
-                }
+                let pages = self.structure_content(struct_tree);
 
                 // Extract MCID order AND per-MCID structural role for this page.
-                let cached_page_owned = self
-                    .structure_content_cache
-                    .lock_or_recover()
-                    .as_ref()
-                    .and_then(|cache| cache.get(&(page_index as u32)))
-                    .cloned();
-                let cached_page = cached_page_owned.as_deref();
+                let cached_page = pages.get(&(page_index as u32)).map(Vec::as_slice);
 
                 // The scope travels with the id — §14.7.4.2 scopes an /MCID
                 // to its content stream, so a form's 0 and the page's 0 are
@@ -19823,6 +20002,7 @@ impl PdfDocument {
         // Step 6: Build reading order context (pass mcid_order if available)
         let mut context = ReadingOrderContext::new()
             .with_page(page_index as u32)
+            .with_divided(&self.divided)
             .with_preserve_input_order(prose_reordered || sidebar_reordered);
         if let Some(order) = mcid_order {
             context = context
@@ -19886,6 +20066,9 @@ impl PdfDocument {
         // documents are no-ops.
         self.apply_actualtext_to_ordered_spans(page_index, &mut ordered_spans);
 
+        // Modified by DocTwill: tags can cut a printed line and part its pieces.
+        Self::join_lines_cut_by_tags(&mut ordered_spans);
+
         // Repair single-line LTR tagged blocks whose MCIDs were listed out of
         // visual X order by an auto-tagger (e.g. Acrobat XFA small-caps spans).
         Self::repair_scrambled_tagged_ltr_lines(&mut ordered_spans);
@@ -19896,13 +20079,190 @@ impl PdfDocument {
         // Correct right-to-left reading order (Arabic/Hebrew) before the
         // converter emits spans verbatim — the converter pipeline does not
         // reach the plain-text path's RTL passes.
-        Self::apply_rtl_logical_order_to_ordered_spans(&mut ordered_spans);
+        Self::apply_rtl_logical_order_to_ordered_spans(&mut ordered_spans, from_right);
 
         // Step 8: Use pipeline converter with tables
         let converter = MarkdownOutputConverter::new();
         let markdown = converter.convert_with_tables(&ordered_spans, &tables, &pipeline_config)?;
 
         Ok(Self::join_soft_hyphen_wraps(&markdown))
+    }
+
+    /// Whether a run that the tags have ordered stands on a level line of text from left to right.
+    fn on_tagged_line(s: &crate::pipeline::OrderedTextSpan) -> bool {
+        let r = &s.span;
+        s.block_id.is_some()
+            && s.order_info.source == crate::pipeline::ReadingOrderSource::StructureTree
+            && r.wmode == 0
+            && r.rotation_degrees.abs() < 1.0
+            && !r.mirrored
+            && !r.rtl_draw_logical
+            && !r.rtl_keep_order
+            && r.bbox.x.is_finite()
+            && r.bbox.y.is_finite()
+            && r.bbox.width.is_finite()
+            && r.font_size.is_finite()
+            && r.font_size > 0.0
+            && !crate::text::bidi::looks_rtl(&r.text)
+    }
+
+    /// Put the pieces of a printed line together that belong to different tags.
+    ///
+    /// Added by DocTwill. Word gives the pieces of a line with tracked changes a tag each and lists
+    /// some of them behind the rest of the page ("K | eeping bees t | hrough t | he winter"). Pieces
+    /// of one line with no gap between them are one line, whatever the tags say. They follow the
+    /// one that the tags read first. Two columns can stand as close in a scan: then the lines around
+    /// this one end and begin at the same place too.
+    ///
+    /// A word that the tags cut also shows that they part no paragraphs there. Its tags count as one
+    /// and, if they hold nothing but this line, say nothing about the lines around it.
+    fn join_lines_cut_by_tags(ordered_spans: &mut Vec<crate::pipeline::OrderedTextSpan>) {
+        use crate::pipeline::{OrderedTextSpan, StructRole};
+        use crate::utils::safe_float_cmp;
+        /// The tag that stands for all that words join with this one.
+        fn head(joined: &mut HashMap<u32, u32>, tag: u32) -> u32 {
+            let (mut head, mut at) = (tag, tag);
+            while let Some(&next) = joined.get(&head) {
+                head = next;
+            }
+            while let Some(next) = joined.get_mut(&at) {
+                at = std::mem::replace(next, head);
+            }
+            head
+        }
+        let piece = |s: &OrderedTextSpan| {
+            Self::on_tagged_line(s)
+                && s.actualtext_replacement.is_none()
+                && !s.span.text.is_empty()
+                && matches!(s.struct_role, None | Some(StructRole::Heading(_)))
+        };
+        let spans = &*ordered_spans;
+        let mut order: Vec<usize> = (0..spans.len()).filter(|&i| piece(&spans[i])).collect();
+        let parted = |a: usize, b: usize| spans[a].block_id != spans[b].block_id;
+        if !order.windows(2).any(|w| parted(w[0], w[1])) {
+            return;
+        }
+        let foot = |i: usize| spans[i].span.bbox.y;
+        let em = |a: usize, b: usize| spans[a].span.font_size.min(spans[b].span.font_size);
+        let level = |a: usize, b: usize| (foot(a) - foot(b)).abs() <= 0.1 * em(a, b);
+        order.sort_by(|&a, &b| safe_float_cmp(foot(b), foot(a)).then(a.cmp(&b)));
+        for line in order.chunk_by_mut(|&a, &b| level(a, b)) {
+            line.sort_by(|&a, &b| {
+                safe_float_cmp(spans[a].span.bbox.x, spans[b].span.bbox.x).then(a.cmp(&b))
+            });
+        }
+        // The line of each run, and where each tag begins and ends on its lines from the top.
+        let mut rows = vec![0; spans.len()];
+        let mut reach: HashMap<Option<u32>, Vec<(usize, f32, f32)>> = HashMap::new();
+        for (row, line) in order.chunk_by(|&a, &b| level(a, b)).enumerate() {
+            for &i in line {
+                rows[i] = row;
+                let (from, to) = (spans[i].span.bbox.x, spans[i].span.bbox.right());
+                let lines = reach.entry(spans[i].block_id).or_default();
+                match lines.last_mut() {
+                    Some(last) if last.0 == row => last.2 = last.2.max(to),
+                    _ => lines.push((row, from, to)),
+                }
+            }
+        }
+        // The next lines of the tag of a run above and below it.
+        let around = |i: usize| {
+            let (lines, row) = (&reach[&spans[i].block_id], rows[i]);
+            let at = lines.partition_point(|line| line.0 < row);
+            let near = &lines[at.saturating_sub(4)..lines.len().min(at + 5)];
+            near.iter().filter(move |line| line.0 != row)
+        };
+        let columns = |a: usize, b: usize| {
+            let (left, right) = (spans[a].span.bbox.right(), spans[b].span.bbox.x);
+            let room = 0.5 * em(a, b);
+            around(a).count().min(around(b).count()) > 0
+                && around(a).all(|line| line.2 <= left + room)
+                && around(b).all(|line| line.1 >= right - room)
+        };
+        let touch = |a: usize, b: usize| {
+            let (left, right) = (&spans[a].span, &spans[b].span);
+            level(a, b)
+                && (left.font_size - right.font_size).abs() <= 0.05 * em(a, b)
+                && (right.bbox.x - left.bbox.right()).abs() <= 0.1 * em(a, b)
+                && !(parted(a, b) && columns(a, b))
+        };
+        let letter = |c: char| c.is_alphabetic() && !crate::pipeline::converters::is_cjk_char(c);
+        let cuts_word = |a: usize, b: usize| {
+            parted(a, b)
+                && spans[a].span.text.ends_with(letter)
+                && spans[b].span.text.starts_with(letter)
+        };
+        // The place of each run: that of the first piece of its line, and its number among them.
+        let mut places: Vec<(usize, usize)> = (0..spans.len()).map(|i| (i, 0)).collect();
+        let mut joined = HashMap::new();
+        let (mut torn, mut moved) = (Vec::new(), false);
+        for line in order.chunk_by(|&a, &b| touch(a, b)) {
+            let first = line.iter().copied().min().unwrap_or(0);
+            if line.windows(2).any(|w| parted(w[0], w[1]))
+                && line.iter().enumerate().any(|(k, &i)| i != first + k)
+            {
+                line.iter()
+                    .enumerate()
+                    .for_each(|(k, &i)| places[i] = (first, k));
+                moved = true;
+            }
+            let before = torn.len();
+            for w in line.windows(2).filter(|w| cuts_word(w[0], w[1])) {
+                if let (Some(a), Some(b)) = (spans[w[0]].block_id, spans[w[1]].block_id) {
+                    let (a, b) = (head(&mut joined, a), head(&mut joined, b));
+                    if a != b {
+                        joined.insert(a.max(b), a.min(b));
+                    }
+                    torn.truncate(before);
+                    torn.push(line);
+                }
+            }
+        }
+        if !torn.is_empty() {
+            let mut tags: Vec<Option<u32>> = Vec::with_capacity(spans.len());
+            // A run of each tag, and whether the tag has others above or below it.
+            let mut lines: HashMap<u32, (usize, bool)> = HashMap::new();
+            for (i, s) in spans.iter().enumerate() {
+                let tag = s.block_id.map(|tag| head(&mut joined, tag));
+                if let Some(tag) = tag.filter(|_| !s.span.text.trim().is_empty()) {
+                    let (seen, several) = lines.entry(tag).or_insert((i, false));
+                    *several |= (foot(*seen) - foot(i)).abs() > 0.5 * em(*seen, i);
+                }
+                tags.push(tag);
+            }
+            let mut roles = Vec::new();
+            for line in torn {
+                // The kind of the tags that hold most of its letters.
+                let mut kinds: Vec<(Option<StructRole>, usize)> = Vec::new();
+                for &i in line {
+                    let (role, letters) = (spans[i].struct_role, spans[i].span.text.len());
+                    match kinds.iter_mut().find(|kind| kind.0 == role) {
+                        Some(kind) => kind.1 += letters,
+                        None => kinds.push((role, letters)),
+                    }
+                    tags[i] = tags[i].filter(|tag| lines.get(tag).is_some_and(|tag| tag.1));
+                }
+                let role = kinds
+                    .iter()
+                    .max_by_key(|kind| kind.1)
+                    .and_then(|kind| kind.0);
+                roles.extend(line.iter().map(|&i| (i, role)));
+            }
+            for (s, tag) in ordered_spans.iter_mut().zip(tags) {
+                s.block_id = tag;
+            }
+            for (i, role) in roles {
+                ordered_spans[i].struct_role = role;
+            }
+        }
+        if moved {
+            let mut placed: Vec<_> = places.into_iter().zip(ordered_spans.drain(..)).collect();
+            placed.sort_by_key(|(place, _)| *place);
+            ordered_spans.extend(placed.into_iter().map(|(_, s)| s));
+            for (i, s) in ordered_spans.iter_mut().enumerate() {
+                s.reading_order = i;
+            }
+        }
     }
 
     /// Repair scrambled same-baseline LTR spans inside a single tagged block.
@@ -19916,24 +20276,6 @@ impl PdfDocument {
     /// X-sorted non-whitespace spans form one contiguous line (no column
     /// gutter), restore visual left-to-right order.
     fn repair_scrambled_tagged_ltr_lines(ordered_spans: &mut [crate::pipeline::OrderedTextSpan]) {
-        use crate::pipeline::ReadingOrderSource;
-        let is_eligible = |s: &crate::pipeline::OrderedTextSpan| -> bool {
-            let r = &s.span;
-            s.block_id.is_some()
-                && s.order_info.source == ReadingOrderSource::StructureTree
-                && r.wmode == 0
-                && r.rotation_degrees.abs() < 1.0
-                && !r.mirrored
-                && !r.rtl_draw_logical
-                && !r.rtl_keep_order
-                && r.bbox.x.is_finite()
-                && r.bbox.y.is_finite()
-                && r.bbox.width.is_finite()
-                && r.font_size.is_finite()
-                && r.font_size > 0.0
-                && !crate::text::bidi::looks_rtl(&r.text)
-        };
-
         let mut i = 0;
         let mut any_reordered = false;
         while i < ordered_spans.len() {
@@ -19962,7 +20304,7 @@ impl PdfDocument {
             if slice.len() >= 2
                 && slice
                     .iter()
-                    .all(|s| is_eligible(s) && s.struct_role == first_role)
+                    .all(|s| Self::on_tagged_line(s) && s.struct_role == first_role)
             {
                 let ink_indices: Vec<usize> = slice
                     .iter()
@@ -20097,45 +20439,29 @@ impl PdfDocument {
 
         let content_data = self.cached_page_content(page_index)?;
 
-        let resources = match page_dict.get("Resources") {
-            Some(res) => {
-                if let Some(ref_obj) = res.as_reference() {
-                    Some(self.load_object(ref_obj)?)
-                } else {
-                    Some(res.clone())
-                }
-            }
-            None => None,
-        };
+        // Modified by DocTwill: nothing is copied to be read. A page can draw
+        // a form a hundred thousand times, and name thousands of others.
+        let resources = page_dict.get("Resources").map(|own| self.held(own));
+        let resources = resources.transpose()?;
 
-        let operators = match parse_content_stream_images_only(&content_data) {
-            Ok(ops) => ops,
-            Err(_) => return Ok(Vec::new()),
+        let operators = if may_draw_pictures(&content_data) {
+            match parse_content_stream_images_only(&content_data) {
+                Ok(ops) => ops,
+                Err(_) => return Ok(Vec::new()),
+            }
+        } else {
+            Vec::new()
         };
 
         // Resource-name colour-space map for this page scope (§8.6.6 / §8.9.7).
         let scope = std::cell::OnceCell::new();
-        let cs_map = self.scope_color_spaces(&scope, resources.as_ref());
+        let cs_map = self.scope_color_spaces(&scope, resources.as_deref());
 
         // Pre-resolve the XObject dictionary once
-        let xobject_dict = if let Some(ref res) = resources {
-            if let Some(res_dict) = res.as_dict() {
-                if let Some(xobj_entry) = res_dict.get("XObject") {
-                    let resolved = if let Some(ref_obj) = xobj_entry.as_reference() {
-                        self.load_object(ref_obj)?
-                    } else {
-                        xobj_entry.clone()
-                    };
-                    resolved.as_dict().cloned()
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let names = resources.as_deref().and_then(Object::as_dict);
+        let names = names.and_then(|entries| entries.get("XObject"));
+        let names = names.map(|names| self.held(names)).transpose()?;
+        let xobject_dict = names.as_deref().and_then(Object::as_dict);
 
         let mut handles = Vec::new();
         let mut ctm_stack = vec![crate::content::Matrix::identity()];
@@ -20161,7 +20487,7 @@ impl PdfDocument {
                     }
                 }
                 Operator::Do { name } => {
-                    if let Some(ref xobj_dict_map) = xobject_dict {
+                    if let Some(xobj_dict_map) = xobject_dict {
                         let ctm = ctm_stack
                             .last()
                             .copied()
@@ -20169,7 +20495,7 @@ impl PdfDocument {
                         if let Ok(mut more) = self.collect_handles_from_do(
                             &name,
                             xobj_dict_map,
-                            resources.as_ref(),
+                            resources.as_deref(),
                             &scope,
                             ctm,
                             &mut paint_order,
@@ -20222,11 +20548,7 @@ impl PdfDocument {
         };
 
         let xobject_ref_opt = xobject_ref_obj.as_reference();
-        let xobject = if let Some(ref_obj) = xobject_ref_opt {
-            self.load_object(ref_obj)?
-        } else {
-            xobject_ref_obj.clone()
-        };
+        let xobject = self.held(xobject_ref_obj)?;
         let xobj_dict = match xobject.as_dict() {
             Some(d) => d,
             None => return Ok(Vec::new()),
@@ -20263,7 +20585,7 @@ impl PdfDocument {
                     self.collect_image_handles_from_form_xobject(
                         ref_obj,
                         &xobject,
-                        parent_res,
+                        (parent_res, xobject_dict),
                         ctm,
                         paint_order,
                         xobject_stack,
@@ -20293,7 +20615,7 @@ impl PdfDocument {
         &'s self,
         xobject_ref: crate::object::ObjectRef,
         xobject: &Object,
-        parent_resources: &Object,
+        (parent_resources, parent_xobjects): (&Object, &HashMap<String, Object>),
         parent_ctm: crate::content::Matrix,
         paint_order: &mut usize,
         xobject_stack: &mut Vec<crate::object::ObjectRef>,
@@ -20318,30 +20640,16 @@ impl PdfDocument {
         };
 
         // Form's own Resources (fallback to the parent's resources if absent).
-        let form_resources = if let Some(form_res) = xobj_dict.get("Resources") {
-            if let Some(ref_obj) = form_res.as_reference() {
-                self.load_object(ref_obj)?
-            } else {
-                form_res.clone()
-            }
-        } else {
-            parent_resources.clone()
-        };
+        let own = xobj_dict.get("Resources").map(|own| self.held(own));
+        let own = own.transpose()?;
 
         // Pre-resolve the XObject dictionary for *this* Form's Resources.
-        let form_xobject_dict = if let Some(res_dict) = form_resources.as_dict() {
-            if let Some(xobj_entry) = res_dict.get("XObject") {
-                let resolved = if let Some(ref_obj) = xobj_entry.as_reference() {
-                    self.load_object(ref_obj)?
-                } else {
-                    xobj_entry.clone()
-                };
-                resolved.as_dict().cloned()
-            } else {
-                None
-            }
-        } else {
-            None
+        let names = own.as_deref().and_then(Object::as_dict);
+        let names = names.and_then(|entries| entries.get("XObject"));
+        let names = names.map(|names| self.held(names)).transpose()?;
+        let (form_resources, form_xobject_dict) = match &own {
+            Some(own) => (&**own, names.as_deref().and_then(Object::as_dict)),
+            None => (parent_resources, Some(parent_xobjects)),
         };
 
         // Form's own transformation matrix (default identity).
@@ -20359,18 +20667,19 @@ impl PdfDocument {
             .get(&xobject_ref)
             .cloned();
         let stream_data = if let Some(cached) = cached_stream {
-            cached.as_ref().clone()
+            cached
         } else {
             match self.decode_stream_with_encryption(xobject, xobject_ref) {
                 Ok(data) => {
                     const MAX_STREAM_CACHE_BYTES: usize = 50 * 1024 * 1024;
+                    let data = Arc::new(data);
                     let current_bytes = self.xobject_stream_cache_bytes.load(Ordering::Relaxed);
                     if current_bytes + data.len() <= MAX_STREAM_CACHE_BYTES {
                         self.xobject_stream_cache_bytes
                             .store(current_bytes + data.len(), Ordering::Relaxed);
                         self.xobject_stream_cache
                             .lock_or_recover()
-                            .insert(xobject_ref, std::sync::Arc::new(data.clone()));
+                            .insert(xobject_ref, Arc::clone(&data));
                     }
                     data
                 }
@@ -20383,12 +20692,16 @@ impl PdfDocument {
         };
 
         // Parse with the fast images-only parser (same as the materialised path).
-        let operators = match parse_content_stream_images_only(&stream_data) {
-            Ok(ops) => ops,
-            Err(_) => {
-                xobject_stack.pop();
-                return Ok(Vec::new());
+        let operators = if may_draw_pictures(&stream_data) {
+            match parse_content_stream_images_only(&stream_data) {
+                Ok(ops) => ops,
+                Err(_) => {
+                    xobject_stack.pop();
+                    return Ok(Vec::new());
+                }
             }
+        } else {
+            Vec::new()
         };
 
         // ISO 32000-1 §8.10.2: the form matrix acts first on points in
@@ -20418,7 +20731,7 @@ impl PdfDocument {
                 }
 
                 Operator::Do { name } => {
-                    if let Some(ref xobj_d) = form_xobject_dict {
+                    if let Some(xobj_d) = form_xobject_dict {
                         let current_ctm = ctm_stack
                             .last()
                             .copied()
@@ -20426,7 +20739,7 @@ impl PdfDocument {
                         if let Ok(mut more) = self.collect_handles_from_do(
                             &name,
                             xobj_d,
-                            Some(&form_resources),
+                            Some(form_resources),
                             &scope,
                             current_ctm,
                             paint_order,
@@ -20442,7 +20755,7 @@ impl PdfDocument {
                         .last()
                         .copied()
                         .unwrap_or_else(crate::content::Matrix::identity);
-                    let cs_map = self.scope_color_spaces(&scope, Some(&form_resources));
+                    let cs_map = self.scope_color_spaces(&scope, Some(form_resources));
                     if let Some(h) = image_handle_from_inline(
                         self,
                         &dict,
@@ -20629,6 +20942,31 @@ mod own_subtype_tests {
     }
 }
 
+/// Take the glyphs without a letter off both ends of a run, and their room as well: the word
+/// beside them does not touch the letters of this run.
+///
+/// Modified by DocTwill: this function is new.
+fn trim_unmapped(span: &mut crate::layout::TextSpan) {
+    let missing = |c: &char| *c == '\u{fffd}';
+    let count = span.text.chars().count();
+    let front = span.text.chars().take_while(missing).count();
+    let back = span.text.chars().rev().take_while(missing).count();
+    span.text = span.text.trim_matches('\u{fffd}').to_owned();
+    let level = span.rotation_degrees == 0. && span.wmode == 0 && !span.mirrored;
+    let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+    if !level || span.char_widths.len() != count || span.text.contains(backwards) {
+        return;
+    }
+    let behind: f32 = span.char_widths.drain(count - back..).sum();
+    let before: f32 = span.char_widths.drain(..front).sum();
+    if span.char_x_offsets.len() == count {
+        span.char_x_offsets.truncate(count - back);
+        span.char_x_offsets.drain(..front);
+    }
+    span.bbox.x += before;
+    span.bbox.width -= before + behind;
+}
+
 /// Extract the /Root reference from a trailer dictionary.
 fn get_root_ref_from_trailer(trailer: &Object) -> Option<ObjectRef> {
     trailer.as_dict()?.get("Root")?.as_reference()
@@ -20642,6 +20980,109 @@ fn first_in_use_uncompressed(xref: &crate::xref::CrossRefTable) -> Option<Object
         .filter_map(|n| xref.get(n).map(|e| (n, e)))
         .find(|(_, e)| e.in_use && e.entry_type == crate::xref::XRefEntryType::Uncompressed)
         .map(|(n, e)| ObjectRef::new(n, e.generation))
+}
+
+/// Whether the bars in the cells of a guessed table say that it is none.
+///
+/// A bar between two words belongs to a line of text, as in "Clutch upgrade! | Grizzly
+/// Cave". If words a blank apart lead from there out of the cell, the table cuts the line.
+/// A bar with a value on both sides in one cell, but far from one of them, is a line drawn
+/// between two columns that the table took for one. A bar that stands alone is a value (in
+/// a timetable the bus does not stop there), and "yes | no" is the text of its cell.
+///
+/// Modified by DocTwill: this function is new.
+fn bars_deny(
+    table: &crate::structure::Table,
+    words: &[TextSpan],
+    bars: &std::cell::Cell<usize>,
+) -> bool {
+    let ends = |word: &TextSpan| (word.bbox.x, word.bbox.right());
+    let denies = |cell: &crate::structure::TableCell, bar: &TextSpan| {
+        let level = |word: &&TextSpan| {
+            (word.bbox.y - bar.bbox.y).abs() <= 0.3 * bar.font_size && !word.text.trim().is_empty()
+        };
+        let mut line: Vec<_> = words.iter().filter(level).map(ends).collect();
+        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.1) / bar.font_size;
+        let bar_at = ends(bar);
+        // The words nearest to the bar.
+        let near = |line: &[(f32, f32)]| {
+            let left = line.iter().filter(|word| word.1 <= bar_at.0 + 0.1);
+            let right = line.iter().filter(|word| word.0 >= bar_at.1 - 0.1);
+            let left = left.map(|word| gap(*word, bar_at));
+            let right = right.map(|word| gap(bar_at, *word));
+            (
+                left.fold(f32::MAX, f32::min),
+                right.fold(f32::MAX, f32::min),
+            )
+        };
+        // A blank and a little more. Some parts of a line stand further from their bar, but
+        // then the bar is in the middle.
+        let (left, right) = near(&line);
+        let middle = left <= 2.0 && (left - right).abs() <= 0.1;
+        let reach = 0.7_f32.max(if middle { left + 0.1 } else { 0.0 });
+        let (mut from, mut to) = bar_at;
+        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &word in line.iter().filter(|word| word.0 >= bar_at.0) {
+            if gap((from, to), word) <= reach {
+                to = to.max(word.1);
+            }
+        }
+        line.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &word in line.iter().filter(|word| word.1 <= bar_at.1) {
+            if gap(word, (from, to)) <= reach {
+                from = from.min(word.0);
+            }
+        }
+        let own: Vec<_> = cell.spans.iter().filter(level).map(ends).collect();
+        let (first, last) = own
+            .iter()
+            .fold(bar_at, |at, word| (at.0.min(word.0), at.1.max(word.1)));
+        let (left, right) = near(&own);
+        from < first || to > last || left.max(right) < f32::MAX && left.max(right) > reach
+    };
+    table.rows.iter().flat_map(|row| &row.cells).any(|cell| {
+        let mut found = cell.spans.iter().filter(|word| word.text.trim() == "|");
+        found.any(|bar| {
+            let left = bars.get();
+            bars.set(left.saturating_sub(1));
+            left > 0 && denies(cell, bar)
+        })
+    })
+}
+
+/// Whether most neighbouring cells of a guessed table stand only a blank apart: then its
+/// columns are the words of lines of text, as in "Telefon: +49 40 5544" below each other.
+/// Two numbers side by side tell nothing: they are one number in groups, or two values.
+///
+/// Modified by DocTwill: this function is new.
+fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
+    let word = |span: &TextSpan| span.text.contains(char::is_alphabetic);
+    let (mut pairs, mut cut) = (0, 0);
+    for row in &table.rows {
+        let filled = row.cells.iter().filter(|cell| !cell.spans.is_empty());
+        for (left, right) in filled.clone().zip(filled.skip(1)) {
+            let last = left
+                .spans
+                .iter()
+                .max_by(|a, b| a.bbox.right().total_cmp(&b.bbox.right()));
+            let first = right
+                .spans
+                .iter()
+                .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+            if let (Some(last), Some(first)) = (last, first) {
+                if !word(last) && !word(first) {
+                    continue;
+                }
+                let size = last.font_size.max(first.font_size);
+                pairs += 1;
+                cut += usize::from(
+                    (last.bbox.y - first.bbox.y).abs() <= 0.3 * size
+                        && first.bbox.x - last.bbox.right() <= 0.4 * size,
+                );
+            }
+        }
+    }
+    2 * cut > pairs
 }
 
 /// Heuristic: does this candidate table actually look like wrapped prose
@@ -21036,6 +21477,240 @@ pub(crate) mod tree_tests {
         PdfDocument::from_bytes(data.into_bytes()).unwrap()
     }
 
+    fn first_font(doc: &PdfDocument, fonts: Object) -> Arc<crate::fonts::FontInfo> {
+        let resources = Object::Dictionary([("Font".to_owned(), fonts)].into());
+        let mut reader = crate::extractors::TextExtractor::new();
+        doc.load_fonts(&resources, &mut reader).unwrap();
+        let fonts = reader.font_list();
+        Arc::clone(fonts.values().next().unwrap())
+    }
+
+    /// Modified by DocTwill: a file can have a hundred thousand pages below one
+    /// node.
+    #[test]
+    fn a_node_hands_down_nothing_long() {
+        let many = |text: &str| text.repeat(1000);
+        let boxes = format!("/MediaBox[0 0 6 0 R 800 {}]/CropBox[[{0}]0 9]", many("1 "));
+        let list = format!("/Resources<</Font<<{}>>>>", many("/F 7 0 R"));
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/Rotate({}){boxes}{list}>>",
+                many("9")
+            ),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R/Rotate 90>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            "600".to_owned(),
+        ]);
+        let check = |doc: &PdfDocument| {
+            let pages = [0, 1, 2].map(|page| doc.page(page).unwrap());
+            let entry = |page: usize, key| pages[page].as_dict().unwrap()[key].clone();
+            for page in 0..3 {
+                assert_eq!(entry(page, "MediaBox").as_array().unwrap().len(), 4);
+                let sides = [Object::Null, Object::Integer(0), Object::Integer(9)];
+                assert_eq!(entry(page, "CropBox").as_array().unwrap()[..], sides);
+                assert_eq!(
+                    doc.get_page_media_box(page).unwrap(),
+                    (0.0, 0.0, 600.0, 800.0)
+                );
+                assert_eq!(doc.get_page_rotation(page).unwrap(), [0, 90, 0][page]);
+            }
+            let list = |page| entry(page, "Resources").entries().unwrap().address();
+            assert_eq!([list(0), list(1)], [list(2); 2]);
+        };
+        // One page after the other, and all at once
+        check(&doc);
+        doc.populate_page_cache().unwrap();
+        check(&doc);
+    }
+
+    /// Modified by DocTwill: a page still uses a font while others are read,
+    /// more than the caches hold. Then somebody asks for an equal one.
+    #[test]
+    fn equal_fonts_are_one_copy_while_somebody_uses_it() {
+        const OTHERS: usize = 600;
+        let font = |i| format!("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+F{i}>>");
+        let mut objects = vec!["<</Type/Catalog>>".to_owned(), font(0), font(0)];
+        objects.extend((1..=OTHERS).map(font));
+        let direct = |i| format!("<</F{}>>", font(i));
+        objects.extend([direct(0), direct(0)]);
+        objects.extend((1..=OTHERS).map(direct));
+        let doc = from_objects(&objects);
+        let id = |id: usize| Object::Reference(ObjectRef::new(id as u32, 0));
+        let shared = |i| Object::Dictionary([("F".to_owned(), id(2 + i))].into());
+        let own = |i| id(4 + OTHERS + i);
+        let used = first_font(&doc, shared(0));
+        for i in 2..2 + OTHERS {
+            assert!(!Arc::ptr_eq(&used, &first_font(&doc, shared(i))));
+        }
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, shared(0))));
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, shared(1))));
+        // A font inside of a dictionary is one for all pages with it.
+        let used = first_font(&doc, own(0));
+        for i in 2..2 + OTHERS {
+            assert!(!Arc::ptr_eq(&used, &first_font(&doc, own(i))));
+        }
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, own(0))));
+        assert!(!Arc::ptr_eq(&used, &first_font(&doc, own(1))));
+    }
+
+    #[test]
+    fn fonts_differ_by_the_names_of_encodings_in_objects_of_their_own() {
+        let font = |id| format!("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+F/Encoding {id} 0 R>>");
+        let doc = from_objects(&[
+            "<</Type/Catalog>>".into(),
+            font(5),
+            font(6),
+            font(7),
+            "/WinAnsiEncoding".into(),
+            "/MacRomanEncoding".into(),
+            "/WinAnsiEncoding".into(),
+        ]);
+        let fonts = [2, 3, 4].map(|id| {
+            let font = Object::Reference(ObjectRef::new(id, 0));
+            first_font(&doc, Object::Dictionary([("F".into(), font)].into()))
+        });
+        let texts = fonts.each_ref().map(|font| font.char_to_unicode(0xE9));
+        assert_eq!(
+            texts,
+            ["\u{e9}", "\u{c8}", "\u{e9}"].map(|text| Some(text.into()))
+        );
+        assert!(Arc::ptr_eq(&fonts[0], &fonts[2]));
+    }
+
+    /// Modified by DocTwill: a document with more objects than the cache holds
+    /// asks for some of them again.
+    #[test]
+    fn a_packed_object_that_left_the_cache_is_read_without_its_neighbours() {
+        let mut data = b"%PDF-1.7\n".to_vec();
+        let mut places = vec![[0, 0, 0, 0]];
+        let packed = "4 0 5 7 6 15 (four) [5 5 5] <</Six 6>>";
+        let first = packed.find('(').unwrap();
+        let length = packed.len();
+        for (i, object) in [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Count 0/Kids[]>>".to_owned(),
+            format!(
+                "<</Type/ObjStm/N 3/First {first}/Length {length}>>\nstream\n{packed}\nendstream"
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let [high, low] = (data.len() as u16).to_be_bytes();
+            places.push([1, high, low, 0]);
+            data.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+        }
+        places.extend([0, 1, 2].map(|index| [2, 0, 3, index]));
+        let start = data.len();
+        let head = format!(
+            "7 0 obj\n<</Type/XRef/Size 7/Root 1 0 R/W[1 2 1]/Length {}>>\nstream\n",
+            4 * places.len()
+        );
+        data.extend(head.bytes());
+        data.extend(places.concat());
+        data.extend(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").bytes());
+        let doc = PdfDocument::from_bytes(data).unwrap();
+        let read = |id| doc.load_object(ObjectRef::new(id, 0)).unwrap();
+        let kept = || {
+            let cache = doc.object_cache.lock_or_recover();
+            [4, 5, 6].map(|id| cache.get(&ObjectRef::new(id, 0)).is_some())
+        };
+        let leave = || {
+            let gone = HashSet::from([4, 5, 6]);
+            doc.object_cache.lock_or_recover().forget(&gone);
+            assert_eq!(kept(), [false; 3]);
+        };
+        assert_eq!(read(4), Object::String(b"four".to_vec()));
+        assert_eq!(kept(), [true; 3]);
+        let expected = [4, 5, 6].map(read);
+        for _ in 0..3 {
+            leave();
+            assert_eq!(read(5), expected[1]);
+            assert_eq!(kept(), [false, true, false]);
+            assert_eq!([4, 5, 6].map(read), expected);
+        }
+    }
+
+    /// The threads that read the first pages of a document ask for its tags at
+    /// the same time.
+    #[test]
+    fn the_structure_tree_is_parsed_once() {
+        const PARTS: usize = 3000;
+        let kids: String = (0..PARTS).map(|i| format!(" {} 0 R", 5 + i)).collect();
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 4 0 R>>".into(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>".into(),
+            format!("<</Type/StructTreeRoot/K[{kids}]>>"),
+        ];
+        objects.extend((0..PARTS).map(|i| format!("<</S/P/P 4 0 R/Pg 3 0 R/K {i}>>")));
+        let doc = from_objects(&objects);
+        let together = std::sync::Barrier::new(4);
+        let ask = || {
+            together.wait();
+            (
+                doc.struct_tree_marked().unwrap(),
+                doc.cached_article_threads(),
+            )
+        };
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..4).map(|_| scope.spawn(ask)).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(found[0].0.root_elements.len(), PARTS);
+        for (tree, threads) in &found {
+            assert!(Arc::ptr_eq(tree, &found[0].0));
+            assert!(Arc::ptr_eq(threads, &found[0].1));
+        }
+    }
+
+    #[test]
+    fn an_object_is_looked_at_without_a_copy() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 0/Kids[]>>".into(),
+            "<</A 1>>".into(),
+        ]);
+        let look = |id| doc.shared_object(ObjectRef::new(id, 0)).unwrap();
+        let first = look(3);
+        assert!(Arc::ptr_eq(&first, &look(3)));
+        assert_eq!(doc.load_object(ObjectRef::new(3, 0)).unwrap(), *first);
+        assert_eq!(*look(9), Object::Null);
+    }
+
+    #[test]
+    fn unpacked_object_streams_are_part_of_the_memory_of_the_cache() {
+        let stream = |size: usize| {
+            let data = format!("1 0 {}", " ".repeat(size)).into_bytes();
+            let entries = [("N", 1), ("First", 4)].map(|(k, v)| (k.to_owned(), Object::Integer(v)));
+            let dict = entries.into_iter().collect();
+            let data = data.into();
+            Arc::new(crate::objstm::unpack(&Object::Stream { dict, data }, None, 0, 0).unwrap())
+        };
+        let mut cache = BoundedObjectCache::new(4000);
+        for i in 0..10 {
+            cache.insert(ObjectRef::new(100 + i, 0), Object::String(vec![b'x'; 300]));
+        }
+        assert_eq!(cache.len(), 10);
+        for number in 0..5 {
+            cache.keep_packed(number, &stream(900));
+            assert!(cache.packed_bytes <= 2000);
+        }
+        // The last ones stay, and the objects have less room.
+        assert_eq!(cache.packed.len(), 2);
+        assert!(cache.packed.contains_key(&4));
+        cache.insert(ObjectRef::new(200, 0), Object::Null);
+        assert!(cache.current_bytes + cache.packed_bytes <= 4000);
+        assert!(cache.len() < 10);
+        // One that is too large for all of them leaves them alone.
+        cache.keep_packed(9, &stream(2100));
+        assert_eq!(cache.packed.len(), 2);
+        cache.clear();
+        assert_eq!((cache.packed.len(), cache.packed_bytes), (0, 0));
+    }
+
     #[test]
     fn an_updated_file_takes_over_what_still_holds() {
         let page = |contents: u32| {
@@ -21162,7 +21837,7 @@ pub(crate) mod tree_tests {
     }
 
     #[test]
-    fn only_the_same_font_program_shares_the_parsed_cmap() {
+    fn only_the_same_font_program_shares_what_was_read_of_it() {
         let doc = from_objects(&[
             "<</Type/Catalog/Pages 2 0 R>>".into(),
             "<</Type/Pages/Count 0/Kids[]>>".into(),
@@ -21174,17 +21849,23 @@ pub(crate) mod tree_tests {
             "<</Length 1>>\nstream\nx\nendstream".into(),
             "<</Length 1>>\nstream\ny\nendstream".into(),
             "<</Type/Font/Subtype/Type0/BaseFont/Other/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Other/FontDescriptor 6 0 R/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>]>>".into(),
+            "<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Ink/FontDescriptor 13 0 R>>".into(),
+            "<</Type/Font/Subtype/Type1/BaseFont/XYZABC+Ink/FontDescriptor 13 0 R>>".into(),
+            "<</Type/FontDescriptor/FontName/Ink/Flags 4/FontFile3 8 0 R>>".into(),
         ]);
         let font = |id| {
             let object = doc.load_object(ObjectRef::new(id, 0)).unwrap();
-            crate::fonts::FontInfo::from_dict(&object, &doc)
-                .unwrap()
-                .truetype_cmap
+            crate::fonts::FontInfo::from_dict(&object, &doc).unwrap()
         };
-        let first = font(3);
-        assert!(Arc::ptr_eq(&first, &font(4)));
-        assert!(Arc::ptr_eq(&first, &font(10)));
-        assert!(!Arc::ptr_eq(&first, &font(5)));
+        let same = |a, b| {
+            let (a, b) = (font(a), font(b));
+            let cmap = Arc::ptr_eq(&a.truetype_cmap, &b.truetype_cmap);
+            (cmap, Arc::ptr_eq(&a.program_weight, &b.program_weight))
+        };
+        assert_eq!(same(3, 4), (true, true));
+        assert_eq!(same(3, 10), (true, true));
+        assert_eq!(same(3, 5), (false, false));
+        assert!(same(11, 12).1);
     }
 
     #[test]
@@ -21240,6 +21921,31 @@ pub(crate) mod tree_tests {
             let original = [mark, letter].map(|hex| u8::from_str_radix(hex, 16).unwrap() as char);
             assert_eq!(chars(&apart), String::from_iter(original), "{mark}");
             assert_eq!(chars(&joined), expected.to_string(), "{mark}");
+        }
+    }
+
+    /// Modified by DocTwill.
+    #[test]
+    fn a_small_figure_is_raised_or_lowered_by_the_word_before_it() {
+        let run = |x: f32, y: f32, size: f32, text: &str| {
+            format!("BT /F {size} Tf 1 0 0 1 {x} {y} Tm ({text}) Tj ET ")
+        };
+        for (rise, expected) in [(-1.5, "H₃C"), (0.0, "H3C"), (3.5, "H³C")] {
+            // The line of the column beside it is a little lower.
+            let data = run(40.0, 700.0, 10.0, "H")
+                + &run(45.0, 700.0 + rise, 7.0, "3")
+                + &run(48.5, 700.0, 10.0, "C")
+                + &run(300.0, 697.5, 10.0, "It holds for a year");
+            let pdf = from_objects(&[
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>".into(),
+                format!("<</Length {}>>\nstream\n{data}\nendstream", data.len()),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 255/Widths[".to_owned() + &"500 ".repeat(224) + "]>>",
+            ]);
+            let spans = pdf.extract_spans(0).unwrap();
+            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+            assert!(text.contains(expected), "{rise}: {text}");
         }
     }
 
@@ -21302,7 +22008,7 @@ pub(crate) mod tree_tests {
 
     #[test]
     fn an_early_xref_entry_does_not_cut_off_the_previous_stream() {
-        let mut pdf = from_objects(&[
+        let pdf = from_objects(&[
             "<</Type/Catalog/Pages 2 0 R>>".into(),
             "<</Type/Pages/Count 0/Kids[]>>".into(),
             "<</Length 32>>\nstream\nabcdefghijklmnopqrstuvwxyz012345\nendstream".into(),
@@ -21311,8 +22017,9 @@ pub(crate) mod tree_tests {
         let offset = pdf.xref.get(4).unwrap().offset;
         let entry = format!("{offset:010} 00000 n");
         let pos = memchr::memmem::find(&pdf.source_bytes, entry.as_bytes()).unwrap();
-        pdf.source_bytes[pos..pos + 10].copy_from_slice(format!("{:010}", offset - 30).as_bytes());
-        let pdf = PdfDocument::from_bytes(pdf.source_bytes).unwrap();
+        let mut data = pdf.source_bytes.to_vec();
+        data[pos..pos + 10].copy_from_slice(format!("{:010}", offset - 30).as_bytes());
+        let pdf = PdfDocument::from_bytes(data).unwrap();
         assert_eq!(
             pdf.load_object(ObjectRef::new(3, 0))
                 .unwrap()
@@ -21441,7 +22148,7 @@ pub(crate) mod tree_tests {
             "<</Subtype/Image>>".into(),
             "(one endobj two)".into(),
         ]);
-        let mut raw = pdf.source_bytes;
+        let mut raw = pdf.source_bytes.to_vec();
         for byte in &mut raw {
             if *byte == b'\n' {
                 *byte = b'\r';
@@ -21844,11 +22551,12 @@ mod header_pass_tests {
     #[test]
     fn a_logical_rtl_replacement_has_the_same_glyphs_after_a_header_scan() {
         let stream = |s: &str| format!("<</Length {}>>\nstream\n{s}\nendstream", s.len());
-        for (show, expected_text) in [
-            ("<00010002> Tj <0004> Tj", "AשלוםB"),
-            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB"),
-            ("[<0004>] TJ <00010002> Tj", "ABשלום"),
-            ("[<0004>] TJ [<00010002>] TJ", "ABשלום"),
+        // The line has twice as many letters that are read from the right.
+        for (show, painted, in_order) in [
+            ("<00010002> Tj <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0004>] TJ <00010002> Tj", "ABשלום", "שלוםAB"),
+            ("[<0004>] TJ [<00010002>] TJ", "ABשלום", "שלוםAB"),
         ] {
             let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<</Font<</F 6 0 R>>>>/Contents 5 0 R>>";
             let objects = [
@@ -21867,15 +22575,12 @@ mod header_pass_tests {
             let actual = read(&warmed, 1);
             let expected = read(&fresh, 1);
             let glyphs = fresh.extract_chars(1).unwrap();
-            assert_eq!(
-                glyphs.iter().map(|g| g.char).collect::<String>(),
-                expected_text
-            );
+            assert_eq!(glyphs.iter().map(|g| g.char).collect::<String>(), painted);
             assert_eq!(warmed.extract_chars(1).unwrap(), glyphs, "{show}");
             assert_eq!(actual, expected, "{show}");
             assert_eq!(
                 actual.iter().map(|s| s.0.as_str()).collect::<String>(),
-                expected_text,
+                in_order,
                 "{show}"
             );
         }
@@ -21889,7 +22594,7 @@ mod header_pass_tests {
         // Simulate a tag-only update and a separate change to the page tree.
         let catalog = ObjectRef::new(1, 0);
         let mut root = source.catalog().unwrap().as_dict().unwrap().clone();
-        root.insert("MarkInfo".into(), Object::Dictionary(HashMap::new()));
+        root.insert("MarkInfo".into(), Object::Dictionary(Default::default()));
         root.insert(
             "StructTreeRoot".into(),
             Object::Reference(ObjectRef::new(11, 0)),
@@ -21897,7 +22602,7 @@ mod header_pass_tests {
         source
             .object_cache
             .lock_or_recover()
-            .insert(catalog, Object::Dictionary(root));
+            .insert(catalog, Object::Dictionary(root.into()));
         source.reuse_header_spans();
         source.extract_spans(0).unwrap();
         copy.reuse_running_headers_from(&source);
@@ -21948,57 +22653,142 @@ mod header_pass_tests {
     }
 
     #[test]
-    fn a_parent_tag_can_be_shared_unless_its_text_changes_during_the_form() {
+    fn headers_found_before_the_first_page_read_each_page_once() {
+        let open = || {
+            let mut pdf = sample();
+            pdf.reuse_header_spans();
+            pdf
+        };
+        let (ahead, control) = (open(), open());
+        // Other threads may be done with a later page first.
+        let mut pages: Vec<_> = (0..3).rev().map(|page| ahead.header_page(page)).collect();
+        let mut asked = Vec::new();
+        let mut next = |page| {
+            asked.push(page);
+            pages.pop().unwrap()
+        };
+        ahead.find_running_headers(&mut next).unwrap();
+        assert_eq!(asked, [0, 1, 2]);
+        assert_eq!(ahead.pending_spans.lock_or_recover().pages.len(), 3);
+        for page in 0..3 {
+            assert_eq!(read(&ahead, page), read(&control, page));
+            assert_eq!(
+                ahead.extract_chars(page).unwrap(),
+                control.extract_chars(page).unwrap()
+            );
+        }
+        assert_eq!(ahead.band_runs(), control.band_runs());
+        assert_eq!(ahead.text_size(), control.text_size());
+        assert!(ahead.pending_spans.lock_or_recover().pages.is_empty());
+    }
+
+    /// The first pass keeps `page` with its letters, and what it kept is what a
+    /// document without that pass reads.
+    fn is_read_once(open: &dyn Fn() -> PdfDocument, page: usize, what: &str) {
+        let (mut doc, control) = (open(), open());
+        doc.reuse_header_spans();
+        for pdf in [&doc, &control] {
+            pdf.extract_spans(1 - page).unwrap();
+        }
+        let kept = |doc: &PdfDocument| {
+            let pending = doc.pending_spans.lock_or_recover();
+            pending.pages.get(&page).map(|p| p.glyphs.is_some())
+        };
+        assert_eq!(kept(&doc), Some(true), "{what}");
+        assert_eq!(kept(&control), None, "{what}");
+        let drawings = |doc: &PdfDocument| format!("{:?}", doc.page_layout(page).unwrap());
+        assert_eq!(drawings(&doc), drawings(&control), "{what}");
+        assert_eq!(kept(&doc), None, "{what}");
+        assert_eq!(read(&doc, page), read(&control, page), "{what}");
+        assert_eq!(
+            doc.extract_chars(page).unwrap(),
+            control.extract_chars(page).unwrap(),
+            "{what}"
+        );
+    }
+
+    #[test]
+    fn a_form_in_a_tag_is_read_once_also_if_the_tag_replaces_its_text() {
         let form = "BT /F 12 Tf 12 80 Td (inside) Tj ET";
-        for (call, reusable) in [
-            ("/Artifact BMC /X Do EMC ", true),
-            ("/Span <</MCID 2>> BDC /X Do EMC ", true),
-            ("/Span <</ActualText (caption)>> BDC /X Do EMC ", false),
+        for call in [
+            "/Artifact BMC /X Do EMC ",
+            "/Span <</MCID 2>> BDC /X Do EMC ",
+            "/Span <</ActualText (caption)>> BDC /X Do EMC ",
         ] {
-            let mut doc = invocation(form, call);
-            doc.reuse_header_spans();
-            let control = invocation(form, call);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert_eq!(
-                doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                reusable,
-                "{call}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1), "{call}");
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap(),
-                "{call}"
-            );
+            is_read_once(&|| invocation(form, call), 1, call);
         }
     }
 
     #[test]
-    fn forms_that_change_page_state_are_read_again() {
+    fn forms_that_change_page_state_are_read_once() {
         for form in [
             "BT /F 10 Tf [(first) -800 (second)] TJ ET",
             "/Artifact BMC BT /F 8 Tf (footer) Tj ET EMC",
             "/Missing Do BT /F 8 Tf (tail) Tj ET",
             "BT /F 8 Tf 30 90 Td (item) Tj ET 1 2 3 4 re",
+            "/Span <</ActualText (other)>> BDC BT /F 8 Tf (words) Tj ( here) Tj ET EMC BT /F 8 Tf (tail) Tj ET",
         ] {
-            let mut doc = with_form(form);
-            doc.reuse_header_spans();
-            let control = with_form(form);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert!(
-                !doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                "{form}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1));
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap()
-            );
+            is_read_once(&|| with_form(form), 1, form);
         }
+    }
+
+    #[test]
+    fn nested_forms_and_placed_drawings_are_read_once() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "BT /F 12 Tf 65 300 Td (row one) Tj 0 -40 Td (row two) Tj ET";
+        // The inner form shows a part of its text, the outer one twice the form.
+        for page in [
+            "/X Do ".to_owned(),
+            "/X Do q 1 0 0 1 0 -90 cm /X Do Q ".to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q BT /F 9 Tf 200 200 Td (Pump and) Tj 0 -12 Td (valve) Tj ET Q EMC "
+                .to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q 0 0 300 260 re W n /X Do Q EMC ".to_owned(),
+        ] {
+            let objects = [
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 7 0 R>>/XObject<</X 8 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>".into(),
+                stream("", text),
+                stream("", &format!("{page}{text}")),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 300 250]/Resources<</Font<</F 7 0 R>>/XObject<</Y 9 0 R>>>>",
+                    "BT /F 9 Tf 20 200 Td (outer) Tj ET q 1 0 0 1 30 20 cm /Y Do Q /Y Do",
+                ),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 90 60]/Resources<</Font<</F 7 0 R>>>>",
+                    "BT /F 9 Tf 10 20 Td (inner) Tj 200 200 Td (cut off) Tj ET",
+                ),
+            ];
+            is_read_once(&|| from_objects(&objects), 1, &page);
+        }
+    }
+
+    #[test]
+    fn a_page_with_a_form_that_cannot_be_read_is_read_again() {
+        use super::tree_tests::from_objects;
+        let text = "/X Do BT /F 12 Tf 65 300 Td (row) Tj ET";
+        let page = "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>";
+        let mut doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 2/Kids[3 0 R 7 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+            page.into(),
+            format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+            "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Filter/Unknown/Length 3>>\nstream\nabc\nendstream".into(),
+            page.into(),
+        ]);
+        doc.reuse_header_spans();
+        doc.extract_spans(0).unwrap();
+        assert!(doc.pending_spans.lock_or_recover().pages.is_empty());
+        assert_eq!(read(&doc, 1), read(&doc, 0));
     }
 
     #[test]
@@ -22045,6 +22835,156 @@ mod header_pass_tests {
     }
 
     #[test]
+    fn only_content_that_can_draw_a_picture_is_parsed_for_one() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "q 1 0 0 1 5 5 cm 0 0 9 9 re f Q BT /F 9 Tf (words) Tj ET ";
+        let form = |body: &str| {
+            let dict =
+                "/Type/XObject/Subtype/Form/BBox[0 0 99 99]/Resources<</XObject<</P 7 0 R>>>>";
+            stream(dict, body)
+        };
+        let inline = "BI /W 1 /H 1 /BPC 8 /CS /G ID a EI ";
+        for (content, drawn, may, found) in [
+            (text.to_owned(), text, false, 0),
+            (format!("{text}/X Do"), text, true, 0),
+            (format!("{text}/X Do"), "/P Do", true, 1),
+            (
+                format!("{text}/X Do {inline}/X Do"),
+                "q 2 0 0 2 0 0 cm /P Do Q",
+                true,
+                3,
+            ),
+            (format!("{text}{inline}"), text, true, 1),
+        ] {
+            assert_eq!(may_draw_pictures(content.as_bytes()), may, "{content}");
+            let doc = from_objects(&[
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>".into(),
+                stream("", &content),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                form(drawn),
+                stream(
+                    "/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray",
+                    "a",
+                ),
+            ]);
+            // The second look takes the form from the store.
+            for _ in 0..2 {
+                let pictures = doc.page_image_handles(0).unwrap();
+                assert_eq!(pictures.len(), found, "{content} {drawn}");
+            }
+        }
+    }
+
+    #[test]
+    fn letters_from_the_top_down_only_swap_their_lines() {
+        use std::cell::Cell;
+        let sorted = |ys: &[f32]| {
+            let looks = Cell::new(0);
+            let mut found: Vec<u32> = (0..ys.len() as u32).collect();
+            from_the_lowest(&mut found, |i| {
+                looks.set(looks.get() + 1);
+                ys[i as usize]
+            });
+            let mut expected: Vec<u32> = (0..ys.len() as u32).collect();
+            expected.sort_by(|&a, &b| crate::utils::safe_float_cmp(ys[a as usize], ys[b as usize]));
+            assert_eq!(found, expected, "{ys:?}");
+            looks.get()
+        };
+        // Sixty lines of eighty letters: two looks at each pair of neighbours.
+        let lines: Vec<f32> = (0..4800).map(|i| 700.0 - (i / 80) as f32 * 11.5).collect();
+        assert!(sorted(&lines) <= 4 * lines.len());
+        for ys in [
+            &[][..],
+            &[1.0],
+            &[2.0, 2.0, 2.0],
+            &[f32::NAN, f32::INFINITY, 3.0, 0.0, -0.0, 0.0, -1.0, -1.0],
+            &[3.0, 1.0, 2.0, 2.0, f32::NAN, 1.0],
+            &[1.0, 2.0, 3.0],
+        ] {
+            sorted(ys);
+        }
+    }
+
+    /// Letters by their places, in the order of the page.
+    fn letters(places: impl IntoIterator<Item = (f32, f32)>) -> Vec<TextChar> {
+        let letter = |(origin_x, origin_y)| TextChar {
+            origin_x,
+            origin_y,
+            ..TextChar::default()
+        };
+        places.into_iter().map(letter).collect()
+    }
+
+    #[test]
+    fn the_letters_of_a_line_are_put_in_order_once() {
+        // A line of 2,000 letters with a raised sign behind each fourth one.
+        let of = |i: u32| (i as f32 * 5.0, if i % 5 == 4 { 704.0 } else { 700.0 });
+        let line = letters((0..2500).map(of));
+        let mut found = Baselines::new(&line, false);
+        for _ in 0..500 {
+            assert_eq!(found.line(700.0, 7.2).len(), 2500);
+            assert_eq!(found.line(704.0, 3.6).len(), 500);
+        }
+        assert_eq!((found.lines.len(), found.kept), (2, 3000));
+
+        // A step down for each letter: every piece has another line, and only a
+        // part of them stays.
+        let steps = letters((0..2000).map(|i| (i as f32 * 5.0, 700.0 - i as f32 * 0.01)));
+        let mut found = Baselines::new(&steps, false);
+        for letter in &steps {
+            assert!(found.line(letter.origin_y, 4.8).len() > 400);
+            let held: usize = found.lines.values().map(Vec::len).sum();
+            assert_eq!(held, found.kept);
+            assert!(held <= (Baselines::TIMES + 1) * steps.len());
+        }
+    }
+
+    #[test]
+    fn a_line_has_the_letters_near_its_height_from_the_left() {
+        let mut seed = 1u32;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(48_271) % 0x7fff_ffff;
+            seed % most
+        };
+        let mut place = |_| (next(40) as f32 * 2.5, 700.0 - next(90) as f32 * 0.7);
+        let mut page = letters((0..600).map(&mut place));
+        for (letter, y) in page
+            .iter_mut()
+            .zip([f32::NAN, f32::INFINITY, -f32::INFINITY, -0.0, 0.0])
+        {
+            letter.origin_y = y;
+        }
+        page[7].origin_x = f32::NAN;
+        page[8].rotation_degrees = 30.0;
+        for slanted in [false, true] {
+            let mut found = Baselines::new(&page, slanted);
+            for (i, letter) in page.iter().enumerate() {
+                for off in [0.6, 0.7, 1.4, 7.2, f32::INFINITY] {
+                    let y = letter.origin_y + [0.0, 0.7, -0.35][i % 3];
+                    let mut expected: Vec<&TextChar> = page
+                        .iter()
+                        .filter(|c| !(slanted && crate::layout::is_slanted(c.rotation_degrees)))
+                        .filter(|c| y.is_finite() && (c.origin_y - y).abs() <= off)
+                        .collect();
+                    expected.sort_by(|a, b| crate::utils::safe_float_cmp(a.origin_x, b.origin_x));
+                    let line = found.line(y, off);
+                    let same = |(a, b): (&&TextChar, &&TextChar)| std::ptr::eq(*a, *b);
+                    assert_eq!(line.len(), expected.len(), "{y} {off}");
+                    assert!(line.iter().zip(&expected).all(same), "{y} {off}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_coalesced_run_does_not_hold_its_input_buffer() {
         let mut spans = Vec::with_capacity(4096);
         spans.push(TextSpan::default());
@@ -22052,7 +22992,13 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, spans, None);
+        pending.keep(
+            0,
+            RawPage {
+                spans,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             pending
                 .pages
@@ -22072,21 +23018,39 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, Vec::new(), None);
-        pending.keep(
-            1,
+        pending.keep(0, RawPage::default());
+        let large = || {
             vec![TextSpan {
                 char_widths: Vec::with_capacity(1024),
                 ..Default::default()
-            }],
-            None,
+            }]
+        };
+        pending.keep(
+            1,
+            RawPage {
+                spans: large(),
+                ..Default::default()
+            },
+        );
+        pending.keep(
+            1,
+            RawPage {
+                drawings: vec![large()],
+                ..Default::default()
+            },
         );
         assert_eq!(pending.remaining, 4096);
         // Keep collecting small span-only pages after a larger one no
         // longer fits, without repeatedly filling a doomed glyph buffer.
         assert_eq!(pending.glyph_room(), 0);
         for page in 2..100 {
-            pending.keep(page, vec![TextSpan::default()], None);
+            pending.keep(
+                page,
+                RawPage {
+                    spans: vec![TextSpan::default()],
+                    ..Default::default()
+                },
+            );
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));
@@ -22197,6 +23161,39 @@ mod resolving_tests {
     use super::*;
 
     #[test]
+    fn heights_near_a_place_are_counted_as_one_by_one() {
+        let mut state = 11u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % n
+        };
+        let mut found = [0; 3];
+        for _ in 0..20_000 {
+            let mut height = || match below(40) {
+                0 => f32::INFINITY,
+                1 => f32::NEG_INFINITY,
+                2 => f32::NAN,
+                3 => 8.0e8,
+                v => (v * 7) as f32 / 3.0 + below(3) as f32 * 1.0e-5,
+            };
+            let mut heights: Vec<f32> = (0..12).map(|_| height()).collect();
+            let place = height();
+            let reach = [6.0, 9.0, 7.0 / 3.0, f32::INFINITY][below(4) as usize];
+            let near = heights.iter().filter(|y| (*y - place).abs() < reach);
+            let near = near.count();
+            heights.retain(|y| !y.is_nan());
+            heights.sort_unstable_by(f32::total_cmp);
+            assert_eq!(
+                count_near(&heights, place, reach),
+                near,
+                "{heights:?} {place} {reach}"
+            );
+            found[near.min(2)] += 1;
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{found:?}");
+    }
+
+    #[test]
     fn a_panic_leaves_no_object_marked() {
         let id = ObjectRef::new(7, 0);
         let broken = std::panic::catch_unwind(|| {
@@ -22207,5 +23204,61 @@ mod resolving_tests {
         assert!(broken.is_err());
         assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
         assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
+    }
+}
+
+#[cfg(test)]
+mod plain_text_tests {
+    #[test]
+    fn the_slant_of_a_letter_is_no_blank_where_the_font_changes() {
+        // TeX adds the slant of f behind it, and half a point behind an index. Beside a word
+        // it is a blank. Each piece: the gap before it, its font and size, how high it stands.
+        let pieces = [
+            (0.0, "F1", 10.0, 0.0, "The map "),
+            (0.0, "F2", 10.0, 0.0, "f"),
+            (1.1, "F1", 10.0, 0.0, "["),
+            (0.0, "F2", 10.0, 0.0, "x"),
+            (0.0, "F2", 7.0, -1.5, "i"),
+            (0.9, "F1", 10.0, 0.0, ", 0] is k"),
+            (0.3, "F2", 7.0, -1.5, "j"),
+            (-1.554, "F1", 7.0, 3.6, "n"),
+            (0.9, "F1", 10.0, 0.0, "; the sin"),
+            (1.2, "F2", 10.0, 0.0, "mu"),
+            (2.5, "F1", 10.0, 0.0, "is odd"),
+        ];
+        let width = |letter: u8| match letter {
+            b'i' | b'j' | b'l' => 222.0,
+            b' ' | b'f' | b't' | b'r' => 278.0,
+            _ => 556.0,
+        };
+        let (mut content, mut x) = (String::new(), 72.0);
+        for (gap, font, size, rise, text) in pieces {
+            x += gap;
+            let y = 700.0 + rise;
+            content += &format!("BT /{font} {size} Tf {x:.2} {y:.2} Td ({text}) Tj ET\n");
+            x += text.bytes().map(width).sum::<f64>() * size / 1000.0;
+        }
+        let widths: String = (32..127).map(|c| format!("{} ", width(c))).collect();
+        let font = |name: &str| {
+            format!(
+                "<</Type/Font/Subtype/Type1/BaseFont/{name}/Encoding/WinAnsiEncoding\
+                 /FirstChar 32/LastChar 126/Widths[{widths}]>>"
+            )
+        };
+        let pdf = super::tree_tests::from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R\
+             /Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+                .into(),
+            format!(
+                "<</Length {}>>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            font("Usual"),
+            font("Slanted"),
+        ]);
+        let text = pdf.body_text(0).unwrap();
+        assert_eq!(text.trim(), "The map f[xi, 0] is kjn; the sin mu is odd");
     }
 }

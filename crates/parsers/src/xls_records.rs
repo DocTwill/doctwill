@@ -6,11 +6,13 @@
 //! sheets. A record that is cut short is never taken as a proof that something shows.
 mod shapes;
 use super::{
-    bands::Hiding,
+    bands::{DIGIT, Hiding, LINE},
     display::{self, Style},
+    frames::{Frames, Sides},
+    xls_pages::Page,
+    xls_texts::{Fonts, Pieces, font_place},
 };
 use calamine::DataRef;
-use encoding_rs::{Encoding, WINDOWS_1252};
 use office_oxide::cfb::CfbReader;
 use ooxml_numfmt::FormatOptions;
 use shapes::{Art, Caption, TEXTBOX, TXO};
@@ -22,20 +24,20 @@ use std::{
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
-const CONTINUE: u16 = 0x003c;
+pub(super) const CONTINUE: u16 = 0x003c;
 /// BIFF8 has 256 columns.
 const COLUMNS: usize = 256;
 
-fn word(data: &[u8], at: usize) -> Option<u16> {
+pub(super) fn word(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn long(data: &[u8], at: usize) -> Option<u32> {
+pub(super) fn long(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
 /// The next record. Of one that the end of the stream cuts short, what is left of it.
-fn record<'a>(stream: &'a [u8], at: &mut usize) -> Option<(u16, &'a [u8])> {
+pub(super) fn record<'a>(stream: &'a [u8], at: &mut usize) -> Option<(u16, &'a [u8])> {
     let &[lo, hi, first, second] = stream.get(*at..)?.first_chunk()?;
     let tag = u16::from_le_bytes([lo, hi]);
     let size = u16::from_le_bytes([first, second]);
@@ -45,7 +47,7 @@ fn record<'a>(stream: &'a [u8], at: &mut usize) -> Option<(u16, &'a [u8])> {
 }
 
 /// A record with the ones that continue it.
-fn whole<'a>(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Cow<'a, [u8]> {
+pub(super) fn whole<'a>(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Cow<'a, [u8]> {
     let mut data = Cow::Borrowed(data);
     while word(stream, *at) == Some(CONTINUE)
         && let Some((_, more)) = record(stream, at)
@@ -97,7 +99,7 @@ fn complete_string<'a>(mut text: &'a [u8], rest: &'a [u8], mut count: usize) -> 
 }
 
 /// Characters stored as Latin-1 bytes or as UTF-16.
-fn characters(data: &[u8], count: usize, wide: bool) -> Option<String> {
+pub(super) fn characters(data: &[u8], count: usize, wide: bool) -> Option<String> {
     if !wide {
         return Some(data.get(..count)?.iter().copied().map(char::from).collect());
     }
@@ -107,7 +109,7 @@ fn characters(data: &[u8], count: usize, wide: bool) -> Option<String> {
 }
 
 /// The built-in number formats a workbook does not spell out.
-fn builtin(id: u16) -> Option<&'static str> {
+pub(super) fn builtin(id: u16) -> Option<&'static str> {
     Some(match id {
         0 => "General",
         1 => "0",
@@ -174,19 +176,14 @@ fn hides(code: &str) -> bool {
     })
 }
 
-/// Text of Excel 5 and before, in the code page that the file names.
-fn legacy(data: &[u8], count: usize, page: Option<u16>) -> Option<String> {
-    let label = match page {
-        Some(932) => "shift_jis".to_owned(),
-        Some(936) => "gbk".to_owned(),
-        Some(949) => "euc-kr".to_owned(),
-        Some(950) => "big5".to_owned(),
-        Some(10000) => "macintosh".to_owned(),
-        page => format!("windows-{}", page.unwrap_or(1252)),
-    };
-    let encoding = Encoding::for_label(label.as_bytes()).unwrap_or(WINDOWS_1252);
-    let (text, _) = encoding.decode_without_bom_handling(data.get(..count)?);
-    Some(text.into_owned())
+/// Text of Excel 5 and before, in the code page of the file.
+fn legacy(data: &[u8], count: usize, page: Page) -> Option<String> {
+    data.get(..count).map(|bytes| page.letters(bytes))
+}
+
+/// Whether a record of a drawing holds others. Its head says so, and some programs forget that.
+fn holds(head: u16, kind: u16) -> bool {
+    head & 0xf == 0xf || matches!(kind, 0xf000..=0xf005)
 }
 
 /// The records of a drawing (MS-ODRAW 2.2.1): the number in the head of each, its kind and its
@@ -210,7 +207,7 @@ impl<'a> Iterator for Atoms<'a> {
             let (head, kind) = (word(self.data, self.at)?, word(self.data, self.at + 2)?);
             let size = long(self.data, self.at + 4)? as usize;
             let start = self.at + 8;
-            let container = head & 0xf == 0xf;
+            let container = holds(head, kind);
             self.at = match container {
                 true => start,
                 false => self.data.len().min(start.saturating_add(size)),
@@ -230,6 +227,8 @@ struct Object {
     place: Option<[u16; 4]>,
     /// The actual top left cell, also for a shape that keeps its size.
     corner: Option<(u32, u32)>,
+    /// The cell of the lower right corner.
+    last: Option<(u32, u32)>,
     caption: Caption,
     /// The drawing on the sheet that it is part of, by the number of its shape: its outermost
     /// group, or itself. Nothing for an object without a drawing.
@@ -238,8 +237,22 @@ struct Object {
     hider: Option<usize>,
     /// The numbers of its pictures in the workbook, from 1.
     pictures: Vec<u32>,
-    /// The title, the names of the axes and series of a chart.
-    texts: Vec<String>,
+    /// Its picture in a workbook before Excel 97, which keeps them with the objects.
+    own: Option<Vec<u8>>,
+    /// Where the records of its chart begin.
+    chart: Option<usize>,
+}
+
+impl Object {
+    fn drawn(&self) -> Drawn<'_> {
+        Drawn {
+            corners: [self.corner, self.last],
+            hidden: self.hider.is_some(),
+            description: self.caption.description.as_deref(),
+            pictures: &self.pictures,
+            chart: self.chart,
+        }
+    }
 }
 
 /// The drawing of a sheet (MS-ODRAW 2.2.13). Its records run on from one MSODRAWING record to the
@@ -267,6 +280,7 @@ struct Group {
     /// The outermost group that it is part of, with where that lies.
     whole: Option<(usize, Option<[u16; 4]>)>,
     corner: Option<(u32, u32)>,
+    last: Option<(u32, u32)>,
     broken: bool,
     /// The outermost hidden group that it is part of.
     hider: Option<usize>,
@@ -305,7 +319,7 @@ impl Drawing {
             let begin = self.next + 8;
             let end = begin.saturating_add(size as usize);
             // A container holds the records after its head; a group is one.
-            if head & 0xf == 0xf {
+            if holds(head, kind) {
                 if kind == 0xf003 {
                     let outer = self.groups.last();
                     let broken =
@@ -320,6 +334,7 @@ impl Drawing {
                         whole,
                         hider,
                         corner: outer.and_then(|group| group.corner),
+                        last: outer.and_then(|group| group.last),
                         broken,
                     });
                 } else if kind == 0xf004 {
@@ -345,6 +360,7 @@ impl Drawing {
                     let group = self.groups.last_mut();
                     own = group.as_ref().is_some_and(|group| group.number.is_none());
                     let corner = group.as_ref().and_then(|group| group.corner);
+                    let last = group.as_ref().and_then(|group| group.last);
                     let broken = group.as_ref().is_some_and(|group| {
                         group.broken || shape_end.is_some_and(|end| end > group.end)
                     });
@@ -363,6 +379,7 @@ impl Drawing {
                     object = Object {
                         place: whole.and_then(|(_, place)| place),
                         corner,
+                        last,
                         whole: whole.map_or(number, |(whole, _)| whole),
                         hider,
                         ..Object::default()
@@ -395,10 +412,13 @@ impl Drawing {
                 }
                 // The anchor of a shape on a sheet
                 0xf010 => {
-                    object.place = place(data);
+                    object.place =
+                        word(data, 0).and_then(|flags| place(data.get(2..)?, flags & 2 != 0));
                     let left = word(data, 2);
                     let top = word(data, 6);
                     object.corner = top.zip(left).map(|(r, c)| (r.into(), c.into()));
+                    let last = word(data, 14).zip(word(data, 10));
+                    object.last = last.map(|(r, c)| (r.into(), c.into()));
                     object.caption.broken |= anchor
                         || head != 0
                         || word(data, 0).is_some_and(|flags| flags & 3 == 1)
@@ -415,6 +435,7 @@ impl Drawing {
                     {
                         *place = object.place;
                         group.corner = object.corner;
+                        group.last = object.last;
                     }
                 }
                 0xf011 => {
@@ -450,19 +471,19 @@ impl Drawing {
     }
 }
 
-/// The cells that an object lies over, from its anchor.
-fn place(anchor: &[u8]) -> Option<[u16; 4]> {
+/// The cells that an object lies over, from its two corners.
+fn place(corners: &[u8], keeps_size: bool) -> Option<[u16; 4]> {
     // One that keeps its size shows wherever it stands.
-    if word(anchor, 0)? & 2 != 0 {
+    if keeps_size {
         return Some([0, u16::MAX, 0, u16::MAX]);
     }
     let range = |first: usize, last: usize| {
-        let (from, to) = (word(anchor, first)?, word(anchor, last)?);
+        let (from, to) = (word(corners, first)?, word(corners, last)?);
         // One that ends on the edge of a cell does not lie over it.
-        let edge = word(anchor, last + 2)? == 0 && to > from;
+        let edge = word(corners, last + 2)? == 0 && to > from;
         (from <= to).then(|| [from, to - u16::from(edge)])
     };
-    let ([left, right], [top, bottom]) = (range(2, 10)?, range(6, 14)?);
+    let ([left, right], [top, bottom]) = (range(0, 8)?, range(4, 12)?);
     Some([left, right, top, bottom])
 }
 
@@ -478,6 +499,56 @@ fn picture(entry: &[u8]) -> Option<&[u8]> {
         _ => 1,
     };
     blip.get(8 + checksums + rest..)
+}
+
+/// The picture of an object in a workbook before Excel 97 (IMDATA) as an entry like those that later
+/// workbooks have. One from a Macintosh is left out.
+fn entry(data: &[u8]) -> Option<Vec<u8>> {
+    let (kind, size) = (word(data, 0)?, long(data, 4)? as usize);
+    let file = data.get(8..)?.get(..size)?;
+    let (kind, head, file) = match kind {
+        // A metafile. In front of it stands what the clipboard of Windows says of its size: how it
+        // is counted, here in hundredths of a millimeter, the width and the height.
+        2 if word(data, 2)? == 1 => {
+            let (size, file) = file.split_at_checked(8)?;
+            let side = |at| u32::from(word(size, at).filter(|_| size[0] == 8).unwrap_or(0)) * 360;
+            let mut head = vec![0; 34];
+            head[20..24].copy_from_slice(&side(2).to_le_bytes());
+            head[24..28].copy_from_slice(&side(4).to_le_bytes());
+            // It is not packed.
+            head[32] = 0xfe;
+            (0xf01b_u16, head, file)
+        }
+        // A bitmap
+        9 => (0xf01f, vec![0xff], file),
+        _ => return None,
+    };
+    let atom = |kind: u16, content: &[&[u8]]| {
+        let size = content.iter().map(|part| part.len() as u32).sum::<u32>();
+        let head = [&[0, 0], &kind.to_le_bytes()[..], &size.to_le_bytes()].concat();
+        [&[&head[..]], content].concat().concat()
+    };
+    Some(atom(
+        0xf007,
+        &[&[0; 36], &atom(kind, &[&[0; 16], &head, file])],
+    ))
+}
+
+/// The same with the parts that come before the file.
+fn blip(entry: &[u8]) -> Option<Blip<'_>> {
+    let file = picture(entry)?;
+    let name = usize::from(*entry.get(33)?);
+    let kind = word(entry, 36 + name + 2)?;
+    let front = &entry[36 + name + 8..entry.len() - file.len()];
+    let head = match kind {
+        0xf01a..=0xf01c => front.len().checked_sub(34)?,
+        _ => front.len(),
+    };
+    Some(Blip {
+        kind,
+        head: &front[head..],
+        file,
+    })
 }
 
 /// What a sheet shows, as far as its records say it.
@@ -498,23 +569,61 @@ pub(super) struct Shown {
     others: bool,
     open_rows: Vec<u16>,
     columns: Vec<bool>,
+    /// Rows that show and are lower than `bands::LINE`, in ascending order, each with its height in
+    /// twentieths of a point, and the widths of all columns in parts of a digit, where the file has
+    /// one below that size.
+    low: Vec<(u16, u16)>,
+    narrow: Vec<u16>,
+    /// The empty cells between filled rows. Files from before Excel 5 have none here.
+    frames: Frames,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
+    /// What somebody wrote about cells.
+    pub notes: Vec<Note>,
+    /// Where the records of the sheet begin, and what kind of sheet they say it is.
+    pub start: usize,
+    pub kind: Option<u16>,
     /// A drawing and a note claim the same id. The note reader would otherwise print a
     /// shape (possibly a hidden one) as the text of the cell.
     pub disputed: HashSet<(u16, u16)>,
     /// VBA code name of this sheet (BIFF8 `CODENAME`, `0x01BA`).
     pub code_name: Option<String>,
+    /// The row and column of each cell with a text in `Records::raised`, and its number there.
+    raised: Vec<(u16, u16, u32)>,
+}
+
+/// What somebody wrote about a cell.
+pub(super) struct Note {
+    pub cell: (u16, u16),
+    /// Who wrote it, as files name them from Excel 97 on. The text often begins with that name too.
+    pub author: Option<String>,
+    pub text: String,
 }
 
 impl Hiding for Shown {
     fn row(&self, row: u32) -> bool {
-        let among = |rows: &[u16]| rows.binary_search_by_key(&row, |&row| row.into()).is_ok();
-        among(&self.rows) || self.others && !among(&self.open_rows)
+        let open = || self.open_rows.binary_search_by_key(&row, |&row| row.into());
+        self.hides(row) || self.others && open().is_err()
     }
     fn column(&self, column: u32) -> bool {
         self.columns.get(column as usize).copied().unwrap_or(false)
     }
+    fn low(&self, row: u32) -> Option<f32> {
+        let at = self.low.binary_search_by_key(&row, |&(row, _)| row.into());
+        at.ok().map(|at| f32::from(self.low[at].1) / 20.0)
+    }
+    fn narrow(&self, column: u32) -> Option<f32> {
+        let width = self.narrow.get(column as usize).copied()?;
+        (width > 0).then(|| points(width))
+    }
+    fn lines(&self, row: u32, columns: &[u32]) -> usize {
+        self.frames.lines(row, columns)
+    }
+}
+
+/// The width of a column in points. The file counts it in parts of a digit.
+fn points(width: u16) -> f32 {
+    f32::from(width) / 256.0 * DIGIT
 }
 
 /// Number formats, fonts and XF records collected from a single-sheet BIFF2–4 stream.
@@ -528,21 +637,62 @@ struct SingleStyles {
 }
 
 impl Shown {
+    /// Notes the styles of the empty cells in a record of cells, and that others are filled.
+    fn note_cells(&mut self, tag: u16, data: &[u8]) {
+        let (Some(row), Some(first)) = (word(data, 0), word(data, 2)) else {
+            return;
+        };
+        let (row, first) = (u32::from(row), u32::from(first));
+        match tag {
+            // MULBLANK
+            0x00be => {
+                let (styles, _) = data[4..data.len() - 2].as_chunks();
+                for (column, &style) in (first..).zip(styles) {
+                    let style = u32::from(u16::from_le_bytes(style));
+                    self.frames.cell((row, column), Some(style), false);
+                }
+            }
+            // BLANK
+            0x0201 => {
+                let style = word(data, 4).map(u32::from);
+                self.frames.cell((row, first), style, false);
+            }
+            _ => self.frames.cell((row, first), None, true),
+        }
+    }
+
+    /// A note before Excel 97. A long text goes on in further records, which name no cell.
+    fn note(&mut self, data: &[u8], page: Page) {
+        let head = word(data, 0).zip(word(data, 2)).zip(word(data, 4));
+        let Some((cell, size)) = head else {
+            return;
+        };
+        let end = data.len().min(6 + usize::from(size));
+        let text = page.letters(&data[6..end]);
+        if cell.0 != u16::MAX {
+            let author = None;
+            self.notes.push(Note { cell, author, text });
+        } else if let Some(note) = self.notes.last_mut() {
+            note.text.push_str(&text);
+        }
+    }
+
     /// Reads the records of a sheet up to its end, or nothing if they do not come to one. In a file
     /// from before Excel 5 the number formats stand among them.
     fn read(
         stream: &[u8],
         at: &mut usize,
-        biff: Biff,
+        (biff, page): (Biff, Page),
         chart: bool,
         mut single: Option<&mut SingleStyles>,
+        fonts: &Fonts,
     ) -> Option<Self> {
         let mut sheet = Self::default();
         // Charts drawn on the sheet are records of their own between a BOF and an EOF.
         let mut depth = 0usize;
-        let mut art = Art::new(chart);
+        let mut art = Art::new(chart, biff);
         let mut embedded = None;
-        let (mut page, mut formats) = (None, 0);
+        let mut formats = 0;
         loop {
             let start = *at;
             let (tag, data) = record(stream, at)?;
@@ -562,13 +712,17 @@ impl Shown {
                 };
                 if let Some(short) = short {
                     sheet.short_cells |= short;
+                    if !short && biff != Biff::Single {
+                        sheet.note_cells(tag, data);
+                    }
                     continue;
                 }
             }
             match tag {
                 BOF => {
                     if depth == 0 && word(data, 2) == Some(0x0020) {
-                        embedded = Some(Art::new(true));
+                        embedded = Some(Art::new(true, biff));
+                        art.current.chart = Some(start);
                     }
                     depth += 1;
                 }
@@ -581,23 +735,17 @@ impl Shown {
                     }
                 }
                 EOF => break,
-                // SERIESTEXT
-                0x100d if depth > 0 => {
-                    if let (Some(&count), Some(flags)) = (data.get(2), data.get(3))
-                        && let Some(text) = characters(&data[4..], count.into(), flags & 1 != 0)
-                    {
-                        art.current.texts.push(text.trim().to_owned());
-                    }
-                }
                 _ if depth > 0 => {
                     if depth == 1
                         && let Some(chart) = &mut embedded
                     {
-                        chart.record(tag, data, stream, start, at, biff);
+                        chart.record(tag, data, stream, start, at, fonts);
                     }
                 }
-                0x00ec | CONTINUE | 0x005d | TXO | 0x001c => {
-                    art.record(tag, data, stream, start, at, biff)
+                // NOTE. Before Excel 97 it holds the text itself.
+                0x001c if biff != Biff::Unicode => sheet.note(data, page),
+                0x00ec | CONTINUE | 0x005d | 0x007f | TXO | 0x001c => {
+                    art.record(tag, data, stream, start, at, fonts)
                 }
                 _ if chart => {}
                 // ROW. Its height is never zero, and a zero means the usual one.
@@ -614,11 +762,13 @@ impl Shown {
                         _ => word(data, 8).map(|flags| flags & 1 != 0),
                     };
                     sheet.hide_columns(word(data, 0), word(data, 2), hidden);
+                    sheet.narrow_columns(word(data, 0), word(data, 2), word(data, 4));
                 }
                 // COLWIDTH of Excel 2
                 0x0024 => {
                     let end = |at: usize| data.get(at).copied().map(u16::from);
                     sheet.hide_columns(end(0), end(1), word(data, 2).map(|width| width == 0));
+                    sheet.narrow_columns(end(0), end(1), word(data, 2));
                 }
                 // DATEMODE, FONT, XF and FORMAT in single-sheet BIFF2–4 streams.
                 0x0022 if biff == Biff::Single => {
@@ -649,8 +799,6 @@ impl Shown {
                         characters(text, count.into(), flags == 1)
                     });
                 }
-                // CODEPAGE
-                0x0042 if biff == Biff::Single => page = word(data, 0),
                 // FORMAT. Sequential 0-based index in BIFF2–4; offset past OWN (164) so BIFF3/4
                 // indices never collide with BIFF5/8 built-in format numbers (e.g. 14, 22).
                 0x001e | 0x041e if biff == Biff::Single => {
@@ -703,10 +851,37 @@ impl Shown {
             .retain(|row| rows.binary_search(row).is_err());
         sheet.open_rows.sort_unstable();
         sheet.open_rows.dedup();
+        sheet.low.sort_unstable();
+        sheet.low.dedup_by_key(|&mut (row, _)| row);
+        sheet.frames.end_row();
         Some(sheet)
     }
 
+    /// Whether this row is hidden by a record of its own, and not only because all others are.
+    pub fn hides(&self, row: u32) -> bool {
+        let own = self.rows.binary_search_by_key(&row, |&row| row.into());
+        own.is_ok()
+    }
+
+    /// The hidden columns, each run with its first and last one, counted from 1.
+    pub fn hidden_columns(&self) -> impl Iterator<Item = (usize, usize)> {
+        let mut at = 0;
+        let runs = self.columns.chunk_by(|a, b| a == b);
+        runs.filter_map(move |run| {
+            let first = at + 1;
+            at += run.len();
+            run[0].then_some((first, at))
+        })
+    }
+
     fn hide_row(&mut self, data: &[u8], hidden: Option<bool>) {
+        // The highest bit says that the row has the usual height.
+        if let (Some(row), Some(size)) = (word(data, 0), word(data, 6))
+            && size > 0
+            && f32::from(size) < LINE * 20.0
+        {
+            self.low.push((row, size));
+        }
         match (word(data, 0), hidden) {
             (None, _) => self.unclear = Some("rows or columns"),
             (Some(row), Some(false)) if self.others => self.open_rows.push(row),
@@ -736,6 +911,17 @@ impl Shown {
                 }
             }
             _ => self.unclear = Some("rows or columns"),
+        }
+    }
+
+    fn narrow_columns(&mut self, first: Option<u16>, last: Option<u16>, width: Option<u16>) {
+        if let (Some(first), Some(last), Some(width)) = (first, last, width)
+            && usize::from(first) < COLUMNS
+            && first <= last
+            && points(width) < LINE
+        {
+            self.narrow.resize(COLUMNS, 0);
+            self.narrow[first.into()..=usize::from(last).min(COLUMNS - 1)].fill(width);
         }
     }
 
@@ -770,6 +956,24 @@ impl Shown {
     }
 }
 
+/// A picture or a chart as its sheet describes it.
+pub(super) struct Drawn<'a> {
+    /// The cells of its upper left and its lower right corner.
+    pub corners: [Option<(u32, u32)>; 2],
+    pub hidden: bool,
+    pub description: Option<&'a str>,
+    pub pictures: &'a [u32],
+    pub chart: Option<usize>,
+}
+
+/// The file of a picture, with the number of its kind (MS-ODRAW 2.2.23) and what the workbook says
+/// about its size.
+pub(super) struct Blip<'a> {
+    pub kind: u16,
+    pub head: &'a [u8],
+    pub file: &'a [u8],
+}
+
 /// What the records of a workbook say.
 #[derive(Default)]
 pub(super) struct Records {
@@ -779,6 +983,8 @@ pub(super) struct Records {
     /// numbers as they are.
     pub looks: Option<Vec<Option<(u16, bool)>>>,
     pub codes: Codes,
+    /// How office_oxide should have read the texts.
+    pub page: Page,
     /// The sheets in the order of office_oxide. A workbook that cannot be followed has none.
     pub sheets: Vec<Shown>,
     /// The records end in the middle of a sheet or before the first one.
@@ -787,11 +993,16 @@ pub(super) struct Records {
     /// whether that is a guess, because it does not say it clearly.
     undrawn: bool,
     pub unsure: bool,
+    /// The texts of cells that have raised or lowered letters, by the numbers under which the cells
+    /// name them, with marks around these letters.
+    raised: HashMap<u32, String>,
     /// The names in the directory of a workbook, each with the place of its sheet among `sheets`.
     /// Nothing when the directory cannot be read.
     names: Option<Vec<(Option<String>, Option<usize>)>>,
-    /// The drawing records that hold the pictures of all sheets.
+    /// The drawing records that hold the pictures of all sheets. Behind the first ones, `shared` in
+    /// number, come those that a workbook before Excel 97 keeps with its objects.
     store: Vec<u8>,
+    shared: usize,
     /// VBA code name of the workbook itself (BIFF8 `CODENAME`, `0x01BA`).
     pub workbook_code_name: Option<String>,
     /// Whether any `BOUNDSHEET` declares an Excel 4.0 macro sheet (`dt == 1`).
@@ -811,6 +1022,7 @@ impl Records {
         // Before Excel 5 a file is one sheet and nothing else.
         if let (Some(0x0009 | 0x0209 | 0x0409), Some(..=16)) = (word(bytes, 0), word(bytes, 2)) {
             records.single(bytes);
+            records.collect(pictures);
             return (records, None);
         }
         let stream = CfbReader::new(Cursor::new(bytes))
@@ -829,7 +1041,23 @@ impl Records {
             None
         };
         records.cut = records.follow(&stream, pictures, clear.is_some()).is_none();
+        records.collect(pictures);
         (records, clear)
+    }
+
+    /// Puts the pictures that stand with their objects behind those that the workbook keeps for all
+    /// sheets.
+    fn collect(&mut self, wanted: bool) {
+        self.shared = self.entries().count();
+        let mut numbers = self.shared as u32 + 1..;
+        for object in self.sheets.iter_mut().flat_map(|sheet| &mut sheet.objects) {
+            if let Some(own) = object.own.take() {
+                object.pictures.extend(numbers.next());
+                if wanted {
+                    self.store.extend(own);
+                }
+            }
+        }
     }
 
     /// The one sheet of a file from before Excel 5.
@@ -842,21 +1070,16 @@ impl Records {
         if !matches!(word(head, 2), Some(0x0010 | 0x0040)) {
             return;
         }
+        self.page = Page::of(bytes);
         let mut styles = SingleStyles::default();
-        let Some(mut sheet) = Shown::read(bytes, &mut at, Biff::Single, false, Some(&mut styles))
-        else {
+        let (version, own) = ((Biff::Single, self.page), Some(&mut styles));
+        let fonts = Fonts::default();
+        let Some(mut sheet) = Shown::read(bytes, &mut at, version, false, own, &fonts) else {
             return;
         };
         self.date1904 = styles.date1904;
         if !styles.looks.is_empty() {
-            let bold = |font: u16| {
-                let font = if font >= 4 { font - 1 } else { font };
-                styles
-                    .fonts
-                    .get(usize::from(font))
-                    .copied()
-                    .unwrap_or(false)
-            };
+            let bold = |font: u16| styles.fonts.get(font_place(font)).copied().unwrap_or(false);
             let zero_is_custom = styles
                 .codes
                 .get(&164)
@@ -885,7 +1108,13 @@ impl Records {
     fn follow(&mut self, stream: &[u8], pictures: bool, verified: bool) -> Option<()> {
         // BIFF8 begins with Excel 97. The records of Excel 5 and 95 differ in their texts.
         let wide = word(stream, 0)? == BOF && word(stream, 4)? == 0x0600;
-        let (mut fonts, mut looks, mut page) = (Vec::new(), Vec::new(), None);
+        let (mut fonts, mut looks) = (Vec::new(), Vec::new());
+        let mut sides = Vec::new();
+        let mut raised = Fonts::default();
+        if !wide {
+            self.page = Page::of(stream);
+        }
+        let page = self.page;
         // Where each sheet begins, and whether it shows, if its entry says that.
         let (mut places, mut names) = (HashMap::new(), Vec::new());
         let (mut entries, mut all_show) = (0usize, true);
@@ -899,8 +1128,6 @@ impl Records {
                 0x002f if !verified => return None,
                 // DATEMODE
                 0x0022 => self.date1904 = word(data, 0) == Some(1),
-                // CODEPAGE
-                0x0042 => page = word(data, 0),
                 // HIDEOBJ: all show, gray boxes, or none
                 0x008d => {
                     let says = word(data, 0);
@@ -908,9 +1135,25 @@ impl Records {
                     self.unsure |= !matches!(says, Some(0..=2));
                 }
                 // FONT
-                0x0031 => fonts.push(word(data, 6).is_some_and(|weight| weight >= 700)),
+                0x0031 => {
+                    fonts.push(word(data, 6).is_some_and(|weight| weight >= 700));
+                    raised.add(data, None);
+                }
+                // SST
+                0x00fc if wide => {
+                    self.raised = raised.shared(Pieces::new(stream, &mut at, data));
+                }
                 // XF
-                0x00e0 => looks.push(word(data, 0).zip(word(data, 2))),
+                0x00e0 => {
+                    looks.push(word(data, 0).zip(word(data, 2)));
+                    // The kinds of the lines at the left and at the right, zero for none
+                    sides.push(match wide {
+                        true => word(data, 10).map(|lines| (lines & 0xf != 0, lines & 0xf0 != 0)),
+                        false => {
+                            word(data, 12).map(|lines| (lines & 0x38 != 0, lines & 0x1c0 != 0))
+                        }
+                    });
+                }
                 // FORMAT
                 0x041e => {
                     if let Some(id) = word(data, 0) {
@@ -960,16 +1203,13 @@ impl Records {
                 _ => {}
             }
         }
-        let bold = |font: u16| {
-            // Font 4 does not exist, so the fonts after it are numbered one higher.
-            let font = if font >= 4 { font - 1 } else { font };
-            fonts.get(usize::from(font)).copied().unwrap_or(false)
-        };
+        let bold = |font: u16| fonts.get(font_place(font)).copied().unwrap_or(false);
         if !looks.is_empty() || !self.codes.is_empty() {
             let looks = looks.into_iter();
             let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
             self.looks = Some(looks.collect());
         }
+        let sides: Sides = sides.into_iter().map(Option::unwrap_or_default).collect();
         let (mut starts, mut sheets, mut whole_file) = (0, Vec::new(), true);
         loop {
             let start = at;
@@ -981,14 +1221,22 @@ impl Records {
             }
             let kind = word(&whole(stream, &mut at, data), 2);
             let biff = if wide { Biff::Unicode } else { Biff::Bytes };
-            let Some(sheet) = Shown::read(stream, &mut at, biff, kind == Some(0x0020), None) else {
+            let (version, chart) = ((biff, self.page), kind == Some(0x0020));
+            let Some(sheet) = Shown::read(stream, &mut at, version, chart, None, &raised) else {
                 whole_file = false;
                 break;
             };
             starts += 1;
             // Worksheets, charts and macro sheets. A module of macros is no sheet.
             if matches!(kind, None | Some(0x0010 | 0x0020 | 0x0040)) {
-                sheets.push((start, sheet));
+                let raised = self.raised(&stream[start..at]);
+                sheet.frames.look(|| sides.clone());
+                let own = Shown {
+                    kind,
+                    raised,
+                    ..sheet
+                };
+                sheets.push((start, own));
             }
         }
         let order = sheets.iter().enumerate();
@@ -1003,30 +1251,123 @@ impl Records {
                 Some(&known) => known,
                 None => all_show.then_some(true),
             },
+            start,
             ..sheet
         });
         self.sheets = sheets.collect();
         whole_file.then_some(())
     }
 
+    /// The cells of a sheet that have one of the raised texts.
+    fn raised(&self, sheet: &[u8]) -> Vec<(u16, u16, u32)> {
+        let mut cells = Vec::new();
+        let mut at = 0;
+        while !self.raised.is_empty()
+            && let Some((tag, data)) = record(sheet, &mut at)
+        {
+            // LABELSST
+            if tag == 0x00fd
+                && let (Some(row), Some(column)) = (word(data, 0), word(data, 2))
+                && let Some(text) = long(data, 6).filter(|text| self.raised.contains_key(text))
+            {
+                cells.push((row, column, text));
+            }
+        }
+        cells
+    }
+
+    /// The cells of a sheet with raised or lowered letters, and their texts with marks around these.
+    pub fn marked(&self, sheet: usize) -> impl Iterator<Item = (usize, usize, &str)> {
+        let cells = self.sheets.get(sheet).into_iter();
+        let cells = cells.flat_map(|sheet| &sheet.raised);
+        cells.filter_map(|&(row, column, text)| {
+            Some((row.into(), column.into(), self.raised.get(&text)?.as_str()))
+        })
+    }
+
     /// The charts and pictures, each with its sheet and what keeps it from somebody who opens the
     /// sheet, if anything (`Shown::hider`).
     fn objects(&self) -> impl Iterator<Item = (usize, &Object, Option<usize>)> {
-        let (sheets, drawn) = (self.sheets.iter().enumerate(), !self.undrawn);
-        sheets.flat_map(move |(at, sheet)| {
+        (0..self.sheets.len()).flat_map(|at| {
+            let objects = self.objects_on(at);
+            objects.map(move |(object, hider)| (at, object, hider))
+        })
+    }
+
+    fn objects_on(&self, index: usize) -> impl Iterator<Item = (&Object, Option<usize>)> {
+        let (sheets, drawn) = (self.sheets.get(index).into_iter(), !self.undrawn);
+        sheets.flat_map(move |sheet| {
             let objects = sheet.objects.iter();
             objects.map(move |object| match drawn {
-                true => (at, object, sheet.hider(object)),
-                false => (at, object, Some(object.whole)),
+                true => (object, sheet.hider(object)),
+                false => (object, Some(object.whole)),
             })
         })
     }
 
-    /// The texts of the charts that somebody can see.
-    pub fn charts(&self) -> HashSet<&str> {
+    /// Whether the workbook shows its pictures and charts.
+    pub fn undrawn(&self) -> bool {
+        self.undrawn
+    }
+
+    /// The pictures and charts of a sheet, with what they and the groups around them say.
+    pub fn drawn(&self, index: usize) -> impl Iterator<Item = Drawn<'_>> {
+        let objects = self.sheets.get(index).map(|sheet| &sheet.objects);
+        let objects = objects.into_iter().flatten();
+        let objects = objects.filter(|o| !o.pictures.is_empty() || o.chart.is_some());
+        objects.map(Object::drawn)
+    }
+
+    /// The charts that somebody who opens a sheet can see, and before them the sheet itself if it is
+    /// one.
+    pub fn plotted(&self, index: usize) -> impl Iterator<Item = Drawn<'_>> {
+        let own = self.own_chart(index).map(|chart| Drawn {
+            corners: [None, None],
+            hidden: false,
+            description: None,
+            pictures: &[],
+            chart: Some(chart),
+        });
+        let shown = self.objects_on(index).filter(|(_, hider)| hider.is_none());
+        let shown = shown.filter(|(object, _)| object.chart.is_some());
+        own.into_iter()
+            .chain(shown.map(|(object, _)| object.drawn()))
+    }
+
+    /// Where the records of a sheet begin that is a chart itself.
+    fn own_chart(&self, index: usize) -> Option<usize> {
+        let sheet = self.sheets.get(index)?;
+        (sheet.kind == Some(0x0020)).then_some(sheet.start)
+    }
+
+    /// Where the records of the charts of a sheet begin, for a sheet that is one its own first.
+    pub fn charts_on(&self, index: usize) -> impl Iterator<Item = usize> {
+        let drawn = self.drawn(index).filter_map(|drawn| drawn.chart);
+        self.own_chart(index).into_iter().chain(drawn)
+    }
+
+    fn entries(&self) -> impl Iterator<Item = &[u8]> {
+        let atoms = Atoms::new(&self.store);
+        atoms.filter_map(|(_, kind, entry)| (kind == 0xf007).then_some(entry))
+    }
+
+    /// The pictures of the workbook. They are numbered from 1.
+    pub fn blips(&self) -> Vec<Option<Blip<'_>>> {
+        self.entries().map(blip).collect()
+    }
+
+    /// The pictures that somebody can see and that stand with their objects, each with its sheet.
+    pub fn own_pictures(&self) -> Vec<(usize, &[u8])> {
+        let own: Vec<_> = self.entries().skip(self.shared).map(picture).collect();
         let shown = self.objects().filter(|(.., hider)| hider.is_none());
-        let texts = shown.flat_map(|(_, object, _)| &object.texts);
-        texts.map(String::as_str).collect()
+        let shown = shown.flat_map(|(sheet, object, _)| {
+            let numbers = object.pictures.iter();
+            numbers.map(move |&number| (sheet, number as usize))
+        });
+        let shown = shown.filter_map(|(sheet, number)| {
+            Some((sheet, (*own.get(number.checked_sub(self.shared + 1)?)?)?))
+        });
+        shown.collect()
     }
 
     /// How many drawings with a picture do not show on a sheet that does. A hidden group counts
@@ -1050,9 +1391,8 @@ impl Records {
                 places.entry(number).or_insert(sheet);
             }
         }
-        let entries = Atoms::new(&self.store).filter(|&(_, kind, _)| kind == 0xf007);
         let mut pictures = HashMap::new();
-        for (number, (.., entry)) in (1..).zip(entries) {
+        for (number, entry) in (1..).zip(self.entries()) {
             if let (Some(&sheet), Some(file)) = (places.get(&number), picture(entry)) {
                 pictures.entry(file).or_insert(sheet);
             }
@@ -1147,7 +1487,8 @@ mod tests {
         let short = |version, tag, data: &[u8]| {
             let stream = [entry(tag, data), entry(EOF, &[])].concat();
             let mut at = 0;
-            Shown::read(&stream, &mut at, version, false, None)
+            let version = (version, Page::default());
+            Shown::read(&stream, &mut at, version, false, None, &Fonts::default())
                 .unwrap()
                 .short_cells
         };
@@ -1167,6 +1508,27 @@ mod tests {
         assert!(sheet(&[entry(0x207, text), entry(CONTINUE, b"\x01\x34")]).short_cells);
         assert!(sheet(&[entry(0x207, text), entry(0x0201, &[0; 6])]).short_cells);
         assert!(sheet(&[words(0xbd, [1, 0, 0, 0, 0, u16::MAX])]).short_cells);
+    }
+
+    #[test]
+    fn thin_rows_and_columns_have_a_size() {
+        let row = |row, size| words(0x0208, [row, 0, 0, size, 0, 0, 0, 0]);
+        let shown = sheet(&[
+            row(4, 119),
+            row(1, 60),
+            row(2, 0),
+            row(3, 120),
+            row(5, 0x8000 | 100),
+            column(1, 2, 128, 0),
+            column(3, 3, 400, 0),
+            column(250, 900, 256, 0),
+            column(9, 8, 1, 0),
+        ]);
+        let low = (0..9).filter_map(|row| Some((row, shown.low(row)?)));
+        assert_eq!(low.collect::<Vec<_>>(), [(1, 3.0), (4, 5.95)]);
+        let narrow = (0..240).filter_map(|column| Some((column, shown.narrow(column)?)));
+        assert_eq!(narrow.collect::<Vec<_>>(), [(1, 2.625), (2, 2.625)]);
+        assert_eq!((shown.narrow(255), shown.narrow(256)), (Some(5.25), None));
     }
 
     #[test]
@@ -1396,9 +1758,8 @@ mod tests {
         [drawing, words(0x005d, [21, 18])].concat()
     }
 
-    fn chart(name: &str) -> Vec<u8> {
-        let text = [&[0, 0, name.len() as u8, 0], name.as_bytes()].concat();
-        [bof(0x0020), entry(0x100d, &text), entry(EOF, &[])].concat()
+    fn chart() -> Vec<u8> {
+        [bof(0x0020), entry(EOF, &[])].concat()
     }
 
     #[test]
@@ -1408,25 +1769,27 @@ mod tests {
         let stays = [2, 1, 0, 2, 0, 3, 9, 6, 0];
         let picture = |number| (0x4104, number);
         let objects = [
-            [shape(moves, &[]), chart("moves")].concat(),
-            [shape(stays, &[]), chart("stays")].concat(),
-            [shape(stays, &[(0x03bf, 0x0002_0002)]), chart("closed")].concat(),
+            [shape(moves, &[]), chart()].concat(),
+            [shape(stays, &[]), chart()].concat(),
+            [shape(stays, &[(0x03bf, 0x0002_0002)]), chart()].concat(),
             shape(moves, &[picture(1)]),
             shape(stays, &[picture(2), (0x4186, 3)]),
             // Its place is not known.
-            [words(0x005d, [21, 18]), chart("somewhere")].concat(),
+            [words(0x005d, [21, 18]), chart()].concat(),
         ]
         .concat();
         let read = |state: u8, records: &[Vec<u8>]| {
             let records = [&[bof(0x0010)], records, &[objects.clone(), entry(EOF, &[])]].concat();
             let records = Records::read(&workbook(&[], &[(state, records)]), false);
-            let mut texts: Vec<_> = records.charts().into_iter().map(str::to_owned).collect();
-            texts.sort();
+            let charts: Vec<_> = records.plotted(0).map(|drawn| drawn.chart).collect();
+            let names = (records.charts_on(0)).zip(["moves", "stays", "closed", "somewhere"]);
+            let names = names.filter(|(start, _)| charts.contains(&Some(*start)));
+            let names: Vec<_> = names.map(|(_, name)| name).collect();
             let shown = records.objects().filter(|(.., hider)| hider.is_none());
             let pictures: Vec<_> = shown.flat_map(|(_, o, _)| o.pictures.clone()).collect();
-            (texts.join(" "), pictures, records.unseen())
+            (names.join(" "), pictures, records.unseen())
         };
-        let all = ("moves somewhere stays".to_owned(), vec![1, 2, 3], 0);
+        let all = ("moves stays somewhere".to_owned(), vec![1, 2, 3], 0);
         let some = ("stays".to_owned(), vec![2, 3], 1);
         assert_eq!(read(0, &[]), all);
         // What stands on a hidden sheet counts with it.
@@ -1449,7 +1812,7 @@ mod tests {
     fn a_workbook_can_hide_all_its_charts_and_pictures() {
         let stays = [2, 1, 0, 2, 0, 3, 9, 6, 0];
         let objects = [
-            [shape(stays, &[]), chart("a chart")].concat(),
+            [shape(stays, &[]), chart()].concat(),
             shape(stays, &[(0x4104, 1)]),
             entry(EOF, &[]),
         ]
@@ -1470,7 +1833,7 @@ mod tests {
                 .objects()
                 .filter(|(_, object, hider)| hider.is_none() && object.pictures == [1]);
             assert_eq!(pictures.count(), usize::from(shows), "{says:?}");
-            assert_eq!(records.charts().contains("a chart"), shows, "{says:?}");
+            assert_eq!(records.plotted(0).count(), usize::from(shows), "{says:?}");
             assert_eq!(records.unseen(), usize::from(!shows), "{says:?}");
             assert_eq!(records.unsure, unsure, "{says:?}");
         }

@@ -8,10 +8,20 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from pathlib import Path
 
+from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import project
-from ._native import Loader, _fits_bytes, _json, _json_within, cad_lettering
+from ._index import FIGURES, headed, path_line, project, unsigned
+from ._native import (
+    Loader,
+    _fits_bytes,
+    _formula_text,
+    _json,
+    _json_left,
+    _json_within,
+    _value_text,
+    cad_lettering,
+)
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -42,6 +52,12 @@ def _fits(payload, limit, measure):
         if counter is not None:
             return counter.fits(text, limit)
     return measure(text) <= limit
+
+
+def _left(payload, limit, measure):
+    """How many bytes of its budget the JSON of a packet leaves at least. None where it may take more, or where the
+    budget counts something else. What the packet gets later is then measured alone (`_json_left`)."""
+    return _json_left(payload, limit) if getattr(measure, "_byte_bound", False) else None
 
 
 def _halves(text, pieces):
@@ -78,9 +94,8 @@ def _halves(text, pieces):
 def _heading(packet):
     """Where a packet's text starts after the heading line that names its place, which is no lettering."""
     text = packet["text"]
-    path = packet.get("context") or []
     first = text.split("\n", 1)[0]
-    return len(first) + 1 if path and (first == " › ".join(path) or first in path) else 0
+    return len(first) + 1 if headed(packet, first) else 0
 
 
 def _piece(text, body, at, cut):
@@ -180,6 +195,8 @@ def _repeatable(value):
 
 def _short(fields, omitted, path=""):
     """The fields whose values each packet can repeat; the paths of the others go to omitted."""
+    if _json_within(fields, _REPEATED):
+        return dict(fields)
     out = {}
     for key, value in fields.items():
         if _repeatable(value):
@@ -191,6 +208,36 @@ def _short(fields, omitted, path=""):
     return out
 
 
+def _place(cell):
+    """Where a cell begins. The cells of a table come in this order."""
+    return cell["row"], cell["column"]
+
+
+def _cells_in(cells, rows, columns, most):
+    """The cells that begin in these rows, from the first to the last one, and stand in these ranges of columns or
+    reach into them. None where they are more than `most`."""
+    first, last = rows
+    if columns is None:
+        start = bisect_left(cells, (first, 0), key=_place)
+        end = bisect_left(cells, (last + 1, 0), start, key=_place)
+        return cells[start:end] if end - start <= most else None
+    if last - first >= most:
+        # A passage of some columns leaves out the rows without a value there.
+        return None
+    found, end = [], 0
+    for row in range(first, last + 1):
+        for left, right in columns:
+            start = bisect_left(cells, (row, left), end, key=_place)
+            if start > end:
+                before = cells[start - 1]
+                start -= before["row"] == row and before["column"] + before["colspan"] > left
+            end = bisect_right(cells, (row, right), start, key=_place)
+            if len(found) + end - start > most:
+                return None
+            found += cells[start:end]
+    return found
+
+
 def _without_cells(packet):
     """The same without the cells of a table whose rows the text shows. They only use the room that is left."""
     data = packet.get("data", {})
@@ -199,11 +246,24 @@ def _without_cells(packet):
     return {**packet, "data": {key: value for key, value in data.items() if key != "cells"}}
 
 
+def _table_numbers(chunk):
+    """The native tables that a passage shows, by their number."""
+    return (source["table_index"] for source in chunk.sources if source.get("table_index") is not None)
+
+
 def _lead(nodes, chunk):
-    """The block that places a passage in the outline: its first block that is not the header or footer of a
-    Word document, which has no place there, or its first block when it holds nothing else."""
+    """The block that places a passage in the outline: its table or chart, where the text beside it shares the
+    passage, else its first block that is not the header or footer of a Word document, which has no place there,
+    or its first block when it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
+    if chunk.places:
+        return next(b for b in blocks if b.kind in FIGURES)
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
+
+
+def _about(value):
+    """What a cell shows, in words about a program: a local file has lost its folders."""
+    return _value_text(value) if isinstance(value, str) else value
 
 
 def _category(kind):
@@ -264,7 +324,13 @@ class AgentDocument:
             ):
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
-        self._tables = doc._table_layout()
+        self._tables, self._shown = graph._tables or doc._table_layout(), graph._shown
+        # The later parts of tables over pages, and the parts that name their columns.
+        self._naming = {}
+        if graph._tables or graph._shown:
+            from .structure import naming_tables
+
+            self._naming = naming_tables(graph, self._nodes)
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
         }
@@ -377,7 +443,7 @@ class AgentDocument:
             target = self._cells.get(key)
             if target is not None:
                 row, value = target
-                ref.update(id=self._ids[row.id], value=value)
+                ref.update(id=self._ids[row.id], value=_about(value))
                 if key in self._formulas:
                     ref["value_source"] = "cached"
             else:
@@ -430,7 +496,7 @@ class AgentDocument:
             inputs = self._dependencies(row, addr)
             dynamic = addr in row.attributes.get("dynamic_references", [])
             unresolved = [
-                ref
+                _formula_text(ref)
                 for ref in row.attributes.get("references", {}).get(addr, [])
                 if not any(r["reference"] == ref for r in inputs)
             ]
@@ -438,8 +504,8 @@ class AgentDocument:
                 {
                     "cell": addr,
                     "sheet": row.source["sheet"],
-                    "expression": expr,
-                    "cached": item.get("cached"),
+                    "expression": expr and _formula_text(expr),
+                    "cached": _about(item.get("cached")),
                     "inputs": inputs,
                     "dynamic": dynamic,
                     "unresolved": unresolved,
@@ -460,7 +526,8 @@ class AgentDocument:
             ),
         }
 
-    def _packet(self, chunk, number):
+    def _packet(self, chunk, number, most=None):
+        """The packet of a passage. With `most`, it never has room for more cells of a table than that."""
         b = _lead(self._nodes, chunk)
         path = []
         parent = b.parent
@@ -469,19 +536,30 @@ class AgentDocument:
             if n.text:
                 path.append(n.text)
             parent = n.parent
+        path.reverse()
+        text = chunk.text
+        if b.kind in {"formula", "procedure", "control"} and (told := [_value_text(t) for t in path]) != path:
+            # The title of a table can be the path of a file.
+            first, rest = path_line(path) + "\n", path_line(told) + "\n"
+            text = rest + text.removeprefix(first) if text.startswith(first) else text
+            path = told
         item = {
             "schema": "doctwill.chunk.v1",
             "id": f"c{number}",
             "document": {"name": self.graph.filename, "sha256": self.graph.digest},
             "category": _category(b.kind),
             "kind": b.kind,
-            "context": path[::-1],
-            "text": chunk.text,
+            "context": path,
+            "text": text,
             "evidence": [
                 {"id": self._ids[key], **loc} for key, loc in zip(chunk.block_ids, chunk.sources, strict=True)
             ],
             "limitations": [],
         }
+        if chunk.places:
+            # A table and the text beside it: each block says what it is and where it stands in the text.
+            for key, entry in zip(chunk.block_ids, item["evidence"], strict=True):
+                entry.update(kind=self._nodes[key].kind, span=list(chunk.places[key]))
         # Save counts alongside the document identity before sizing
         # the packet, never in index text, context or citations.
         hidden = self._meta.get("hidden_content")
@@ -528,16 +606,28 @@ class AgentDocument:
                 "parent_cell": b.attributes.get("parent_cell"),
             }
             table_index = b.source.get("table_index")
+            named = self._naming.get(b.id)
             if table_index is not None and table_index < len(self._tables):
                 table = self._tables[table_index]
                 data = item["data"]
                 data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
+                names = self._nodes[named].source.get("table_index") if named else table["header_table"]
+                if names is not None:
+                    data.update(header_rows=[], header_table=f"table:{names + 1}")
+                elif not named and not table["repeats"]:
+                    data["header_rows"] = table["header_rows"]
                 if chunk.rows:
                     first, last = data["rows"] = list(chunk.rows)
                     if table["merges"] or last - first + 1 == table["rows"]:
-                        cells = self._table_cells(table_index) or ()
-                        start = bisect_left(cells, first, key=lambda cell: cell["row"])
-                        data["cells"] = cells[start : bisect_right(cells, last, key=lambda cell: cell["row"])]
+                        # Each cell takes at least a letter and the space before it. Of a row in several
+                        # passages, one can show less than that.
+                        shown = len(text) // 2
+                        cells = self._table_cells(table_index) or []
+                        cells = _cells_in(
+                            cells, chunk.rows, chunk.columns, shown if most is None else min(shown, most)
+                        )
+                        if cells is not None:
+                            data["cells"] = cells
                 elif coords := {
                     (int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", chunk.text)
                 }:
@@ -549,18 +639,16 @@ class AgentDocument:
                 elif b.text in chunk.text and (cells := self._table_cells(table_index)):
                     data["cells"] = cells
                 if parent := data["parent_cell"]:
-                    owner = self._table_cells(parent["table_index"])
-                    data["parent_text"] = next(
-                        (
-                            c["text"]
-                            for c in owner or ()
-                            if c["row"] == parent["row"] and c["column"] == parent["column"]
-                        ),
-                        None,
-                    )
+                    # Each of many tables in the rows of one looks for its own cell.
+                    owner = self._table_cells(parent["table_index"]) or []
+                    at = bisect_left(owner, _place(parent), key=_place)
+                    found = at < len(owner) and _place(owner[at]) == _place(parent)
+                    data["parent_text"] = owner[at]["text"] if found else None
             elif chunk.rows:
                 # A table without native cells still names the rows that the passage shows.
                 item["data"]["rows"] = list(chunk.rows)
+                if (table := self._shown.get(b.id)) and not named:
+                    item["data"]["header_rows"] = table["header_rows"]
         if b.kind == "record":
             parts = [self._nodes[key] for key in chunk.block_ids]
             if len(parts) > 1 and "\n".join(p.text for p in parts) == chunk.text:
@@ -580,6 +668,13 @@ class AgentDocument:
                 item["limitations"].append("unparsed record")
         return item
 
+    def _apart(self, item, chunk, max_size, text_budget, measure):
+        """The packets of a table and the text beside it where one has no room for the citations and cells of all: those
+        of the text above, of the table and of the text below."""
+        for number, part in enumerate(apart(chunk, _lead(self._nodes, chunk).id), 1):
+            piece = {**self._packet(part, 0), "id": f"{item['id']}.{number}"}
+            yield from self._fit(piece, max_size, text_budget, measure, block_ids=part.block_ids)
+
     def _fit(self, item, max_size, text_budget, measure, *, force_split=False, block_ids=()):
         if not force_split and _fits(item, max_size, measure):
             yield item
@@ -592,7 +687,7 @@ class AgentDocument:
         # exactly. Keep each block with its location and repeat the shared heading.
         if len(block_ids) > 1 and item["category"] in {"prose", "drawing"}:
             blocks = [self._nodes[key] for key in block_ids]
-            texts = _halves(item["text"], [b.text for b in blocks])
+            texts = _halves(item["text"], [b.line for b in blocks])
             if texts and all(_category(b.kind) == item["category"] for b in blocks):
                 mid = len(blocks) // 2
                 parts = [slice(None, mid), slice(mid, None)]
@@ -715,6 +810,9 @@ class AgentDocument:
             )
         max_size = _least(max_size, "max_size", 4096, 3 * MIN_SIZE, what="the most that a packet measures")
         text_budget = min(max_size // 3, max_text_size if max_text_size is not None else max_size // 3)
+        # The names of its fields alone take more than ten letters or tokens of each cell.
+        known = measure is len or getattr(measure, "_counter", None) is not None
+        most = max_size // 10 if known else None
         # Where the next piece of each lettering block cut over several packets starts, and the last one.
         cuts = {}
         for i, chunk in enumerate(
@@ -731,7 +829,7 @@ class AgentDocument:
         ):
             if category and _category(_lead(self._nodes, chunk).kind) != category:
                 continue
-            item = self._packet(chunk, i)
+            item = self._packet(chunk, i, most)
             # A cell address is a citation, not a term describing the subject.
             # Keep it on the same packet without making every column a search term.
             if item["kind"] == "row" and "part" not in chunk.sources[0]:
@@ -742,13 +840,34 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
-            for packet in self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids):
+            titled = tall = False
+            if self._tables:
+                tables = [self._tables[t] for t in _table_numbers(chunk) if t < len(self._tables)]
+                titled, tall = (any(table[key] for table in tables) for key in ("titled", "tall"))
+            left = _left({**item, "index_text": item["text"]} if chunk.places else item, max_size, measure)
+            if left is not None:
+                fitted = (item,)
+                if chunk.places:
+                    # That index text goes again, at least a byte for each of its characters.
+                    left += len(item["text"])
+            elif not chunk.places:
+                fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
+            elif _fits({**item, "index_text": item["text"]}, max_size, measure):
+                fitted = (item,)
+            else:
+                fitted = self._apart(item, chunk, max_size, text_budget, measure)
+            for packet in fitted:
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
-                    for ready in self._with_context(packet, chunk, max_size, text_budget, measure):
-                        yield self._lettered(ChunkPacket(ready, text_budget), chunk, max_size, measure, cuts)
+                    packets = self._with_context(packet, chunk, max_size, text_budget, measure, left)
                 else:
-                    yield self._lettered(ChunkPacket(packet, text_budget), chunk, max_size, measure, cuts)
+                    packets = ((packet, left),)
+                for ready, rest in packets:
+                    ready = ChunkPacket(
+                        ready, text_budget, titled=titled, tall=tall, headings=self.graph._headings
+                    )
+                    ready._left = rest
+                    yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
         """Where most words that a drawing writes are in capitals, the convention of drawings, the index text
@@ -779,7 +898,11 @@ class AgentDocument:
             packet["index_text"] = index.replace(text, packet._lettering, 1)
         else:
             return packet
-        if not _fits(packet, budget, measure):
+        if packet._left is not None:
+            # The other index text goes, at least a byte for each of its characters.
+            left = packet._left + len(index)
+            packet._left = _json_left({"index_text": packet["index_text"]}, left)
+        if packet._left is None and not _fits(packet, budget, measure):
             packet["index_text"] = index
         return packet
 
@@ -830,8 +953,9 @@ class AgentDocument:
             words = self._lettering_words[key] = ([a for a, _ in found], [b for _, b in found])
         return words
 
-    def _with_context(self, packet, chunk, budget, text_budget, measure):
-        """Include only grounded context that fits after preserving all primary evidence."""
+    def _with_context(self, packet, chunk, budget, text_budget, measure, left=None):
+        """Include only grounded context that fits after preserving all primary evidence. Each packet comes with what it
+        leaves of its budget (`_left`), as the one given does."""
         refs = [{**ref, "id": self._ids[ref["id"]]} for ref in chunk.context_nodes]
         if packet["category"] in {"prose", "drawing"} and len(packet["evidence"]) != len(chunk.block_ids):
             # A local cross-reference cannot follow a sibling into another packet.
@@ -881,21 +1005,23 @@ class AgentDocument:
                 linked = labels[0] + " · " + index
                 if measure(linked) <= text_budget:
                     index = linked
+        index = unsigned(index, self.graph._headings)
         plain = project(packet, index)
         # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
         # budget, and the packet takes the original text before it gives up any context.
         views = [plain, index] if plain != index and measure(plain) <= text_budget else [index]
         for view in views:
             extra = {"context_nodes": refs, "index_text": view}
-            if _fits({**packet, **extra}, budget, measure):
-                yield {**packet, **extra}
+            rest = None if left is None else _json_left(extra, left)
+            if rest is not None or _fits({**packet, **extra}, budget, measure):
+                yield {**packet, **extra}, rest
                 return
         if plain := _without_cells(packet):
             yield from self._with_context(plain, chunk, budget, text_budget, measure)
             return
         # Do not sacrifice a primary cell or its formula for optional breadcrumbs.
         if _fits({**packet, "context_nodes": refs}, budget, measure):
-            yield {**packet, "context_nodes": refs}
+            yield {**packet, "context_nodes": refs}, None
             return
 
         # Keep each cited value together with its address and key provenance.
@@ -977,12 +1103,12 @@ class AgentDocument:
             return
         limited = {**packet, "context_nodes": compact, "context_omitted": len(refs) - len(compact)}
         if _fits(limited, budget, measure):
-            yield limited
+            yield limited, None
         elif _fits({**packet, "context_omitted": len(refs)}, budget, measure):
-            yield {**packet, "context_omitted": len(refs)}
+            yield {**packet, "context_omitted": len(refs)}, None
         else:
             # No extra space. A caller can detect the fallback from missing context_nodes.
-            yield packet
+            yield packet, None
 
 
 def read_agent(path, *, include_workflows=False, sheet_mode="tables", ocr=None):

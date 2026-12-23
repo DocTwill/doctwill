@@ -172,6 +172,13 @@ pub fn cleanup_plain_text(text: &str) -> String {
     normalize_whitespace(&horizontal_normalized)
 }
 
+/// Added by DocTwill: whether a line begins with a word that joins two others. Not one
+/// of these is the rest of a divided word in 5,000 files, as "to" and "en" can be.
+fn joins_words(line: &str) -> bool {
+    let word = line.split(|c: char| !c.is_alphabetic()).next();
+    word.is_some_and(|word| ["and", "or", "und", "oder", "og", "och"].contains(&word))
+}
+
 /// Rejoin words split across a line break by a soft hyphen.
 ///
 /// Standard typesetting hyphenates a word at a line break and expects the
@@ -188,6 +195,9 @@ pub fn cleanup_plain_text(text: &str) -> String {
 ///
 /// Conservative: requires the tail to be lowercase letters so we don't
 /// concatenate unrelated tokens like a numbered bullet or a caps header.
+///
+/// Modified by DocTwill: a hyphen before a word that joins two others belongs to the
+/// first of them, as in "Vor- und Nachteile".
 pub fn dehyphenate_line_breaks(text: &str) -> String {
     // Pre-size: dehyphenation only removes bytes, never adds.
     let mut out = String::with_capacity(text.len());
@@ -212,7 +222,7 @@ pub fn dehyphenate_line_breaks(text: &str) -> String {
                 while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
                     j += 1;
                 }
-                if j < bytes.len() && bytes[j].is_ascii_lowercase() {
+                if j < bytes.len() && bytes[j].is_ascii_lowercase() && !joins_words(&text[j..]) {
                     // Skip the hyphen + intervening whitespace + newline.
                     i = j;
                     continue;
@@ -233,4 +243,22 @@ pub fn dehyphenate_line_breaks(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dehyphenate_line_breaks;
+
+    #[test]
+    fn a_hyphen_before_a_word_that_joins_two_others_stays() {
+        let pair = "Der Lehr-\nund Forschungsbereich";
+        assert_eq!(dehyphenate_line_breaks(pair), pair);
+        let divided = "Die Unter- \nsuchung, eine rich-\n  tige";
+        assert_eq!(
+            dehyphenate_line_breaks(divided),
+            "Die Untersuchung, eine richtige"
+        );
+        // "order" only begins with "or".
+        assert_eq!(dehyphenate_line_breaks("a rec-\norder"), "a recorder");
+    }
 }

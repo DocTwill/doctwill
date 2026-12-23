@@ -90,13 +90,16 @@ impl Line<'_> {
         self.state.places.work.get().checked_sub(1)?;
         let places = &self.state.places;
         let mut teller = places.teller(self.context, self.symbols, &self.proc.module);
-        let text = say(&mut teller).filter(|_| teller.open())?;
+        let text = say(&mut teller).filter(|text| teller.open(text))?;
         Some((text, teller.used.into_iter().collect()))
     }
     /// The words for the name of a file or for a formula that the code puts together.
     pub(super) fn built(&self, what: Built, t: &Words) -> Option<(String, Vec<String>)> {
         self.words(|teller| {
             teller.built = what;
+            if let Some(last) = what.last() {
+                teller.masks = paths::path(&teller.places.values, t, last);
+            }
             teller.part(t)
         })
     }
@@ -149,22 +152,18 @@ impl Line<'_> {
             return Some(Default::default());
         }
         let (mut all, mut uses) = (vec![], vec![]);
+        let local = self.symbols.local(&self.state.places.values, called, args);
         let mut rest = args;
-        while !rest.is_empty() {
+        for (value, at) in self.symbols.given(called, args) {
             let first = rest.first_arg();
-            let (name, value) = match first.key(1) {
-                ":=" => (format!("{} = ", first.raw(0)), &first[2..]),
-                _ => (String::new(), first),
+            let name = match first.key(1) {
+                ":=" => format!("{} = ", first.raw(0)),
+                _ => String::new(),
             };
-            let hidden = match first.key(1) {
-                ":=" => {
-                    let mut names = self.symbols.params.get(called).into_iter().flatten();
-                    let at = names.position(|name| name.eq_ignore_ascii_case(first.raw(0)));
-                    values::private(first.raw(0))
-                        || at.is_some_and(|at| self.symbols.asks(called, at))
-                }
-                _ => self.symbols.asks(called, all.len()),
-            };
+            let hidden = at.is_some_and(|at| self.symbols.asks(called, at))
+                || !name.is_empty() && values::private(first.raw(0));
+            let facts = at.filter(|_| local);
+            let facts = facts.map(|at| self.symbols.handed(called, at));
             let sheet = || {
                 let (place, n) = self.state.places.path(value, self.context)?;
                 let whole = n == value.len() && place.is_sheet() && !place.vague;
@@ -175,7 +174,10 @@ impl Line<'_> {
                 false if hidden || secret => ("a value that is not shown".to_owned(), vec![]),
                 false => match sheet() {
                     Some(sheet) => sheet,
-                    None => self.words(|teller| teller.part(value))?,
+                    None => self.words(|teller| {
+                        teller.goes_to(facts.unwrap_or_default(), value);
+                        teller.part(value)
+                    })?,
                 },
             };
             all.push(name + &text);
@@ -316,7 +318,9 @@ impl Line<'_> {
             }
         }
         let (text, uses) = self.words(|teller| teller.part(all))?;
-        Some((format!("for each {name} in {text}"), uses))
+        let values = &self.state.places.values;
+        (!values.private(name) || !values::shows(&text))
+            .then(|| (format!("for each {name} in {text}"), uses))
     }
     /// A variable goes through sheets or cells, or through something that is neither.
     fn holds_one(&mut self, key: &str, held: Option<Held>) {
@@ -359,9 +363,14 @@ impl Line<'_> {
             uses.extend(place.somewhere().then(|| ACTIVE.to_owned()));
             return Some((format!("sets {name} to {}", place.columns()), uses));
         }
-        let (text, uses) = match own.last().is_some_and(|word| word.key == "pattern") {
-            true => self.built(Built::Pattern, rhs)?,
-            false => self.say(rhs)?,
+        let (text, uses) = match own.last().map(|word| &*word.key) {
+            Some("pattern") => self.built(Built::Pattern, rhs)?,
+            _ => self.words(|teller| {
+                if let Some(name) = paths::filled(own) {
+                    teller.goes_to(places.values.facts(&name), rhs);
+                }
+                teller.say(rhs)
+            })?,
         };
         Some((format!("sets {name} to {text}"), uses))
     }
@@ -412,7 +421,7 @@ impl Line<'_> {
             if list {
                 self.state.change(Update::Variable(key));
                 self.state.places.held.insert(key.into(), Held::List);
-                self.sets(key, format!("starts an empty list {name}"), vec![]);
+                self.sets(&t[0], format!("starts an empty list {name}"), vec![]);
             }
             return list;
         }
@@ -466,11 +475,11 @@ impl Line<'_> {
         };
         self.covers(told.is_some(), &t[3..]);
         match told {
-            Some((text, uses)) => self.sets(key, text, uses),
+            Some((text, uses)) => self.sets(&t[0], text, uses),
             None => {
                 self.proc.untold.insert(self.number);
                 let text = format!("changes {name} in a way that has no words here");
-                self.sets(key, text, vec![]);
+                self.sets(&t[0], text, vec![]);
             }
         }
         true

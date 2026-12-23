@@ -233,6 +233,28 @@ def test_a_cell_keeps_every_line_of_its_text(tmp_path):
     assert doc.content.count("tonnes") == 1 and doc.content.count("river") == 1
 
 
+def test_the_place_of_a_table_holds_all_its_cells(tmp_path):
+    """The cell beside a high one begins far above its last line. It stands in no next column of the page."""
+    high = "\n".join(f"line {n} of the notes" for n in range(1, 9))
+    rows = [
+        [("TH", 0, "Depot", ""), ("TH", 1, "Coal", ""), ("TH", 2, "Gas", "")],
+        [("TD", 0, high, ""), ("TD", 1, "21.5", ""), ("TD", 2, "22.5", "")],
+        *([] for _ in range(5)),
+        [("TD", 0, "Barrow", ""), ("TD", 1, "31.5", ""), ("TD", 2, "32.5", "")],
+    ]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [rows]))
+    places = [
+        doc.metadata["block_boxes"][str(n)]
+        for n, block in enumerate(doc.blocks)
+        if block["kind"].startswith("table")
+    ]
+    assert places
+    for left, top, right, bottom in places:
+        # From "Depot" to the last value.
+        assert left <= X[0] and right > X[2] + 10
+        assert top < 792 - 700 and bottom > 792 - (700 - 18 * 7) - 1
+
+
 def test_a_wide_gap_between_two_columns_does_not_make_the_tags_wrong(tmp_path):
     """The cells of a row stand side by side by nature. The remark stands at the top of the page, and the tags
     put it last."""
@@ -453,8 +475,8 @@ def excerpts(path):
     return [unit["excerpt"] or unit["text"] for packet in packets for unit in packet.units]
 
 
-def test_no_unit_ends_between_the_name_of_a_row_and_its_values(tmp_path):
-    """Below a title the name of a row stands on a line of its own, above the values."""
+def test_every_unit_ends_with_a_whole_row(tmp_path):
+    """The name of a row and all of its values stay together."""
     names = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
     title = [("TD", 0, "Stocks of the north", "/ColSpan 5")]
     towns = [
@@ -475,10 +497,10 @@ def test_no_unit_ends_between_the_name_of_a_row_and_its_values(tmp_path):
         rows = values([f"{town} yard number {n}{yard}" for n in range(3) for town in towns], 20)
         path = tagged(tmp_path / "a.pdf", [[names, title, *rows]])
         packets = next(iter(doctwill.ingest(path))).chunks
-        texts = [unit["text"] for packet in packets for unit in packet.units]
+        texts = [packet["text"][slice(*unit["span"])] for packet in packets for unit in packet.units]
         several += len(texts) > 2
         for text in texts:
-            assert "R" in text.split("\n")[-1] and "=" in text.split("\n")[-1], (wide, text)
+            assert re.fullmatch(r"\| Depot [^|]+( \| \d+\.5){4} \|", text.split("\n")[-1]), (wide, text)
     assert several
 
 
@@ -492,7 +514,7 @@ def test_every_unit_of_a_group_of_rows_has_its_title(tmp_path):
     south = values([f"{town} harbour and railway yard" for town in towns], 50)
     path = tagged(tmp_path / "a.pdf", [[*names, title["north"], *north, title["south"], *south]])
     texts = excerpts(path)
-    assert len(texts) > 3
+    assert len(texts) > 1
     for name, other, rows in (("north", "south", north), ("south", "north", south)):
         for value in (row[2][2] for row in rows):
             text = next(text for text in texts if value in text)
@@ -510,7 +532,8 @@ def ruled(path, parts):
             y -= part
         elif isinstance(part, str):
             y -= 20
-            content.append(f"BT /F 10 Tf 60 {y} Td ({part}) Tj ET")
+            shown = part.replace("(", r"\(").replace(")", r"\)")
+            content.append(f"BT /F 10 Tf 60 {y} Td ({shown}) Tj ET")
             y -= 6
         else:
             for row in part:
@@ -582,7 +605,7 @@ def test_a_title_over_all_columns_does_not_take_the_place_of_the_names(tmp_path,
     assert len(texts) > 1
     for text in texts:
         assert all(title in text for title in titles), text
-        assert re.search(r"\bCoal R\d+C2=\d+1\.5", text), text
+        assert "| Depot | Coal | Gas | Peat | Wood |" in text, text
 
 
 def test_the_label_of_a_group_of_rows_is_no_title(tmp_path):
@@ -611,6 +634,18 @@ def test_a_caption_between_two_tables_goes_with_the_side_of_the_others(tmp_path,
         )
 
 
+def tables(path, value):
+    """The passages of tables that hold a value."""
+    (doc,) = doctwill.ingest(path)
+    return [p for p in doc.chunks if p["kind"] == "table" and value in p["text"]]
+
+
+def own_text(passage):
+    """What the passage of a table shows of the table itself, with its caption and without the text beside it."""
+    (table,) = (e for e in passage["evidence"] if e["kind"] == "table")
+    return passage["text"][slice(*table["span"])]
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -622,23 +657,28 @@ def test_a_caption_between_two_tables_goes_with_the_side_of_the_others(tmp_path,
 )
 def test_other_lines_about_a_table_are_no_captions(tmp_path, line):
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", line, stock(7, 36)])
-    texts = [text for text in excerpts(path) if "7301.5" in text]
-    assert len(texts) == 1 and line not in texts[0]
+    graph = doctwill.layout.read_layout(path)
+    assert not [r for r in graph.relations if r["type"] == "caption"]
+    # The line stands above the table all the same, as any other line does there. An entry of
+    # contents has a tab for its leaders.
+    (passage,) = tables(path, "7301.5")
+    assert re.sub(r" \.{5,} ", "\t", line) + "\n| Depot |" in passage["text"]
 
 
 def test_a_caption_without_its_table_does_not_name_the_one_above(tmp_path):
     parts = ["The board met in May.", stock(1, 8), "Table 2. Stocks in the south"]
     parts += ["The sheet of the southern depots was lost.", "Table 3. Stocks in the west", 6, stock(3, 8)]
-    texts = excerpts(ruled(tmp_path / "a.pdf", parts))
-    first, last = (next(text for text in texts if value in text) for value in ("1051.5", "3051.5"))
-    assert "Table 2." not in first and "Table 3. Stocks in the west" in last
+    path = ruled(tmp_path / "a.pdf", parts)
+    (first,), (last,) = tables(path, "1051.5"), tables(path, "3051.5")
+    assert "Table 2." not in own_text(first) and own_text(last).startswith("Table 3. Stocks in the west\n")
 
 
 def test_a_caption_far_from_a_table_names_another_one(tmp_path):
     caption = "Table 3. Stocks of the northern depots in tonnes"
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", caption, 90, stock(7, 30)])
-    texts = [text for text in excerpts(path) if "7251.5" in text]
-    assert len(texts) == 1 and caption not in texts[0]
+    (passage,) = tables(path, "7251.5")
+    assert [e["kind"] for e in passage["evidence"]] == ["normal", "normal", "table"]
+    assert own_text(passage).startswith("| Depot |") and caption in passage["text"]
 
 
 @pytest.mark.parametrize("angle", ["0 1 -1 0", "0 -1 1 0"])

@@ -103,7 +103,7 @@ def test_a_picture_from_the_master_or_the_box_is_a_bullet():
         text = f"<p:txStyles><p:titleStyle/><p:bodyStyle>{levels}</p:bodyStyle><p:otherStyle/></p:txStyles>"
         return replaced(data, master, lambda xml: xml.replace("</p:sldMaster>", text + "</p:sldMaster>"))
 
-    want = "## Plan\n\n7\n\n- Point\n  - deeper\n- Next"
+    want = "## Plan\n\n- Point\n  - deeper\n- Next\n\n7"
     assert read(style(blip), "a.pptx").content.strip() == want
     assert read(style('<a:buChar char="•"/>'), "a.pptx").content.strip() == want
     assert "- Point" not in read(style("<a:buNone/>"), "a.pptx").content
@@ -115,7 +115,8 @@ def test_a_picture_from_the_master_or_the_box_is_a_bullet():
 def test_two_boxes_count_for_themselves_and_a_deck_without_numbers_is_as_before():
     first = shape("", place=(0, 0, 40, 10), paragraphs=item("One", 0, ONE) + item("Two", 0, ONE))
     second = shape("", place=(50, 0, 40, 10), paragraphs=item("Own one", 0, ONE) + item("dot", 1, "•"))
-    assert slide_lines(first, second) == ["1. One", "2. Two", "1. Own one", "   - dot"]
+    # Without the backslash a viewer would count on over both boxes.
+    assert slide_lines(first, second) == ["1. One", "2. Two", r"1\. Own one", "   - dot"]
     assert slide_lines(body(item("Dot", 0, "•"), item("deep", 1, "•"))) == ["- Dot", "  - deep"]
 
 

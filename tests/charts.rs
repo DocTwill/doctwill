@@ -1,5 +1,5 @@
 //! Charts in XLSX, PPTX and DOCX packages that are built part by part.
-use doctwill::{Document, Kind, Loader, Source};
+use doctwill::{Document, Kind, Loader, Room, Source, Style, Titles, passages, table_pieces};
 use std::{
     fmt::Display,
     io::{Cursor, Write},
@@ -276,34 +276,32 @@ fn a_sheet_chart_binds_series_category_and_value() {
         ),
     ));
     let doc = workbook(&[chart]).load("combo.xlsx");
-    let expected = "## Column and line chart: Sales & margin \\*\n\n\
+    let expected = "## Column and line chart: Sales & margin *\n\n\
         Chart 1, Data!C3:J18. Value axis of Revenue: USD million. Categories: Data!$A$2:$A$5. \
         Values: Revenue Data!$B$2:$B$5; Margin Data!$C$2:$C$5.\n\n\
-        | Quarter | Revenue | Margin | Margin (label) |\n\
-        | --- | --- | --- | --- |\n\
-        | Q1 | 10 | 0.1234 | 12.3% |\n\
-        | Q2 |  | 0.2 | 20.0% |\n\
-        | Q3 | 30.5 |  |  |\n\
-        | Q4 | 41.200000000000003 | 0.31 | 31.0% |\n\n# Plan B";
+        | Quarter | Revenue | Margin |\n\
+        | --- | --- | --- |\n\
+        | Q1 | 10 | 12.3% |\n\
+        | Q2 |  | 20.0% |\n\
+        | Q3 | 30.5 |  |\n\
+        | Q4 | 41.2 | 31.0% |\n\n# Plan B";
     assert!(doc.content.contains(expected), "{}", doc.content);
     let source = Source::Sheet {
         sheet: "Data".into(),
         row: Some(3),
     };
     let table = &doc.tables[1];
-    assert_eq!((table.rows, table.columns, &table.source), (5, 4, &source));
-    assert_eq!(
-        table.headers,
-        ["Quarter", "Revenue", "Margin", "Margin (label)"]
-    );
+    assert_eq!((table.rows, table.columns, &table.source), (5, 3, &source));
+    assert_eq!(table.headers, ["Quarter", "Revenue", "Margin"]);
     assert!(table.range.is_none() && table.parent_cell.is_none());
     let cell = |row, column| {
         let mut cells = table.cells.iter().flatten();
         cells
             .find(|c| (c.row, c.column) == (row, column))
-            .map(|c| &*c.text)
+            .map(|c| (&*c.text, c.value.as_deref()))
     };
-    assert_eq!((cell(5, 2), cell(3, 2)), (Some("41.200000000000003"), None));
+    assert_eq!((cell(5, 2), cell(3, 2)), (Some(("41.2", None)), None));
+    assert_eq!(cell(2, 3), Some(("12.3%", Some("0.1234"))));
     let chart = &doc.metadata.fields["charts"][0];
     assert_eq!(chart["kind"], "column, line");
     assert_eq!(chart["title"], "Sales & margin *");
@@ -648,7 +646,7 @@ fn labels_appear_when_they_say_more_than_the_value() {
     );
     let doc = workbook(&[linked]).load("linked.xlsx");
     let expected = "| Category | Output | Output (label) |\n| --- | --- | --- |\n\
-        | North | 0.125 | 0.125 |\n| South | 7 | 700% |";
+        | North | 0.125 | 0.125 |\n| South | 7.000 | 700% |";
     assert!(doc.content.contains(expected), "{}", doc.content);
     // Labels from chosen cells, of which the author removed the second.
     let cells = "<c:extLst><c:ext><c15:showDataLabelsRange val=\"1\"/></c:ext></c:extLst>";
@@ -669,7 +667,7 @@ fn labels_appear_when_they_say_more_than_the_value() {
         .replace("General", "0.0%")
         .replace("</c:plotArea>", "<c:dTable/></c:plotArea>");
     let doc = workbook(&[tabled]).load("tabled.xlsx");
-    let expected = "| North | 12.5 | 1250.0% |\n| South | 7 | 700.0% |";
+    let expected = "| North | 1250.0% |\n| South | 700.0% |";
     assert!(doc.content.contains(expected), "{}", doc.content);
     let doc = workbook(&[pie, same, scaled]).load("labels.xlsx");
     let expected = "## Pie chart: Share\n\nChart 1, Data!C43:J58. Categories: Data!$A$2:$A$6. \
@@ -681,6 +679,81 @@ fn labels_appear_when_they_say_more_than_the_value() {
         let table = format!("| Category | Output |\n| --- | --- |\n| North | {north} |");
         assert!(doc.content.contains(&table), "{}", doc.content);
     }
+}
+
+/// The values of a chart with one series, and the numbers behind them.
+fn numbers(format: &str, values: &[&str]) -> Vec<(String, Option<String>)> {
+    let names: Vec<_> = (0..values.len()).map(|n| format!("N{n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let parts = [
+        cached("cat", "Data!$A$2:$A$9", "", &names),
+        cached("val", "Data!$B$2:$B$9", format, values),
+    ];
+    let chart = space(&format!(
+        "<c:plotArea><c:barChart>{}</c:barChart></c:plotArea>",
+        series("Output", &parts)
+    ));
+    let doc = workbook(&[chart]).load("numbers.xlsx");
+    let table = doc
+        .tables
+        .iter()
+        .find(|t| t.headers.contains(&"Output".into()));
+    let cells = table.unwrap().cells.as_ref().unwrap().iter();
+    let cells = cells.filter(|c| c.column == 2 && c.row > 1);
+    cells.map(|c| (c.text.clone(), c.value.clone())).collect()
+}
+
+#[test]
+fn numbers_show_as_in_office_and_keep_what_is_stored() {
+    let plain = |format: &str, values: &[&str], shown: &[&str]| {
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|text| ((*text).to_owned(), None))
+            .collect();
+        assert_eq!(numbers(format, values), shown, "{format}");
+    };
+    let behind = |format: &str, values: &[&str], shown: &[(&str, &str)]| {
+        let own = |&(text, number): &(&str, &str)| {
+            let number = Some(number.to_owned()).filter(|number| !number.is_empty());
+            (text.to_owned(), number)
+        };
+        let shown: Vec<_> = shown.iter().map(own).collect();
+        assert_eq!(numbers(format, values), shown, "{format}");
+    };
+    // Fifteen digits, and a text as it is.
+    let long = ["4.4000000000000004", "9.6491228070175433E-2", "1E3", "#N/A"];
+    plain(
+        "General",
+        &long,
+        &["4.4", "0.0964912280701754", "1000", "#N/A"],
+    );
+    behind(
+        "0.0%",
+        &["9.6491228070175433E-2", "0.5", "-0.25"],
+        &[
+            ("9.6%", "0.0964912280701754"),
+            ("50.0%", "0.5"),
+            ("-25.0%", "-0.25"),
+        ],
+    );
+    behind(
+        "#,##0;(#,##0);\"-\"",
+        &["-1234.4", "5000", "0"],
+        &[("(1,234)", "-1234.4"), ("5,000", "5000"), ("0", "")],
+    );
+    behind(
+        "h:mm",
+        &["6.25E-2", "0.5"],
+        &[("1:30", "01:30:00"), ("12:00", "12:00:00")],
+    );
+    // A format that says much less than the drawing: shares of a few percent without decimals, thousands
+    // without a word for it, other words, and years that make one of two days.
+    plain("0%", &["0.004", "0.031"], &["0.004", "0.031"]);
+    plain("#,##0,", &["1234567", "2000"], &["1234567", "2000"]);
+    plain("\"many\"", &["12", "13"], &["12", "13"]);
+    plain("yyyy", &["45292", "45323"], &["45292", "45323"]);
+    // The German name of General. Read as a format it has a second and two days in it.
+    plain("Standard", &["4", "7.5"], &["4", "7.5"]);
 }
 
 #[test]
@@ -799,11 +872,13 @@ fn a_chart_without_values_invents_none() {
         .replace("<c:v>7</c:v>", "<c:v> </c:v>");
     let nothing = space("<c:plotArea><c:lineChart/></c:plotArea>");
     let doc = workbook(&[empty, nothing]).load("empty.xlsx");
-    let expected = "## Column chart: Plan\n\nChart 1, Data!C23:J38. Series: Output. \
-        The file stores no values for this chart. Categories: Data!$A$2:$A$3. Values: Output Data!$B$2:$B$3.\n\n# Plan B";
+    // The names along its axis show, and the cells beside them stay empty.
+    let expected = "## Column chart: Plan\n\nChart 1, Data!C23:J38. \
+        The file stores no values for this chart. Categories: Data!$A$2:$A$3. Values: Output Data!$B$2:$B$3.\n\n\
+        | Category | Output |\n| --- | --- |\n| North |  |\n| South |  |\n\n# Plan B";
     assert!(doc.content.contains(expected), "{}", doc.content);
     assert_eq!(doc.content.matches("chart").count(), 2);
-    assert_eq!(doc.tables.len(), 2);
+    assert_eq!(doc.tables.len(), 3);
 }
 
 #[test]
@@ -971,8 +1046,8 @@ fn names_of_an_author_stay_text() {
             "name=\"*One*\" descr=\"Less&#10;&lt;b&gt;\"",
         )
         .load("names.xlsx");
-    let expected = "## Column chart: A \\*new\\* plan\n\n\\*One\\*, Data!C3:J18. Alt text: Less \\<b\\>. \
-        Categories: Data!$A$2:$A$3. Values: Oil\\|gas Data!$B$2:$B$3.\n\n| Category | Oil\\|gas |";
+    let expected = "## Column chart: A \\*new\\* plan\n\n\\*One\\*, Data!C3:J18. Alt text: Less \\<b>. \
+        Categories: Data!$A$2:$A$3. Values: Oil|gas Data!$B$2:$B$3.\n\n| Category | Oil\\|gas |";
     assert!(doc.content.contains(expected), "{}", doc.content);
 }
 
@@ -1309,13 +1384,157 @@ fn a_word_chart_leaves_no_trace_in_the_text_around_it() {
         )
     };
     let expected = [
-        "**left** **right**".into(),
+        "**left right**".into(),
         chart("One"),
         chart("Two"),
         "**hidden**".into(),
         chart("Four"),
     ];
     assert_eq!(doc.content, expected.join("\n\n"));
+}
+
+/// The titles of the tables stand above them or below, all in the same way. That of a chart stands
+/// below, and the chart keeps its own line where the author wrote no title.
+#[test]
+fn tables_and_charts_in_word_have_their_own_titles() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let cell = |text: &str| format!("<w:tc>{}</w:tc>", line(text));
+    let table = |town: &str| {
+        let row = |cells: [&str; 2]| format!("<w:tr>{}</w:tr>", cells.map(cell).concat());
+        format!(
+            "<w:tbl>{}{}</w:tbl>",
+            row(["Town", "Boats"]),
+            row([town, "5"])
+        )
+    };
+    let chart = |id| format!("<w:p><w:r>{}</w:r></w:p>", drawing(CHART, id));
+    let text = line("The boats were counted in spring, when all lay in the harbour.");
+    let charts = [("chart", simple("Output")), ("chart", simple("Input"))];
+    let room = Room {
+        size: 1000,
+        measure: &str::len,
+        bytes: true,
+    };
+    for above in [true, false] {
+        let titled = |title: &str, table: String| match above {
+            true => line(title) + &table,
+            false => table + &line(title),
+        };
+        let body = [
+            text.clone(),
+            titled("Table 1: Boats in the north", table("Alba")),
+            titled("Table 2: Boats in the south", table("Brest")),
+            text.clone(),
+            chart(1),
+            line("Figure 1: Fish by region"),
+            text.clone(),
+            chart(2),
+            text.clone(),
+        ];
+        let doc = word(&body.concat(), &charts).load("titles.docx");
+        let own = [
+            "Table 1: Boats in the north",
+            "Table 2: Boats in the south",
+            "Figure 1: Fish by region",
+            "Column chart: Input",
+        ];
+        assert_eq!(doc.tables.len(), own.len());
+        for (at, title) in own.iter().enumerate() {
+            let pieces = table_pieces(&doc, at, &room, Style::default()).unwrap();
+            assert!(pieces[0].text.starts_with(title), "{}", pieces[0].text);
+        }
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        for (town, title) in [("Alba", own[0]), ("Brest", own[1])] {
+            let shown = all.iter().find(|p| p.text.contains(town)).unwrap();
+            assert!(shown.text.contains(title), "{}", shown.text);
+        }
+    }
+}
+
+/// "Table 1" can stand alone, with its words in the next paragraph. The table shows both above its
+/// rows, in this order, and no passage has them after it. The same holds for a title below its table.
+#[test]
+fn a_table_shows_all_of_its_title_above_its_rows() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let row = |cells: [&str; 2]| {
+        let cells = cells.map(|text| format!("<w:tc>{}</w:tc>", line(text)));
+        format!("<w:tr>{}</w:tr>", cells.concat())
+    };
+    let table = format!(
+        "<w:tbl>{}{}</w:tbl>",
+        row(["Town", "Boats"]),
+        row(["Alba", "5"])
+    );
+    let text = line("The boats were counted in spring, when all lay in the harbour.");
+    let two = [line("Table 1"), line("Boats in the north"), table.clone()].concat();
+    let below = [table, line("Table 1: Boats in the north")].concat();
+    for (body, title) in [
+        (two, "Table 1 Boats in the north"),
+        (below, "Table 1: Boats in the north"),
+    ] {
+        let doc = word(&[text.clone(), body, text.clone()].concat(), &[]).load("lines.docx");
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        let texts: Vec<_> = all.iter().map(|p| p.text.as_str()).collect();
+        let at = texts.iter().position(|text| text.contains("Alba")).unwrap();
+        assert!(texts[at].starts_with(title), "{texts:?}");
+        let later = texts[at + 1..].concat();
+        assert!(!later.contains("Boats in the north"), "{texts:?}");
+        let counted = texts.iter().filter(|text| text.contains("The boats were"));
+        assert_eq!(counted.count(), 2);
+    }
+}
+
+/// The frame of a picture is a table without text. It has no passage, so its title stays in the text.
+#[test]
+fn a_table_without_text_divides_nothing() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let frame = "<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>".to_owned();
+    let title = line("Figure 1: The harbour");
+    for part in [[frame.clone(), title.clone()], [title, frame]] {
+        let body = [line("All boats lay there."), part.concat(), line("In May.")].concat();
+        let doc = word(&body, &[]).load("frame.docx");
+        assert_eq!((doc.tables.len(), Titles::read(&doc).pairs.len()), (1, 1));
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        let texts: Vec<_> = all.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["All boats lay there.\nFigure 1: The harbour\nIn May."]
+        );
+        let room = Room {
+            size: 1000,
+            measure: &str::len,
+            bytes: true,
+        };
+        let pieces = table_pieces(&doc, 0, &room, Style::default()).unwrap();
+        assert!(pieces.is_empty());
+    }
+}
+
+/// One chart without values that a document shows many times, each with a title.
+#[test]
+fn many_charts_without_values_and_their_titles_take_bounded_time() {
+    const MANY: usize = 20_000;
+    let plot = "<c:plotArea><c:barChart><c:barDir val=\"col\"/></c:barChart></c:plotArea>";
+    let chart = space(&format!("{}{plot}", title("Boats")));
+    let drawn = drawing(CHART, 1);
+    let shown = |n| {
+        format!("<w:p><w:r>{drawn}</w:r></w:p><w:p><w:r><w:t>Figure {n}: Boats</w:t></w:r></w:p>")
+    };
+    let body: String = (1..=MANY).map(shown).collect();
+    let doc = word(&body, &[("chart", chart)]).load("many.docx");
+    assert!(doc.tables.is_empty());
+    assert_eq!(text_of(&doc, Kind::Caption).len(), 2 * MANY);
+    // On a busy machine one slow reading says nothing.
+    let quick = |_| {
+        let start = Instant::now();
+        let titles = Titles::read(&doc);
+        let quick = start.elapsed().as_millis() < 1500;
+        // Each title stands right below its chart.
+        assert_eq!(titles.pairs.len(), MANY);
+        assert!(titles.pairs.iter().all(|pair| pair.title == pair.shown + 1));
+        quick
+    };
+    assert!((0..5).any(quick));
 }
 
 #[test]
