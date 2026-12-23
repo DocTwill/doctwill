@@ -43,6 +43,8 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     if font.to_unicode.is_some()
         || bytes.is_ascii()
         || font.substituted
+        // The letters of such a font stand at any codes, and two of them can look like UTF-8.
+        || font.named_glyphs().old.is_some()
         || !matches!(&font.encoding, crate::fonts::Encoding::Standard(name)
             if matches!(name.as_str(), "StandardEncoding" | "WinAnsiEncoding" | "MacRomanEncoding"))
     {
@@ -5435,7 +5437,12 @@ impl<'doc> TextExtractor<'doc> {
 
         // The words are whole now, and each run still knows its font.
         let runs = self.spans.iter_mut().chain(drawings.iter_mut().flatten());
-        old_fonts::read(runs, &self.span_fonts);
+        let coded = old_fonts::read(runs, &self.span_fonts);
+        if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
+            (self.document, self.mcid_scope_stack.first())
+        {
+            doc.note_coded(*page as usize, &coded);
+        }
 
         // Resolve metadata from the same font that decoded these bytes.
         for span in self.spans.iter_mut().chain(drawings.iter_mut().flatten()) {

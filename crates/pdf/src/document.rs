@@ -893,6 +893,8 @@ pub struct PdfDocument {
     /// How many pages there are, once they are counted. Modified by DocTwill.
     pages_counted: std::sync::OnceLock<usize>,
     substitute_fonts: Mutex<HashMap<usize, Vec<String>>>,
+    /// Fonts of a page whose text is given in the codes of the font.
+    coded_fonts: Mutex<HashMap<usize, Vec<String>>>,
     /// Borrow tables from the structure tree using a single index.
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
     /// Tagged tables with merged cells by page, from top to bottom.
@@ -1726,6 +1728,7 @@ impl PdfDocument {
             default_off: std::sync::OnceLock::new(),
             pages_counted: std::sync::OnceLock::new(),
             substitute_fonts: Mutex::default(),
+            coded_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
@@ -11509,6 +11512,27 @@ impl PdfDocument {
             .unwrap_or_default()
     }
 
+    /// Modified by DocTwill: the fonts of a page that are older than Unicode and whose text is
+    /// given in the codes of the font.
+    pub fn coded_fonts(&self, page: usize) -> Vec<String> {
+        let pages = self.coded_fonts.lock_or_recover();
+        pages.get(&page).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn note_coded(&self, page: usize, fonts: &[String]) {
+        if fonts.is_empty() {
+            return;
+        }
+        let mut pages = self.coded_fonts.lock_or_recover();
+        let names = pages.entry(page).or_default();
+        for font in fonts {
+            let name: String = font.chars().filter(|c| !c.is_control()).take(127).collect();
+            if names.len() < 16 && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+
     pub(crate) fn note_substitute(&self, page: usize, font: &str, encoding: &str) {
         let mut pages = self.substitute_fonts.lock_or_recover();
         let names = pages.entry(page).or_default();
@@ -13515,6 +13539,19 @@ impl PdfDocument {
         (gutter.left.is_some() || gutter.right.is_some()).then_some(gutter)
     }
 
+    /// Gutters beside each other, each with the number of lines that cross it, as one that
+    /// parts the page, with those that part its halves. The one with the fewest is first.
+    fn gutter_tree(gutters: &[(f32, usize)]) -> Option<Box<Gutter>> {
+        let middle = gutters.len() / 2;
+        let first = |&at: &usize| (gutters[at].1, at.abs_diff(middle));
+        let at = (0..gutters.len()).min_by_key(first)?;
+        Some(Box::new(Gutter {
+            x: gutters[at].0,
+            left: Self::gutter_tree(&gutters[..at]),
+            right: Self::gutter_tree(&gutters[at + 1..]),
+        }))
+    }
+
     /// The gutter that parts a half of a page into more columns, found and
     /// proved like the one beside the half.
     fn gutter_within(
@@ -14060,7 +14097,7 @@ impl PdfDocument {
                 return;
             }
             // Added by DocTwill: a table or verses between the columns.
-            if from_right && !rtl_columns::in_columns(buf, gutter_x) {
+            if from_right && gutter.is_none() && !rtl_columns::in_columns(buf, gutter_x) {
                 out.append(buf);
                 return;
             }
@@ -19948,6 +19985,10 @@ impl PdfDocument {
         } else if let Some(gutter) = gutter.flatten() {
             from_right = rtl_columns::starts_right_of(&spans, gutter.x);
             Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), from_right);
+            true
+        } else if let Some(gutter) = Self::gutter_tree(&rtl_columns::gutters(&spans)) {
+            from_right = true;
+            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), true);
             true
         } else if let Some(gutter_x) = rtl_columns::gutter(&spans, Self::gutter_of_two_columns)
             .or_else(|| rtl_columns::hidden_gutter(&spans))
