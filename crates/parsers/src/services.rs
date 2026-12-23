@@ -1207,10 +1207,9 @@ fn unsure(out: &mut Builder) {
             count += doubts.len();
             let mut words: Vec<String> = (doubts.iter().take(WORDS))
                 .map(|d| {
-                    match (
-                        d.read.is_empty(),
-                        d.instead.is_empty() || d.instead == doubts::GAP,
-                    ) {
+                    // Half a word that nobody can read helps nobody.
+                    let lost = d.instead.is_empty() || d.instead.contains(doubts::GAP);
+                    match (d.read.is_empty(), lost) {
                         (true, _) => format!("perhaps also \"{}\"", d.instead),
                         (_, true) => format!("\"{}\"", d.read),
                         _ => format!("\"{}\", perhaps \"{}\"", d.read, d.instead),
