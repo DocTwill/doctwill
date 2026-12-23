@@ -26,6 +26,8 @@ One JSON record in a line, with the same fields in every set. A field that has n
 - **`questions.jsonl`**: `id`, `file`, `format`, `language`, `type` and `question`. In the sets `d`, `e` and `f` the
   questions whose `id` ends in 1001 to 1160 are about the macros and formulas of workbooks, and in set `f` those from
   1201 on are about tables with merged cells. Our results count each of these blocks by itself.
+  Seven more questions of set `f`, of the type `result and basis` on XLSM files, count in the block on macros and
+  formulas too, as [the rules](../claims/CONDITIONS-030.md) say for this type.
 - **`answers.jsonl`**: `answerable` is false where the file does not hold the answer; the right reply is then that it
   cannot be told. Otherwise `answer`, other ways to write it in `accept`, its `unit`, and `unit_in_question` where the
   question names the unit. `locator` and `evidence` say where it stands, `hops` how many places must be put together,
