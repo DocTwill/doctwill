@@ -2655,8 +2655,26 @@ fn clauses(doc: &Document) -> Vec<usize> {
     let levels = levels.into_values().filter(text);
     levels
         .flat_map(|(_, all)| all)
-        .filter(|block| !title(&words(*block)))
+        .filter(|block| !can_head(&words(*block)))
         .collect()
+}
+
+/// Whether words among clauses can be a title, also behind a label in brackets, "(ⅰ)範囲", or with other
+/// signs for brackets: "THE HARBOUR -1998-" and "＜方針＞".
+fn can_head(words: &str) -> bool {
+    let label = || {
+        let (label, rest) = words.strip_prefix(['(', '（'])?.split_once([')', '）'])?;
+        let short = label.chars().count() <= 4 && label.chars().all(char::is_alphanumeric);
+        short.then_some(rest.trim_start())
+    };
+    let aside = || Some(words.strip_suffix('-')?.rsplit_once(" -")?.0);
+    let inside = || {
+        words
+            .strip_prefix(['＜', '【', '［', '〈'])?
+            .strip_suffix(['＞', '】', '］', '〉'])
+    };
+    let ways = [label(), aside(), inside()];
+    title(words) || ways.into_iter().flatten().any(title)
 }
 
 /// Whether words are a whole sentence, longer than most titles.
