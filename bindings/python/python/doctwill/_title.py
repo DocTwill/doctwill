@@ -2,7 +2,8 @@
 
 A person names a document by its title or topic. A passage from the middle of a report rarely repeats either,
 so without them its vector cannot match a question that names the report. The title comes from the document
-alone: the title that its file states, when the opening text bears it out, else the heading that opens it.
+alone: the title that its file states, when the opening text bears it out, else the heading that opens it. On the
+first page of a PDF the name of a journal or a firm can stand above the title, in smaller letters.
 Where a letter, a report or minutes have neither, their title is typed on the first lines and formatted by hand.
 Many programs write a default title (a template name, "untitled"), and such a title is not in the text. Others state
 the name of the file, which serves where its words stand in the text. The packet text and its citations do not change.
@@ -37,8 +38,12 @@ _ENDING = re.compile(
 # The opening of a document: as many blocks as several pages hold.
 _OPENING = 200
 _LONGEST = 250
-# Formats of word processors whose files often have no heading at all.
-_TYPED = {"odt", "rtf"}
+_HEADS = {"title", "heading"}
+# So many letters can stand above the title on the first page of a PDF, and two headings hold a title of so many.
+_ABOVE = 800
+_WHOLE = 160
+# Formats whose files often have no heading at all.
+_TYPED = {"odt", "rtf", "pdf"}
 # The first lines hold a title, and often a second part or a date, in so many lines and letters. Text begins with a
 # sentence, and a label such as `Date: 3 May` leads the particulars.
 _LINES = 3
@@ -59,16 +64,19 @@ _SHARE = 4
 def title(doc, graph) -> str:
     """The document's title, or "" when it shows none."""
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
-    stated = _plain(str((doc.metadata.get("properties") or {}).get("title") or ""))
+    # Each look at the metadata makes new objects of all of it.
+    meta = doc.metadata
+    stated = _plain(str((meta.get("properties") or {}).get("title") or ""))
     name = _unfiled(stated, opening)
     if _borne_out(stated, opening):
         return name
-    head = next((b for b in opening if b.kind in {"title", "heading"} and b.parent is None), None)
+    form = meta.get("format")
+    head = next((b for b in opening if b.kind in _HEADS and b.parent is None), None)
     if head is not None:
-        text = _plain(head.text)
+        text = _highest(opening) if form == "pdf" else _plain(head.text)
         shown = text if len(text) <= _LONGEST and _named(text) else ""
     else:
-        shown = _typed(opening) if doc.metadata.get("format") in _TYPED else ""
+        shown = _typed(opening) if form in _TYPED else ""
     # The heading of a text says more than the name of its file, which says more than nothing.
     return shown or (name if name != stated and _borne_out(name, opening) else "")
 
@@ -88,6 +96,35 @@ def _unfiled(name, blocks):
     return name if bare == name else " ".join(bare.replace("_", " ").split())
 
 
+def _highest(opening):
+    """The heading of the highest level near the top of the first page, with those of its level that follow it: a
+    wrapped title can be parted into two of them."""
+    best, above = None, 0
+    for at, b in enumerate(opening):
+        if above > _ABOVE or (b.source.get("page") or 1) > 1:
+            break
+        level = b.attributes.get("level") or 1
+        if (
+            b.kind in _HEADS
+            and b.parent is None
+            and (best is None or level < best[0])
+            and _named(_plain(b.text))
+        ):
+            best = level, at
+        above += len(b.text)
+    if best is None:
+        return ""
+    level, first = best
+    text = _plain(opening[first].text)
+    for b in opening[first + 1 :]:
+        whole = f"{text} {_plain(b.text)}"
+        same = b.kind in _HEADS and b.attributes.get("level") == level and (b.source.get("page") or 1) == 1
+        if not same or len(whole) > _WHOLE:
+            break
+        text = whole
+    return text
+
+
 def _typed(opening):
     """The short lines at the top of a document without a heading, up to the first text, table, list, label or
     heading of a part, which is often one word, such as "Contents"."""
@@ -101,7 +138,7 @@ def _typed(opening):
         entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
         part = lines and not _named(text) and not any(map(str.isdigit, text))
         if (
-            b.kind != "text"
+            b.kind not in {"text", "normal"}
             or b.text.strip().count("\n") > 1
             or len(" ".join([*lines, text])) > _LETTERS
             or text.endswith(_ENDS)
