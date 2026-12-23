@@ -212,7 +212,7 @@ fn read(
         if package.len() > limit {
             return Err(Error::Limit("max_entries", limit));
         }
-        let mut unpacked = 0u64;
+        let (mut unpacked, mut pictures) = (0u64, 0u64);
         // The body of a spreadsheet, of which a part can be enough
         let mut body = 0;
         let office = matches!(
@@ -250,13 +250,20 @@ fn read(
                 check = opc::unusual(name);
             }
             unpacked = unpacked.saturating_add(part.size());
+            if held::picture(name).is_some() {
+                pictures = pictures.saturating_add(part.size());
+            }
             if format == Format::Ods && name == b"content.xml" {
                 body = part.size();
             }
         }
-        let others = unpacked.saturating_sub(body);
         let most = out.limits.max_archive_bytes as u64;
+        // Only a document or a slide deck is read together with its pictures.
+        let crowded = unpacked > most && matches!(format, Format::Docx | Format::Pptx);
+        let unpacked = unpacked - pictures + held::counted(pictures, &out.limits);
+        let others = unpacked.saturating_sub(body);
         let part = (body > 0 && others < most).then_some(0);
+        let full = Error::Limit("max_archive_bytes", out.limits.max_archive_bytes);
         let Some(remaining) = most.checked_sub(unpacked).or(part) else {
             if matches!(format, Format::Xlsx | Format::Xlsm)
                 && let Ok(Some(copy)) = crate::long_sheets::shorten(&mut package.zip, &out.limits)
@@ -265,8 +272,7 @@ fn read(
                 drop(bytes);
                 return read(out, copy.into(), session, original);
             }
-            let limit = out.limits.max_archive_bytes;
-            return Err(Error::Limit("max_archive_bytes", limit));
+            return Err(full);
         };
         let before = out.doc.warnings.len();
         // A damaged, unused local header can also look like a timestamp
@@ -297,8 +303,24 @@ fn read(
             if !session.media() && matches!(format, Format::Docx | Format::Pptx) {
                 photos = Some(held::Photos::look(&bytes, &out.limits));
             }
+            if crowded {
+                // Photos that nobody looks at give way. Of the others the first ones get the room.
+                let fits = match &photos {
+                    Some(photos) => {
+                        let rest = photos.rest(&bytes).filter(|&rest| rest <= remaining);
+                        rest.map(|_| bytes)
+                    }
+                    None => held::within(bytes, remaining),
+                };
+                let Some(fits) = fits else {
+                    return Err(full);
+                };
+                bytes = fits;
+            }
             let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
             package = package::Package::new(zip);
+        } else if crowded {
+            return Err(full);
         }
         check |= crate::properties::package(out, &mut package.zip);
         // A retry is bounded to one private copy, before any content
@@ -698,7 +720,7 @@ fn read(
     let checked = guesses.map(held::Guesses::check).transpose();
     session.drawings = checked.as_ref().ok().cloned().flatten().flatten();
     if let Err(photos) = checked
-        && let Some(whole) = whole.clone()
+        && let Some(whole) = whole
     {
         let (package, guesses) = held::thin(whole, Some(photos), &out.limits, false);
         session.drawings = guesses.and_then(|guesses| guesses.check().ok().flatten());
@@ -728,7 +750,9 @@ fn read(
     if let Some(doc) = document.one().as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
-    let mut ir = tree(&mut document, whole, kind, &settings, name)?;
+    // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
+    let outline = (document.one().as_xls()).and_then(crate::xls_outline::read);
+    let mut ir = outline.unwrap_or_else(|| document.tree());
     let styled = match (document.one().as_docx(), &mut labels) {
         (Some(doc), _) => unstyled::Styled::of(doc, &ir.sections),
         (_, Some(labels)) => unstyled::Styled::old(labels.heads()),
@@ -1123,29 +1147,6 @@ fn read(
         silent.backdrops(deck.view());
     }
     silent.report(out, session, &mut writer, slides)
-}
-
-/// The tree that the shared reader makes of a document. From a total size on it leaves pictures out,
-/// and says so. A document that may come near is read again as it was before its photos gave way.
-fn tree(
-    document: &mut decks::Read,
-    whole: Option<Joined<bytes::Bytes>>,
-    kind: Office,
-    settings: &office_oxide::options::ParseOptions,
-    name: &str,
-) -> Result<DocumentIR> {
-    // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
-    let outline = (document.one().as_xls()).and_then(crate::xls_outline::read);
-    let ir = outline.unwrap_or_else(|| document.tree());
-    // The limit is half of this memory. A picture in a header counts one time more than it is drawn.
-    match whole.filter(|_| held::drawn(&ir) > settings.limits.memory_bytes / 4) {
-        Some(whole) => {
-            let fixed = &mut names::Fixed::default();
-            *document = names::open(whole, Vec::new(), kind, settings, name, fixed)?;
-            Ok(document.tree())
-        }
-        None => Ok(ir),
-    }
 }
 
 /// Whether a picture is a metafile, or what is left of one.

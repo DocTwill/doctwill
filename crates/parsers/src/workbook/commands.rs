@@ -161,8 +161,21 @@ pub(crate) fn tells(text: &str) -> bool {
             true => value.any(|c| c.is_ascii_digit()),
             false => value.any(char::is_alphanumeric),
         };
-        told && ends_with(name, kept)
+        told && ends_with(name, kept) && !(sign == "=" && calculates(name, rest))
     })
+}
+
+/// Whether `VAR _pw = CALCULATE(` stands on both sides of a sign. A password would be in quotes there,
+/// or a number.
+fn calculates(name: &str, rest: &str) -> bool {
+    let one = |word: &str, known: &[&str]| known.iter().any(|one| word.eq_ignore_ascii_case(one));
+    // No name is longer.
+    let from = name.floor_char_boundary(name.len().saturating_sub(4 * NAME));
+    let before = name[from..].split_whitespace().rev().nth(1);
+    let code = rest.starts_with(|c: char| c.is_alphabetic() || matches!(c, '[' | '_' | '('));
+    let ends = |word: &&str| one(word, &["VAR", "RETURN"]);
+    let mut words = rest.split_whitespace().take_while(|word| !ends(word));
+    code && before.is_some_and(|word| one(word, &["VAR"])) && !words.any(|word| word.contains('"'))
 }
 
 /// `code` with `[withheld]` in these places.
@@ -471,6 +484,12 @@ mod tests {
             "mot de passe : ça",
             "PIN=560001",
             "userPin: zebra",
+            "pw = SUM(T[a])",
+            "VAR pw: zebra",
+            "VAR pw = \"zebra\" RETURN 1",
+            "VAR pw = LOWER ( \"Zebra\" ) RETURN 1",
+            "var pw = 'zebra'",
+            "VAR pin = 4711",
         ] {
             assert!(tells(text), "{text}");
         }
@@ -482,6 +501,8 @@ mod tests {
             "PIN: postal code",
             "Would pass: 1200",
             "Ein Kennwort",
+            "VAR _pw = SELECTEDVALUE ( T[week] ) RETURN \"zebra\"",
+            "var\n  pw =\n  [Sales of last week]",
             "",
         ] {
             assert!(!tells(text), "{text}");
