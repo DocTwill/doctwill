@@ -7993,6 +7993,53 @@ impl<'doc> TextExtractor<'doc> {
         cells
     }
 
+    /// Modified by DocTwill: whether the character spacing stands for the blanks of an array.
+    ///
+    /// Where most gaps of a few words are alike, some producers set them once as the character
+    /// spacing, and a move takes it back between two letters of one word. Where nearly every
+    /// letter keeps the spacing, or a blank is written too, the letters are only set apart.
+    fn writes_blanks_as_spacing(&self, array: &[TextElement]) -> bool {
+        /// The narrowest blank between two words, and how exactly it is taken back, in em.
+        const NARROW: f32 = 0.15;
+        const EXACT: f32 = 0.02;
+        /// So many blanks can stand for one gap between two letters of a word.
+        const MOST: usize = 3;
+        let state = self.state_stack.current();
+        let apart = state.char_space / state.font_size;
+        let is_back = |offset: f32| (offset / 1000.0 - apart).abs() <= EXACT;
+        let could_be = |element: &TextElement| matches!(element, TextElement::Offset(offset) if is_back(*offset));
+        if !(NARROW..1.0).contains(&apart) || state.text_wmode != 0 || !array.iter().any(could_be) {
+            return false;
+        }
+        let Some(font) = state.font.as_deref() else {
+            return false;
+        };
+        let (mut blanks, mut joints) = (0, 0);
+        let mut moved = None;
+        for element in array {
+            let string = match element {
+                TextElement::String(string) => string,
+                TextElement::Offset(offset) => {
+                    moved = moved.map(|sum: f32| sum + offset);
+                    continue;
+                }
+            };
+            for (code, bytes) in TextCharIter::new(string, Some(font)) {
+                let text = font.text_for_width(code.into(), bytes);
+                if text.is_some_and(|text| text.starts_with(char::is_whitespace)) {
+                    return false;
+                }
+                match moved {
+                    Some(offset) if is_back(offset) => joints += 1,
+                    Some(offset) if apart - offset / 1000.0 >= NARROW => blanks += 1,
+                    _ => {}
+                }
+                moved = Some(0.0);
+            }
+        }
+        blanks > 0 && blanks <= MOST * joints
+    }
+
     /// Show strings whose character spacing sets columns.
     ///
     /// Some producers write a row of a table like this: a spacing of several
@@ -8658,10 +8705,12 @@ impl<'doc> TextExtractor<'doc> {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
-                } else if self.sets_columns(array.iter().filter_map(|e| match e {
-                    TextElement::String(s) => Some(s),
-                    TextElement::Offset(_) => None,
-                })) {
+                } else if self.writes_blanks_as_spacing(&array)
+                    || self.sets_columns(array.iter().filter_map(|e| match e {
+                        TextElement::String(s) => Some(s),
+                        TextElement::Offset(_) => None,
+                    }))
+                {
                     self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
