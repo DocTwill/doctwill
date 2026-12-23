@@ -143,7 +143,10 @@ def test_lists_of_google_documents_tell_their_depth_by_a_class():
         ),
         ("<ol type=a><li>a</li><li>b</li></ol>", "a. a<br>b. b"),
         ("<ul><li> <ul><li>a</li></ul></li><li></li><li hidden>b</li></ul>", "- a"),
-        ("<ul><li><div></div><div><a href='/'>a</a></div></li><li><br>b<br>c</li></ul>", "- a<br>- b<br>c"),
+        (
+            "<ul><li><div></div><div><a href='/'>a</a></div></li><li><br>b<br>c</li></ul>",
+            "- [a](/)<br>- b<br>c",
+        ),
         (word("·", "a") + word("2.", "b"), "- a<br>2. b"),
     ],
 )

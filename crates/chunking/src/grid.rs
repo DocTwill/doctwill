@@ -1,7 +1,7 @@
 //! Reads the rows that DocTwill writes for a table, in each of its styles, and those of a Markdown
 //! file, never other markup.
 use crate::table::short;
-use doctwill_core::{Merge, Source, Table};
+use doctwill_core::{Merge, Source, Table, marks};
 use std::borrow::Cow;
 
 /// So many bytes of a text go down with a merged cell into the rows below its first one. Passages
@@ -19,6 +19,8 @@ pub(super) struct Cell<'a> {
     pub column: usize,
     pub row: usize,
     pub text: Cow<'a, str>,
+    /// The same without the addresses of its links, if it has any
+    bare: Option<Box<str>>,
     /// Whether the text is too long to be repeated, or none that reaches down is repeated in its table.
     pub long: bool,
 }
@@ -28,10 +30,26 @@ impl Cell<'_> {
         !self.text.trim().is_empty()
     }
 
+    /// What the text says. An address stands where the file has it, and nothing that names a row or
+    /// repeats a text needs it.
+    pub fn words(&self) -> &str {
+        self.bare.as_deref().unwrap_or(&self.text)
+    }
+
     /// The same cell with another text.
     pub fn with<'t>(&self, text: impl Into<Cow<'t, str>>) -> Cell<'t> {
         Cell {
             text: text.into(),
+            bare: None,
+            ..*self
+        }
+    }
+
+    /// The same cell with the same text.
+    pub fn view(&self) -> Cell<'_> {
+        Cell {
+            text: self.text.as_ref().into(),
+            bare: self.bare.clone(),
             ..*self
         }
     }
@@ -40,10 +58,10 @@ impl Cell<'_> {
 impl<'a> Cell<'a> {
     /// The cell as the next row has it.
     fn down(&self) -> Self {
-        let end = self.text.floor_char_boundary(START);
+        let end = self.words().floor_char_boundary(START);
         match &self.text {
-            Cow::Borrowed(text) => self.with(&text[..end]),
-            Cow::Owned(text) => self.with(text[..end].to_owned()),
+            Cow::Borrowed(text) if self.bare.is_none() => self.with(&text[..end]),
+            _ => self.with(self.words()[..end].to_owned()),
         }
     }
 }
@@ -132,13 +150,18 @@ impl<'a> Rows<'a> {
             } else {
                 text
             };
+            let bare = match marks::unlinked(&text) {
+                Cow::Owned(words) => Some(words.into_boxed_str()),
+                Cow::Borrowed(_) => None,
+            };
             cells.push(Cell {
                 right,
                 bottom,
                 column,
                 row,
-                long: !short(&text),
+                long: !short(bare.as_deref().unwrap_or(&text)),
                 text,
+                bare,
             });
             column = right + 1;
         }

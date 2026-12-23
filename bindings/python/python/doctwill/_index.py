@@ -26,11 +26,13 @@ _TABLE = {"table", "table_header", "table_row", "grid"}
 FIGURES = frozenset({"table", "chart"})
 _ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
 # A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label, and
-# its title where that says more. The target is told by how it begins, since text can hold brackets of its own.
-# One to a place in the same file stays. A link without a label, such as an icon's, keeps its target: it is the
-# only word there is.
+# its title where that says more. The target is told by how it begins, since text can hold brackets of its own, or
+# by the ending of a file, `page.html`. In a template a name in braces or between `*|` and `|*` stands for it. One to
+# a place in the same file stays. A link without a label, such as an icon's, keeps its target: it is the only word
+# there is.
 _TARGET = (
-    r"\(((?:[A-Za-z][A-Za-z0-9+.-]+:|\.{0,2}/|\?)(?:[^()\s]|\([^()\s]*\)){0,2048})"
+    r"\(((?:[A-Za-z][A-Za-z0-9+.-]+:|\.{0,2}/|\?|\{\{|\*\\?\|)(?:[^()\s]|\([^()\s]*\)){0,2048}"
+    r"|[^()\s#?]{1,200}\.[A-Za-z]{2,5}(?:[?#](?:[^()\s]|\([^()\s]*\)){0,2048})?)"
     r"(?:\s+\"([^\"\n]*)\")?\)"
 )
 _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)

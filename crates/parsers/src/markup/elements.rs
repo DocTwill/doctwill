@@ -377,6 +377,21 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     Some(format!("{before}[{label}]({url}{title}){after}").into())
 }
 
+/// The same for a link in the cell of a table, whose words were written from `begin` on. A place in the
+/// same page is no address there: a note has a link at its number in many cells.
+pub(super) fn addressed(node: &Dom, words: &mut Words, begin: usize) {
+    let url = node.attr("href").and_then(|href| target(&href));
+    let Some(url) = url.filter(|url| !url.starts_with('#')) else {
+        return;
+    };
+    if words.text[begin..].trim().is_empty()
+        && let Some(label) = attribute(node, "aria-label").or_else(|| attribute(node, "title"))
+    {
+        words.text.push_str(&label);
+    }
+    words.link(begin, &url);
+}
+
 /// The title of a link or picture, if it adds to what is written there.
 fn title(el: &Element, label: &str) -> String {
     let label = label.to_lowercase();
@@ -577,7 +592,7 @@ fn labels<'a>(
 /// Headings, lists and tables inside of it stand on their own.
 fn preformatted(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if el.context.is_inline() || el.context.literal {
-        let text = Node::Html(el.node.clone()).cell(&mut vec![]).ok()?;
+        let text = Node::Html(el.node.clone()).cell(&mut vec![], false).ok()?;
         let text = doctwill_core::marks::unmarked(&text);
         return Some(
             if el.context.literal {
