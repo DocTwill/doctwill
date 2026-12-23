@@ -798,6 +798,20 @@ def test_what_looks_like_such_a_box_is_none(tmp_path):
         assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
 
 
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_box_can_stand_a_little_lower_than_its_only_line(tmp_path, whole):
+    places = [(72, "$10"), (136, "$20"), (200, "$50")]
+    draw = "".join(square(x, 693) for x, _ in places)
+    if whole:
+        draw += word(72, 700, "     $10               $20               $50")
+    else:
+        draw += "".join(word(x + 15, 700, name) for x, name in places)
+    # The line of another column stands as high as the boxes.
+    aside = "".join(word(330, y, "Our thanks go to all of you.") for y in (720, 707, 694, 681, 668))
+    read = drawn(tmp_path / "lower.pdf", word(72, 726, "Here is my gift:") + draw + aside)
+    assert "☐ $10 ☐ $20 ☐ $50" in read, read
+
+
 def test_points_or_a_number_can_stand_between_a_box_and_its_word(tmp_path):
     points = "".join(word(x, 700, ".") for x in range(202, 480, 12)) + word(482, 700, "\\267")
     lead = word(72, 700, "Check here if you moved") + points + square(492, 699)
