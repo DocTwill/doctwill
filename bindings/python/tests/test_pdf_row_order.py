@@ -805,7 +805,7 @@ def test_a_table_that_is_read_by_its_rows_has_the_names_above_its_columns(tmp_pa
     rows = in_runs(path, 14, YEARS[:8], size=6, step=9, missing=True, over=names)
     doc = doctwill.load(path)
     assert doc.metadata["ordered_table_pages"] == [1]
-    head = [f"<th></th>{''.join(f'<th colspan=\"4\">{name}</th>' for name in names)}"]
+    head = ["<th></th>" + "".join(f'<th colspan="4">{name}</th>' for name in names)]
     head.append("".join(f"<th>{cell}</th>" for cell in rows[0]))
     body = ["".join(f"<td>{cell}</td>" for cell in row) for row in rows[1:]]
     lines = [line for line in doc.content.split("\n") if line]
@@ -851,6 +851,54 @@ def test_values_painted_apart_from_their_names_go_into_the_rows_beside_a_table(t
             cell(i, j)
     page.save()
     assert tables(doctwill.load(path).content) == [rows]
+
+
+@pytest.mark.parametrize("words", [False])
+def test_names_painted_before_all_values_stay_in_their_rows(tmp_path, words):
+    """Two tables below each other, and a note with a lone mark between its lines. One row can have
+    words for its values, which stand beside the columns."""
+    path = tmp_path / "budget.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(794, 1123), invariant=1)
+    years = ["2021-22", "2022-23", "2023-24", "2024-25", "2025-26", "5-YEAR TOTAL"]
+    names = ["General fund", "Own income", "Other funds", "Federal funds", "Local funds", "Annual total"]
+    rows = [["OUTLAYS", *years], *([name] + ["$0"] * 6 for name in names)]
+    rows += [["RECEIPTS", *years], *([name] + ["$0"] * 6 for name in names[:-1])]
+    if words:
+        rows[8][1:] = ["DECREASE"] * 5 + [""]
+    feet = [740 - 18 * i for i in range(len(rows))]
+
+    def values(i, first=0, last=6):
+        xs = (160, 255, 348, 441, 534, 641) if rows[i][1] == "$0" else (128, 223, 316, 409, 502, 577)
+        for j in range(first, last):
+            page.drawString(xs[j], feet[i] + 2, rows[i][j + 1])
+
+    page.setFont("Helvetica-Bold", 14)
+    page.drawString(224, 1080, "OFFICE OF THE BUDGET")
+    page.setFont("Helvetica", 9)
+    page.drawString(22, 900, "The bill leaves the sales of buses free of the tax once more.")
+    for row, y in zip(rows, feet, strict=True):
+        page.drawString(22, y, row[0])
+    values(1, 0, 1)
+    values(0)
+    values(1, 1)
+    for i in (2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 7):
+        values(i)
+    notes = [
+        "1. Costs of $100,000 or more in each year go to the",
+        "x",
+        "second house before the first of May",
+    ]
+    for i, note in enumerate(notes):
+        page.drawString(28 if note == "x" else 48, 300 - 6 * i, note)
+    page.save()
+    text = doctwill.load(path).content.replace("|", " ")
+    lines = [" ".join(line.split()) for line in text.split("\n")]
+    if words:
+        assert "DECREASE DECREASE DECREASE DECREASE DECREASE" in lines
+        del rows[8][1:]
+    assert [line for line in lines if line.startswith((*names, "OUTLAYS", "RECEIPTS"))] == [
+        " ".join(row).strip() for row in rows
+    ]
 
 
 def test_a_column_painted_after_the_others_goes_into_the_rows(tmp_path):
