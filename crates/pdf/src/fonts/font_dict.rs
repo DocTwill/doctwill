@@ -630,6 +630,7 @@ pub struct FontInfo {
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
     /// See [`FontInfo::usual_blank`].
     blank_memo: std::sync::OnceLock<Option<f32>>,
+    pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2223,6 +2224,7 @@ impl FontInfo {
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
+            letter_scale_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -3725,7 +3727,7 @@ impl FontInfo {
     /// Adobe Core-14 AFM widths for any Unicode character reachable via
     /// WinAnsiEncoding, MacRomanEncoding, StandardEncoding, PDFDocEncoding,
     /// or `/Encoding /Differences` (ISO 32000-1:2008 §9.6.2.2, Annex D).
-    fn std14_unicode_width(
+    pub(super) fn std14_unicode_width(
         &self,
         std14: Std14Flags,
         is_times: bool,

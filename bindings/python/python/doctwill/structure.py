@@ -38,6 +38,8 @@ _GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
 _SIGNS = re.compile(r"[_=\[\]{}<>$;\\`]")
 # Wrapped lines are rarely shorter. In a list, or below a title, all lines can be.
 _WRAPPED = 50
+# No caption of a figure or a table has more characters.
+_CAPTION = 4_000
 _TEXT = {"normal", "text", "paragraph", "heading", "title", "section"}
 _ANCHORS = {"heading", "sheet", "grid"}
 _BOUND = {
@@ -510,7 +512,8 @@ def _link_index(graph, lookup):
                 source={"sheet": edge["sheet"], "cell": edge["address"]},
             )
         elif signal == "caption":
-            ref["title"] = node.text
+            # Each passage of a table has it. A file can call a whole chapter a title.
+            ref["title"] = node.text[:_CAPTION]
         elif signal == "continues":
             names = [edge[k] for k in ("caption", "header") if edge.get(k)]
             ref["title"] = " · ".join(names) or f"Table on page {node.source['page']}"
