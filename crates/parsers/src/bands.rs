@@ -1322,13 +1322,15 @@ impl Band {
         if first.repeats(header) || self.said(first) || self.is_front(below) {
             return false;
         }
-        // The outer names of its columns, or no names at all
-        let only_names = self.names_only() && header.cells.iter().all(|cell| cell.speaks);
+        // The outer names of its columns, which are one row, or no names at all
+        let only_names = self.second.is_none()
+            && self.names_only()
+            && header.cells.iter().all(|cell| cell.speaks);
         let opens_group = || {
             let values = |column: &Column| column.kinds & VALUES != 0;
             below.columns.values().any(values) && self.opens_group(below)
         };
-        only_names || !below.has_names(self, bold) || opens_group()
+        only_names || !below.has_names(self, bold) && !below.asks() || opens_group()
     }
 
     /// Whether the values below stand in columns of this table that hold values, or only names so far.
@@ -1394,6 +1396,14 @@ impl Band {
         };
         first.kinds & !LABELS == 0
             && (heavy && plain() || opens && first.cells[1..].iter().any(values) && distinct())
+    }
+
+    /// Whether it begins with several labels such as `Height:` above numbers. No value stands beside
+    /// them, so that they name what is below.
+    fn asks(&self) -> bool {
+        let label = |cell: &Seen| cell.names && !cell.speaks;
+        let cells = self.head.as_ref().map_or(&[][..], |head| &head.cells);
+        cells.len() > 1 && cells.iter().all(label) && self.below & VALUES != 0
     }
 
     /// Whether one of the first rows of this table holds all these names, as the header of a table

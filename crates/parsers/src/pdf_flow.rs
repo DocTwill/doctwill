@@ -1,6 +1,7 @@
 //! Recover reading order when a single CJK text column has been segmented
 //! into side-by-side columns. Use only visible positioned text from the page.
 use super::pdf::paint::wrap;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::layout::{TextSpan, runs_on};
 use doctwill_pdf::pipeline::converters::{Run, Turn, turns};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +14,7 @@ fn cjk(c: char) -> bool {
 }
 
 fn compact(text: &str) -> Vec<char> {
-    text.chars().filter(|c| c.is_alphanumeric()).collect()
+    text.chars().filter(|c| c.is_letter_or_digit()).collect()
 }
 
 // A number displaced from a sentence breaks the local sequence on

@@ -970,7 +970,7 @@ pub(super) fn items(rows: &[Row]) -> usize {
 }
 
 // Dotted leaders tie a page number to its title.
-fn leader(r: &Row) -> bool {
+pub(super) fn leader(r: &Row) -> bool {
     r.cells.iter().any(grow::leads) && !grow::accounts(r)
 }
 
