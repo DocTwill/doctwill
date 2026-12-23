@@ -2,6 +2,7 @@
 have no text of its own when its shape keeps the text, as PowerPoint for Mac writes titles."""
 
 import struct
+import time
 
 import doctwill
 import pytest
@@ -118,12 +119,13 @@ def test_a_stream_that_is_shorter_than_its_directory_says_is_read_in_full(tmp_pa
     assert "Rainfall fell in March" in text and text == read(tmp_path, whole)
 
 
-def ppt_table_group(cells, borders=()):
-    """An OfficeArtSpgrContainer marked fIsTable (0x039F=1) with cell shapes and border lines."""
+def ppt_table_group(cells, borders=(), place=()):
+    """An OfficeArtSpgrContainer marked fIsTable (0x039F=1) with cell shapes and border lines, and the
+    records that say where the group stands."""
     # Group placeholder shape with TertiaryFOPT (0xF122) fIsTable (0x039F = 1).
     grp_fsp = ppt_record(0xF00A, struct.pack("<II", 2000, 1), instance=0, version=2)
     grp_tert = ppt_record(0xF122, struct.pack("<HI", 0x039F, 1), instance=1, version=3)
-    members = [ppt_holder(0xF004, grp_fsp, grp_tert)]
+    members = [ppt_holder(0xF004, *place, grp_fsp, grp_tert)]
     for i, (bounds, text) in enumerate(cells):
         fsp = ppt_record(0xF00A, struct.pack("<II", 2001 + i, 0xA00), instance=1, version=2)
         anc = ppt_record(0xF00F, struct.pack("<4i", *bounds))
@@ -190,6 +192,43 @@ def test_ppt_table_with_border_lines_and_merged_cells_reconstructs_table():
     assert len(doc_m.tables) == 1
     assert 'colspan="2"' in doc_m.content and 'rowspan="2"' in doc_m.content
     assert "Metric Group" in doc_m.content and "Thermal" in doc_m.content and "Acoustic" in doc_m.content
+
+
+def test_a_ppt_table_keeps_its_grid_whatever_its_number_of_rows():
+    # Each of more than a hundred rows is thinner than a hundredth of the table. The edges of the cells
+    # of a row differ by a unit, as they do in real decks.
+    def place(row, column):
+        return column * 100, row * 30 + column % 2, column * 100 + 100, row * 30 + 30 + column % 2
+
+    towns = [("Town", "People"), *((f"Town {n}", str(n * 1000)) for n in range(1, 400))]
+    cells = [
+        (place(row, column), text) for row, texts in enumerate(towns) for column, text in enumerate(texts)
+    ]
+    doc = doctwill.load_bytes("tall.ppt", deck_with_table(ppt_table_group(cells)), include_table_cells=True)
+    (table,) = doc.tables
+    assert [table["rows"], table["columns"], table["headers"]] == [400, 2, ["Town", "People"]]
+    assert "| Town 399 | 399000 |" in doc.content
+    # LibreOffice cuts the lower edge of a very high table to 16 bits. A group without height stays out.
+    cells = [(place(row, column), f"{row}/{column}") for row in range(1200) for column in range(2)]
+    for low, tables in ((36_000, 1), (0, 0)):
+        space = ppt_record(0xF009, struct.pack("<4i", 0, 0, 200, low), version=1)
+        edge = struct.pack("<3hH", 0, 0, 201, low + 1 & 0xFFFF)
+        group = ppt_table_group(cells, place=(space, ppt_record(0xF010, edge)))
+        assert len(doctwill.load_bytes("high.ppt", deck_with_table(group)).tables) == tables
+    # A row that is hardly there, such as one that somebody uses as a line
+    thin = [((0, 0, 500, 600), "Region"), ((500, 0, 1000, 600), "Units"), ((0, 600, 1000, 604), "")]
+    thin += [((0, 604, 500, 1200), "North"), ((500, 604, 1000, 1200), "42")]
+    doc = doctwill.load_bytes("thin.ppt", deck_with_table(ppt_table_group(thin)))
+    assert len(doc.tables) == 1 and "Region" in doc.content and "42" in doc.content
+
+
+def test_a_ppt_table_of_very_many_cells_takes_no_time():
+    cells = [((0, 10 * n, 100, 10 * n + 10), f"T{n}") for n in range(60_000)]
+    data = deck_with_table(ppt_table_group(cells))
+    begin = time.perf_counter()
+    doc = doctwill.load_bytes("many.ppt", data)
+    assert time.perf_counter() - begin < 5
+    assert "T59999" in doc.content
 
 
 def ppt_wordart_shape(spid, text, *, hidden=False, gtext_disabled=False):
