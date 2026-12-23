@@ -7,6 +7,7 @@ import zipfile
 
 import doctwill
 import pytest
+from test_old_workbooks import book, rows
 
 
 def repacked(data, edit):
@@ -70,6 +71,62 @@ def test_two_entries_that_are_the_same_give_one_sheet():
     document = doctwill.load_bytes("again.xlsx", workbook([("Plan", "visible", 0)] * 3))
     assert document.content.count("SEEN1") == 2 and document.content.count("Plan") == 1
     assert len(document.warnings) == 1
+
+
+def doors(path):
+    """What each way to read a workbook tells about its sheets that show."""
+    book = []
+    for sheet in doctwill.read_workbook(path).sheets:
+        if sheet.state == "visible":
+            rows = (row for table in sheet.tables for row in table.iter_rows())
+            book += [sheet.name, *(str(value) for row in rows for value in row.values)]
+    return {
+        "load": doctwill.load(path).content,
+        "ingest": "\n".join(passage["text"] for item in doctwill.ingest(path) for passage in item.chunks),
+        "html": str(doctwill.convert(path, to="html")),
+        "book": " ".join(book),
+        "agent": "\n".join(packet["text"] for packet in doctwill.read_agent(path).chunks(max_size=2000)),
+        "layout": "\n".join(block.text for block in doctwill.read_layout(path).blocks),
+    }
+
+
+@pytest.mark.parametrize("second", ["Plan", "PLAN"])
+def test_two_sheets_with_one_name_each_give_their_cells(tmp_path, second):
+    path = tmp_path / "one.xlsx"
+    path.write_bytes(workbook([("Plan", "visible", 0), (second, "visible", 1), ("Plan_2", "hidden", 0)]))
+    for door, text in doors(path).items():
+        assert "SEEN1" in text and "SEEN2" in text, door
+        assert text.index("SEEN1") < text.rindex(f"{second}_3") < text.rindex("SEEN2"), door
+    warning = f"Gave a sheet the name {second}_3, because the workbook gives it none of its own."
+    assert doctwill.load(path).warnings == [warning] == list(doctwill.read_workbook(path).warnings)
+    assert doctwill.load(path).metadata["sheet_names"] == ["Plan", f"{second}_3"]
+
+
+@pytest.mark.parametrize("hidden", [0, 1])
+def test_a_hidden_sheet_with_the_name_of_another_stays_out(tmp_path, hidden):
+    path = tmp_path / "one.xlsx"
+    states = ["hidden" if number == hidden else "visible" for number in range(2)]
+    path.write_bytes(workbook([("Plan", state, number) for number, state in enumerate(states)]))
+    shown, away = f"SEEN{2 - hidden}", f"SEEN{hidden + 1}"
+    for door, text in doors(path).items():
+        assert shown in text and "Plan" in text, door
+        assert away not in text and "Plan_2" not in text, door
+    # Its name would only say that it is there.
+    assert not doctwill.load(path).warnings
+    assert [(sheet.name, sheet.state) for sheet in doctwill.read_workbook(path).sheets] == [
+        ("Plan_2" if state == "hidden" else "Plan", state) for state in states
+    ]
+
+
+@pytest.mark.parametrize("states", [(0, 0), (0, 1), (1, 0)])
+def test_sheets_of_an_old_workbook_with_one_name_stay_apart(tmp_path, states):
+    path = tmp_path / "one.xls"
+    path.write_bytes(
+        book(*[("Plan", state, rows([[f"SEEN{n}", n]] * 2)) for n, state in enumerate(states, 1)])
+    )
+    for door, text in doors(path).items():
+        for number, state in enumerate(states, 1):
+            assert (f"SEEN{number}" in text) == (not state), door
 
 
 def test_a_large_sheet_with_a_thousand_names_takes_no_longer(tmp_path):

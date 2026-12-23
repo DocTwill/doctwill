@@ -53,6 +53,7 @@ pub use services::{Beside, Scope};
 #[doc(hidden)]
 pub use threads::beside;
 pub use unseen::unseen;
+pub use visibility::sheet_names;
 
 mod looks;
 mod markup;

@@ -193,8 +193,14 @@ impl Unseen {
 /// would tell what the workbook hides.
 pub fn unseen(bytes: &[u8]) -> Result<BTreeMap<String, [Vec<String>; 2]>> {
     let aligned = crate::office::aligned(bytes).ok().flatten();
-    let bytes = aligned.as_deref().unwrap_or(bytes);
-    let index = worksheets(bytes)?;
+    let mut bytes = aligned.as_deref().unwrap_or(bytes);
+    let mut index = worksheets(bytes)?;
+    let named;
+    if let Some(names) = index.names.take() {
+        named = names.copy(zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(invalid)?)?;
+        bytes = &named;
+        index = worksheets(bytes)?;
+    }
     let mut copy = Vec::new();
     let (mut book, _) = open(index.repaired.as_deref().unwrap_or(bytes), &mut copy)?;
     let options = options(&book);

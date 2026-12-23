@@ -214,6 +214,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     Loader::default().load(path)
 }
 pub use doctwill_parsers::lettering;
+pub use doctwill_parsers::sheet_names;
 pub use doctwill_parsers::typed;
 pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;
