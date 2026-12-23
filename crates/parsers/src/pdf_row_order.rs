@@ -133,10 +133,12 @@ impl Line<'_> {
     }
 
     fn matches(&self, next: &Self) -> bool {
-        if self.axis != next.axis
-            || !(0.58..=5.0).contains(&((self.y - next.y) / self.em))
-            || !(0.75..1.35).contains(&(self.em / next.em))
-        {
+        (0.58..=5.0).contains(&((self.y - next.y) / self.em)) && self.aligned(next)
+    }
+
+    /// Whether two rows have three columns in common.
+    fn aligned(&self, next: &Self) -> bool {
+        if self.axis != next.axis || !(0.75..1.35).contains(&(self.em / next.em)) {
             return false;
         }
         let tol = self.em.min(next.em) * 0.73;
@@ -410,10 +412,25 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
         let right = x + s.bbox.width;
         let drawn = ink(s, x);
         // Lines below each other are further apart than a third of the larger one.
-        let place = rows
+        let mut place = rows
             .last()
             .filter(|r| r.axis == axis && (r.y - y).abs() <= 0.35 * em.max(r.em))
             .and_then(|r| r.place(x, drawn, em));
+        // A stamp that is painted into the middle of a line does not end it.
+        if place.is_none()
+            && let [.., line, stamp] = &rows[..]
+            && line.axis == axis
+            && (line.y - y).abs() < 0.05 * em
+            && (stamp.y - y).abs() > 0.35 * em.max(stamp.em)
+            && let Some(cell) = line.cells.last()
+            && (-0.1..0.6).contains(&((x - cell.end) / em))
+            && (line.em - em).abs() < 0.05 * em
+        {
+            last = cell.runs.last().map(|(run, _)| *run);
+            place = Some((line.cells.len() - 1, false));
+            let n = rows.len();
+            rows.swap(n - 2, n - 1);
+        }
         if place.is_none() {
             rows.push(Line {
                 axis,
@@ -1021,6 +1038,29 @@ fn mended<'a>(
     out
 }
 
+/// Whether the lines between the first and the last of these rows belong to the table of both: they follow
+/// each other as closely as the lines of a table do, begin with a name in its first column, and what else
+/// they hold stands in its other columns. The sign of a currency can stand in the blank before a value.
+fn unbroken(rows: &[Line]) -> bool {
+    let [first, between @ .., last] = rows else {
+        return false;
+    };
+    let ends = [first, last];
+    let close = |pair: &[Line]| (0.45..=2.5).contains(&((pair[0].y - pair[1].y) / pair[0].em));
+    let values = first.cells[1].start.min(last.cells[1].start);
+    let start = first.cells[0].start.min(last.cells[0].start) - 0.5 * first.em;
+    let fits = |row: &Line| {
+        let (name, rest) = (&row.cells[0], &row.cells[1..]);
+        let under = |cell: &Cell| {
+            let mut columns = ends.iter().flat_map(|row| &row.cells[1..]);
+            !cell.text.contains(char::is_alphanumeric)
+                || columns.any(|column| overlap(cell.ink, column.ink) > 0.)
+        };
+        name.start > start && name.end < values && rest.iter().all(under)
+    };
+    first.aligned(last) && rows.windows(2).all(close) && between.iter().all(fits)
+}
+
 /// The rows of tables that the view does not have as rows. `whole` tells whether another reading has these
 /// letters in one line.
 fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bool>> {
@@ -1068,7 +1108,8 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
                 break;
             }
             if supported[j] {
-                if j > i && !(0.45..=5.5).contains(&((rows[end].y - rows[j].y) / rows[end].em)) {
+                let apart = (rows[end].y - rows[j].y) / rows[end].em;
+                if j > i && !(0.45..=5.5).contains(&apart) && !unbroken(&rows[end..=j]) {
                     break;
                 }
                 end = j;

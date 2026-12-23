@@ -122,6 +122,41 @@ def test_a_header_without_a_name_for_the_labels_stays_with_its_rows(tmp_path, ri
     assert tables(doctwill.load(path).content) == [rows]
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_second_half_of_a_balance_sheet_stays_in_its_table(tmp_path, linked):
+    """It begins with its title, that of a group and an entry of the later year only."""
+    path = tmp_path / "balance.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    rows = [
+        ["Cash and equivalents", "$ 2,063.4", "$ 1,981.3"],
+        ["Accounts and notes receivable", "931.2", "1,053.8"],
+        ["Inventories, at cost", "111.5", "125.3"],
+        ["Prepaid expenses", "411.5", "421.5"],
+        ["Total assets", "$ 3,517.6", "$ 3,581.9"],
+        ["Liabilities and equity", "", ""],
+        ["Current liabilities", "", ""],
+        ["Notes payable", "", "$ 1,126.6"],
+        ["Accounts payable", "$ 620.4", "624.1"],
+        ["Other taxes", "252.7", "248.0"],
+        ["Accrued interest", "173.8", "148.4"],
+        ["Total liabilities", "$ 1,046.9", "$ 2,147.1"],
+    ]
+    page.setFont("Helvetica", 9)
+    for i, (name, *values) in enumerate(rows):
+        y = 700 - 12.6 * i
+        page.drawString(40, y, name)
+        for x, value in zip((330, 420), values, strict=True):
+            if name.endswith("payable") and value.startswith("$"):
+                page.drawString(x, y, "$")
+                value = value.lstrip("$ ")
+            page.drawRightString(x + 60, y, value)
+    page.drawString(40, 500, "Annual report of the harbour")
+    if linked:
+        page.linkURL("https://example.org/report", (40, 498, 160, 508), relative=0, thickness=0)
+    page.save()
+    assert tables(doctwill.load(path).content) == [rows]
+
+
 @pytest.mark.parametrize("first", [1, 4])
 @pytest.mark.parametrize("angle", [0, 90])
 def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
@@ -731,6 +766,34 @@ def test_the_rows_of_a_page_with_links_keep_their_values(tmp_path):
     assert " ".join(links["https://example.org/office"]) == " ".join(note)
     assert links["mailto:clerk@harbour.example"] == ["clerk@harbour.example"]
     assert "for more." in plain
+
+
+def test_a_stamp_painted_within_a_line_leaves_the_line_whole(tmp_path):
+    path = tmp_path / "stamp.pdf"
+    note = [
+        ("11.", " The ", "towns of the province send"),
+        ("their figures to the office of the public works once in every year, and those",),
+        ("that are late send them before the first of May.",),
+    ]
+
+    def more(page, feet):
+        for i, pieces in enumerate(note):
+            x, y = 40 + 18 * (i > 0), feet[-1] - 40 - 9 * i
+            for piece in pieces:
+                page.setFont("Helvetica", 6)
+                page.drawString(x, y, piece)
+                x += page.stringWidth(piece, "Helvetica", 6)
+            if i == 0:
+                page.drawString(336, y + 14, "REF 69084-X8")
+                page.setFont("Helvetica-Oblique", 6)
+                page.drawString(x + 2, y, "all")
+
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, more=more)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content) == [rows]
+    lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
+    assert lines[:2] == ["REF 69084-X8", "11. The towns of the province send *all*"]
 
 
 def test_a_column_painted_after_the_others_goes_into_the_rows(tmp_path):
