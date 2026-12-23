@@ -155,6 +155,9 @@ pub(super) struct GlyphOrder {
 
 impl GlyphOrder {
     fn new(font: &FontInfo) -> Option<Self> {
+        if is_pictures(&font.base_font) {
+            return None;
+        }
         let mut glyphs = shown_glyphs(font)?;
         if glyphs.len() < LEAST {
             return None;
@@ -282,7 +285,7 @@ impl FontInfo {
     /// The text of a glyph by its place in a proven order. For use only after
     /// the usual ways and the proof of a blank have failed.
     pub(super) fn text_by_order(&self, code: u32, width: usize) -> Option<String> {
-        if self.tex_slots.is_some() || is_pictures(&self.base_font) {
+        if self.tex_slots.is_some() {
             return None;
         }
         let key = u16::try_from(code).ok()?;

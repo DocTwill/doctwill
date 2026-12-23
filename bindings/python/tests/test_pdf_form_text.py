@@ -1,6 +1,7 @@
 """Text that a page draws through a form: found whatever stands in the form's dictionary and however the call is written."""
 
 import re
+import time
 
 import doctwill
 import pytest
@@ -259,3 +260,78 @@ def test_forms_beside_a_hidden_layer_are_read_too(tmp_path):
     expected = {f"SEEN-{n}" for n in range(1200)} | {"SEEN-last-a"}
     assert set(words(doc.content)) == expected == set(passages)
     assert not doc.warnings and status == "ok"
+
+
+def sharing(forms, listed):
+    """A page that draws FORMS, pairs of resources and content; what they can share stands in LISTED, from object 4 on."""
+    first = 6 + len(listed)
+    names = "".join(f"/L{n} {first + n} 0 R" for n in range(len(forms)))
+    page = "\n".join(
+        f"q 1 0 0 1 {20 + n % 10 * 57} {780 - n // 10 * 5} cm /L{n} Do Q" for n in range(len(forms))
+    )
+    head = "/Type/XObject/Subtype/Form/BBox[0 -500 600 800]/Resources"
+    objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        f"<</Type/Pages/Kids[{first - 1} 0 R]/Count 1>>",
+        FONT,
+        *listed,
+        stream(page),
+        f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</XObject<<{names}>>>>/Contents {first - 2} 0 R>>",
+    ]
+    return pdf([*objects, *(stream(body, head + own) for own, body in forms)])
+
+
+def test_forms_that_share_a_list_keep_names_of_their_own(tmp_path):
+    """Forms can share their fonts or their forms, and one name can still stand for something else in each."""
+    form = "/Type/XObject/Subtype/Form/BBox[0 -500 600 800]/Resources"
+    listed = [
+        FONT.replace("/WinAnsiEncoding", "<</BaseEncoding/WinAnsiEncoding/Differences[49/x/y/z]>>"),  # 4
+        "<</F 3 0 R>>",  # 5: fonts of many forms
+        "<</X 8 0 R>>",  # 6: forms of many forms
+        "<</ProcSet[/PDF]>>",  # 7: resources without a font: that of the form around it counts
+        stream(word("SEEN-shared-123"), form + "<</Font 5 0 R>>"),  # 8
+        stream(word("SEEN-own-123"), form + "<</Font 5 0 R>>"),  # 9
+        stream(word("SEEN-one-123"), form + " 7 0 R"),  # 10
+        stream(word("SEEN-other-123"), form + " 7 0 R"),  # 11
+    ]
+    gray = "/ColorSpace<</C[/Indexed/DeviceRGB 1<{}>]>>"
+    forms = [
+        ("<</Font 5 0 R/XObject 6 0 R>>", word("SEEN-a-123") + " 1 0 0 1 0 -100 cm /X Do"),
+        ("<</Font 5 0 R/XObject<</X 9 0 R>>>>", word("SEEN-b-123") + " 1 0 0 1 0 -100 cm /X Do"),
+        ("<</Font<</F 4 0 R>>/XObject 6 0 R>>", word("SEEN-c-123") + " 1 0 0 1 0 -100 cm /X Do"),
+        ("<</Font<</F 4 0 R>>/XObject<</X 10 0 R>>>>", "/X Do"),
+        ("<</Font 5 0 R/XObject<</X 11 0 R>>>>", "/X Do"),
+        ("<</Font 5 0 R/ExtGState<</G<</ca 0>>>>>>", "/G gs " + word("LEAK-clear")),
+        ("<</Font 5 0 R/ExtGState<</G<</ca 1>>>>>>", "/G gs " + word("SEEN-solid")),
+        (f"<</Font 5 0 R{gray.format('FFFFFF000000')}>>", "/C cs 0 sc " + word("LEAK-white")),
+        (f"<</Font 5 0 R{gray.format('000000FFFFFF')}>>", "/C cs 0 sc " + word("SEEN-black")),
+    ]
+    expected = "a-123 shared-123 b-123 own-123 c-xyz shared-123 one-xyz other-123 solid black"
+    expected = sorted(f"SEEN-{text}" for text in expected.split())
+    # Whichever form comes first
+    for order in (forms, forms[::-1]):
+        doc, status, passages = read(sharing(order, listed), tmp_path)
+        assert sorted(words(doc.content)) == expected == sorted(passages)
+        assert not doc.warnings and status == "ok"
+
+
+@pytest.mark.parametrize("own", ["<</Font 4 0 R/XObject 5 0 R>>", " 6 0 R"], ids=["lists", "resources"])
+def test_a_long_list_that_forms_share_costs_time_once(own, tmp_path):
+    """1,500 forms that name the same 6,000 fonts and forms: a file of 400 KB took seconds and a gigabyte."""
+
+    def seconds(names):
+        listed = ["/F{} 3 0 R", "/X{} 7 0 R"]
+        listed = ["<<" + "".join(name.format(n) for n in range(names)) + ">>" for name in listed]
+        listed = [listed[0].replace("/F0 ", "/F "), listed[1], "<</Font 4 0 R/XObject 5 0 R>>"]
+        listed.append(
+            stream(word("SEEN-in"), "/Type/XObject/Subtype/Form/BBox[0 -500 600 800]/Resources 6 0 R")
+        )
+        forms = [(own, word(f"SEEN-{n}") + " 1 0 0 1 28 0 cm /X1 Do") for n in range(1500)]
+        start = time.process_time()
+        doc, status, passages = read(sharing(forms, listed), tmp_path)
+        expected = {f"SEEN-{n}" for n in range(1500)} | {"SEEN-in"}
+        assert set(words(doc.content)) == expected == set(passages) and status == "ok"
+        return time.process_time() - start
+
+    few, many = seconds(5), seconds(6000)
+    assert many < 4 * few + 1, (few, many)

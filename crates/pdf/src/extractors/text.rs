@@ -10,13 +10,13 @@
 use crate::color::cmyk_to_rgb;
 
 use super::cells::{spread, Columns, Parted};
-use super::scopes::{Key, Scopes};
+use super::scopes::{Key, Names, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{FontInfo, PageFont};
+use crate::fonts::{FontInfo, FontSet, FontSets, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -3648,8 +3648,8 @@ pub const ANY_PAGE: usize = 1 << 20;
 #[derive(Debug, Default)]
 struct FormScope {
     resources: Option<Object>,
-    fonts: HashMap<String, PageFont>,
-    names: HashMap<String, Option<ObjectRef>>,
+    fonts: FontSet,
+    names: Option<Names>,
 }
 
 /// Two views through different clips can expose different parts of the
@@ -3713,13 +3713,15 @@ pub struct TextExtractor<'doc> {
     /// Graphics state stack for handling q/Q operators
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
-    fonts: HashMap<String, PageFont>,
+    fonts: FontSet,
+    /// Modified by DocTwill: those that the forms of the page share.
+    font_sets: FontSets,
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
-    parent_fonts: Vec<HashMap<String, PageFont>>,
+    parent_fonts: Vec<FontSet>,
     font_fallbacks: usize,
     /// Extracted text spans (complete strings from Tj/TJ operators)
     spans: Vec<TextSpan>,
@@ -3731,9 +3733,9 @@ pub struct TextExtractor<'doc> {
     document: Option<&'doc crate::document::PdfDocument>,
     /// Each placement can use an inherited font even with local resources.
     processed_xobjects: HashSet<(ObjectRef, [i64; 6], InheritedFont, Option<DrawingState>)>,
-    /// Cached XObject name → ObjectRef mapping for current resources context.
+    /// XObject names of the current resources context, once one was asked for.
     /// Avoids expensive repeated resolution of the resources/XObject dict chain.
-    cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
+    names: Option<Names>,
     /// Modified by DocTwill: the same for the forms that were drawn before,
     /// with their fonts.
     form_scopes: Scopes<FormScope>,
@@ -3921,7 +3923,8 @@ impl<'doc> TextExtractor<'doc> {
         let word_boundary_mode = config.word_boundary_mode;
         Self {
             state_stack: GraphicsStateStack::new(),
-            fonts: HashMap::new(),
+            fonts: FontSet::default(),
+            font_sets: FontSets::default(),
             columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
@@ -3930,7 +3933,7 @@ impl<'doc> TextExtractor<'doc> {
             resources: None,
             document: None,
             processed_xobjects: HashSet::new(),
-            cached_xobject_refs: HashMap::new(),
+            names: None,
             form_scopes: Scopes::default(),
             xobject_depth: 0,
             forms_drawn: 0,
@@ -4008,6 +4011,7 @@ impl<'doc> TextExtractor<'doc> {
     /// This allows the extractor to access XObjects and fonts during extraction.
     pub fn set_resources(&mut self, resources: Object) {
         self.resources = Some(resources);
+        self.names = None;
     }
 
     /// Set the document reference for loading XObjects.
@@ -4715,7 +4719,12 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
     pub(crate) fn add_font_shared(&mut self, name: String, font: Arc<FontInfo>) {
-        self.fonts.insert(name, font.into());
+        Arc::make_mut(&mut self.fonts).insert(name, font.into());
+    }
+
+    /// The fonts that were loaded, by their names.
+    pub(crate) fn into_fonts(self) -> FontSet {
+        self.fonts
     }
 
     /// Return the current font set for caching purposes.
@@ -9571,42 +9580,13 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
-        // Check cache first (O(1) lookup)
-        if let Some(cached) = self.cached_xobject_refs.get(name) {
-            return Ok(*cached);
+        if self.names.is_none() {
+            let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
+                return Ok(None);
+            };
+            self.names = Some(Names::of(resources, doc)?);
         }
-
-        // Cache miss — resolve the full chain once and populate cache
-        let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
-            return Ok(None);
-        };
-
-        // Resolve resources → XObject dict
-        let resources_obj = doc.held(resources)?;
-
-        let resources_dict = match resources_obj.as_dict() {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        let xobject_obj = match resources_dict.get("XObject") {
-            Some(xobj) => doc.held(xobj)?,
-            None => return Ok(None),
-        };
-
-        let xobject_dict = match xobject_obj.as_dict() {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        // Populate the entire cache for this resources context
-        for (key, val) in xobject_dict.iter() {
-            let obj_ref = val.as_reference();
-            self.cached_xobject_refs.insert(key.clone(), obj_ref);
-        }
-
-        // Return the requested name
-        Ok(self.cached_xobject_refs.get(name).copied().flatten())
+        Ok(self.names.as_ref().and_then(|names| names.get(name)))
     }
 
     /// Take the resources of a form or of what draws it, and give the others.
@@ -9614,7 +9594,7 @@ impl<'doc> TextExtractor<'doc> {
         FormScope {
             resources: std::mem::replace(&mut self.resources, scope.resources),
             fonts: std::mem::replace(&mut self.fonts, scope.fonts),
-            names: std::mem::replace(&mut self.cached_xobject_refs, scope.names),
+            names: std::mem::replace(&mut self.names, scope.names),
         }
     }
 
@@ -9954,9 +9934,14 @@ impl<'doc> TextExtractor<'doc> {
                     self.parent_fonts.push(std::mem::take(&mut caller.fonts));
                     outer = Some((key, caller));
                     if let (true, Some(resources)) = (new, self.resources.take()) {
-                        if let Err(e) = doc.load_fonts(&resources, self) {
+                        let list = FontSets::list(&resources);
+                        if let Some(fonts) = self.font_sets.get(list) {
+                            self.fonts = fonts;
+                        } else if let Err(e) = doc.load_fonts(&resources, self) {
                             loaded = false;
                             log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
+                        } else {
+                            self.font_sets.keep(list, &self.fonts);
                         }
                         self.resources = Some(resources);
                     }
