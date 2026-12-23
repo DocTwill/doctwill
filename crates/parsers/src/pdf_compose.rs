@@ -3001,8 +3001,8 @@ pub(super) fn recover(
         alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
-        if !entries(parts.len().div_ceil(2)) {
-            return None;
+        if !contents::shown(view) || !entries(parts.len().div_ceil(2)) {
+            return tables(parts, None);
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {
         let page = turned::Page {
