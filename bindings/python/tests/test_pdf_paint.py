@@ -145,6 +145,118 @@ def test_bottom_aligned_header_covers_nothing(tmp_path):
     assert '<td rowspan="2">Adults</td>' in text
 
 
+@pytest.mark.parametrize("size", [2, 3])
+def test_a_field_that_covers_rows_stands_level_with_one_of_them(tmp_path, size):
+    # Word paints row by row, and in the first row of a group also what covers all of its rows: the label, one
+    # value at the middle and one of two lines. The next row begins beside them.
+    path = tmp_path / "trial.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    xs = [60, 140, 210, 270, 350, 410, 480]
+    head = ["Feature", "Kind", "First", "p", "Second", "p", "Third"]
+    for x, name in zip(xs, head, strict=True):
+        page.drawString(x, 700, name)
+    groups = ["Size", "Stage", "Grade", "Nodes", "Margin"]
+    kinds = ["Low", "Middle", "High"][:size]
+
+    def value(n, k, c):
+        return f"{n + 1}.{k}{c}"
+
+    y = 680
+    for n, label in enumerate(groups):
+        for k, kind in enumerate(kinds):
+            row = {1: [kind], 2: [value(n, k, 2)], 4: [value(n, k, 4)], 6: [value(n, k, 6)]}
+            if k == 0:
+                row |= {0: [label], 3: [f"0.{n}1 (n=25)"], 5: [f"0.{n}7", "(n=27)"]}
+            for c, lines in sorted(row.items()):
+                # The middle of what covers the group is the middle of its rows.
+                middle = 0 if c in (1, 2, 4, 6) else (7 * (size - 1) - 7 * (len(lines) - 1))
+                for i, text in enumerate(lines):
+                    page.drawString(xs[c], y - 14 * k - middle - 14 * i, text)
+        y -= 14 * size + 8
+    page.save()
+    doc = doctwill.load(path, include_table_cells=True)
+    (table,) = doc.tables
+    at = {(c["row"], c["column"]): (c["text"], c.get("rowspan", 1)) for c in table["cells"] if c["text"]}
+    assert [at[1, c + 1][0] for c in range(7)] == head
+    for n, label in enumerate(groups):
+        first = 2 + n * size
+        assert at[first, 1] == (label, size)
+        assert at[first, 4] == (f"0.{n}1 (n=25)", size)
+        assert at[first, 6][0] == f"0.{n}7 (n=27)"
+        for k, kind in enumerate(kinds):
+            own = [at[first + k, c][0] for c in (2, 3, 5, 7)]
+            assert own == [kind, value(n, k, 2), value(n, k, 4), value(n, k, 6)]
+
+
+def test_bullets_of_columns_beside_each_other_are_no_fields(tmp_path):
+    # Painted column by column: the first bullet of a column stands above the last row of the one before it.
+    path = tmp_path / "help.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    columns = [
+        ["Dog walking", "Kennel enrichment", "Help with training"],
+        ["Kennel cleaning", "Laundry", "Play in groups"],
+        ["Treadmill", "Photographs of pets", "And much more"],
+    ]
+    for c, items in enumerate(columns):
+        for i, item in enumerate(items):
+            page.drawString(72 + 160 * c, 700 - 13 * i, "\u2022")
+            page.drawString(90 + 160 * c, 700 - 13 * i, item)
+    page.save()
+    text = doctwill.load(path).content
+    listed = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+    assert listed == [item for items in columns for item in items]
+    assert "|" not in text
+
+
+def test_captions_of_pictures_at_different_heights_stay_whole(tmp_path):
+    # Below each picture stands its caption, at another height than the ones beside it. The third one of
+    # the second row covers no rows: the line below the first one of its right neighbour is no row.
+    path = tmp_path / "pictures.pdf"
+    page = canvas(path)
+    page.setPageSize((792, 612))
+    page.setFont("Helvetica", 7.5)
+    pictures = [
+        [
+            (465.0, "Girls of the harbour school in uniform, 1938", "Church (a034)"),
+            (
+                455.2,
+                "Girls (not in uniform) in front of the old",
+                "cairn at the lake, near the summer school",
+                "(c57-d10)",
+            ),
+            (449.2, "A service for the pupils who leave, 1941", "(c57-d22)"),
+            (438.8, "Pupils of the hill school with a teacher and", "a guest, 1940 (c57-d12)"),
+        ],
+        [
+            (287.2, "Pupils of the hill school on a Sunday walk", "at the lake (c57-d8)"),
+            (
+                280.5,
+                "Pupils in Sunday clothes, with the cairn",
+                "behind them, at the lake near",
+                "the school (c57-d11)",
+            ),
+            (243.8, "Pupils of the mission school beside", "the mill (c57-d5)"),
+            (280.5, "Pupils of the mission school before", "the new house (c57-d24)"),
+        ],
+        [
+            (114.0, "The chapel of the school at the river", "(c50-d1)"),
+            (126.0, "The chapel of the school from the south", "(c50-d4)"),
+            (129.0, "A pupil of the house at the river with", "two friends (LH16)"),
+            (73.5, "The summer camp (1068)"),
+        ],
+    ]
+    for row in pictures:
+        for c, (top, *lines) in enumerate(row):
+            for i, line in enumerate(lines):
+                page.drawCentredString([128, 292, 457, 622][c], top - 8.2 * i, line)
+    page.save()
+    text = doctwill.load(path).content
+    assert "|" not in text
+    assert all(" ".join(lines) in text for row in pictures for _, *lines in row)
+
+
 def ruled(path, kind):
     page = canvas(path)
     page.setLineWidth(0.5)

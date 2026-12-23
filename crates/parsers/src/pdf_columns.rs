@@ -14,7 +14,7 @@ use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
-const NEAR: f32 = 0.55;
+pub(super) const NEAR: f32 = 0.55;
 /// How far the signs of one column can stand from each other, in ems.
 const EVEN: f32 = 0.3;
 
@@ -1228,7 +1228,8 @@ pub(super) fn shares(row: &Row, others: &[Row]) -> bool {
 
 /// The last row which a field at the middle of several rows covers is as far
 /// below it as the first one is above. Its column is empty up to there. The
-/// page can end before that row.
+/// page can end before that row. The rest of the first row can be painted
+/// between the field and the next row, which begins at the left of the field.
 pub(super) fn covers<'a: 'b, 'b>(
     first: &Band,
     field: &Band,
@@ -1239,15 +1240,23 @@ pub(super) fn covers<'a: 'b, 'b>(
     if first.top - field.top < 0.4 * em {
         return false;
     }
-    let (mut last, mut pitch) = (first.top, 0f32);
+    let (mut last, mut pitch, mut rest) = (first.top, 0f32, false);
     for l in below
         .take(200)
         .flat_map(|r| &r.cells)
         .flat_map(|c| &c.lines)
     {
         if l.y > first.top - 0.4 * em {
+            if l.y < first.top + 0.4 * em && l.x0 >= field.x1 {
+                rest = true;
+                continue;
+            }
             break;
         }
+        if rest && l.x0 >= field.x1 {
+            return false;
+        }
+        rest = false;
         if l.y < foot - NEAR * em {
             return pitch > 0. && last - l.y > 1.4 * pitch;
         }
@@ -1310,7 +1319,7 @@ fn signed(text: &str) -> bool {
 
 /// Whether a text is one amount, with or without the sign of a currency. A dash behind a number
 /// begins a range.
-fn amount(text: &str) -> bool {
+pub(super) fn amount(text: &str) -> bool {
     let sign = |c: char| c == ' ' || is_currency(c.encode_utf8(&mut [0; 4]));
     let text = text.trim_matches(sign);
     match Shown::of(text) {

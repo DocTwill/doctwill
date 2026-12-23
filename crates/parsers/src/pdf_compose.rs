@@ -1050,6 +1050,8 @@ pub(super) struct Evidence {
     beside: usize,
     /// Whether the text was painted in layers, which says little about its order.
     layered: bool,
+    /// Whether fields that cover rows of two blocks have joined them.
+    covers: bool,
 }
 
 /// A piece of a printed line, and the block of the page that holds it with
@@ -1070,6 +1072,8 @@ struct Placed {
     /// narrowest gap between two fields of its row.
     field: (f32, f32),
     gap: f32,
+    /// Whether it stands beside a lower row that its field covers.
+    beside: bool,
     text: String,
 }
 
@@ -1156,12 +1160,14 @@ fn printed(
             let column = a.unit != b.unit
                 && (several(a.unit) || several(b.unit))
                 && ua.rect.x + ua.rect.width <= ub.rect.x + 0.3 * em;
-            // Fields of one row of a table, or a name in the head of a table and a text painted on
-            // its own beside it: the page sets them apart by the same gap.
+            // Fields of one row of a table, a field that covers rows and one of these, or a name in the
+            // head of a table and a text painted on its own beside it: the page sets them apart by the
+            // same gap.
             let fields = if a.unit == b.unit {
                 // The lines of a field of labels go on in the values behind them.
                 let tall = ua.lines >= 2 || !a.labels && a.tall && b.tall;
-                tall && a.row == b.row && a.cell != b.cell
+                let own = a.row == b.row && a.cell == b.cell;
+                tall && !own && (a.row == b.row || a.beside || b.beside)
             } else {
                 ua.lines >= 2 && a.apart(b) || ub.lines >= 2 && b.apart(a)
             };
@@ -2191,6 +2197,7 @@ fn inside(span: &TextSpan, regions: &[Rect]) -> Option<usize> {
 }
 
 /// Read the whole page, and collect the places where pieces belong together.
+#[cfg(test)]
 pub(super) fn read(spans: &[TextSpan], ctx: &Context) -> Option<(Vec<Part>, Evidence)> {
     compose(spans, ctx, &Plain::default())
 }
@@ -2280,7 +2287,12 @@ fn compose<'a>(
         else {
             return;
         };
-        for (r, row) in g.rows.iter().enumerate() {
+        for (r, (row, beside)) in g
+            .rows
+            .iter()
+            .zip(weave::beside(&g.rows, !plain.apart))
+            .enumerate()
+        {
             let gaps = row.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
             let gap = gaps
                 .take(if r < g.head { usize::MAX } else { 0 })
@@ -2304,6 +2316,7 @@ fn compose<'a>(
                     lines.push(Placed {
                         field: (cell.x0, cell.x1),
                         gap,
+                        beside: beside.contains(&p.y),
                         x0: p.x0,
                         x1: p.x1,
                         y: p.y,
@@ -2335,11 +2348,13 @@ fn compose<'a>(
         }
         let groups = gaps::beside(paint::groups(pieces), &composer.page);
         let groups = arrange::spread(arrange::threaded(groups));
-        let groups = columns::headed(weave::rows(groups));
+        let (groups, covers) = weave::rows(groups, !plain.apart);
+        composer.evidence.covers |= covers;
+        let groups = columns::headed(groups);
         // Beside a ruled table there may be nothing but the reading from the top then, which tears
         // every sentence of two lines. It is better only for the columns of a table, whose rows it keeps.
         let ruled = !ctx.regions.is_empty();
-        let layered = paint::layered(&groups);
+        let layered = paint::layered(&groups, !plain.apart);
         if layered && !ruled || columns::stacked(&groups, ruled) {
             return None;
         }
@@ -2379,6 +2394,7 @@ fn compose<'a>(
     for rows in bands.into_iter().flat_map(|band| in_view(band, &view)) {
         add(paint::Group::of(0, rows), &mut units, &mut slots);
     }
+    composer.evidence.covers |= lines.iter().any(|p| p.beside);
     composer.evidence.lines = printed(lines, &units, ctx.height);
     composer.evidence.beside = arrange::beside(&units);
     for at in arrange::order(&units) {
@@ -2526,6 +2542,8 @@ struct Plain {
     bands: Vec<(f32, f32)>,
     /// The rows of the first view of the page, whose order the bands take.
     first: Vec<String>,
+    /// Whether fields that cover rows of two blocks leave them apart.
+    apart: bool,
 }
 
 /// The bands of the places that a reading breaks: blocks that share a broken
@@ -2563,6 +2581,35 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
         region: region.collect(),
         bands,
         first: first.to_vec(),
+        apart: false,
+    }
+}
+
+/// A reading of a page and how it keeps the lines of the first view.
+struct Reading {
+    parts: Vec<Part>,
+    evidence: Evidence,
+    kept: crate::pdf_lines::Kept,
+}
+
+impl Reading {
+    fn of(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<Reading> {
+        let (parts, evidence) = compose(spans, ctx, plain)?;
+        let kept = crate::pdf_lines::kept(&evidence.lines, &plain.first, &rows_of(&parts));
+        Some(Reading {
+            parts,
+            evidence,
+            kept,
+        })
+    }
+
+    /// The reading with its blocks that break a printed line read line by line.
+    fn mended(&self, spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<Reading> {
+        let plain = Plain {
+            apart: plain.apart,
+            ..regions(&self.kept.breaks, &plain.first)
+        };
+        Reading::of(spans, ctx, &plain)
     }
 }
 
@@ -2741,16 +2788,34 @@ pub(super) fn recover(
         contents: false,
     };
     let before = displayed(view);
-    let first = rows_of_view(&before);
-    let (mut parts, mut evidence) = read(spans, &ctx)?;
-    let mut kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
+    let mut plain = Plain {
+        first: rows_of_view(&before),
+        ..Plain::default()
+    };
     // Blocks that break a printed line are read line by line, so that the
     // rest of the page keeps its repair.
-    let cut = kept.broken();
-    if cut {
-        (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
-        kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
+    let read = |plain: &Plain| {
+        let reading = Reading::of(spans, &ctx, plain)?;
+        let (covers, cut) = (reading.evidence.covers, reading.kept.broken());
+        let reading = match cut {
+            true => reading.mended(spans, &ctx, plain)?,
+            false => reading,
+        };
+        Some((reading, covers, cut))
+    };
+    let (mut reading, covers, mut cut) = read(&plain)?;
+    // Where a line stays broken, blocks with fields that cover rows of the next one stay apart.
+    if covers && reading.kept.broken() {
+        plain.apart = true;
+        if let Some(apart) = read(&plain).filter(|r| !r.0.kept.broken()) {
+            (reading, _, cut) = apart;
+        }
     }
+    let Reading {
+        parts,
+        mut evidence,
+        kept,
+    } = reading;
     // The tables of a reading that is refused are still tables. Each of them goes only where the view
     // has its words and no others.
     let tables = |parts: Vec<Part>, titled: Option<String>| {
@@ -2857,29 +2922,45 @@ impl Ruled {
 /// A reading of a page with ruled tables, checked against the first view of
 /// the text around them. If it breaks a printed line, the blocks there are
 /// read line by line, which can run columns of text into each other: of the
-/// two readings the one that tears more places is dropped.
+/// two readings the one that tears more places is dropped. Also the lines that it breaks, if they are more
+/// than stand in columns.
+fn painted(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<(Reading, usize)> {
+    let mut reading = Reading::of(spans, ctx, plain)?;
+    if !reading.kept.broken() {
+        return Some((reading, 0));
+    }
+    let torn = reading.kept.lost + reading.kept.merged;
+    let whole = reading.mended(spans, ctx, plain);
+    if let Some(whole) = whole.filter(|r| !r.kept.broken()) {
+        let shown = rows_of(&whole.parts).join("\n");
+        let (parted, _) = reading.evidence.text.broken(&shown, false);
+        if parted <= torn {
+            reading.parts = whole.parts;
+        }
+        return Some((reading, 0));
+    }
+    let columns = torn <= reading.evidence.beside;
+    Some((reading, if columns { 0 } else { torn }))
+}
+
+/// The reading of a page with ruled tables. Where it breaks printed lines, blocks with fields that
+/// cover rows of the next one stay apart, if that breaks fewer.
 pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Ruled> {
-    let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
-    let (mut parts, mut evidence) = read(spans, ctx)?;
-    let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
-    let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
-    let mut torn = 0;
-    if kept.broken() {
-        torn = kept.lost + kept.merged;
-        let whole = compose(spans, ctx, &regions(&kept.breaks, &first));
-        let whole = whole.filter(|(parts, evidence)| {
-            !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
-        });
-        if let Some((whole, _)) = whole {
-            let (parted, _) = evidence.text.broken(&rows_of(&whole).join("\n"), false);
-            if parted <= torn {
-                parts = whole;
-            }
-            torn = 0;
-        } else if torn <= evidence.beside {
-            torn = 0;
+    let mut plain = Plain {
+        first: first.iter().map(|r| displayed(r)).collect(),
+        ..Plain::default()
+    };
+    let (mut reading, mut torn) = painted(spans, ctx, &plain)?;
+    if torn > 0 && reading.evidence.covers {
+        plain.apart = true;
+        if let Some(apart) = painted(spans, ctx, &plain).filter(|r| r.1 < torn) {
+            (reading, torn) = apart;
         }
     }
+    let Reading {
+        parts, evidence, ..
+    } = reading;
+    let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
     let around: Vec<TextSpan> = spans
         .iter()
         .filter(|s| {
@@ -2932,7 +3013,12 @@ pub(super) fn keeps_lines(
     if crate::pdf_lines::moved(&pieces, &before, &after) > 0 {
         return false;
     }
-    let Some((_, evidence)) = read(spans, &ctx) else {
+    // Another reading knows nothing of fields that cover rows, so it has to keep the lines beside them too.
+    let apart = Plain {
+        apart: true,
+        ..Plain::default()
+    };
+    let Some((_, evidence)) = compose(spans, &ctx, &apart) else {
         return true;
     };
     !crate::pdf_lines::kept(&evidence.lines, &before, &after).broken()
@@ -3343,6 +3429,38 @@ pub(super) mod tests {
         assert!(lines(&richer));
         // The formulas behind all names.
         let moved = rules.map(|r| r.0).join("\n") + "\n" + &rules.map(|r| r.1).join("\n");
+        assert!(!lines(&moved));
+    }
+
+    /// A field that covers rows joins the blocks beside it. Another reading of the page still has to
+    /// keep the lines there.
+    #[test]
+    fn a_reading_keeps_the_lines_beside_a_field_that_covers_rows() {
+        let groups = [
+            ("The old harbour", "stays open"),
+            ("Boats may land", "by day only"),
+            ("No lamp burns", "at the pier"),
+        ];
+        let (mut spans, mut view, mut moved) = (Vec::new(), String::new(), String::new());
+        for (i, (first, second)) in groups.iter().enumerate() {
+            let y = 700. - 32. * i as f32;
+            let (north, south) = (format!("9{i}.1"), format!("9{i}.2"));
+            let painted = [
+                (*first, 72., y),
+                (*second, 72., y - 12.),
+                ("North", 200., y),
+                (&*north, 260., y),
+                ("South", 200., y - 12.),
+                (&*south, 260., y - 12.),
+            ];
+            for (text, x, y) in painted {
+                spans.push(run(text, x, y, 5., spans.len()));
+            }
+            view += &format!("{first} North {north}\n{second} South {south}\n");
+            moved += &format!("{first} {second}\nNorth {north}\nSouth {south}\n");
+        }
+        let lines = |reading: &str| keeps_lines(&spans, &view, reading, (792., &[]));
+        assert!(lines(&view));
         assert!(!lines(&moved));
     }
 
@@ -4371,6 +4489,7 @@ pub(super) mod tests {
                     labels: false,
                     field: (x0, x1),
                     gap,
+                    beside: false,
                     text: text.into(),
                 }
             };
