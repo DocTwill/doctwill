@@ -48,6 +48,19 @@ def test_unfinished_operands_do_not_hide_later_text(tmp_path, opening):
     assert not any("operand" in w for w in doctwill.load(clean).warnings)
 
 
+@pytest.mark.parametrize("count", [41, 61, 91])
+@pytest.mark.parametrize("every", [3, 5])
+def test_letters_too_far_away_for_a_number_leave_the_rest_of_the_page(tmp_path, count, every):
+    # The gap between two such places is no number either, and the gaps of a line are put in order.
+    line = []
+    for i in range(count):
+        apart = f"-4{'0' * 38}" if i % every == every - 1 and i < count - 1 else "0"
+        line.append(f"1 0 0 1 {72 + 3 * (i * 37 % 101)} 700 Tm {apart} Tc (a{i} b) Tj")
+    body = f"BT /F1 10 Tf {' '.join(line)} ET ".encode()
+    path = page(tmp_path / "far.pdf", body + text(72, 600, b"Words on the page"))
+    assert "Words on the page" in doctwill.load(path).content
+
+
 def test_damaged_trailer_with_many_short_lines_fails_promptly():
     # The same broken header can be repeated by a partial transfer. There
     # is only one final endobj. Scanning each growing prefix used to cost
