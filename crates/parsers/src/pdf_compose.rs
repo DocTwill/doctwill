@@ -398,6 +398,69 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
     !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && item.is_none())
 }
 
+/// Whether a short field ends line `a` or begins line `b`, as in the lines of an address with its
+/// telephone number or of a form. No sentence goes on from such a field, and into one only with a
+/// small letter: the boxes for the answer can stand behind the end of a question.
+fn fields_part(a: &Line, b: &Line) -> bool {
+    // A picture beside a sentence parts the last word of a line from the others.
+    let word = |piece: &Piece| lower(&piece.text()) && lower(b.first());
+    // One letter in a field of its own can be the sign of an item, such as the "o" of Word.
+    let sign = || match &b.pieces[..] {
+        [sign, text, ..] => text.x0 - sign.x1 > 0.8 * b.em && single(sign),
+        _ => false,
+    };
+    short(a, true).is_some_and(|field| !word(field))
+        || !lower(b.first()) && short(b, false).is_some()
+        || a.last().ends_with(':') && sign()
+}
+
+fn single(piece: &Piece) -> bool {
+    piece.text().chars().nth(1).is_none()
+}
+
+/// The first piece of the last or the first field of a line, if that is less than half of the line.
+fn short<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<&'b Piece<'a>> {
+    let (from, to) = field(line, last)?;
+    (2. * (to.x1 - from.x0) < line.x1 - line.x0).then_some(from)
+}
+
+/// The first and the last piece of the last or the first field of a line whose blanks part it into
+/// fields. None for another line: one that is set to the width of its column has blanks of one width.
+fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b Piece<'a>)> {
+    const WIDE: f32 = 1.3;
+    let mut pieces = &line.pieces[..];
+    // The number or the sign of an item stands apart from its text.
+    if let [sign, text @ ..] = pieces
+        && (single(sign) || columns::enumerator(&sign.text()))
+    {
+        pieces = text;
+    }
+    let gaps = || (pieces.windows(2)).map(|w| (w[1].x0 - w[0].x1) / line.em);
+    let (least, most) = gaps().fold((f32::MAX, 0.), |(a, b), gap| (gap.min(a), gap.max(b)));
+    if most < WIDE {
+        return None;
+    }
+    let words = |p: &&Piece| p.text().split_whitespace().nth(1).is_some();
+    if most < 2. * least && most < 6. && !pieces.iter().any(words) || even(pieces, most * line.em) {
+        return None;
+    }
+    let mut wide = gaps().enumerate().filter(|g| g.1 >= WIDE).map(|g| g.0);
+    if last {
+        Some((pieces[wide.next_back()? + 1], pieces.last()?))
+    } else {
+        Some((pieces[0], pieces[wide.next()?]))
+    }
+}
+
+/// Whether the blanks between all words of a line are about as wide as the widest one.
+fn even(pieces: &[&Piece], most: f32) -> bool {
+    let words = pieces.iter().map(|p| p.words()).collect::<Option<Vec<_>>>();
+    let words = words.map(|words| words.concat()).unwrap_or_default();
+    let mut gaps: Vec<f32> = words.windows(2).map(|w| w[1].x0 - w[0].x1).collect();
+    gaps.sort_by(f32::total_cmp);
+    gaps.len() > 2 && most < 2. * gaps[gaps.len() / 2]
+}
+
 /// Whether line `b` holds the rest of a word that a hyphen cuts at the end of line `a`. No line ends
 /// inside a word on purpose, whatever its type and the room behind it: the recognised text of a scan
 /// gives each word a size of its own, and the caption of a picture is as narrow as that.
@@ -994,6 +1057,7 @@ impl Composer<'_> {
                 close = entry || cut || wide && continues(a, b, right, pitch, item);
                 let goes_on = match turns[end] {
                     _ if entry || cut => true,
+                    _ if fields_part(a, b) => false,
                     Turn::Far | Turn::Edge | Turn::Entry => false,
                     Turn::On | Turn::Sure => true,
                     Turn::Open => close,
@@ -2726,9 +2790,15 @@ pub(super) mod tests {
 ☛ photographs";
         let lines: Vec<&str> = view.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(beside(&spans, Some(view)), lines);
-        // Without that view the letter and the dash can be parts of the text.
+        // Without that view the letter and the dash can be parts of the text, and mark no list.
         let alone = beside(&spans, None);
-        assert!(alone[1].starts_with("o accounts with all their receipts − from"));
+        assert_eq!(
+            alone[1..3],
+            [
+                "o accounts with all their receipts",
+                "− from the shop and the workshop"
+            ]
+        );
         // A box begins an item in any case, and no title however large it is.
         assert!(alone.contains(&"- ☑ letters that need an answer".to_owned()));
         let mut large = spans.clone();
@@ -3675,6 +3745,102 @@ pub(super) mod tests {
         assert_eq!(read("The boats were old -", "erably older").len(), 2);
         assert_eq!(read("The boats of 1920-", "Harbour office").len(), 2);
         assert_eq!(read("The boats were consid-", "17").len(), 2);
+    }
+
+    #[test]
+    fn a_short_field_ends_the_text_of_its_line() {
+        // An address with its number at the end of the line, and the boxes for an answer.
+        let office = |name: &str, number: &str, y: f32| {
+            let at = 420. - 5. * number.len() as f32;
+            vec![(name.to_owned(), 72., y), (number.to_owned(), at, y)]
+        };
+        let read = |lines: &[Vec<(String, f32, f32)>]| {
+            let parts: Vec<_> = lines.concat();
+            let parts: Vec<_> = parts.iter().map(|(t, x, y)| (&**t, *x, *y)).collect();
+            let head = (
+                "The offices of the harbour answer every day until the evening bell.",
+                72.,
+                740.,
+            );
+            bodies(&painted(&[&[head][..], &parts].concat(), 5.)).1
+        };
+        let offices = [
+            office(
+                "Carla Shipman (head of the harbour office)",
+                "44 20 3296 8785",
+                700.,
+            ),
+            office(
+                "Juan Mejia (pilot of the northern boats)",
+                "12 340 53 56",
+                687.,
+            ),
+        ];
+        assert_eq!(
+            read(&offices)[1..],
+            [
+                "Carla Shipman (head of the harbour office) 44 20 3296 8785",
+                "Juan Mejia (pilot of the northern boats) 12 340 53 56"
+            ]
+        );
+        // The end of a question stands in the line of its boxes.
+        let question = [
+            vec![(
+                "Has the captain given notice of claims under any of the prior".to_owned(),
+                72.,
+                700.,
+            )],
+            office("policies of the harbour?", "Yes No", 687.),
+        ];
+        assert_eq!(
+            read(&question)[1..],
+            [
+                "Has the captain given notice of claims under any of the prior policies of the harbour? Yes No"
+            ]
+        );
+        // A picture beside the text parts the last word of a line from the others.
+        let picture = [
+            office(
+                "The children of the harbour have no books to practice",
+                "on",
+                700.,
+            ),
+            vec![(
+                "their own. The town sends them some in the spring.".to_owned(),
+                72.,
+                687.,
+            )],
+        ];
+        assert_eq!(
+            read(&picture)[1..],
+            [
+                "The children of the harbour have no books to practice on their own. The town sends them some in the spring."
+            ]
+        );
+    }
+
+    /// The words of a line that is set to the width of its column, `step` points apart.
+    fn set(line: &[&str], y: f32, step: f32) -> Vec<(String, f32, f32)> {
+        let mut x = 72.;
+        let place = |word: &&str| {
+            let at = x;
+            x += 5. * word.len() as f32 + step;
+            (word.to_string(), at, y)
+        };
+        line.iter().map(place).collect()
+    }
+
+    #[test]
+    fn a_line_set_to_the_width_of_its_column_has_no_fields() {
+        // Its blanks are all wider than one between two fields, and its first word is short.
+        let first = ["The", "boats", "of", "the", "harbour", "earned", "some"];
+        let second = ["Profit", "for", "the", "town", "in", "the", "years"];
+        let lines = [set(&first, 700., 14.), set(&second, 687., 15.)].concat();
+        let lines: Vec<_> = lines.iter().map(|(t, x, y)| (&**t, *x, *y)).collect();
+        assert_eq!(
+            bodies(&painted(&lines, 5.)).1,
+            ["The boats of the harbour earned some Profit for the town in the years"]
+        );
     }
 
     #[test]
