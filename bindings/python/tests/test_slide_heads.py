@@ -63,6 +63,9 @@ def test_larger_letters_make_a_heading_as_bold_ones_do():
 WAYS = {
     "a paragraph above the text": lambda name, words: bold(name) + line(words),
     "a break between them": lambda name, words: (bold(name) + line(words)).replace("</a:p><a:p>", "<a:br/>"),
+    "a break with blanks in its end": lambda name, words: (bold(name) + line(words)).replace(
+        "</a:p><a:p>", "<a:br><a:rPr/></a:br\n >"
+    ),
     "an empty line between them": lambda name, words: bold(name) + line("") + line(words),
     "properties of its own": lambda name, words: listed(bold(name), "<a:buNone/>") + line(words),
     "points below it": lambda name, words: bold(name) + listed(line(words)),
@@ -151,16 +154,62 @@ def test_a_line_like_the_headings_above_a_picture_is_one():
     assert "**Places**" in content(HEAD, *HEADS, *TEXTS, more)
 
 
+REST = (500, 4800, 8000, 1600)
+FOUR, NINE, TEN = (
+    "Rain on the hills",
+    "Rain falls on the hills of the whole island",
+    "Rain falls on the hills of the whole island today",
+)
+
+
+def two(words, more):
+    """Two headings above as many texts, and other words below them."""
+    boxes = [text(place, line(words), number=20 + n) for n, place in enumerate(BELOW[:2])]
+    return [*HEADS[:2], *boxes, text(REST, line(" ".join(["water"] * more)), number=50)]
+
+
+def test_two_headings_are_enough_where_half_of_the_slide_stands_below_them():
+    said = [part for name in NAMES[:2] for part in (f"### {name}", TEN)]
+    assert content(HEAD, *two(TEN, 22))[1:5] == said
+
+
+def test_the_title_page_of_a_deck_names_people_and_has_no_headings():
+    people = ["Anna Berg", "Li Wei", "Omar Haddad"]
+    office = "Institute for Water and Weather of the Island, Department of Rivers, Harbour"
+    page = HEAD + "".join(
+        text(top, bold(name), number=10 + n) + text(below, line(office), number=20 + n)
+        for n, (top, below, name) in enumerate(zip(TOPS, BELOW, people))
+    )
+    other = text(TITLE, line("Rain", 3200), kind="title")
+
+    def heads(*pages):
+        said = read(slides(*pages), "a.pptx").content.splitlines()
+        return [own for own in said if own.startswith("### ")]
+
+    assert not heads(page, other, other, other)
+    # A deck of three slides has none, and neither is a later slide one, or one that says more.
+    named = [f"### {name}" for name in people]
+    assert heads(page, other, other) == heads(other, page, other, other) == named
+    more = text(REST, line(" ".join(["water"] * 78)), number=50)
+    assert heads(page + more, other, other, other) == named
+
+
 OTHERS = {
-    "only two of them": lambda: [*HEADS[:2], *TEXTS],
+    "two beside more words": lambda: two(TEN, 23),
+    "two above nine words": lambda: two(NINE, 20),
+    "names in a drawing": lambda: [
+        *HEADS,
+        *(text(place, line(FOUR), number=20 + n) for n, place in enumerate(BELOW)),
+        text(REST, line(" ".join(WORDS)), number=50),
+    ],
     "few words": lambda: [
         *HEADS,
-        *(text(place, line("Rain on the hills"), number=20 + n) for n, place in enumerate(BELOW)),
+        *(text(place, line(FOUR), number=20 + n) for n, place in enumerate(BELOW)),
     ],
     "names above names": lambda: [
         *HEADS,
         *(text(place, line("Office"), number=20 + n) for n, place in enumerate(BELOW)),
-        text((500, 4800, 8000, 1600), line(" ".join(WORDS)), number=50),
+        text(REST, line(" ".join(WORDS)), number=50),
     ],
     "letters as those of the text": lambda: [
         *(text(place, line(name), number=10 + n) for n, (place, name) in enumerate(zip(TOPS, NAMES))),
@@ -198,7 +247,7 @@ OTHERS = {
             text(place, line("12.4 / 40.7 / 31 / 5 / 18.2 / 6"), number=20 + n)
             for n, place in enumerate(BELOW)
         ),
-        text((500, 4800, 8000, 1600), line(" ".join(WORDS)), number=50),
+        text(REST, line(" ".join(WORDS)), number=50),
     ],
     "far above the text": lambda: [
         *HEADS,

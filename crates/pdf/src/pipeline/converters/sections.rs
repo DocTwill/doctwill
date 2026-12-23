@@ -623,6 +623,22 @@ fn lines(spans: &[&OrderedTextSpan]) -> Vec<Line> {
     lines
 }
 
+/// Whether a line stands right below another one in its column.
+fn below(a: &Line, b: &Line) -> bool {
+    let drop = a.y - b.y;
+    let shared = a.right.min(b.right) - a.left.max(b.left);
+    drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
+}
+
+/// The runs of bold lines that stand in a row of more than a title has, with no other line between them: a poem,
+/// an address, words set apart in a frame. A title stands above plain text.
+pub(super) fn bold_rows(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
+    let lines = lines(spans);
+    let rows = lines.chunk_by(|a, b| a.bold && b.bold && below(a, b));
+    let rows = rows.filter(|row| row.len() > TITLE_LINES);
+    rows.flatten().flat_map(|line| line.from..line.to).collect()
+}
+
 /// The runs that begin a paragraph because a title in bold type stands on a line of its own above
 /// them, and the first runs of such titles.
 ///
@@ -636,11 +652,6 @@ pub(super) fn own_lines(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         return out;
     }
     let lines = lines(spans);
-    let below = |a: &Line, b: &Line| {
-        let drop = a.y - b.y;
-        let shared = a.right.min(b.right) - a.left.max(b.left);
-        drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
-    };
     let alike = |a: &Line, b: &Line| a.bold == b.bold && (a.em - b.em).abs() < 0.05 * a.em;
     let words = |line: &Line| {
         let mut runs = spans[line.from..line.to].iter();

@@ -211,6 +211,19 @@ def test_two_lines_in_a_placeholder_for_text_are_a_title_if_they_show_no_mark():
     assert whole == ["## A reader designed for labs that supports your work"]
 
 
+def test_two_lines_of_text_below_another_line_are_no_title():
+    question = text((500, 300, 8000, 500), line("Any questions?", 1500, 'b="1"'))
+    thanks = [line(words, 2400) for words in ("Thank you for listening.", "We are happy to answer.")]
+    below = (500, 900, 8000, 1200)
+    said = content(question, text(below, *thanks, kind="body", number=7))
+    assert said == ["**Any questions?**", "Thank you for listening.", "We are happy to answer."]
+    # One line is, and so are two in a plain text box.
+    assert (
+        content(question, text(below, thanks[0], kind="body", number=7))[0] == "## Thank you for listening."
+    )
+    assert content(question, text(below, *thanks, number=7))[0].startswith("## Thank you for listening. We")
+
+
 def linked(data, address):
     link = f'<Relationship Id="web" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{address}" TargetMode="External"/>'
     part = "ppt/slides/_rels/slide1.xml.rels"

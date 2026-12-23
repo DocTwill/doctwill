@@ -627,7 +627,8 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
             }
         } else {
             let text = doc.block_text(block).unwrap_or_default().trim();
-            if first {
+            // The sign of a picture stands for it.
+            if first && block.kind != Kind::Image {
                 place(Part::Picture(None), None, element, &block.source);
             }
             match block.kind {

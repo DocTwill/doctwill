@@ -187,16 +187,19 @@ def test_each_unit_says_the_names_of_its_amounts_once(tmp_path):
     held = [(index, stretch) for index, stretch in found if "Półka 17: " in stretch]
     assert len(held) >= 10
     for index, stretch in held:
-        said = index.replace("\n", " | ").split(" | ")
-        assert all(said.count(f"Półka {i}") == 1 for i in range(29)), index
-        assert said.count("Półka 29") == ("Półka 29: " in stretch)
+        # A word that all the names have is no news behind the first one.
+        said = index.split("\n")[-1].split(" | ")
+        assert said == ["Półka 0", *map(str, range(1, 30 if "Półka 29: " in stretch else 29))], index
     cities = [line for index, _ in found for line in index.split("\n") if line.startswith("Miasto ")]
     assert [c.split(" | ")[0] for c in cities if c[7:9].strip().isdigit()] == [
         f"Miasto {r}" for r in range(50)
     ]
     # The whole passage as one text for a search says them once as well.
     texts = [text for text, packet in doc.records() if packet["kind"] == "row"]
-    assert texts and all(text.replace("\n", " | ").split(" | ").count("Półka 17") == 1 for text in texts)
+    names = [text.replace("\n", " | ").split(" | ") for text in texts]
+    assert names and all(said.count("Półka 17") + said.count("17") == 1 for said in names)
+    # The first passage has the names above its rows as the sheet has them.
+    assert all(text.count("Półka") == 1 for text in texts[1:])
 
 
 def test_names_too_long_for_a_unit_keep_the_words_that_tell_them_apart(tmp_path):
@@ -215,7 +218,8 @@ def test_names_too_long_for_a_unit_keep_the_words_that_tell_them_apart(tmp_path)
 
     doc = ingested(tmp_path, fill)
     held = [(index, stretch) for p in rows(doc) for index, stretch in units(p) if ": " in stretch]
-    assert len(held) >= 40
+    # All rows, however many of them a unit holds
+    assert sum(stretch.count("Hour: Hour ") for _, stretch in held) == 40
     for index, stretch in held:
         for street in streets:
             assert (street in index) == (street in stretch), (street, index)

@@ -550,7 +550,8 @@ impl<'a> Walker<'a> {
         };
         let open = open == Some(page);
         let row = |line: Option<&str>| line == Some("```");
-        let ours = block.kind == Kind::Text && self.marks == Marks::Markdown;
+        let ours =
+            block.kind == Kind::Text && matches!(self.marks, Marks::Markdown | Marks::Formulas);
         if !ours || (!open && !row(text.split('\n').next())) {
             return false;
         }
@@ -567,7 +568,14 @@ impl<'a> Walker<'a> {
         };
         self.enter(Place::of(&block.source), emit)?;
         self.read_from(block.reading);
-        let marks = marks(doc.metadata.format);
+        let marks = match marks(doc.metadata.format) {
+            Marks::Markdown
+                if block.reading.is_none() && doc.metadata.fields.contains_key("math") =>
+            {
+                Marks::Formulas
+            }
+            marks => marks,
+        };
         let marks = match doc.unescaped.contains_key(&index) {
             true => marks.escaped(),
             false => marks,
@@ -848,7 +856,7 @@ impl<'a> Walker<'a> {
         // In every other text the backslash is one of the file.
         let ours = matches!(
             self.marks,
-            Marks::Markdown | Marks::Escapes | Marks::EscapedScripts
+            Marks::Markdown | Marks::Formulas | Marks::Escapes | Marks::EscapedScripts
         );
         ours.then_some(())?;
         let count = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
@@ -1460,6 +1468,8 @@ fn cell_spans<'a>(
         definitions: Option<&Definitions<'t>>,
     ) -> Vec<Span<'t>> {
         match marks {
+            // No cell has a formula, so a dollar sign in it is one of the file.
+            Marks::Formulas => spans(text, Marks::Markdown, definitions),
             Marks::Markdown | Marks::Person => spans(text, marks, definitions),
             Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
             Marks::None | Marks::Escapes => inline::spans(text, Marks::None),

@@ -162,6 +162,64 @@ impl Cell {
     }
 }
 
+/// Names behind a merged group of columns, which itself ends before them. They belong to it where they come
+/// again behind another one that divides alike, as `Total` behind 2023 and behind 2024 with `Boats` and
+/// `Ropes` below each. Nothing else would tell them apart.
+#[derive(Default)]
+pub struct Behind<'a> {
+    /// The groups by their columns, each with the texts of the first name below it.
+    groups: Vec<(usize, Vec<&'a str>)>,
+    /// The names, each with the place of its group among these, its column and its texts.
+    names: Vec<(usize, usize, Vec<&'a str>)>,
+}
+
+impl<'a> Behind<'a> {
+    pub fn group(&mut self, column: usize, first: Vec<&'a str>) {
+        self.groups.push((column, first));
+    }
+
+    /// A name behind the last group.
+    pub fn name(&mut self, column: usize, texts: Vec<&'a str>) {
+        if let Some(group) = self.groups.len().checked_sub(1) {
+            self.names.push((group, column, texts));
+        }
+    }
+
+    /// The columns of the groups and of the names that belong to them.
+    pub fn again(&self) -> Vec<(usize, usize)> {
+        let words = |texts: &[&'a str]| -> Vec<&'a str> {
+            texts
+                .iter()
+                .flat_map(|text| text.split_whitespace())
+                .collect()
+        };
+        // Groups that divide alike have the place of the first one of them.
+        let (mut firsts, mut alike) = (HashMap::new(), HashMap::new());
+        for &(group, ..) in &self.names {
+            alike
+                .entry(group)
+                .or_insert_with(|| match words(&self.groups[group].1) {
+                    first if first.is_empty() => group,
+                    first => *firsts.entry(first).or_insert(group),
+                });
+        }
+        let names = self.names.iter();
+        let keys: Vec<_> = names
+            .map(|(group, _, texts)| (alike[group], words(texts)))
+            .collect();
+        let mut seen = HashMap::new();
+        for ((group, ..), key) in self.names.iter().zip(&keys) {
+            let (first, several) = seen.entry(key).or_insert((group, false));
+            *several |= *first != group;
+        }
+        let names = self.names.iter().zip(&keys);
+        let again = names.filter(|(_, key)| !key.1.is_empty() && seen[key].1);
+        again
+            .map(|((group, column, _), _)| (self.groups[*group].0, *column))
+            .collect()
+    }
+}
+
 /// A text beside a name that is merged down.
 pub struct Beside {
     pub column: usize,
@@ -349,6 +407,20 @@ pub fn numbers_above(above: &[Head], line: &[Head], names: &[Head]) -> bool {
         && count
         && place
         && (line.iter()).all(|head| (head.tall || named(head)) && words(head))
+}
+
+/// Whether a line above the names has the labels and answers of a form: it begins in the first column,
+/// `left`, nothing in it reaches down to the names, and one of these stands across the border of two of
+/// its cells. Groups of columns end where names do.
+pub fn form_above(line: &[Head], names: &[Head], left: usize) -> bool {
+    let across = |name: &Head| {
+        let from = line.partition_point(|cell| cell.right < name.column);
+        let upto = line.partition_point(|cell| cell.column <= name.right);
+        upto > from + 1 && line[from].column < name.column && line[upto - 1].right > name.right
+    };
+    line.first().is_some_and(|cell| cell.column == left)
+        && line.iter().all(|cell| !cell.tall)
+        && names.iter().any(across)
 }
 
 /// How many cells at the start of a line of groups tell about the whole table instead: a label and its
@@ -886,7 +958,7 @@ impl<'a> Lines<'a> {
             let line = self.own(row);
             let groups =
                 line.iter().any(|cell| cell.spans()) && line.iter().any(|cell| cell.bottom > row);
-            groups || self.stands_out(row)
+            groups && self.can_name(row) || self.stands_out(row)
         };
         let fields =
             |row: usize| row + 1 < lines.len() && self.fields(row, row + 1) && names(row + 1);
@@ -1723,7 +1795,8 @@ impl<'a> Lines<'a> {
         words.windows(2).any(|pair| pair[0] == pair[1])
     }
 
-    /// Whether half of a row are notes such as `Unit: kg`, or labels with a value beside them.
+    /// Whether half of a row are notes such as `Unit: kg`, or labels with a value beside them. Names can
+    /// have a colon too.
     fn notes(&self, row: usize) -> bool {
         let line = self.own(row);
         let label = |cell: &Cell| label(self.text(cell));
@@ -1739,7 +1812,42 @@ impl<'a> Lines<'a> {
             },
             what => what.is_some(),
         };
-        line.iter().enumerate().filter(note).count() * 2 >= line.len()
+        line.iter().enumerate().filter(note).count() * 2 >= line.len() && !self.over_names(row)
+    }
+
+    /// Whether the cells of a row belong to the names below them, whatever stands in them. One over
+    /// several names stands beside the only name of the first column, as in `Region | Measure: income`
+    /// above ` | 2019 | 2020`, or only these cells tell the names apart, as `Men: all | Women: all` do
+    /// above `2019 | 2020 | 2019 | 2020`.
+    fn over_names(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let mut below = (row + 1..self.cells.len()).filter(|&row| self.first(row).is_some());
+        let (Some((name, groups)), Some(next)) = (line.split_first(), below.next()) else {
+            return false;
+        };
+        let names = self.own(next);
+        let (Some(first), Some(last), Some(group)) = (names.first(), names.last(), groups.last())
+        else {
+            return false;
+        };
+        let divides = |group: &&Cell| self.divides(group, next..next + 1);
+        // The name ends where the names below end, and is no label of the rows.
+        let grouped = |row: usize| self.own(row).iter().any(|cell| cell.spans());
+        let beside = name.right < first.column
+            && last.right <= group.right
+            && (next..name.bottom).all(grouped);
+        // Numbers of the columns can stand between.
+        let again = |row: usize| {
+            let same = |two: &[&Cell]| self.texts(two[0], row) == self.texts(two[1], row);
+            line.windows(2).all(same)
+        };
+        beside && groups.iter().any(divides)
+            || line.iter().all(divides) && (again(next) || below.next().is_some_and(again))
+    }
+
+    /// The texts that begin in a row below a cell.
+    fn texts(&self, over: &Cell, row: usize) -> Vec<&str> {
+        self.under(over, row).map(|cell| self.text(cell)).collect()
     }
 
     /// Whether this row and most rows below it are the labels of a form, filled in or not.
@@ -1804,8 +1912,9 @@ impl<'a> Lines<'a> {
             if longer(text, NAME) {
                 let below = below(cell);
                 // Names typed into one cell with blanks between them stand above figures typed the same way.
-                let figures = |text: &&str| !text.contains(char::is_alphabetic);
-                return (below.is_empty() || !below.iter().all(figures))
+                let words = |text: &str| text.contains(char::is_alphabetic);
+                let figures = !below.is_empty() && !below.iter().any(|text| words(text));
+                return !(figures && words(text))
                     && (below.len() < ANSWERS || below.iter().any(|text| longer(text, LONG)));
             }
             prose(text) && {
@@ -1820,8 +1929,16 @@ impl<'a> Lines<'a> {
     /// The first of the rows above the names that have groups of columns.
     fn outer(&self, head: usize) -> usize {
         let lines = &self.cells;
-        // Names that reach down can leave a row between that has nothing of its own.
-        let empty = |row: usize| self.own(row).is_empty() && !lines[row].is_empty();
+        // Names that reach down can leave a row between that has nothing of its own, or only a text at
+        // the left.
+        let empty = |row: usize| match self.own(row)[..] {
+            [] => !lines[row].is_empty(),
+            [only] => {
+                let tall = lines[row].iter().filter(|cell| cell.top < row);
+                only.column == 0 && !only.spans() && tall.filter(|cell| cell.spans()).count() > 1
+            }
+            _ => false,
+        };
         // An empty row can part the groups from their names.
         let above = |top: usize| {
             let row = (0..top).rev().find(|&row| !empty(row))?;
@@ -1835,6 +1952,7 @@ impl<'a> Lines<'a> {
         while let Some(row) = above(top)
             && head - row < DEPTH
             && (self.groups(row, top) || self.heads(row, top) || self.numbers(row, top))
+            && !self.is_field(row, top)
             && !self.fields(row, top)
         {
             top = row;
@@ -1935,10 +2053,16 @@ impl<'a> Lines<'a> {
         apart && !self.notes(row) && self.can_name(row)
     }
 
+    /// Whether a row above the names is a line of a form.
+    fn is_field(&self, row: usize, below: usize) -> bool {
+        self.cells[row].iter().all(|cell| cell.bottom < below)
+            && form_above(&self.line(row, below), &self.line(below, below + 1), 0)
+    }
+
     /// Whether a row above the names has nothing but fields of a form, as `as of | 31.12.2025` is one: right before
     /// each date or number stands its label, above a name, and it is no group of names. One over all names behind the
     /// label is none either if the row above has a label and its value in the same places. Groups can have a field
-    /// beside them.
+    /// beside them, and a version and a date can stand among many names.
     fn fields(&self, row: usize, below: usize) -> bool {
         let line = self.own(row);
         let places = |line: &[&Cell]| -> Vec<_> {
@@ -1958,8 +2082,11 @@ impl<'a> Lines<'a> {
         };
         let value = |&at: &usize| matches!(line[at].kind, Shown::Date | Shown::Number);
         let group = |cell: &&Cell| cell.kind == Shown::Text && self.under(cell, below).count() > 1;
-        let mut values = (0..line.len()).filter(value).peekable();
-        values.peek().is_some() && !line.iter().any(group) && values.all(field)
+        let values: Vec<_> = (0..line.len()).filter(value).collect();
+        !values.is_empty()
+            && 4 * values.len() >= line.len()
+            && !line.iter().any(group)
+            && values.into_iter().all(field)
     }
 
     /// A cell above the row `next`, or a name.
@@ -2108,23 +2235,45 @@ impl<'a> Lines<'a> {
                 .map(|at| line[at].column),
             false => None,
         };
-        for row in rows {
+        for row in rows.rev() {
             let mut group = None;
+            let mut behind = Behind::default();
             let from = fields
                 .filter(|_| row == first)
                 .map_or(0, |column| column + 1);
             for (column, name) in names.iter_mut().enumerate().skip(from) {
-                let cell = over(&self.cells[row], column);
-                if cell.is_some() {
-                    group = cell.filter(|cell| cell.top == row);
-                }
+                let mut cell = over(&self.cells[row], column);
                 let reaches = spreads && row < last && over(&self.cells[last], column).is_some();
-                let cell = cell.or(group.filter(|_| reaches));
+                if let Some(cell) = cell {
+                    group = Some(cell).filter(|cell| cell.top == row);
+                    if column == cell.column && cell.spans() {
+                        behind.group(column, name.clone());
+                    }
+                } else if let Some(group) = group.filter(|group| group.spans()) {
+                    // A name that begins below the group belongs to it, also where it reaches a little further.
+                    let own = (row + 1..=last).find_map(|row| over(&self.cells[row], column));
+                    let belongs = own.is_some_and(|own| {
+                        let covered = (group.right + 1).saturating_sub(own.column);
+                        2 * covered > own.right - own.column
+                    });
+                    cell = belongs.then_some(group);
+                    if reaches {
+                        behind.name(column, name.clone());
+                    }
+                } else if reaches {
+                    cell = group;
+                }
                 let text = cell.map(|cell| self.text(cell));
                 name.extend(text.filter(|&text| name.last() != Some(&text)));
             }
+            for (group, column) in behind.again() {
+                let text = over(&self.cells[row], group).map(|cell| self.text(cell));
+                let name = &mut names[column];
+                name.extend(text.filter(|&text| name.last() != Some(&text)));
+            }
         }
-        names.iter().map(|name| name.join(" / ")).collect()
+        let join = |name: &Vec<&str>| name.iter().rev().copied().collect::<Vec<_>>().join(" / ");
+        names.iter().map(join).collect()
     }
 }
 

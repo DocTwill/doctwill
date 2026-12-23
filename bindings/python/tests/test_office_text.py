@@ -2644,5 +2644,5 @@ def test_pptx_alternate_content_inline_math_smartart_and_fallback_picture():
     assert "FALLBACK_SMARTART_EQ" not in doc.content
     assert "FALLBACK_3D_TEXT" in doc.content
     assert "<!-- picture: Cube -->" in doc.content
-    assert any("slide 3: only pictures" in w for w in doc.warnings)
+    assert any("slides 2-3: only pictures" in w for w in doc.warnings)
     assert not any("No text or picture in slide" in w for w in doc.warnings)

@@ -219,7 +219,7 @@ fn table(
     let mut spans = bands::apart(out, name, merges(sheet));
     let moved = uncover(&mut spans, shown);
     let mut links = Links::default();
-    for link in &shown.links {
+    for link in shown.links.iter().filter(|_| !out.plain_cells) {
         let [top, bottom, left, right] = link.area;
         let area = Dimensions {
             start: (top, left),

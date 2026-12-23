@@ -202,10 +202,7 @@ impl PdfDocument {
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
         let inks = Rc::<RefCell<Inks>>::default();
-        let scope = Rc::new(Scope {
-            names: Rc::new(Names::of(&resources, self).unwrap_or_default()),
-            outer: None,
-        });
+        let scope = Rc::new(Scope::of(&resources, self));
         let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
             walk.index = page as u32;
@@ -534,9 +531,24 @@ enum Widths {
 /// What the names in a content stream stand for: by its own resources, and for
 /// a font that these do not list, by those of what draws it.
 #[derive(Default)]
-struct Scope {
+pub(crate) struct Scope {
     names: Rc<Names>,
     outer: Option<Rc<Scope>>,
+}
+
+impl Scope {
+    /// What the names in the content of a page stand for.
+    pub(crate) fn of(resources: &Object, doc: &PdfDocument) -> Self {
+        Self {
+            names: Rc::new(Names::of(resources, doc).unwrap_or_default()),
+            outer: None,
+        }
+    }
+
+    /// Whether one of its fonts is of this kind.
+    pub(crate) fn any_font(&self, doc: &PdfDocument, kind: impl Fn(&FontInfo) -> bool) -> bool {
+        self.fonts(doc).list().values().any(|font| kind(font))
+    }
 }
 
 impl std::ops::Deref for Scope {
@@ -549,7 +561,7 @@ impl std::ops::Deref for Scope {
 
 /// The resources that names stand for. Forms can share them.
 #[derive(Default)]
-struct Names {
+pub(crate) struct Names {
     /// Where the resources stand, if they are an object of their own.
     place: Option<ObjectRef>,
     resources: Arc<Object>,
@@ -870,21 +882,36 @@ fn form_content(doc: &PdfDocument, form: &Object, id: ObjectRef) -> Option<Arc<V
 
 /// The font and spacing of a text.
 #[derive(Clone)]
-struct Type {
-    font: Option<PageFont>,
+pub(crate) struct Type {
+    pub(crate) font: Option<PageFont>,
     widths: Option<Rc<Widths>>,
     /// Where a font is named that draws its glyphs (9.6.4).
     drawn: Option<Rc<(Rc<Scope>, String)>>,
-    size: f32,
+    pub(crate) size: f32,
     /// Added after each glyph, and after each space.
-    after: f32,
-    word: f32,
-    stretch: f32,
-    rise: f32,
+    pub(crate) after: f32,
+    pub(crate) word: f32,
+    pub(crate) stretch: f32,
+    pub(crate) rise: f32,
+}
+
+impl Default for Type {
+    fn default() -> Self {
+        Self {
+            font: None,
+            widths: None,
+            drawn: None,
+            size: 0.0,
+            after: 0.0,
+            word: 0.0,
+            stretch: 1.0,
+            rise: 0.0,
+        }
+    }
 }
 
 impl Type {
-    fn select(&mut self, doc: &PdfDocument, scope: &Rc<Scope>, name: &str) {
+    pub(crate) fn select(&mut self, doc: &PdfDocument, scope: &Rc<Scope>, name: &str) {
         let mut scope = Some(scope);
         (self.font, self.widths, self.drawn) = (None, None, None);
         while let Some(here) = scope {
@@ -900,7 +927,7 @@ impl Type {
         }
     }
 
-    fn vertical(&self) -> bool {
+    pub(crate) fn vertical(&self) -> bool {
         self.font.as_ref().is_some_and(|font| font.wmode == 1)
     }
 
@@ -1042,7 +1069,7 @@ impl Type {
     }
 
     /// Follow the pen over the text of an operator. Gives where it stops.
-    fn write(&self, operands: &[u8], mut each: impl FnMut(Glyph)) -> f32 {
+    pub(crate) fn write(&self, operands: &[u8], mut each: impl FnMut(Glyph)) -> f32 {
         let font = self.font.as_deref();
         let vertical = self.vertical();
         let stretch = if vertical { 1.0 } else { self.stretch };
@@ -1166,16 +1193,16 @@ impl Default for Extent {
 }
 
 /// One character code of a text.
-struct Glyph<'a> {
-    code: &'a [u8],
-    value: u16,
+pub(crate) struct Glyph<'a> {
+    pub(crate) code: &'a [u8],
+    pub(crate) value: u16,
     /// Whether it begins a string, and the shifts since the last glyph.
-    first: bool,
-    shift: f32,
+    pub(crate) first: bool,
+    pub(crate) shift: f32,
     /// Where the pen is, how long the glyph is, and the way to the next one.
-    pen: f32,
-    width: f32,
-    step: f32,
+    pub(crate) pen: f32,
+    pub(crate) width: f32,
+    pub(crate) step: f32,
 }
 
 #[derive(Clone)]
@@ -1204,23 +1231,13 @@ struct State {
 
 impl State {
     fn new(page: Area) -> Self {
-        let kind = Type {
-            font: None,
-            widths: None,
-            drawn: None,
-            size: 0.0,
-            after: 0.0,
-            word: 0.0,
-            stretch: 1.0,
-            rise: 0.0,
-        };
         Self {
             matrix: Matrix::identity(),
             text: Matrix::identity(),
             line: Matrix::identity(),
             leading: 0.0,
             mode: 0,
-            kind,
+            kind: Type::default(),
             fill: BLACK,
             stroke: BLACK,
             fill_space: Space::Gray,

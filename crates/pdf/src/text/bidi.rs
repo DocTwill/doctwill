@@ -193,16 +193,25 @@ pub(crate) fn visual_order(chars_with_x: &[(char, f32)]) -> bool {
     mean.is_finite() && mean > 0. && steady && back * 2 <= steps
 }
 
-/// Whether the spelling says that Arabic text stands in the order in which it is
-/// read: teh marbuta and alef maksura only end a word, and never begin one.
+/// Whether the spelling says that a text stands in the order in which it is read.
 pub(crate) fn spelled_in_order(text: &str) -> bool {
-    let last = |c: Option<char>| matches!(c, Some('\u{629}' | '\u{649}'));
-    let words = || {
-        let words = text.split(|c: char| !rtl_letter(c) && !mark(c));
-        words.filter(|w| w.chars().nth(1).is_some())
+    let (first, last) = last_letters(text);
+    last > first
+}
+
+/// How many words of a text begin with a letter that only ends words, and how many end with one: teh
+/// marbuta and alef maksura in Arabic, and the five letters that have a form for the end in Hebrew.
+pub(crate) fn last_letters(text: &str) -> (usize, usize) {
+    let last = |c: Option<char>| {
+        let signs = matches!(c, Some('\u{629}' | '\u{649}'));
+        signs || matches!(c, Some('ך' | 'ם' | 'ן' | 'ף' | 'ץ'))
     };
-    words().filter(|w| last(w.chars().next_back())).count()
-        > words().filter(|w| last(w.chars().next())).count()
+    let words = text.split(|c: char| !rtl_letter(c) && !mark(c));
+    let words = words.filter(|w| w.chars().nth(1).is_some());
+    words.fold((0, 0), |(first, end), word| {
+        let (a, b) = (word.chars().next(), word.chars().next_back());
+        (first + usize::from(last(a)), end + usize::from(last(b)))
+    })
 }
 
 /// Whether the letters of a run stand on one another, by less than a tenth of

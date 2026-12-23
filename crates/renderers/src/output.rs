@@ -3,7 +3,7 @@
 //! structure the blocks record, and JSON is the whole document model.
 use crate::inline::{Span, plain};
 use crate::outline::{self, Cell, Entry, Grid, Item, Part, Place, Role};
-use doctwill_core::{Document, Error, Format, Reading, Result};
+use doctwill_core::{Document, Error, Format, Reading, Result, plain::is_sign};
 use serde_json::Value;
 use std::str::FromStr;
 
@@ -267,6 +267,12 @@ fn xml_reading(w: &mut Writer, index: usize, reading: &Reading) {
     if let Some(same) = reading.same_as {
         w.number("same_as", same);
     }
+    let found = &reading.found;
+    for (name, value) in [("kind", &found.kind), ("legibility", &found.legibility)] {
+        if let Some(value) = value {
+            w.attribute(name, value);
+        }
+    }
     w.raw(">\n<source");
     if let Ok(Value::Object(fields)) = serde_json::to_value(&reading.source) {
         for (name, value) in &fields {
@@ -290,6 +296,35 @@ fn xml_reading(w: &mut Writer, index: usize, reading: &Reading) {
         w.raw("<reason>");
         w.text(reason);
         w.raw("</reason>\n");
+    }
+    // An element for each entry, with the names that the JSON has.
+    let mut entry = |name: &str, fields: &[(&str, &String)]| {
+        w.raw("<");
+        w.raw(name);
+        for (key, value) in fields.iter().filter(|(_, value)| !value.is_empty()) {
+            w.attribute(key, value);
+        }
+        w.raw("/>\n");
+    };
+    for d in &found.unsure {
+        let fields = [("read", &d.read), ("instead", &d.instead), ("why", &d.why)];
+        entry("unsure", &fields);
+    }
+    for v in &found.values {
+        let (label, value) = (("label", &v.label), ("value", &v.value));
+        entry(
+            "value",
+            &[label, value, ("unit", &v.unit), ("series", &v.series)],
+        );
+    }
+    for l in &found.links {
+        entry(
+            "link",
+            &[("from", &l.from), ("to", &l.to), ("words", &l.words)],
+        );
+    }
+    for b in &found.boxes {
+        entry("box", &[("label", &b.label), ("state", &b.state)]);
     }
     w.raw("</reading>\n");
 }
@@ -404,6 +439,10 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
             w.raw(">");
             w.text(text);
             w.raw("</pre>\n");
+        }
+        Item::Figure { spans, .. } if signed(spans) => {
+            xml_spans(w, spans, false);
+            w.raw("\n");
         }
         Item::Figure { spans, size } => {
             w.raw("<figure");
@@ -554,6 +593,11 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
     }
 }
 
+/// Whether a figure is nothing but the sign of a picture that the caller gets.
+fn signed(spans: &[Span<'_>]) -> bool {
+    matches!(spans, [Span::Image { src, .. }] if is_sign(src))
+}
+
 // ---------------------------------------------------------------- HTML
 
 const STYLE: &str = "body{font-family:system-ui,sans-serif;line-height:1.5;max-width:60em;margin:2em auto;padding:0 1em}\
@@ -565,8 +609,13 @@ aside{background:#fff8e0;border:1px solid #e0b000;padding:.2em 1em}p.caption{fon
 fn html(doc: &Document, limit: usize) -> Result<String> {
     let mut w = Writer::new(doc, limit);
     w.raw("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
-    // The page loads nothing and runs nothing, whatever the document says.
-    w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n");
+    // The page loads nothing and runs nothing, whatever the document says. Only the pictures that its
+    // caller asked for can stand beside it.
+    w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; ");
+    if !doc.images.is_empty() {
+        w.raw("img-src 'self' file:; ");
+    }
+    w.raw("style-src 'unsafe-inline'\">\n");
     w.raw("<meta name=\"generator\" content=\"DocTwill\">\n<title>");
     w.text(&doc.metadata.filename);
     w.raw("</title>\n<style>");
@@ -682,7 +731,9 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
         }
         Item::Figure { spans, .. } => {
             w.raw("<figure>");
-            if !spans.is_empty() {
+            if signed(spans) {
+                html_spans(w, spans, false);
+            } else if !spans.is_empty() {
                 w.raw("<figcaption>");
                 html_spans(w, spans, false);
                 w.raw("</figcaption>");
@@ -788,6 +839,12 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 w.raw("</a>");
             }
             Span::Link { text, .. } => html_spans(w, text, cell),
+            Span::Image { alt, src, .. } if is_sign(src) => {
+                w.raw("<img");
+                w.attribute("src", src);
+                w.attribute("alt", alt);
+                w.raw(">");
+            }
             Span::Image { alt, title, .. } => {
                 w.raw("<span class=\"image\"");
                 titled(w, title);
@@ -1201,6 +1258,15 @@ mod tests {
             frame: None,
             same_as: None,
             reason: reason.map(Into::into),
+            found: doctwill_core::Found {
+                kind: Some("form".into()),
+                unsure: vec![doctwill_core::Doubt {
+                    read: "1504".into(),
+                    instead: "1564 & on".into(),
+                    why: String::new(),
+                }],
+                ..Default::default()
+            },
         };
         out.doc.readings.push(reading(ReadStatus::Read, None));
         out.doc.readings.push(reading(
@@ -1219,6 +1285,8 @@ mod tests {
             "<source type=\"page\" page=\"1\"/>",
             "<reading index=\"1\" object=\"picture\" status=\"failed\"",
             "<reason>it is an EMF drawing, which is not rendered</reason>",
+            " kind=\"form\">\n<source",
+            "<unsure read=\"1504\" instead=\"1564 &amp; on\"/>",
             "<p>Typed before the picture.</p>",
             "<section level=\"1\">\n<heading level=\"1\" reading=\"0\">INVOICE 78421</heading>",
             "<p reading=\"0\">Total due: 1,200</p>",

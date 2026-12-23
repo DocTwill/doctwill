@@ -1,6 +1,6 @@
 //! Picture signatures shared by the document router, mail and the decoders.
 //! Weak signatures (in particular TGA and DIB) need a consistent header.
-use super::{le16, le32};
+use super::{archive, be32, dicom, le16, le32, light, workstation};
 use doctwill_core::Format;
 
 pub(crate) fn identify(data: &[u8]) -> Option<Format> {
@@ -23,10 +23,19 @@ pub(crate) fn identify(data: &[u8]) -> Option<Format> {
         (b"8BPS", Psd),
         (b"\xc5\xd0\xd3\xc6", Eps),
         (b"\xd7\xcd\xc6\x9a", Wmf),
+        (b"\x59\xa6\x6a\x95", Ras),
+        (b"\x76\x2f\x31\x01", Exr),
+        (b"\x97JB2\r\n\x1a\n", Jbig2),
+        (b"\x8aMNG\r\n\x1a\n", Png),
+        (b"\x8bJNG\r\n\x1a\n", Png),
+        (b"\xb1\x68\xde\x3a", Pcx),
     ] {
         if data.starts_with(magic) {
             return Some(format);
         }
+    }
+    if let Some(format) = with_header(data) {
+        return Some(format);
     }
     if data.starts_with(&[0x1f, 0x8b, 8]) {
         use std::io::Read;
@@ -98,8 +107,9 @@ pub(crate) fn identify(data: &[u8]) -> Option<Format> {
     {
         return Some(Wmf);
     }
-    if data.starts_with(&[0, 0, 1, 0])
-        && le16(data, 4).is_some_and(|n| n > 0 && 6 + 16 * usize::from(n) <= data.len())
+    // Icons, and the pointers that share their directory
+    if data.starts_with(&[0, 0, 1, 0]) && icons(data)
+        || data.starts_with(&[0, 0, 2, 0]) && icons(data) && first_icon(data)
     {
         return Some(Ico);
     }
@@ -123,16 +133,139 @@ pub(crate) fn identify(data: &[u8]) -> Option<Format> {
         return Some(Pcx);
     }
     if matches!(data,[b'P',b'1'..=b'7',sep,..] if sep.is_ascii_whitespace()) && pnm(data).is_some()
+        || data.starts_with(b"P") && workstation::floats(data).is_some()
     {
         return Some(Pnm);
     }
     if pict_start(data).is_some() {
         return Some(Pict);
     }
+    if workstation::is_xwd(data) {
+        return Some(Xwd);
+    }
     if data.ends_with(b"TRUEVISION-XFILE.\0") || tga(data) {
         return Some(Tga);
     }
-    None
+    if workstation::is_xpm(data) {
+        return Some(Xpm);
+    }
+    if workstation::xbm_head(data).is_some() {
+        return Some(Xbm);
+    }
+    if data.starts_with(&[0x34, 0x12]) && data.get(11) == Some(&255) {
+        return Some(Pic);
+    }
+    if archive::is_gem(data) {
+        return Some(Gem);
+    }
+    if workstation::wbmp_size(data).is_some() {
+        return Some(Wbmp);
+    }
+    archive::is_pix(data).then_some(Pix)
+}
+
+/// Signatures of a few bytes that need a header behind them which makes sense.
+fn with_header(data: &[u8]) -> Option<Format> {
+    use Format::*;
+    let side = |at| be32(data, at).is_ok_and(|n| (1..1 << 20).contains(&n));
+    let turned = |at| le32(data, at).is_some_and(|n| (1..1 << 20).contains(&n));
+    match data {
+        [0x01, 0xda, 0 | 1, 1 | 2, 0, 1..=3, ..] if data.len() > 512 => Some(Sgi),
+        [b'D', b'D', b'S', b' ', 124, 0, 0, 0, ..] if turned(12) && turned(16) => Some(Dds),
+        [b'q', b'o', b'i', b'f', ..] if side(4) && side(8) => Some(Qoi),
+        [b'#', b'?', b'R', b'A' | b'G', ..] => light::is_hdr(data).then_some(Hdr),
+        [b'S', b'D', b'P', b'X', ..] if side(772) && side(776) => Some(Dpx),
+        [b'X', b'P', b'D', b'S', ..] if turned(772) && turned(776) => Some(Dpx),
+        [0x80, 0x2a, 0x5f, 0xd7, ..] if side(200) && side(204) => Some(Cin),
+        [0xd7, 0x5f, 0x2a, 0x80, ..] if turned(200) && turned(204) => Some(Cin),
+        [b'F', b'O', b'R', b'M', ..] => {
+            let kind = data.get(8..12)?;
+            (kind == b"ILBM" || kind == b"PBM ").then_some(Iff)
+        }
+        [b's', b'r', b'c', b'd', b'o', b'c', b'i', b'd', ..] if data.len() > 2048 => Some(Cals),
+        // The first card of the header is as wide as all others.
+        [b'S', b'I', b'M', b'P', b'L', b'E', ..] if data.len() >= 2880 => {
+            (data[8] == b'=' && data[29] == b'T' && data[30..80].is_ascii()).then_some(Fits)
+        }
+        [b'P', b'G', b' ', b'M' | b'L', ..] => archive::pgx_head(data).map(|_| Pgx),
+        _ if dicom::is_dicom(data) => Some(Dcm),
+        _ if data.get(2048..2055) == Some(b"PCD_IPI") => Some(Pcd),
+        _ => None,
+    }
+}
+
+fn icons(data: &[u8]) -> bool {
+    le16(data, 4).is_some_and(|n| n > 0 && 6 + 16 * usize::from(n) <= data.len())
+}
+
+/// Whether the first entry of a directory of pointers names a picture behind the directory.
+fn first_icon(data: &[u8]) -> bool {
+    let count = le16(data, 4).map_or(0, u64::from);
+    let (size, start) = (le32(data, 14), le32(data, 18));
+    data.get(9) == Some(&0)
+        && size.zip(start).is_some_and(|(size, start)| {
+            size >= 40
+                && u64::from(start) >= 6 + 16 * count
+                && u64::from(start) + u64::from(size) <= data.len() as u64
+        })
+}
+
+/// What a picture is that no reader here takes, for the warning about it.
+pub(crate) fn foreign(data: &[u8]) -> Option<&'static str> {
+    const STARTS: [(&[u8], &str); 33] = [
+        (b"AT&TFORM", "a DjVu document"),
+        (b"gimp xcf", "an XCF picture of GIMP"),
+        (b"VCLMTF", "a StarView metafile"),
+        (b"id=ImageMagick", "a MIFF picture of ImageMagick"),
+        (b"BPG\xfb", "a BPG picture"),
+        (b"FLIF", "a FLIF picture"),
+        (b"\0\0\0\x0cJXS \r\n\x87\n", "a JPEG XS picture"),
+        (b"\xff\x10\xff\x50", "a JPEG XS picture"),
+        (b"\x53\x80\xf6\x34", "a Softimage picture"),
+        (b"\xf1\x0040\xbb", "a Maya picture"),
+        (b"LBLSIZE=", "a VICAR picture"),
+        (b"\xab\x01", "a VIFF picture of Khoros"),
+        (b"\xabKTX", "a KTX texture"),
+        (b"PVR\x03", "a PowerVR texture"),
+        (b"\x13\xab\xa1\x5c", "an ASTC texture"),
+        (
+            b"\0\0\0\x12\0\0\0\x08\0\0\0\x02\0\0\0\x02",
+            "a BRender picture",
+        ),
+        (b"\x52\xcc", "a Utah RLE picture"),
+        (b"DVI \xb5\x9d", "a Cintel picture"),
+        (b"\0MRM", "the raw data of a camera"),
+        (b"FUJIFILMCCD-RAW", "the raw data of a camera"),
+        (b"IIRO", "the raw data of a camera"),
+        (b"IIRS", "the raw data of a camera"),
+        (b"MMOR", "the raw data of a camera"),
+        (b"IIU\0", "the raw data of a camera"),
+        (b"FOVb", "the raw data of a camera"),
+        (b"II\x1a\0\0\0HEAPCCDR", "the raw data of a camera"),
+        (b"\xffWPC", "a WordPerfect picture"),
+        (b"\x1bP", "a Sixel picture"),
+        (b"%!PS", "a PostScript drawing"),
+        (b"BEGMF", "a CGM drawing"),
+        (b"FWS", "a Flash film"),
+        (b"CWS", "a Flash film"),
+        (b"%PDF-", "a PDF file"),
+    ];
+    if data.starts_with(b"RIFF") {
+        return match data.get(8..12)? {
+            b"ACON" => Some("an animated pointer"),
+            [b'C', b'D', b'R' | b'T', ..] => Some("a CorelDRAW drawing"),
+            b"AVI " => Some("a video"),
+            _ => None,
+        };
+    }
+    if data.get(4..8) == Some(b"ftyp") {
+        return Some(match data.get(8..11)? {
+            b"crx" => "the raw data of a camera",
+            _ => "a video or a picture of a kind that DocTwill does not know",
+        });
+    }
+    let known = STARTS.iter().find(|(start, _)| data.starts_with(start));
+    known.map(|(_, name)| *name)
 }
 
 // "P1 3 open faults" and "P7 Washer" are ordinary text. A Netpbm

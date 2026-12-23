@@ -29,6 +29,8 @@ pub(super) const GAP: f32 = 0.4;
 const FEW: usize = 16;
 /// A word, or a part of one, that tells something has as many letters.
 const SHORT: usize = 3;
+/// So many letters with their own shapes prove a line that has no other ones.
+const PROVEN: usize = 8;
 /// The largest table for a text and its shapes. A line of text is smaller.
 const TABLE: usize = 300_000;
 
@@ -566,10 +568,15 @@ impl Row {
             to[i] = pair.unwrap_or(to[i + 1]);
         }
         let shapes = |part: Range<usize>| to[part.end].saturating_sub(from[part.start]);
+        // Where many letters have their own shapes and none has another one, a capital
+        // that looks otherwise than its small letter says nothing.
+        let proven = told.iter().filter(|told| **told == 2).count();
+        let sure = proven >= PROVEN && !told.contains(&-2);
         for word in self.words() {
             let long = word.len();
-            let told: i32 = told[word.clone()].iter().sum();
-            let own = told * 2 >= -(long as i32) || long < SHORT;
+            let told = &told[word.clone()];
+            let own = told.iter().sum::<i32>() * 2 >= -(long as i32) || long < SHORT;
+            let own = own || sure;
             if !own || shapes(word.clone()) * 4 < long {
                 continue;
             }

@@ -183,6 +183,7 @@ struct Open<'a> {
     pictures: usize,
     /// How many text-bearing shapes/diagrams the part had before the element began.
     shapes: usize,
+    marks: usize,
     cut: bool,
 }
 
@@ -306,6 +307,8 @@ fn hidden_objects(
     let mut reader = Tags::new(xml, true);
     let (mut open, mut edits): (Vec<Open<'_>>, Vec<_>) = (Vec::new(), Vec::new());
     let (mut pictures, mut shapes, mut holders) = (0usize, 0usize, 0usize);
+    // References to notes and comments in shapes. Nobody sees a note whose mark nobody sees.
+    let mut marks = 0usize;
     let (mut taken_pictures, mut taken_shapes) = (0usize, 0usize);
     let (mut textbox_depth, mut deleted_depth) = (0usize, 0usize);
     let mut in_t = false;
@@ -353,14 +356,12 @@ fn hidden_objects(
                 if element.cut {
                     let has_pic = pictures > element.pictures;
                     let has_shape = !media && shapes > element.shapes;
-                    if has_pic || has_shape {
+                    let has_mark = !media && marks > element.marks;
+                    if has_pic || has_shape || has_mark {
                         edits.push((element.start..end, String::new()));
                         if deleted_depth == 0 {
-                            if has_pic {
-                                taken_pictures += 1;
-                            } else {
-                                taken_shapes += 1;
-                            }
+                            taken_pictures += usize::from(has_pic);
+                            taken_shapes += usize::from(has_shape && !has_pic);
                         }
                     }
                 }
@@ -414,6 +415,11 @@ fn hidden_objects(
             "relIds" if !media && deleted_depth == 0 => shapes += 1,
             "txbxContent" | "textbox" | "txBody" if !empty => textbox_depth += 1,
             "del" | "moveFrom" if !empty => deleted_depth += 1,
+            "footnoteReference" | "endnoteReference" | "commentReference" if textbox_depth > 0 => {
+                marks += 1;
+            }
+            // A sign of a symbol font
+            "sym" if textbox_depth > 0 && deleted_depth == 0 => shapes += 1,
             "t" if !empty && textbox_depth > 0 => in_t = true,
             _ if media && MEDIA.contains(&name) => pictures += 1,
             "docPr" if says_hidden(tag) => {
@@ -483,6 +489,7 @@ fn hidden_objects(
                 start,
                 pictures,
                 shapes,
+                marks,
                 cut: own_cut,
             });
         }

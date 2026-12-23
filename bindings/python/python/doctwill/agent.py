@@ -1165,13 +1165,20 @@ def read_agent(path, *, include_workflows=False, sheet_mode="tables", ocr=None):
     ext = path.suffix.lower()
     if sheet_mode != "tables" and ext not in {".xlsx", ".xlsm"}:
         raise ValueError("physical rows require XLSX or XLSM")
-    doc = Loader(
+    loader = Loader(
         include_workflows=include_workflows,
         include_formulas=True,
         include_table_cells=True,
         image_references=ext == ".pdf",
         ocr=None if ext == ".pptx" else ocr,
-    ).load(path)
+    )
+    if ext in {".ods", ".xls"}:
+        from .layout import _held
+
+        # As in the passages of ingest(), the links on the cells of a worksheet give their words alone.
+        doc, _ = loader._noted(path.name, _held(path), False)
+    else:
+        doc = loader.load(path)
     if ext in {".xlsx", ".xlsm"}:
         from .layout import _digest, _sheets
 

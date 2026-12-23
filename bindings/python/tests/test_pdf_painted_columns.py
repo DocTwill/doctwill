@@ -326,6 +326,105 @@ def test_figures_of_a_lower_group_stay_out_of_the_row_above(tmp_path):
     ), text
 
 
+def test_the_title_of_a_page_is_no_row_of_the_right_one_of_two_tables(tmp_path):
+    """The title is painted right before the names of the right table. As a row of it that table would reach over the
+    left one, and come first."""
+    east = [
+        ("Tugs", "26", "15"),
+        ("Ferries", "373", "319"),
+        ("Barges", "42", "34"),
+        ("Trawlers", "213", "193"),
+    ]
+    west = [
+        ("Yachts", "16", "10"),
+        ("Dredgers", "24", "18"),
+        ("Tankers", "377", "287"),
+        ("Cutters", "81", "250"),
+    ]
+    titles = t(83, 69, "Ships in the east", 12, b"F2") + t(330, 69, "Ships in the west", 12, b"F2")
+    heads = b"".join(
+        t(x, 91, text)
+        for x, text in (
+            (42, "Kind"),
+            (233, "2019"),
+            (272, "2020"),
+            (322, "Class"),
+            (497, "2019"),
+            (550, "2020"),
+        )
+    )
+    # The rows of the two do not stand on one line.
+    left = by_column(east * 3, [42, 252, 291], 114)
+    names = b"".join(t(322, 107 + 16 * i, name) for i, (name, *_) in enumerate(west * 4))
+    figures = b"".join(
+        right(x, 107 + 16 * i, row[c]) for c, x in ((1, 517), (2, 570)) for i, row in enumerate(west * 4)
+    )
+    content = left + t(255, 47, "Harbour report", 14, b"F2") + names + figures + heads + titles
+    text = load(tmp_path, content)
+    found = rows(text)
+    assert ["Ferries", "373", "319"] in found and ["Tankers", "377", "287"] in found, text
+    order = [text.find(word) for word in ("# Harbour report", "# Ships in the east", "Tugs", "Yachts")]
+    assert -1 < order[0] < order[1] < order[2] < order[3], text
+
+
+def test_an_address_on_a_page_with_joined_columns_is_a_link(tmp_path):
+    """The file gives no area for these words. The first view of the page makes links of them, and so does the page."""
+    names = [
+        ("Entrance", "141"),
+        ("Gradual", "30"),
+        ("Offertory", "569"),
+        ("Communion", "262"),
+        ("Final", "300"),
+    ]
+    content = (
+        t(90, 60, "Vicar: Ann Moore", 10, b"F2")
+        + t(90, 74, "Tel: 555 0134, Email: ann.moore@harbour.example (Rest day: Friday)", 10)
+        + t(90, 104, "Churchwarden: Sue Leaney", 10, b"F2")
+        + t(90, 118, "Tel: 555 0171, Email: leaney@harbour.example", 10)
+        + t(90, 150, "Hymns this morning", 14, b"F2")
+        + by_column(names, [90, 260], 190)
+    )
+    text = load(tmp_path, content)
+    assert ["Gradual", "30"] in rows(text), text
+    for address in ("ann.moore@harbour.example", "leaney@harbour.example"):
+        assert f"Email: [{address}](mailto:{address})" in text, text
+
+
+def test_the_name_of_a_section_does_not_part_a_table_from_the_names_of_its_columns(tmp_path):
+    """The names of the sections are painted last, and the years are in larger type than the rows."""
+    parts = [
+        ("Waste (t)", "849,321", "967,988", "1,031,569"),
+        ("Share of each", "0.17", "0.19", "0.24"),
+        ("Used again", "35.65%", "43.40%", "36.66%"),
+        ("Buried", "44.90%", "42.38%", "35.50%"),
+        ("In store", "19.45%", "14.22%", "27.85%"),
+    ]
+    tops = [132, 146, 180, 195, 212]
+    years = b"".join(t(x, 102, year, 9) for x, year in ((240, "2013"), (320, "2014"), (400, "2015")))
+    figures = b"".join(
+        right(x, top, row[c], 8)
+        for c, x in ((1, 262), (2, 342), (3, 422))
+        for top, row in zip(tops, parts, strict=True)
+    )
+    names = b"".join(t(72, top, row[0], 8) for top, row in zip(tops, parts, strict=True))
+    sections = t(72, 120, "What is made", 8) + t(72, 169, "Where it goes", 8)
+    text = load(
+        tmp_path, t(150, 64, "Table 7. Waste of the harbour", 9, b"F2") + years + figures + names + sections
+    )
+    found = rows(text)
+    assert found[0] == ["", "2013", "2014", "2015"], text
+    kinds = [row[0] for row in found if row[0].strip("- ")]
+    assert kinds == [
+        "What is made",
+        "Waste (t)",
+        "Share of each",
+        "Where it goes",
+        "Used again",
+        "Buried",
+        "In store",
+    ]
+
+
 def test_a_plot_does_not_change_the_order_of_the_columns_below_it(tmp_path):
     """The text of the page is painted first, then a plot above both columns and the axis of another one in the left
     column. No order of the paint and no order by place fits, so the page keeps the one that it had."""

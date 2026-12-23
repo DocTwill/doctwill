@@ -80,6 +80,12 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    #[cfg(test)]
+    pub fn sample(shown: bool) -> Self {
+        let (way, media) = (Way::Up, [0., 0., 600., 800.]);
+        Self { way, shown, media }
+    }
+
     fn matrix(&self) -> Matrix {
         let [x1, y1, x2, y2] = self.media;
         let (b, c, e, f) = match self.way {

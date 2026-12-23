@@ -29,8 +29,8 @@ def test_the_numbers_of_the_pages_stay_out():
     body = (
         rf"{{\header\pard\s1 The plan\par {page}\par}}"
         rf"{{\footer\pard Page {page} of {field('NUMPAGES', '30')}\par}}"
-        r"\pard\s1 Scope\par\pard Page 22\par "
-        rf"\sect{{\footerf\pard\s1 {page}\par}}"
+        r"\facingp\pard\s1 Scope\par\pard Page 22\par "
+        rf"\sect\titlepg{{\footerf\pard\s1 {page}\par}}"
         rf"{{\footerl {left}\pard\par}}{{\footerr {right}\pard\par}}"
         rf"{{\headerf {first}\pard Edition 7, page {page}\par 2012\par}}"
         r"\pard Text\par"
@@ -44,6 +44,62 @@ def test_the_numbers_of_the_pages_stay_out():
         "Edition 7, page",
         "2012",
     ]
+
+
+def told(*sections, facing=False):
+    """What the headers and footers of these sections say. The words of each stand in the file as `Kind number`."""
+    body = "".join(
+        r"\sect\sectd " * (n > 0)
+        + (r"\titlepg " if first else "")
+        + "".join(rf"{{\{kind}\pard {kind} {n}\par}}" for kind in kinds.split())
+        + rf"\pard Text {n}\par"
+        for n, (first, kinds) in enumerate(sections)
+    )
+    lines = load((r"\facingp " if facing else "") + r"\sectd " + body).content.split("\n\n")
+    assert lines[: len(sections)] == [f"Text {n}" for n in range(len(sections))]
+    return lines[len(sections) :]
+
+
+EVERY = "headerl headerr headerf footerl footerr footerf"
+
+
+@pytest.mark.parametrize(
+    "sections, facing, shown",
+    [
+        ([(False, EVERY)], False, ["headerr 0", "footerr 0"]),
+        ([(True, EVERY)], False, ["headerr 0", "headerf 0", "footerr 0", "footerf 0"]),
+        ([(False, EVERY)], True, ["headerl 0", "headerr 0", "footerl 0", "footerr 0"]),
+        ([(True, "header headerf"), (False, "header headerf")], False, ["header 0", "headerf 0", "header 1"]),
+        # A section without a header of its own shows that of the section before it.
+        ([(False, "headerf"), (False, ""), (True, "footerf")], False, ["headerf 0", "footerf 2"]),
+        ([(False, "headerf"), (True, "headerf"), (False, "headerf")], False, ["headerf 1"]),
+        ([(False, "headerf"), (False, "headerf")], False, []),
+    ],
+)
+def test_headers_that_no_page_shows_stay_out(sections, facing, shown):
+    assert told(*sections, facing=facing) == shown
+
+
+def test_word_repeats_the_settings_of_a_section():
+    """Behind a field, and inside of a header without what the section said about its first page"""
+    again = r"\sectd\linex0 "
+    page = field("PAGE", "3") + again
+    first = rf"{{\headerf\pard First {page}\par}}"
+    doc = load(rf"\sectd\titlepg{{\headerr\pard Plan {page}\par}}{first}\pard Text {page}more\par")
+    assert doc.content.split("\n\n") == ["Text 3more", "Plan", "First"]
+    # Without a new `\sectd`, a section is like the one before it.
+    doc = load(rf"\sectd\titlepg\pard One\par\sect {first}\pard Two\par")
+    assert doc.content.split("\n\n") == ["One", "Two", "First"]
+    doc = load(rf"\sectd\titlepg\pard One\par\sect\sectd {first}\pard Two\par")
+    assert doc.content.split("\n\n") == ["One", "Two"]
+
+
+def test_a_header_that_no_page_shows_names_no_columns():
+    names = table([NAMES])
+    doc = load(header(names, kind="headerf") + table(VALUES[:2]))
+    assert "Patient" not in doc.content and doc.tables[0]["header_rows"] == []
+    doc = load(r"\titlepg " + header(names, kind="headerf") + table(VALUES[:2]))
+    assert doc.tables[0]["headers"] == list(NAMES)
 
 
 NAMES = ("Patient", "Visit", "Dose (mg)", "Weight (kg)")

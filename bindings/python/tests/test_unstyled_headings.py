@@ -99,7 +99,7 @@ def test_numbers_below_the_same_number_have_one_level():
 
 
 def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
-    styles = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    styles = style("H", 0, BOLD + '<w:sz w:val="40"/>')
     rows = [
         ("Quay", "", '<w:pStyle w:val="H"/>'),
         ("Cranes", ITALIC + BOLD),
@@ -115,6 +115,9 @@ def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
         "## Piles",
         "### Wood",
     ]
+    # A style that looks like the text says nothing about what stands above what.
+    found = depths(*rows, styles=style("H", 0, ""))
+    assert found == {"Quay": 1, "Cranes": 1, "Piles": 1, "Wood": 2}
 
 
 def style(name, level, look, place=""):
@@ -134,6 +137,55 @@ BLACK = '<w:color w:val="000000"/>'
 STYLES = style("Large", 0, BOLD + LARGE) + style("Blue", 1, BOLD + BLUE) + style("Plain", 2, ITALIC + BOLD)
 
 
+LARGER, MIDDLE, GREEN = '<w:sz w:val="40"/>', '<w:sz w:val="28"/>', '<w:color w:val="00AA00"/>'
+
+
+def test_a_chapter_that_is_set_by_hand_stands_above_the_sections_of_the_last_one():
+    rows = [
+        ("Quay", "", '<w:pStyle w:val="Large"/>'),
+        ("Piles", "", '<w:pStyle w:val="Blue"/>'),
+        ("Wood", "", '<w:pStyle w:val="Plain"/>'),
+        # As loud as those of level 2, louder than they are, and louder than all
+        ("Hooks", BOLD + GREEN),
+        ("Cranes", BOLD + MIDDLE),
+        ("Ropes", "", '<w:pStyle w:val="Plain"/>'),
+        ("Roads", BOLD + LARGER),
+        # Quieter than all that stand above it
+        ("Gates", "", '<w:pStyle w:val="Blue"/>'),
+        ("Lamps", UNDERLINED),
+    ]
+    found = depths(*[part for row in rows for part in (row, TEXT)], styles=STYLES)
+    assert found == {
+        "Quay": 1,
+        "Piles": 2,
+        "Wood": 3,
+        "Hooks": 2,
+        "Cranes": 2,
+        "Ropes": 3,
+        "Roads": 1,
+        "Gates": 2,
+        "Lamps": 3,
+    }
+
+
+def test_the_sections_of_a_chapter_that_is_set_by_hand_stand_below_it():
+    """A style for headings that serves for a letterhead says little about the chapters."""
+    office = ("Harbour office", "", '<w:pStyle w:val="Note"/>')
+    rows = [("RESULTS", BOLD + LARGE), ("Piles", BOLD), ("Cranes", BOLD), ("SOURCES", BOLD + LARGE)]
+    found = depths(office, *[part for row in rows for part in (row, TEXT)], styles=style("Note", 0, ""))
+    assert found == {"Harbour office": 1, "RESULTS": 1, "Piles": 2, "Cranes": 2, "SOURCES": 1}
+
+
+def test_what_stands_between_two_numbers_belongs_to_the_first():
+    names = ["1. Quay", "Questions", "2. Piles", "Answers", "Stage 3: Cranes", "3. Roads", "Sources"]
+    found = depths(*[part for name in names for part in ((name, BOLD), TEXT)])
+    # The last one has no number behind it, and `Stage 3` counts by itself.
+    assert found == dict.fromkeys(names, 1) | {"Questions": 2, "Answers": 2}
+    deep = ["1. Quay", "1.1 Wood", "Questions", "1.2 Iron", "Answers"]
+    found = depths(*[part for name in deep for part in ((name, BOLD), TEXT)])
+    assert (found["1.1 Wood"], found["Questions"], found["1.2 Iron"]) == (2, 3, 2)
+
+
 def test_a_line_that_looks_like_the_headings_of_a_style_has_their_level():
     """An author who does not know the style copies its look."""
     rows = [
@@ -146,8 +198,8 @@ def test_a_line_that_looks_like_the_headings_of_a_style_has_their_level():
         ("Gates", BOLD),
     ]
     found = depths(*[part for row in rows for part in (row, TEXT)], styles=STYLES)
-    # What looks like none of them stands below the last one that the file states.
-    assert found == {"Quay": 1, "Piles": 2, "Wood": 3, "Iron": 3, "Cranes": 2, "Roads": 1, "Gates": 4}
+    # What looks like none of them stands beside the last one that is as loud.
+    assert found == {"Quay": 1, "Piles": 2, "Wood": 3, "Iron": 3, "Cranes": 2, "Roads": 1, "Gates": 2}
 
 
 @pytest.mark.parametrize("last", [("Harbour board", "", '<w:pStyle w:val="Large"/>'), None])
@@ -188,6 +240,63 @@ def test_numbers_that_follow_each_other_have_one_level(names):
     assert {found[name] for name in names} == {3}, found
 
 
+def test_a_number_that_is_missing_in_a_row_of_headings():
+    """Two lines that only stand in the middle are none by themselves."""
+    row = [("I. Quay", "", CENTRED), ("II. Piles", "", CENTRED), ("III. Cranes", BOLD), ("IV. Roads", BOLD)]
+    assert headings(MORE, *[part for line in row for part in (line, TEXT)]) == [
+        f"# {name}" for name, *_ in row
+    ]
+    assert not headings(MORE, *[part for line in row[:2] for part in (line, TEXT)])
+    # The file states the others.
+    quay, roads = (
+        ("1. Quay", "", '<w:pStyle w:val="Large"/>'),
+        ("3. Roads", "", '<w:pStyle w:val="Large"/>'),
+    )
+    assert depths(quay, TEXT, "2. Piles", MORE, roads, TEXT, styles=STYLES)["2. Piles"] == 1
+    for other in ["(2) Piles", "4. Piles", "2. Piles: all of them are made of wood"]:
+        assert len(depths(quay, TEXT, other, MORE, roads, TEXT, styles=STYLES)) == 2
+    # Nobody can tell which of two lines is meant.
+    twice = ["2. Piles", MORE, "2. Cranes", MORE]
+    assert set(depths(quay, TEXT, *twice, roads, TEXT, styles=STYLES)) == {"1. Quay", "3. Roads"}
+
+
+@pytest.mark.parametrize("sign", ["{}.", "{})", "({})"])
+def test_plain_lines_with_numbers_that_each_name_a_text(sign):
+    names = [f"{sign.format(at)} {name}" for at, name in enumerate(["Scope", "Terms", "Fees", "Ends"], 1)]
+    rows = [part for name in names for part in (name, TEXT)]
+    assert headings(MORE, *rows) == ["# " + name for name in names]
+    # Too few, a row that does not begin here, and steps with a text only below the last one
+    assert not headings(MORE, *rows[:4])
+    assert not headings(MORE, *rows[2:])
+    assert not headings(MORE, *names, TEXT)
+    # One of four may be a sentence.
+    rows[2] = names[1] + " are what both sides have signed."
+    assert headings(MORE, *rows) == ["# " + name for at, name in enumerate(names) if at != 1]
+    rows[4] = names[2] + " are paid in the month after that."
+    assert not headings(MORE, *rows)
+
+
+def test_a_sentence_that_goes_on_in_the_next_line_is_no_title():
+    rows = [
+        "(1) Will change the depth of the water at",
+        "the northern quay, or that of the river above the bridge, in the course of the next year;",
+        "(2) Will take more than one half of the",
+        "stone that the harbour office keeps for the repair of the quay and of the roads behind it;",
+        "(3) Would close the road to the quay for a",
+        "week or longer, whichever of the two harbours is open to large ships on the same days.",
+    ]
+    assert not headings(MORE, *rows)
+
+
+def test_numbered_lines_are_a_kind_of_their_own():
+    """Other lines in the same faint look name nothing."""
+    names = [("Ann Doe", ITALIC), "Harbour master", ("Bob Roe", ITALIC), "Head of works"]
+    rows = [part for name in ("3. Piles", "5. Cranes", "7. Roads") for part in ((name, ITALIC), TEXT)]
+    assert headings(MORE, *rows, *names, TEXT) == ["# 3. Piles", "# 5. Cranes", "# 7. Roads"]
+    plain = [(row[0].split(". ")[1], *row[1:]) if isinstance(row, tuple) else row for row in rows]
+    assert not headings(MORE, *plain, *names, TEXT)
+
+
 def test_two_kinds_of_numbers_do_not_share_their_levels():
     rows = [("Rules", BOLD + '<w:sz w:val="48"/>')]
     for roman in ("I.", "II.", "III."):
@@ -208,9 +317,9 @@ def test_a_heading_right_above_a_row_of_numbers_names_the_row():
     rows = ["1. Piles", TEXT, "2. Cranes", "A. Ropes", TEXT, "B. Hooks", TEXT, "3. Roads", "C. Gates", TEXT]
     numbers, letters = ("1. Piles", "2. Cranes", "3. Roads"), ("A. Ropes", "B. Hooks", "C. Gates")
     assert found(*rows) == dict.fromkeys(numbers, 1) | dict.fromkeys(letters, 2)
-    # Nobody can say whether `Roads` stands beside `Harbour` or below `1. Piles`.
+    # `Roads` stands below `1. Piles`, since the row goes on behind it.
     rows = ["Harbour", "1. Piles", TEXT, "Roads", TEXT, "2. Cranes", MORE]
-    assert set(found(*rows).values()) == {1}
+    assert found(*rows) == {"Harbour": 1, "1. Piles": 1, "Roads": 2, "2. Cranes": 1}
     # A row that begins elsewhere, and one below a text
     assert set(found("None", "4. Piles", TEXT, "5. Cranes", MORE).values()) == {1}
     assert set(found("Survey", TEXT, "1. Piles", TEXT, "2. Cranes", MORE).values()) == {1}
@@ -326,6 +435,42 @@ def test_the_title_of_a_document_may_end_with_a_stop():
     assert headings(TEXT, (title, BOLD), MORE) == []
 
 
+def test_a_title_over_several_lines_may_end_with_a_stop():
+    title = [("RULES", BOLD, CENTRED), ("for the use of the library and its garden.", BOLD, CENTRED)]
+    found, fees = headings(("No. 248", BOLD), *title, *[TEXT, MORE] * 3, ("Fees", BOLD, CENTRED), TEXT)
+    assert found.replace("<br>", " ") == "# RULES for the use of the library and its garden."
+    assert fees == "# Fees"
+
+
+def test_a_long_title_in_capitals_at_the_head_of_a_document_is_no_text():
+    title = (
+        "LIST OF THE REGULATIONS OF THE HARBOUR ADMINISTRATION THAT THE COUNCIL WITHDREW IN THE COURSE OF THE "
+        "FINANCIAL YEAR"
+    )
+    authors = ("Ann Doe and Bob Roe", "", CENTRED)
+    assert headings((title, "", CENTRED), authors, *[TEXT, MORE] * 3) == ["# " + title]
+    # Further down it needs a text of its own.
+    assert not headings(MORE, (title, "", CENTRED), authors, *[TEXT, MORE] * 3)
+
+
+def test_a_line_that_is_louder_than_a_bold_text_names_it():
+    text = ("The lender has to send these papers to the harbour office.", BOLD)
+    rest = ["A plan of the quay", *[TEXT, MORE] * 3]
+    for look in (BOLD + LARGE, BOLD + CAPITALS):
+        assert headings(MORE, ("Papers", look), text, *rest) == ["# Papers"]
+    assert not headings(MORE, ("Papers", BOLD), text, *rest)
+    # The next line of a title is no text.
+    assert not headings(MORE, ("Papers", BOLD + LARGE), ("The lender", BOLD), *rest)
+
+
+def test_the_last_line_of_a_title_that_names_a_text():
+    title, look = "A study of quays", BOLD + LARGE
+    rows = [(title, look), ("Abstract", look), TEXT, ("Methods", look), MORE]
+    assert headings(*rows) == [f"# {title}", "# Abstract", "# Methods"]
+    # Where no other line looks so, both are the title.
+    assert len(headings(*rows[:3], MORE)) == 1
+
+
 def test_names_in_the_middle_below_a_title_are_not_as_loud_as_it_is():
     names = [(name, "", CENTRED) for name in ("Ann Doe", "School of the harbour", "March 2025")]
     assert headings(("A study of quays", BOLD, CENTRED), *names, TEXT, MORE) == ["# A study of quays"]
@@ -405,6 +550,17 @@ def test_the_title_of_a_table_of_contents_with_bold_entries(gap):
     # The page of a long entry stands on the next line.
     entries[1:1] = [("5. Repair of the harbour", BOLD + LARGE)]
     assert headings(TEXT, *entries, TEXT) == []
+
+
+def test_the_title_of_a_table_of_contents_at_the_head_of_a_document():
+    title = ("Harbour plan", BOLD + LARGER, CENTRED)
+    entries = ["1. Quay\t3", "2. Piles\t4", "3. Roads\t5", "4. Gates\t6"]
+    contents, chapter = ("Contents", BOLD + LARGE), ("Second part", BOLD + LARGE)
+    found = headings(title, "Town of Quay", contents, *entries, TEXT)
+    assert [line.strip("# ") for line in found] == ["Harbour plan", "Contents"]
+    # A line between the entries is one of them.
+    found = headings(title, "Town of Quay", contents, *entries, chapter, *entries, TEXT)
+    assert [line.strip("# ") for line in found] == ["Harbour plan", "Contents"]
 
 
 def test_what_only_has_the_shape_of_the_name_of_a_part():

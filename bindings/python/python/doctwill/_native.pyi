@@ -1,7 +1,7 @@
 import os
 from collections.abc import Callable, Iterator
 from os import PathLike
-from typing import IO, Any, TypeAlias
+from typing import IO, Any, Literal, TypeAlias
 
 def _video_sample(data: bytes, query: dict[str, Any]) -> dict[str, Any]: ...
 def count_tokens(text: str) -> int: ...
@@ -171,7 +171,7 @@ class Loader:
         self, name: str | PathLike[str], data: bytes, size: int
     ) -> tuple[Document, _Packets, list[str]]: ...
     def _noted(
-        self, name: str | PathLike[str], data: bytes
+        self, name: str | PathLike[str], data: bytes, notes: bool = True
     ) -> tuple[Document, list[tuple[int | tuple[str, str], str]]]: ...
     def _inputs(self, path: str | PathLike[str]) -> _InputFiles: ...
     def __init__(
@@ -188,6 +188,7 @@ class Loader:
         max_media_bytes: int | None = None,
         max_pixels: int | None = None,
         extract_images: bool = False,
+        readings: dict[str, str | dict[str, Any]] | None = None,
         image_references: bool = False,
         estimate_ocr: bool = False,
         location_markers: bool = False,
@@ -207,6 +208,7 @@ class Loader:
         timeout: int = 60,
         encoding: str | None = None,
         table_style: str = "minimal_html",
+        math: Literal["text", "latex"] = "text",
     ) -> None: ...
     def load(self, path: str | PathLike[str]) -> Document: ...
     def to_png(

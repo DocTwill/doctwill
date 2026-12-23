@@ -24,6 +24,8 @@ _WORD = re.compile(r"[^\W_]{2,}")
 # parentheses, so a bracket that opens no link is given up at the next bracket or parenthesis: a text of many
 # brackets takes time in proportion to its length, where a label read up to any `]` took its square.
 _LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)")
+# What is left of a link whose label has brackets of its own, such as `[[12]](https://...)`, without its label
+_TARGET = re.compile(r"(?<=\])\((?:[^()]|\([^()]*\))*\)")
 _SIGNS = re.compile(r"^#{1,6} ", re.MULTILINE)
 # Scripts that write words without spaces between them, by the start of their letters' Unicode names.
 _UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
@@ -205,7 +207,7 @@ def _flat(text):
 def _plain(text):
     """Text without Markdown links, emphasis, heading marks and tags of raised figures, on one line."""
     if "](" in text:
-        text = _LINK.sub(r"\1", text)
+        text = _TARGET.sub("", _LINK.sub(r"\1", text))
     if "<su" in text:
         text = _plain_scripts(text)
     return " ".join(text.replace("*", " ").replace("#", " ").split())

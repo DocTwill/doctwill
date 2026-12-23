@@ -20,43 +20,68 @@ fn column<'g, 'a>(g: &'g Group<'a>) -> Option<Vec<&'g Piece<'a>>> {
     Some(lines)
 }
 
-/// Whether a block has labels only, each on a line of its own.
+/// How many lines a label in a column of labels has at most.
+const LINES: usize = 3;
+
+/// The labels of a column, each with its lines. The last line of a label ends in a colon. What has none above
+/// it are the first lines of the label, or a title.
+fn split<'s, 'g, 'a>(lines: &'s [&'g Piece<'a>]) -> Option<Vec<&'s [&'g Piece<'a>]>> {
+    let labels: Vec<_> = lines.split_inclusive(|p| named(p)).collect();
+    let mut all = labels.iter();
+    let label = |l: &&[&Piece]| l.len() <= LINES && l.last().is_some_and(|p| named(p));
+    (labels.len() > 1 && all.all(label)).then_some(labels)
+}
+
+/// Whether a block has labels only.
 fn labels(g: &Group) -> bool {
-    let mut lines = g.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
-    lines.clone().nth(1).is_some() && lines.all(named) && column(g).is_some()
+    column(g).is_some_and(|lines| split(&lines).is_some())
 }
 
 /// Parts the labels at the end of a block from the title above them. Two labels are needed.
 fn titled(mut g: Group) -> (Group, Option<Group>) {
-    let label = |r: &&Row| {
-        let mut lines = r.cells.iter().flat_map(|c| &c.lines);
-        r.cells.len() == 1 && lines.all(|p| named(p) && p.level())
-    };
-    let from = g.rows.len() - g.rows.iter().rev().take_while(label).count();
-    if g.axis != 0 || g.head > 0 || from == 0 || g.rows.len() - from < 2 {
+    let level = |r: &Row| r.cells.len() == 1 && r.cells[0].lines.iter().all(Piece::level);
+    let label = |r: &Row| r.cells[0].lines.iter().all(named);
+    // From the last line up: where the labels begin, how many there are, and the lines above without a colon.
+    let (mut from, mut own, mut above) = (g.rows.len(), 0, 0);
+    for (i, row) in g.rows.iter().enumerate().rev() {
+        match level(row) {
+            true if label(row) => (from, own, above) = (i, own + 1, 0),
+            true if own > 0 && above + 1 < LINES => above += 1,
+            _ => break,
+        }
+    }
+    if g.axis != 0 || g.head > 0 || from == 0 || own < 2 {
         return (g, None);
+    }
+    if labels(&g) {
+        return (Group::of(0, g.rows), None);
     }
     let labels = Group::of(0, g.rows.split_off(from));
     (Group::of(0, g.rows), Some(labels))
 }
 
-/// Whether the first of these fields is the label of the second one, which has several lines: a label of a
-/// few lines, of which only the last one ends in a colon, and the first one stands beside the first line of
-/// the text. A text before a field of one line is itself the name of that field.
+/// Whether a field is a label: only its last line ends in a colon.
+fn label(c: &Cell) -> bool {
+    let mut lines = c.lines.iter().map(named).rev();
+    lines.next() == Some(true) && !lines.any(|named| named)
+}
+
+/// Whether the first of these fields is the label of the second one, and one of them has several lines: a
+/// label of a few lines, of which the first one stands beside the first line of the text. A text before a
+/// field of one line is itself the name of that field.
 pub(super) fn before(fields: &[Cell]) -> bool {
-    const LINES: usize = 4;
-    let label = |c: &Cell| {
-        let mut lines = c.lines.iter().map(named).rev();
-        lines.next() == Some(true) && !lines.any(|named| named)
-    };
     let [name, text, rest @ ..] = fields else {
         return false;
     };
-    text.lines.len() > 1
-        && name.lines.len() <= LINES.min(text.lines.len())
+    // All lines of a field can have gone to the ones beside it.
+    let (Some(from), Some(first)) = (name.lines.first(), text.lines.first()) else {
+        return false;
+    };
+    (text.lines.len() > 1 || name.lines.len() > 1)
+        && name.lines.len() <= LINES
         && label(name)
         && !text.lines.last().is_some_and(named)
-        && level(&name.lines[0], &text.lines[0])
+        && level(from, first)
         && name.x1 <= text.x0
         && rest.first().is_none_or(|c| c.lines.len() > 1 || label(c))
 }
@@ -65,7 +90,7 @@ pub(super) fn before(fields: &[Cell]) -> bool {
 /// label, and what stands behind it is none.
 pub(super) fn form(g: &Group) -> bool {
     let rows = || g.rows.iter().filter(|r| r.cells.len() > 1);
-    let label = |c: &Cell| c.lines.len() == 1 && named(&c.lines[0]);
+    let label = |c: &Cell| c.lines.len() <= LINES && label(c);
     let own = rows()
         .filter(|r| label(&r.cells[0]) && !label(&r.cells[1]))
         .count();
@@ -85,67 +110,106 @@ fn goes_on(above: &Piece, line: &Piece, right: f32) -> bool {
     let share = word.chars().count() as f32 / b.chars().count().max(1) as f32;
     let full = above.x1 + 0.25 * above.em + share * (line.x1 - line.x0) > right;
     let small = word.chars().find(|c| c.is_alphanumeric());
-    full && (a.trim_end().ends_with(['-', '\u{ad}']) || small.is_some_and(char::is_lowercase))
+    // An address begins in small letters wherever it stands.
+    let address = word.contains('@') || word.contains("://") || word.starts_with("www.");
+    full && !address
+        && (a.trim_end().ends_with(['-', '\u{ad}']) || small.is_some_and(char::is_lowercase))
+}
+
+/// The line of a column that stands beside a piece to its left.
+fn beside_piece(p: &Piece, lines: &[&Piece]) -> Option<usize> {
+    let at = lines.partition_point(|line| line.y > p.y && !level(line, p));
+    let line = lines.get(at)?;
+    (level(line, p) && line.x0 >= p.x1).then_some(at)
+}
+
+/// Whether the lines of a label are one text, if its value stands beside the first of them: they are nearer to
+/// each other than the labels are, or the second one begins in small letters or beside a line that goes on
+/// with the value. A label can have no colon.
+fn whole(label: &[&Piece], lines: &[&Piece], (pitch, right): (f32, f32)) -> bool {
+    label.windows(2).all(|w| {
+        let (a, b) = (w[0], w[1]);
+        let drop = a.y - b.y;
+        let small = || {
+            let text = b.text();
+            let first = text.chars().find(|c| c.is_alphanumeric());
+            first.is_some_and(char::is_lowercase)
+        };
+        let value = || {
+            let (a, b) = (beside_piece(a, lines)?, beside_piece(b, lines)?);
+            (b == a + 1).then(|| goes_on(lines[a], lines[b], right))
+        };
+        drop <= 1.6 * a.em.max(b.em) && (drop <= 0.85 * pitch || small() || value() == Some(true))
+    })
 }
 
 /// For each label the number of the line beside it, if these lines are the values of the labels: more than
 /// half of the labels have one, and two at least. The first line stands beside a label or below one. No line
-/// beside a label goes on with a sentence, and not all of them are labels.
-fn values(labels: &[&Piece], lines: &[&Piece]) -> Option<Vec<Option<usize>>> {
+/// beside a label goes on with a sentence, and not all of them are labels. The value of a label of several
+/// lines stands beside the first one; if it stands beside the last one only, those above are titles, which come
+/// apart here.
+fn values<'s, 'g, 'a>(
+    labels: &'s [&'g Piece<'a>],
+    lines: &[&Piece],
+) -> Option<Vec<(&'s [&'g Piece<'a>], Option<usize>)>> {
     let (top, first) = (labels.first()?, lines.first()?);
-    if labels.len() < 2 || !labels.iter().all(|p| named(p)) {
-        return None;
-    }
+    let labels = split(labels)?;
     if first.y > top.y && !level(first, top) || lines.iter().all(|p| named(p)) {
         return None;
     }
     let right = lines.iter().map(|p| p.x1).fold(f32::MIN, f32::max);
-    let mut at = 0;
+    let drops = labels.windows(2);
+    let drops = drops.filter_map(|w| Some(w[0].last()?.y - w[1].first()?.y));
+    let pitch = drops.fold(f32::MAX, f32::min);
     let mut found = Vec::with_capacity(labels.len());
-    for label in labels {
-        while lines
-            .get(at)
-            .is_some_and(|p| p.y > label.y && !level(p, label))
-        {
-            at += 1;
+    let mut last = None;
+    for &label in &labels {
+        let (name, above) = label.split_last()?;
+        let title = above.iter().all(|p| beside_piece(p, lines).is_none())
+            && !above.is_empty()
+            && beside_piece(name, lines).is_some();
+        let label = match title {
+            true => {
+                found.extend(above.chunks(1).map(|line| (line, None)));
+                std::slice::from_ref(name)
+            }
+            false if !whole(label, lines, (pitch, right)) => return None,
+            false => label,
+        };
+        let own = beside_piece(label[0], lines);
+        let own = own.filter(|&at| label.iter().all(|p| lines[at].x0 >= p.x1));
+        if let Some(at) = own {
+            // A line in large type can be level with two labels, and nothing tells whose value it is. The
+            // fields of a row can have their lines in another order than from the top.
+            if last >= Some(at) || at > 0 && goes_on(lines[at - 1], lines[at], right) {
+                return None;
+            }
+            last = Some(at);
         }
-        let own = lines
-            .get(at)
-            .filter(|p| level(p, label) && p.x0 >= label.x1);
-        // A line in large type can be level with two labels, and nothing tells whose value it is.
-        let is_taken = own.is_some() && found.iter().flatten().last() == Some(&at);
-        if is_taken || own.is_some() && at > 0 && goes_on(lines[at - 1], lines[at], right) {
-            return None;
-        }
-        found.push(own.map(|_| at));
+        found.push((label, own));
     }
-    let own = found.iter().flatten().count();
+    let own = found.iter().filter(|(_, at)| at.is_some()).count();
     (own > 1 && 2 * own > labels.len()).then_some(found)
 }
 
-/// Rows of a label and its value. A value of several lines goes on to the next label.
-fn rows<'a>(labels: Vec<Piece<'a>>, lines: Vec<Piece<'a>>, at: &[Option<usize>]) -> Vec<Row<'a>> {
+/// The rows of a label and its value for a column of labels and the column to its right. A value of several
+/// lines goes on to the next label.
+fn paired<'a>(names: &[&Piece<'a>], lines: &[&Piece<'a>]) -> Option<Vec<Row<'a>>> {
+    let found = values(names, lines)?;
     // The next label with a value ends each of them.
-    let ends = at.iter().flatten().skip(1).copied();
+    let ends = found.iter().filter_map(|(_, at)| *at).skip(1);
     let mut ends = ends.chain([lines.len()]);
-    let mut lines = lines.into_iter();
+    let own = |lines: &[&Piece<'a>]| Cell::of(lines.iter().map(|&p| p.clone()).collect());
     let mut from = 0;
-    let row = |(label, at): (Piece<'a>, &Option<usize>)| {
-        let mut cells = vec![Cell::of(vec![label])];
+    let row = |(label, at): &(&[&Piece<'a>], Option<usize>)| {
+        let mut cells = vec![own(label)];
         if let Some(end) = at.and_then(|_| ends.next()) {
-            cells.push(Cell::of(lines.by_ref().take(end - from).collect()));
+            cells.push(own(&lines[from..end]));
             from = end;
         }
         Row { cells }
     };
-    labels.into_iter().zip(at).map(row).collect()
-}
-
-/// The rows of a label and its value for a column of labels and the column to its right.
-fn paired<'a>(names: &[&Piece<'a>], lines: &[&Piece<'a>]) -> Option<Vec<Row<'a>>> {
-    let at = values(names, lines)?;
-    let own = |lines: &[&Piece<'a>]| lines.iter().map(|&p| p.clone()).collect();
-    Some(rows(own(names), own(lines), &at))
+    Some(found.iter().map(row).collect())
 }
 
 /// Parts a row of two fields, a column of labels and one of values, into the rows that the page shows.
@@ -296,6 +360,146 @@ mod tests {
     }
 
     #[test]
+    fn a_label_can_have_several_lines() {
+        let last = |labels: &[(&str, f32)], lines: &[(&str, f32)]| {
+            read(labels, lines).map(|rows| rows[1..].join(" / "))
+        };
+        let boat = [
+            "The Club looks at the wood of",
+            "each boat before the first ice",
+        ];
+        let lines = [
+            ("Mary Stone", 700.),
+            (boat[0], 680.),
+            (boat[1], 668.),
+            ("555 1234", 640.),
+        ];
+        let own = "Work of the year: | The Club looks at the wood of each boat before the first ice / Telephone: | 555 1234";
+        // Its lines are nearer to each other than the labels are.
+        let labels = [
+            ("Name:", 700.),
+            ("Work of", 680.),
+            ("the year:", 668.),
+            ("Telephone:", 640.),
+        ];
+        assert_eq!(last(&labels, &lines).as_deref(), Some(own));
+        // As far apart as the labels, the second one begins in small letters, or beside a line that goes on.
+        let near = [
+            ("Mary Stone", 692.),
+            (boat[0], 680.),
+            (boat[1], 668.),
+            ("555 1234", 640.),
+        ];
+        let labels = [
+            ("Name:", 692.),
+            ("Work of", 680.),
+            ("the year:", 668.),
+            ("Telephone:", 640.),
+        ];
+        assert_eq!(last(&labels, &near).as_deref(), Some(own));
+        let labels = [
+            ("Name:", 692.),
+            ("Arbeit im", 680.),
+            ("Winter:", 668.),
+            ("Telefon:", 640.),
+        ];
+        assert!(
+            last(&labels, &near).is_some_and(|rows| rows.starts_with("Arbeit im Winter: | The"))
+        );
+        let other = [
+            ("Mary Stone", 692.),
+            ("Lake Road", 680.),
+            ("88 metres", 668.),
+            ("555 1234", 640.),
+        ];
+        assert_eq!(last(&labels, &other), None);
+        // A label has three lines at most, and no wide gap.
+        let labels = [
+            ("Name:", 700.),
+            ("Work", 680.),
+            ("of", 668.),
+            ("the", 656.),
+            ("year:", 644.),
+            ("Day:", 620.),
+        ];
+        assert_eq!(last(&labels, &lines), None);
+        let labels = [
+            ("Name:", 700.),
+            ("Work of", 660.),
+            ("the year:", 640.),
+            ("Telephone:", 600.),
+        ];
+        let far = [("Mary Stone", 700.), (boat[0], 660.), ("555 1234", 600.)];
+        assert_eq!(last(&labels, &far), None);
+    }
+
+    #[test]
+    fn a_title_between_labels_has_no_value() {
+        let labels = [
+            ("Boat:", 700.),
+            ("Owner", 680.),
+            ("Name:", 666.),
+            ("Telephone:", 652.),
+        ];
+        let lines = [("Heron", 700.), ("Mary Stone", 666.), ("555 1234", 652.)];
+        let rows = [
+            "Boat: | Heron",
+            "Owner",
+            "Name: | Mary Stone",
+            "Telephone: | 555 1234",
+        ];
+        assert_eq!(read(&labels, &lines).unwrap(), rows);
+        // Before the first label too, though it stands near to it.
+        let labels = [("Owner", 680.), ("Name:", 666.), ("Telephone:", 652.)];
+        assert_eq!(read(&labels, &lines[1..]).unwrap(), rows[1..]);
+    }
+
+    #[test]
+    fn a_column_of_labels_finds_its_values() {
+        // The labels are painted first, below a text of their own.
+        let read = |labels: &[(&str, f32)]| {
+            let lines = [
+                ("Mary Stone", 640.),
+                ("The Club looks at the wood of", 620.),
+                ("each boat before the first ice", 608.),
+            ];
+            let spans = |texts: &[(&str, f32)], x: f32| -> Vec<_> {
+                let texts = texts.iter().enumerate();
+                texts.map(|(i, &(t, y))| run(t, x, y, 5., i)).collect()
+            };
+            let (left, right) = (spans(labels, 72.), spans(&lines, 200.));
+            let blocks = [&left, &right].map(|p| super::super::paint::groups(pieces(p).unwrap()));
+            let groups = beside(blocks.into_iter().flatten().collect());
+            let text = |r: &Row| {
+                r.cells
+                    .iter()
+                    .map(cell_text)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+            groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .map(text)
+                .collect::<Vec<_>>()
+        };
+        let form = [("Name:", 640.), ("Work of", 620.), ("the year:", 608.)];
+        let rows = [
+            "Name: | Mary Stone",
+            "Work of the year: | The Club looks at the wood of each boat before the first ice",
+        ];
+        assert_eq!(read(&form), rows);
+        let text = [
+            ("Every owner gets", 700.),
+            ("a sheet in the", 688.),
+            ("spring and sends", 676.),
+            ("it back in May.", 664.),
+        ];
+        let read = read(&[&text[..], &form].concat());
+        assert!(read.ends_with(&rows.map(String::from)), "{read:?}");
+    }
+
+    #[test]
     fn a_line_that_two_labels_claim_belongs_to_none() {
         // The type of the dash is so large that it is level with two labels.
         let labels = [("Boat:", 700.), ("Captain:", 688.), ("Pier:", 676.)];
@@ -313,7 +517,7 @@ mod tests {
         let left = pieces(&labels).unwrap();
         let [left, right] = [&left, &right].map(|p| p.iter().collect::<Vec<_>>());
         assert!(level(left[1], right[1]) && level(left[2], right[1]));
-        assert_eq!(values(&left, &right), None);
+        assert!(values(&left, &right).is_none());
     }
 
     #[test]
@@ -356,8 +560,20 @@ mod tests {
             (value, 700.)
         ]));
         assert!(!stands(&[(&["Purpose:"], 688.), (text, 700.)]));
+        // A field whose lines have gone to the ones beside it.
+        let spans = [
+            run("Purpose of", 72., 700., 5., 0),
+            run("the visit:", 72., 688., 5., 1),
+        ];
+        let name = Cell::of(pieces(&spans).unwrap());
+        assert!(!before(&[name.clone(), Cell::of(Vec::new())]));
+        assert!(!before(&[Cell::of(Vec::new()), name]));
         assert!(!stands(&[(&["Purpose"], 700.), (text, 700.)]));
         assert!(!stands(&[(&["Purpose:"], 700.), (&text[..1], 700.)]));
+        assert!(stands(&[
+            (&["Purpose of", "the visit:"], 700.),
+            (&text[..1], 700.)
+        ]));
         assert!(!stands(&[
             (&["Purpose:"], 700.),
             (&["Day", "of the visit:"], 700.)
@@ -387,6 +603,13 @@ mod tests {
         assert_eq!(read(&labels, &[&above[..], &whole].concat()), None);
         let second = [("Day:", 700.), ("Hour:", 680.), ("Place:", 660.)];
         assert_eq!(read(&labels, &second), None);
+        // Labels that are painted in another order than from the top.
+        let turned = [labels[0], labels[2], labels[1]];
+        assert_eq!(read(&turned, &whole), None);
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            read(&labels, &order.map(|i| whole[i]));
+            read(&order.map(|i| labels[i]), &whole);
+        }
         // A sentence goes on from line to line.
         let sentence = [
             ("The pilots of the town meet", 700.),
@@ -394,6 +617,14 @@ mod tests {
             ("ket every year", 660.),
         ];
         assert_eq!(read(&labels, &sentence), None);
+        // An address begins in small letters too, and is as wide as the line above leaves room.
+        let address = [
+            ("The Pilots", 700.),
+            ("mary@harbour.example", 680.),
+            ("555 1234", 660.),
+        ];
+        let rows = read(&labels, &address).unwrap();
+        assert_eq!(rows[1], "Address: | mary@harbour.example");
         // Names with a line that is no label.
         let names = [("Name:", 700.), ("Address", 680.), ("Telephone:", 660.)];
         assert_eq!(read(&names, &whole), None);

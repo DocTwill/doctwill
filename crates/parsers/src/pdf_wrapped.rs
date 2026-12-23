@@ -238,6 +238,9 @@ struct Torn {
     below: bool,
     /// The second part begins a line of the next page, and nothing goes on with the first one.
     turned: bool,
+    /// The sheets of a booklet hold them, see [`sheet`], and the text of the first one does not go on
+    /// with the next one.
+    folded: bool,
 }
 
 impl Torn {
@@ -276,7 +279,8 @@ impl Torn {
             }
             _ => false,
         };
-        (self.alike && self.small == 0 && self.turned && is_shown).then_some(2)
+        let goes_on = self.small == 0 && self.turned && !self.folded;
+        (self.alike && goes_on && is_shown).then_some(2)
     }
 }
 
@@ -286,6 +290,24 @@ struct Claim {
     first: usize,
     /// One of them stands on the page of the second part.
     beside: bool,
+}
+
+/// The two page numbers on a sheet that can be one of a booklet: their sum is the same on all of them,
+/// as 36 and 25, 26 and 35, 34 and 27. They are all that stands in the lowest or the highest row.
+fn sheet(rows: &[Row]) -> Option<(u32, u32)> {
+    let number = |text: &str| text.parse::<u32>().ok().filter(|_| text.len() <= 4);
+    let two = |row: &Row| {
+        let words = row.spans.iter().flat_map(|s| s.text.split_whitespace());
+        let words: Vec<&str> = words.take(3).collect();
+        let &[a, b] = &words[..] else {
+            return None;
+        };
+        let (a, b) = number(a).zip(number(b))?;
+        (a.abs_diff(b) > 1).then_some((a, b))
+    };
+    let lowest = rows.iter().min_by(|a, b| a.y.total_cmp(&b.y));
+    let highest = rows.iter().max_by(|a, b| a.y.total_cmp(&b.y));
+    lowest.and_then(two).or_else(|| highest.and_then(two))
 }
 
 /// Two words of which the first one ends as another word behind the second one.
@@ -730,6 +752,9 @@ pub(super) struct Wrapped {
     starts: HashSet<String>,
     /// The places of both kinds, see [`mark`].
     marks: HashSet<u64>,
+    /// The page numbers of sheets, see [`sheet`], and how often each sum of them comes.
+    sheets: HashMap<usize, (u32, u32)>,
+    sums: HashMap<u32, u32>,
     /// Words with hyphens inside a line, in lower case, and how often.
     compounds: BTreeMap<String, u32>,
     /// Pairs as "vor- und" inside a line, in lower case, and how often. The end of
@@ -767,6 +792,10 @@ impl Wrapped {
         let rows = rows(spans);
         if rows.len() > MAX_ROWS {
             return;
+        }
+        if let Some((a, b)) = sheet(&rows).filter(|_| !self.sheets.contains_key(&page)) {
+            self.sheets.insert(page, (a, b));
+            *self.sums.entry(a + b).or_default() += 1;
         }
         // From the top of the page. The lower lines of one row can stand below the next one.
         let mut pieces: Vec<Piece> = rows.iter().flat_map(pieces).collect();
@@ -1142,6 +1171,17 @@ impl Wrapped {
             Source::Page { page } => *page,
             _ => 0,
         };
+        // The last page of a sheet goes on with the first one of the next sheet, if it has the next number.
+        let folded = |from: &Source, to: &Source, is_last: bool| {
+            let numbers = |source: &Source| {
+                let two = self.sheets.get(&page(source))?;
+                (self.sums.get(&(two.0 + two.1))? > &1).then_some(two)
+            };
+            match (numbers(from), numbers(to)) {
+                (Some((_, last)), Some((first, _))) => !is_last || last + 1 != *first,
+                (from, to) => from.or(to).is_some(),
+            }
+        };
         let marks = ['*', '_'];
         let mut out = Vec::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -1168,7 +1208,7 @@ impl Wrapped {
             let after = doc.blocks[i + 1..].iter();
             let after = after.filter(|b| b.kind != Kind::Image);
             let far = if out.len() < MOST_FAR { FAR } else { BETWEEN };
-            let mut small = 0;
+            let (mut small, mut texts) = (0, 0);
             for (between, next) in after.take(1 + far).enumerate() {
                 let pages = page(&next.source).saturating_sub(page(&block.source));
                 if pages > 1 && between > BETWEEN {
@@ -1177,6 +1217,10 @@ impl Wrapped {
                 let Some(second) = doc.content.get(next.start..next.end) else {
                     continue;
                 };
+                // Only page numbers stand between the two.
+                let is_last = texts == 0;
+                let number = |c: char| c.is_ascii_digit() || c.is_whitespace();
+                texts += usize::from(!second.chars().all(number));
                 let words = second.trim_start().trim_start_matches(marks);
                 if next.kind != Kind::Text || !words.starts_with(char::is_lowercase) {
                     continue;
@@ -1212,6 +1256,7 @@ impl Wrapped {
                 out.push(Torn {
                     below: self.marks.contains(&below),
                     turned: pages == 1 && is_open && self.starts.contains(&right),
+                    folded: folded(&block.source, &next.source, is_last),
                     left: pair.clone(),
                     right,
                     hyphen: hyphen.clone(),

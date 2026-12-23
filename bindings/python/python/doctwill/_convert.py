@@ -28,6 +28,7 @@ __all__ = [
 
 TextOutput = Literal["markdown", "md", "text", "txt", "html", "xml", "json"]
 Layer = Literal["content", "scope", "detail", "relation"]
+Math = Literal["text", "latex"]
 Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "limit", "failed"]
 Source = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
 
@@ -102,6 +103,15 @@ class Embedding(_Span):
     text: str
 
 
+class Chunks(list):
+    """The chunks of one document. With ``extract_images=True``, ``images`` holds its pictures, each once, as
+    ``images`` of ``ingest()`` gives them. A chunk names those that stand in it in ``packet["images"]``."""
+
+    def __init__(self, chunks=(), images=()):
+        super().__init__(chunks)
+        self.images: list[dict[str, Any]] = list(images)
+
+
 class Chunk(TypedDict):
     """One passage, ready for a model and an encoder.
 
@@ -127,6 +137,7 @@ class Converted:
 
     Output is a string or a list of chunks on success. For failed, unsupported
     and over-limit inputs the output is None and warnings explain the problem.
+    With extract_images=True the list of chunks has the pictures in `images`.
     """
 
     path: str
@@ -224,6 +235,13 @@ def _chunking(output: str, size: object, layers: object) -> tuple[int, tuple[str
     if unknown:
         raise ValueError(f"Unknown layer {unknown[0]!r}. Choose from {', '.join(LAYERS)}.")
     return size, tuple(dict.fromkeys(name.strip().lower() for name in chosen))
+
+
+def _structured(output: str, macros: object, images: object) -> None:
+    """Some options add data that only chunks and json have a place for."""
+    for name, wanted in (("include_macro_source", macros), ("extract_images", images)):
+        if wanted and output not in ("chunks", "json"):
+            raise ValueError(f"{name} needs to='chunks' or to='json'")
 
 
 def _source(source: object) -> tuple[str, str | None, bytes | None]:
@@ -532,6 +550,9 @@ def _read(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    extract_images=False,
+    readings=None,
+    math="text",
 ):
     """Read one file. Returns (status, output, notes, format) or raises the reader's exception."""
     # Without OCR, a note on a picture says how to read its text.
@@ -549,7 +570,18 @@ def _read(
                 loader._admit(os.path.getsize(path))  # type: ignore[arg-type]
                 data = Path(path).read_bytes()  # type: ignore[arg-type]
             result = _one(
-                name, data, size, ocr, video, max_video_seconds, max_video_calls, include_macro_source, limits
+                name,
+                data,
+                size,
+                ocr,
+                video,
+                max_video_seconds,
+                max_video_calls,
+                include_macro_source,
+                limits,
+                extract_images,
+                readings,
+                math,
             )
             notice = None
         else:
@@ -561,6 +593,8 @@ def _read(
             )
             raise kind("; ".join(result.warnings) or f"{name} could not be read")
         chunks = [_chunk(packet, name, layers) for packet in result.chunks]
+        if extract_images:
+            chunks = Chunks(chunks, result.images)
         notes = ([notice] if notice else []) + result.warnings
         return result.status, chunks, _notes(notes, hint), result.format
     if parsed is None:
@@ -582,6 +616,13 @@ def _read(
     return status, text, notes, doc.metadata["format"]
 
 
+def _math(math, output):
+    """The reader's setting for formulas. Only Markdown and passages have LaTeX."""
+    if math != "text" and output not in ("markdown", "chunks"):
+        raise ValueError(f"math={math!r} needs to='markdown' or to='chunks'")
+    return math
+
+
 @overload
 def convert(
     source: Source,
@@ -594,6 +635,9 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    extract_images: bool = False,
+    readings: dict[str, str | dict[str, Any]] | None = None,
+    math: Math = "text",
     limits: Mapping[str, int] | None = None,
 ) -> str: ...
 @overload
@@ -608,6 +652,9 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    extract_images: bool = False,
+    readings: dict[str, str | dict[str, Any]] | None = None,
+    math: Math = "text",
     limits: Mapping[str, int] | None = None,
 ) -> list[Chunk]: ...
 def convert(
@@ -621,6 +668,9 @@ def convert(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    extract_images=False,
+    readings=None,
+    math="text",
     limits=None,
 ):
     """Convert one local path, byte string or binary stream.
@@ -646,13 +696,24 @@ def convert(
     include_macro_source adds the VBA source of macro workbooks to chunks and
     json. Source code can hold passwords, server names and paths.
 
+    math says how markdown and chunks have the formulas of a PDF. "latex"
+    writes LaTeX between dollar signs where the reader is sure of a formula.
+    The default is the text of the page, as in every other output.
+
     limits changes reading limits by the names that Loader gives them, for
     example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
+
+    extract_images adds the pictures of the document to json, as `images`, and
+    to the list of chunks, as its attribute `images`. The text has a sign such
+    as ![a pump](img-3f9c2a81b04d.png) where a picture stands. For another
+    output, use Loader(extract_images=True) and the render() of its document.
+
+    readings gives back what you have read in these pictures, for any output:
+    a string or a dictionary with `text` for each id.
     """
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
-    if include_macro_source and output not in ("chunks", "json"):
-        raise ValueError("include_macro_source needs to='chunks' or to='json'")
+    _structured(output, include_macro_source, extract_images)
     limits = _limits(limits)
     # The OCR setting means what it means for Loader; a wrong one stops here, before any reading.
     loader = Loader(
@@ -662,6 +723,9 @@ def convert(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        extract_images=extract_images,
+        readings=readings,
+        math=_math(math, output),
         **limits,
     )
     name, path, data = _source(source)
@@ -680,6 +744,9 @@ def convert(
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
+            extract_images=extract_images,
+            readings=readings,
+            math=math,
         )
     except (DocumentError, LimitError, UnsupportedFormatError) as exc:
         raise _explain(exc, name) from None
@@ -769,6 +836,9 @@ def convert_all(
     workers=None,
     max_batch_bytes=None,
     include_macro_source=False,
+    extract_images=False,
+    readings=None,
+    math="text",
     limits=None,
 ) -> Iterator[Converted]:
     """Yield one Converted result per input in order, with options as for convert().
@@ -784,8 +854,7 @@ def convert_all(
     """
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
-    if include_macro_source and output not in ("chunks", "json"):
-        raise ValueError("include_macro_source needs to='chunks' or to='json'")
+    _structured(output, include_macro_source, extract_images)
     limits = _limits(limits)
     loader = Loader(
         **_OPTIONS.get(output, {}),
@@ -794,9 +863,13 @@ def convert_all(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        extract_images=extract_images,
+        readings=readings,
+        math=_math(math, output),
         **limits,
     )
     workers = _workers(ocr, workers, video)
+    pictures = {"extract_images": True} if extract_images else {}
     chunk_size = size if output == "chunks" else None
     try:
         stream = _parsed(source, loader, workers, max_batch_bytes, chunk_size, True)
@@ -812,7 +885,17 @@ def convert_all(
                 label = Path(name).name or name
                 try:
                     status, result, notes, fmt = _read(
-                        label, None, None, output, size, chosen, loader, ocr, parsed, limits
+                        label,
+                        None,
+                        None,
+                        output,
+                        size,
+                        chosen,
+                        loader,
+                        ocr,
+                        parsed,
+                        limits,
+                        **pictures,
                     )
                 except Exception as exc:  # noqa: BLE001 - one file never ends the run
                     yield _failed(name, exc)

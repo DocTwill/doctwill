@@ -1522,10 +1522,15 @@ fn pages_and_mails_that_only_show_pictures_say_that_ocr_may_help() {
             "{name}"
         );
     }
-    // Words beside a picture or of its own, a dot that counts visits, or
-    // nothing at all are no scan.
+    // What somebody wrote about a picture shows on no page.
+    let doc = read("alt.html", "<img src=\"a.png\" alt=\"Floor plan\">");
+    assert_eq!(doc.content, "![Floor plan](a.png)");
+    assert_eq!(
+        doc.warnings,
+        ["No text in the document: only pictures. OCR may be required."]
+    );
+    // Words beside a picture, a dot that counts visits, or nothing at all are no scan.
     for (name, text) in [
-        ("alt.html", "<img src=\"a.png\" alt=\"Floor plan\">"),
         ("text.html", "<p>Plan</p><img src=\"a.png\">"),
         ("dot.html", "<img src=\"t.gif\" width=\"1\" height=\"1\">"),
         ("text.rtf", r"{\rtf1\ansi Plan{\pict\pngblip 89504e47}}"),
