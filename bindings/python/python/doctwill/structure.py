@@ -22,6 +22,7 @@ _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
 # The ASCII characters that a text which one of these three matches can begin with.
 _BEGINS = frozenset("ABCINPSVabcinpsv0123456789")
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
+_DIGITS = re.compile(r"(\d+)")
 # Leaders of a list of contents, and three numbers in a row.
 _LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
 # An entry of a contents list ends in its page, which a tab or a row of signs sets off from the title.
@@ -577,7 +578,7 @@ def _scope_label(source):
 
 def _shape(text):
     """The words of a text around its numbers: a running header or footer has one shape on every page."""
-    return tuple(re.split(r"\d+", _clean(text)))
+    return tuple(_DIGITS.split(_clean(text))[::2])
 
 
 def _furniture(graph):
@@ -596,18 +597,45 @@ def _furniture(graph):
             pages.setdefault(b.source["page"], []).append(b)
     if len(pages) < 3:
         return set()
+
+    def parted(text):
+        parts = _DIGITS.split(_clean(text))
+        return tuple(parts[::2]), [int(n) for n in parts[1::2]]
+
+    # Most texts stand between others of their page. They count only if the same words frame three pages,
+    # so that the texts at the ends of the pages are taken first.
+    known, framed, ends = {}, {}, {}
+    for page, blocks in pages.items():
+        count = len(blocks)
+        first = next((i for i in range(count) if any(map(str.isalpha, blocks[i].text))), None)
+        if first is None:
+            continue
+        last = next(i for i in reversed(range(count)) if any(map(str.isalpha, blocks[i].text)))
+        head, foot = ends[page] = min(first + 1, last), max(first + 1, last)
+        for b in itertools.chain(blocks[:head], blocks[foot:]):
+            if len(b.text) <= 200:
+                known[b.id] = found = parted(b.text)
+                framed.setdefault(found[0], set()).add(page)
+    framed = {shape for shape, on in framed.items() if len(on) > 2}
+    if not framed:
+        return set()
+    starts = {shape[0][:1] for shape in framed}
+
+    def may_be(text):
+        # A blank or a mark can stand before the words. A shape that begins with a number has no words there.
+        c = text[0]
+        return c in starts or c in "*_#" or c.isspace() or ("" in starts and c.isdecimal())
+
     seen = {}
     for page, blocks in pages.items():
-        lettered = [i for i, b in enumerate(blocks) if any(c.isalpha() for c in b.text)]
+        head, foot = ends.get(page, (0, len(blocks)))
         for i, b in enumerate(blocks):
-            if len(b.text) > 200:
-                continue
-            above = bool(lettered) and lettered[0] < i
-            below = bool(lettered) and lettered[-1] > i
-            place = "head" if below and not above else "foot" if above and not below else ""
-            parts = re.split(r"(\d+)", _clean(b.text))
-            shape, numbers = tuple(parts[::2]), [int(n) for n in parts[1::2]]
-            seen.setdefault(shape, {}).setdefault(page, (numbers, place))
+            found = known.get(b.id)
+            if found is None and len(b.text) <= 200 and may_be(b.text):
+                found = parted(b.text)
+            if found and found[0] in framed:
+                place = "head" if i < head else "foot" if i >= foot else ""
+                seen.setdefault(found[0], {}).setdefault(page, (found[1], place))
     out = set()
     for shape, found in seen.items():
         if len(found) < 3:
