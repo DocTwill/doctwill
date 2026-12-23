@@ -1091,6 +1091,9 @@ pub struct PdfDocument {
     /// a point, from the same pass. `None` until it has run, and for a
     /// document of one page.
     running_text_size: Mutex<Option<f32>>,
+    /// Modified by DocTwill: the fonts in which its pages show programs, from
+    /// the same pass.
+    program_fonts: Mutex<std::sync::Arc<HashSet<String>>>,
     /// Document-wide article threads (`/Threads`), parsed once. Reading-order
     /// resolution consults them per page, and parsing walks the whole page
     /// tree — so without this the cost per page scaled with the document.
@@ -1856,6 +1859,7 @@ impl PdfDocument {
             running_band: Mutex::new(None),
             running_turned: Mutex::default(),
             running_text_size: Mutex::new(None),
+            program_fonts: Default::default(),
             article_threads_cache: std::sync::OnceLock::new(),
             output_intent_cmyk_profile_cache: Mutex::new(None),
             accumulated_warnings: Mutex::new(Vec::new()),
@@ -11401,6 +11405,8 @@ impl PdfDocument {
                 .get_or_insert(signatures);
             // Modified by DocTwill: the size of the text goes with them.
             *self.running_text_size.lock_or_recover() = *source.running_text_size.lock_or_recover();
+            let fonts = source.program_fonts.lock_or_recover().clone();
+            *self.program_fonts.lock_or_recover() = fonts;
         }
     }
 
@@ -16523,6 +16529,7 @@ impl PdfDocument {
         // Modified by DocTwill: letters per size, to half a point, over every
         // page, for the size of the text of the document.
         let mut sizes = crate::NumberMap::<i32, usize>::default();
+        let mut fonts = crate::pipeline::converters::ProgramFonts::default();
         for pi in 0..page_count {
             let Some((page, reusable)) = read(pi).0 else {
                 continue;
@@ -16547,6 +16554,7 @@ impl PdfDocument {
             }
             // The header pass uses raw runs, before postprocess_spans.
             let body = &spans[..body_len(spans)];
+            fonts.look(body);
             let vertical = Self::page_is_vertical(body);
             // Require that the page has CONTENT outside the chrome band(s)
             // before counting band spans as candidate artifacts. Otherwise, a
@@ -16702,6 +16710,7 @@ impl PdfDocument {
         *self.running_turned.lock_or_recover() = std::sync::Arc::new(turned);
         let most = sizes.into_iter().max_by_key(|&(size, n)| (n, size));
         *self.running_text_size.lock_or_recover() = most.map(|(size, _)| size as f32 / 2.0);
+        *self.program_fonts.lock_or_recover() = std::sync::Arc::new(fonts.of_programs());
         Ok(signatures)
     }
 
@@ -20720,7 +20729,8 @@ impl PdfDocument {
         Self::apply_rtl_logical_order_to_ordered_spans(&mut ordered_spans, from_right);
 
         // Step 8: Use pipeline converter with tables
-        let converter = MarkdownOutputConverter::new();
+        let fonts = self.program_fonts.lock_or_recover().clone();
+        let converter = MarkdownOutputConverter::new().with_program_fonts(fonts);
         let markdown = converter.convert_with_tables(&ordered_spans, &tables, &pipeline_config)?;
 
         Ok(Self::join_soft_hyphen_wraps(&markdown))
