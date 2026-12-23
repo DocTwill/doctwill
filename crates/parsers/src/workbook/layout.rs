@@ -1094,10 +1094,37 @@ impl<'a> Reader<'a, '_> {
         }
         let (header, merges) = self.as_loaded(table, first);
         let (texts, rows) = header.read(&merges, 0, None);
-        let names = first + rows.first()? - 1..first + rows.last()?;
-        let found =
-            names.start > first && (names.end == end || names.end > end && form(names.start));
-        (found && !divides(table, first..names.start, names.end, &texts)).then_some(names)
+        let mut names = first + rows.first()? - 1..first + rows.last()?;
+        let form = names.start > first && form(names.start);
+        let found = names.end == end || names.end > end && form;
+        if !found || divides(table, first..names.start, names.end, &texts) {
+            return None;
+        }
+        while !form && names.start > first && self.over_columns(table, names.start - 1) {
+            names.start -= 1;
+        }
+        (names.start > first).then_some(names)
+    }
+
+    /// Whether a line above the names tells about some of the columns, so that each passage needs it above
+    /// them: a text in it is merged over several columns and not over all, or stands alone further right
+    /// than the first one. Amounts, and labels with their values, tell about the whole table.
+    fn over_columns(&self, table: &Table<'_>, at: usize) -> bool {
+        let (line, all) = (&table.lines[at], table.columns.len());
+        let wide = |cell: &Cell| {
+            let area = self.sheet.merge(cell);
+            area.map_or(1, |area| table.places(area).len())
+        };
+        let label = |cell: &Cell| self.sheet.plain(cell).trim_end().ends_with([':', '：']);
+        let field = |pair: &[Cell]| label(&pair[0]) && !label(&pair[1]);
+        let alone = match line.cells {
+            [only] => only.column > table.columns[0] && wide(only) < all,
+            _ => false,
+        };
+        let part = |cell: &Cell| (2..all).contains(&wide(cell));
+        header_like(line)
+            && !line.cells.windows(2).any(field)
+            && (alone || line.cells.iter().any(part))
     }
 
     /// The lines from this one on and their merged cells as the rules of `load()` see them.

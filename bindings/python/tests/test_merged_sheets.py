@@ -749,6 +749,7 @@ GOODS = ["Code", "Goods", "Brand", "Lot", "Count", "Price"]
         ),
         # Sums of the whole list
         ([["Goods received", 15, "Goods sold", 7, "Lost", 0]], []),
+        ([["Goods received", None, 15, "Goods sold", None, 7]], ["A1:B1", "D1:E1"]),
         # The name of the list and its day
         ([["List of goods in the yards of the harbour", None, None, "12 May", None, None]], []),
     ],
@@ -761,6 +762,35 @@ def test_lines_above_the_names_do_not_join_them(tmp_path, above, merges):
     assert " | ".join(GOODS) in [line for block in found for line in block]
     texts = "\n".join(line for block in found for line in block)
     assert all(str(text) in texts for row in above for text in row if text is not None)
+
+
+@pytest.mark.parametrize(
+    ("above", "merges", "names"),
+    [
+        (
+            ["Address: 4 Quay Road", None, None, "The paper mill", None, None],
+            ["A1:C1", "D1:F1"],
+            [
+                *(f"Address: 4 Quay Road {name}" for name in GOODS[:3]),
+                *(f"The paper mill {name}" for name in GOODS[3:]),
+            ],
+        ),
+        # One name alone
+        ([*[None] * 4, "Seen in May", None], [], [*GOODS[:4], "Seen in May Count", "Price"]),
+        (
+            [*[None] * 3, "Kept in: tons", None, None],
+            ["D1:F1"],
+            [*GOODS[:3], *(f"Kept in: tons {name}" for name in GOODS[3:])],
+        ),
+    ],
+)
+def test_a_text_over_some_of_the_columns_stands_at_each_of_their_names(tmp_path, above, merges, names):
+    """Each passage of a long table says it, for it tells about these columns alone."""
+    rows = [[f"C{n}", f"rope {n}", f"brand {n}", n, n * 3, n * 7] for n in range(60)]
+    path = book(tmp_path / "a.xlsx", [above, GOODS, *rows], merges, heads=2, frozen=2)
+    found = blocks(path, 300)
+    assert len(found) > 1
+    assert {line for _, line, *_ in found} == {" | ".join(names)}
 
 
 @pytest.mark.parametrize("bold", [0, 4])
