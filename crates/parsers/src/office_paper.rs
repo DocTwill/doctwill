@@ -201,6 +201,55 @@ struct Signs {
     filled: bool,
     /// Some paragraph, or a style of paragraphs, has a fill.
     banded: bool,
+    /// The colours of the theme that stand beside a number in the text.
+    named: Paint,
+    theme: Option<Paint>,
+}
+
+/// Colours of a theme, a bit for each, that are white and that are not.
+#[derive(Clone, Copy, Default)]
+struct Paint {
+    white: u16,
+    other: u16,
+}
+
+impl Paint {
+    /// Those of the part of a theme. A name that no theme knows is not that of white.
+    fn of<'a>(tags: impl Iterator<Item = &'a str>) -> Self {
+        let (mut paint, mut colour) = (Self::default(), 0);
+        paint.other = bit("none");
+        for rest in tags {
+            if let Some(end) = rest.strip_prefix('/') {
+                if local(end) == "clrScheme" {
+                    break;
+                }
+                continue;
+            }
+            let name = local(rest);
+            if matches!(name, "srgbClr" | "sysClr") {
+                let tag = inner(rest);
+                let number = value(tag, "lastClr").or_else(|| value(tag, "val"));
+                // A colour of the system can stand there by its name alone.
+                let digits =
+                    |text: &&str| text.len() == 6 && text.bytes().all(|b| b.is_ascii_hexdigit());
+                if let Some(number) = number.filter(digits) {
+                    paint.add(colour, number);
+                }
+            } else {
+                colour = bit(name);
+            }
+        }
+        paint
+    }
+
+    fn add(&mut self, colour: u16, number: &str) {
+        let kind = if pale(number) {
+            &mut self.white
+        } else {
+            &mut self.other
+        };
+        *kind |= colour;
+    }
 }
 
 impl Signs {
@@ -220,7 +269,28 @@ impl Signs {
     /// Whether nothing but what the tree tells can lie under a text on the paper or on a fill, and under an
     /// item of a list.
     fn prove(&self, paper: bool, item: bool) -> bool {
-        !(self.drawn || self.moved && self.filled || self.laid && paper || self.banded && item)
+        let covered = self.laid && paper || self.banded && item;
+        !(self.drawn || self.outdated() || self.moved && self.filled || covered)
+    }
+
+    /// Whether a number stands beside a colour of the theme that is not its own. Word shows the colour of the
+    /// theme, and the tree tells the number.
+    fn outdated(&self) -> bool {
+        let light = bit("light1");
+        let theme = self.theme.unwrap_or(Paint {
+            white: light,
+            other: !light,
+        });
+        self.named.white & !theme.white != 0 || self.named.other & !theme.other != 0
+    }
+
+    /// Notes the number of a colour beside its name in the theme. A shade of white is no white.
+    fn note(&mut self, number: &str, name: &str, shade: bool) {
+        if shade {
+            self.drawn |= pale(number);
+        } else {
+            self.named.add(bit(name), number);
+        }
     }
 
     fn read(&mut self, xml: &str) {
@@ -229,6 +299,13 @@ impl Signs {
         // The marks of a list have a look of their own, but a level can give its items a fill.
         if root == Some("numbering") {
             self.banded |= xml.contains("shd");
+            return;
+        }
+        if root == Some("theme") {
+            let own = Paint::of(tags);
+            let theme = self.theme.get_or_insert(own);
+            theme.white &= own.white;
+            theme.other &= own.other;
             return;
         }
         let (body, sheet) = (root == Some("document"), root == Some("styles"));
@@ -252,16 +329,9 @@ impl Signs {
             if !telling(name) {
                 continue;
             }
-            // A part that nobody else reads may hold tags without an end.
-            let end = memchr2(b'<', b'>', rest.as_bytes()).unwrap_or(rest.len());
-            let tag = rest.get(..end).unwrap_or_default();
+            let tag = inner(rest);
             let empty = tag.ends_with('/');
-            let of = |name: &str| {
-                let (_, value) = memchr_iter(b'=', tag.as_bytes())
-                    .filter_map(|at| tag.split_at_checked(at))
-                    .find(|(before, _)| before.trim_end().ends_with(name))?;
-                value.split(['"', '\'']).nth(1)
-            };
+            let of = |name: &str| value(tag, name);
             match name {
                 // What stands before the text, or beside it, lies under none. All of a head or foot lies
                 // under the text of the page.
@@ -293,7 +363,7 @@ impl Signs {
                     letters = default || of("type") != Some("character");
                 }
                 "textOutline" => {
-                    let next = rest.get(end + 1..).map(str::trim_start);
+                    let next = rest.get(tag.len() + 1..).map(str::trim_start);
                     let line = next.and_then(|next| next.strip_prefix('<')).map(local);
                     self.drawn |= line != Some("noFill");
                 }
@@ -304,12 +374,20 @@ impl Signs {
                 }
                 "color" if run.is_some() => {
                     let number = of("val").filter(|number| number.len() == 6);
-                    let theme = of("themeColor");
-                    self.drawn |= number
-                        .is_some_and(|number| !agree(number, theme, of("themeShade").is_some()));
+                    if let (Some(number), Some(name)) = (number, of("themeColor")) {
+                        self.note(number, name, of("themeShade").is_some());
+                    }
                 }
                 // The names of the theme's colours can stand for others.
-                "clrSchemeMapping" => self.drawn |= of("bg1") != Some("light1"),
+                "clrSchemeMapping" => {
+                    let usual = [
+                        (":bg1", "light1"),
+                        (":t1", "dark1"),
+                        (":bg2", "light2"),
+                        (":t2", "dark2"),
+                    ];
+                    self.drawn |= usual.iter().any(|(name, colour)| of(name) != Some(colour));
+                }
                 "highlight" => {
                     if let Some((lit, _)) = &mut run {
                         *lit = !matches!(of("val"), Some("white" | "none"));
@@ -322,10 +400,10 @@ impl Signs {
                     let pattern = !matches!(of("val"), None | Some("clear" | "nil"));
                     let theme = of("themeFill");
                     // The tree tells a fill by its number alone, and no pattern under a run.
-                    let unknown = match fill {
-                        Some(fill) => !agree(fill, theme, of("themeFillShade").is_some()),
-                        None => name.is_some() || theme.is_some(),
-                    };
+                    let unknown = fill.is_none() && (name.is_some() || theme.is_some());
+                    if let (Some(fill), Some(theme)) = (fill, theme) {
+                        self.note(fill, theme, of("themeFillShade").is_some());
+                    }
                     let filled = pattern || unknown || !fill.is_none_or(pale);
                     self.filled |= filled;
                     self.drawn |= unknown;
@@ -355,10 +433,23 @@ impl Signs {
     }
 }
 
-/// Whether the number of a colour can be that of its colour of the theme, as far as the names tell. Word shows
-/// the colour of the theme, and the tree tells the number.
-fn agree(number: &str, theme: Option<&str>, shade: bool) -> bool {
-    theme.is_none_or(|name| pale(number) == (matches!(name, "background1" | "light1") && !shade))
+/// The bit of a colour of the theme, by its name in a text or in the theme itself.
+fn bit(name: &str) -> u16 {
+    1 << match name {
+        "text1" | "dark1" | "dk1" => 0,
+        "background1" | "light1" | "lt1" => 1,
+        "text2" | "dark2" | "dk2" => 2,
+        "background2" | "light2" | "lt2" => 3,
+        "accent1" => 4,
+        "accent2" => 5,
+        "accent3" => 6,
+        "accent4" => 7,
+        "accent5" => 8,
+        "accent6" => 9,
+        "hyperlink" | "hlink" => 10,
+        "followedHyperlink" | "folHlink" => 11,
+        _ => 12,
+    }
 }
 
 /// Whether a number is that of white, or of a colour that looks like it.
@@ -409,6 +500,20 @@ fn telling(name: &str) -> bool {
     )
 }
 
+/// The tag that a text begins with. A part that nobody else reads may hold tags without an end.
+fn inner(text: &str) -> &str {
+    let end = memchr2(b'<', b'>', text.as_bytes()).unwrap_or(text.len());
+    text.get(..end).unwrap_or_default()
+}
+
+/// The value of the first attribute of a tag whose name ends like this.
+fn value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let (_, value) = memchr_iter(b'=', tag.as_bytes())
+        .filter_map(|at| tag.split_at_checked(at))
+        .find(|(before, _)| before.trim_end().ends_with(name))?;
+    value.split(['"', '\'']).nth(1)
+}
+
 /// The name of the tag that a text begins with, without its prefix.
 fn local(text: &str) -> &str {
     let ends = |b: u8| matches!(b, b'>' | b' ' | b'/' | b'\t' | b'\r' | b'\n' | b'<');
@@ -444,7 +549,7 @@ mod tests {
             r#"<w:rPr><w:color w:val="ffffff" w:themeColor="background1"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="BFBFBF" w:themeColor="background1" w:themeShade="BF"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="1F3864" w:themeColor="text2"/><w:color w:val="auto"/></w:rPr>"#,
-            r#"<w:top w:val="single" w:color="FFFFFF" w:themeColor="text1"/><w:clrSchemeMapping w:bg1="light1"/>"#,
+            r#"<w:top w:val="single" w:color="FFFFFF" w:themeColor="text1"/><w:clrSchemeMapping w:accent1="accent1" w:bg1="light1" w:t1="dark1" w:bg2="light2" w:t2="dark2"/>"#,
             r#"<w:rPr><w:outline w:val="false"/><w:shadow w:val="0"/></w:rPr>"#,
             r#"<w:rPr><w:highlight w:val="yellow"/></w:rPr><w:rPr><w:shd w:fill="E5E5E5"/></w:rPr>"#,
             r#"<w14:textOutline w14:w="0"> <w14:noFill/><w14:round/></w14:textOutline>"#,
@@ -488,7 +593,8 @@ mod tests {
             r#"<w:rPr><w:color w:val="FFFFFF" w:themeColor="text1"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="FDFDFD" w:themeColor="light1" w:themeShade="80"/></w:rPr>"#,
             r#"<w:rPr><w:color w:themeColor="background1" w:val="000000"/></w:rPr>"#,
-            r#"<w:clrSchemeMapping w:bg1="dark1" w:t1="light1"/>"#,
+            r#"<w:clrSchemeMapping w:bg1="dark1" w:t1="light1" w:bg2="light2" w:t2="dark2"/>"#,
+            r#"<w:clrSchemeMapping w:bg1="light1" w:t1="light1" w:bg2="light2" w:t2="dark2"/>"#,
             &format!("{frame}{fill}"),
             &format!("{low}{fill}"),
             &format!(r#"{fill}<w:spacing w:line="120" w:lineRule="auto"/>"#),
@@ -505,6 +611,42 @@ mod tests {
         assert!(!signs("hdr", front).prove(true, false));
         assert!(!signs("hdr", &format!("{fill}<w:tblpPr/>")).prove(true, false));
         assert!(signs("numbering", front).prove(true, true));
+    }
+
+    #[test]
+    fn a_number_counts_beside_its_own_colour_of_the_theme() {
+        let letters = |number: &str, name: &str| {
+            format!(r#"<w:rPr><w:color w:val="{number}" w:themeColor="{name}"/></w:rPr>"#)
+        };
+        let fill = r#"<w:shd w:val="clear" w:fill="FFFFFF" w:themeFill="background1"/>"#.to_owned();
+        for (light, own, xml) in [
+            ("FFFFFF", true, letters("FFFFFF", "background1")),
+            ("FFFFFF", true, letters("FFFFFF", "background2")),
+            ("FFFFFF", false, letters("FFFFFF", "text1")),
+            ("FFFFFF", false, letters("000000", "background1")),
+            ("CCE8CF", true, letters("CCE8CF", "background1")),
+            ("CCE8CF", false, letters("FFFFFF", "background1")),
+            ("CCE8CF", true, letters("000000", "none")),
+            ("window", false, letters("FFFFFF", "background1")),
+            ("", false, letters("FFFFFF", "background1")),
+            ("000000", false, fill.clone()),
+            ("FFFFFF", true, fill),
+        ] {
+            let theme = format!(
+                r#"<a:theme><a:clrScheme><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:srgbClr val="{light}"/></a:lt1><a:lt2><a:sysClr val="window" lastClr="FFFFFF"></a:sysClr></a:lt2></a:clrScheme><a:lt1><a:srgbClr val="123456"/></a:lt1></a:theme>"#
+            );
+            let mut signs = signs("document", &xml);
+            signs.read(&theme);
+            assert_eq!(signs.prove(true, false), own, "{light} {xml}");
+        }
+        // Two themes that differ tell nothing about the colour.
+        let mut signs = signs("document", &letters("FFFFFF", "background1"));
+        for (light, own) in [("FFFFFF", true), ("7F7F7F", false)] {
+            signs.read(&format!(
+                r#"<a:theme><a:clrScheme><a:lt1><a:srgbClr val="{light}"/></a:lt1></a:clrScheme></a:theme>"#
+            ));
+            assert_eq!(signs.prove(true, false), own);
+        }
     }
 
     #[test]

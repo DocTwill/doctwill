@@ -161,6 +161,9 @@ LEVEL = f'<w:lvl w:ilvl="0"><w:pPr>{DARK}</w:pPr></w:lvl>'
 LISTS = f'<w:abstractNum w:abstractNumId="0">{LEVEL}</w:abstractNum>'
 LISTS += '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
 LOW = '<w:spacing w:line="20" w:lineRule="exact"/>'
+BACK = '<w:color w:val="FFFFFF" w:themeColor="background1"/>'
+THEME = '<a:clrScheme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Night">'
+THEME += '<a:lt1><a:srgbClr val="1F1F1F"/></a:lt1></a:clrScheme>'
 
 
 def usual(more):
@@ -174,6 +177,9 @@ def tables(more):
 @pytest.mark.parametrize(
     ("body", "parts"),
     [
+        # The number is not that of the theme.
+        (paragraph(run("SEEN", BACK)), {"theme": THEME}),
+        (table([cell('FFFFFF" w:themeFill="background1', PALE), paragraph("4")]), {"theme": THEME}),
         # The tree does not tell the fill of an item, ...
         (listed(PALE_RUN, more=DARK), {}),
         (listed("Hall") + listed(PALE_RUN, 1, more=DARK) + listed("Yard"), {}),
