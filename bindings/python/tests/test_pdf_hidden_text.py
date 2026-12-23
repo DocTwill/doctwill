@@ -1229,6 +1229,19 @@ UNSEEN = {
         "3 Tr " + _t(72, 600, "LEAK_name") + _t(72, 560, "SEEN_rest"),
         "/Annots[<</Type/Annot/Subtype/Square/F 4/Rect[70 594 270 614]/IC[0 0 0]>>]",
     ),
+    # A scan that begins at two thirds of the height of the letters does not show them.
+    "a text layer beside a scan": (
+        BODY + "q 612 0 0 180 0 606 cm /X1 Do Q 3 Tr " + _t(72, 600, "LEAK_layer"),
+        FORM,
+        "",
+        {6: _scan()},
+    ),
+    "a text layer at the edge of a scan": (
+        BODY + "q 612 0 0 184 0 602 cm /X1 Do Q 3 Tr " + _t(72, 600, "SEEN_layer"),
+        FORM,
+        "",
+        {6: _scan()},
+    ),
     # No letter of twelve points shows in a pixel of a hundred, nor on a box, a shading or a pattern.
     "a text layer over a few pixels": (
         BODY + SCAN + "3 Tr " + _t(72, 600, "LEAK_layer"),

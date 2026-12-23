@@ -67,6 +67,9 @@ const SAME: f32 = 0.04;
 const SMALLEST: f32 = 1.0;
 /// How many of the nine points of a glyph must show.
 const ENOUGH: u32 = 3;
+/// How many of them must lie on the scan that shows a glyph of its text layer. At
+/// the edge of a scan stand specks that were taken for letters.
+const MOST: usize = 5;
 /// All points of a glyph.
 const ALL: u16 = 0x1ff;
 /// Letters that say something without the rest of their word. Few words of any
@@ -2886,7 +2889,7 @@ impl<'d> Walk<'d> {
         run.kind.write(self.operands(run), |glyph| {
             let seen = run.spots(&glyph).map(at);
             let count = |what| seen.iter().filter(|seen| **seen == what).count();
-            let shows = count(Seen::Picture) >= ENOUGH as usize;
+            let shows = count(Seen::Picture) >= MOST;
             let hidden = !shows && count(Seen::Cover) > 0;
             if !hidden && !run.kind.blank(&glyph) {
                 letters += 1;
