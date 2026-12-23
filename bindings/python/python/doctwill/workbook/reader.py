@@ -728,6 +728,15 @@ def _names(plan: TablePlan, found) -> list[str]:
     return names
 
 
+def _column_letters(ranges, last_column):
+    """The letters of the columns in these ranges, up to the last one with content."""
+    columns, done = [], 0
+    for first, last in sorted(ranges):
+        columns += range(max(first, done + 1), min(last, last_column) + 1)
+        done = max(done, last)
+    return tuple(get_column_letter(column) for column in columns)
+
+
 # --------------------------------------------------------------------------- .xlsx
 
 
@@ -810,20 +819,13 @@ class _BiffSheet(_SheetSource):
         )
         last_row = grid.rows[-1] if used else 0
         last_column = max(used, default=0)
-        hidden_cols = sorted(
-            {
-                col
-                for first, last in self.sheet.hidden_columns
-                for col in range(first, min(last, last_column) + 1)
-            }
-        )
         return Sheet(
             self.sheet.name,
             index,
             "worksheet",
             self.sheet.state,
             hidden_rows=tuple(sorted(n for n in self.hidden if n <= last_row)),
-            hidden_columns=tuple(get_column_letter(c) for c in hidden_cols),
+            hidden_columns=_column_letters(self.sheet.hidden_columns, last_column),
             merges=tuple(merges),
             tables=tables,
         )
@@ -1089,13 +1091,6 @@ class _XlsxBook:
             lambda kind_name: _as_datetime if kind_name == "datetime" else None,
         )
         last_row, last_column = (grid.rows[-1], max(used)) if used else (0, 0)
-        hidden_columns = sorted(
-            {
-                column
-                for first, last in xml.hidden_columns
-                for column in range(max(first, 1), min(last, last_column) + 1)
-            }
-        )
         from .._associations import table_definitions
 
         sheet = Sheet(
@@ -1105,7 +1100,7 @@ class _XlsxBook:
             state,
             _table_definitions=table_definitions(self.package, rels) if self.include_formulas else (),
             hidden_rows=tuple(row for row in hidden_rows if row <= last_row),
-            hidden_columns=tuple(get_column_letter(column) for column in hidden_columns),
+            hidden_columns=_column_letters(xml.hidden_columns, last_column),
             merges=tuple(xml.merges),
             images=tuple(images),
             charts=tuple(charts),
