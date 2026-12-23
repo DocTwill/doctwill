@@ -466,6 +466,10 @@ impl PyDocument {
             .map(|pair| (pair.shown, pair.title, pair.line))
             .collect()
     }
+    /// The block of each picture on a PDF page that has a title, with the block of the title.
+    fn _picture_titles(&self, py: Python<'_>) -> Vec<(usize, usize)> {
+        py.detach(|| doctwill::picture_titles(&self.0))
+    }
     fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
         let table = self
             .0

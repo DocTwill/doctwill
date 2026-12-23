@@ -44,6 +44,7 @@ pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
 pub use pdf::page_table;
 pub use picture_signs::unread as unread_pictures;
+pub use picture_titles::picture_titles;
 pub use services::{Beside, Scope};
 #[doc(hidden)]
 pub use threads::beside;
@@ -97,6 +98,7 @@ mod pdf_upright;
 mod pdf_wrapped;
 pub mod picture;
 mod picture_signs;
+mod picture_titles;
 mod pictures;
 mod powerbi;
 #[doc(hidden)]
