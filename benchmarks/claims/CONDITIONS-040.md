@@ -360,9 +360,10 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       questions that our public lists do not hold, because they ask about private people or account numbers, are left
       out as well. So 5,993 questions stay: A 1,271, B 591, C 920, D 1,044, E 1,014, F 1,063 and 90. Where the two
       searches stand side by side, the first is counted on the same questions; it had looked through all files.
-    - **What stays:** the other questions, the seven rows, the texts of the measurement of 0.4.0 (no file is read
-      again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all files of
-      the index), the answering model with its settings, the instruction to it, and the grader.
+    - **What stays:** the other questions, the seven rows and, for the questions on macros of the sets D, E and F, Tika
+      with macros on, the texts of the measurement of 0.4.0 (no file is read again), the windows of 256 words and the
+      units of `ingest()`, both ways to search (the right file; all files of the index), the answering model with its
+      settings, the instruction to it, and the grader.
     - **Vectors:** harrier-oss-v1-0.6b of Microsoft (MIT licence, March 2026; commit `f9b9dc8d`), as its page says: its
       instruction for searches in front of a question, nothing in front of a passage, the last token, all 1,024 numbers.
       We chose it from public tables: 69.0 on the multilingual MTEB v2, by its own page. A larger encoder
