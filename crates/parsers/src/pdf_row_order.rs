@@ -385,10 +385,10 @@ fn spaced(rows: &[Line]) -> bool {
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
     let mut visible: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
     visible.sort_by_key(|s| s.sequence);
-    let plain_no_bold = current.replace("**", "");
-    let plain_no_stars = current.replace('*', "");
-    let no_bold_tokens: Vec<&str> = plain_no_bold.split_whitespace().collect();
-    let no_star_tokens: Vec<&str> = plain_no_stars.split_whitespace().collect();
+    let plain_no_bold = LazyCell::new(|| current.replace("**", ""));
+    let plain_no_stars = LazyCell::new(|| current.replace('*', ""));
+    let no_bold_tokens = LazyCell::new(|| plain_no_bold.split_whitespace().collect::<Vec<_>>());
+    let no_star_tokens = LazyCell::new(|| plain_no_stars.split_whitespace().collect::<Vec<_>>());
     let mut rows: Vec<Line> = vec![];
     let mut last: Option<&TextSpan> = None;
     for s in visible {
@@ -455,7 +455,7 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
                     && right.bytes().all(|b| b.is_ascii_digit()))
             {
                 let pair = format!("{left}{right}");
-                let tokens = if pair.contains('*') {
+                let tokens: &[&str] = if pair.contains('*') {
                     &no_bold_tokens
                 } else {
                     &no_star_tokens
@@ -1060,9 +1060,8 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
         }
         let mut end = i;
         let mut count = 0;
-        // Rows that the view tears apart, those that it has in their order but in several lines, and
-        // how many of these the other reading has in one.
-        let (mut broken, mut divided, mut known) = (0, 0, 0);
+        // Rows that the view tears apart, and those that it has in their order but in several lines.
+        let (mut broken, mut divided) = (0, Vec::new());
         for j in i..rows.len() {
             if j > end + 8 || rows[j].axis != rows[i].axis {
                 break;
@@ -1078,18 +1077,21 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
                     continue;
                 }
                 if current.contains(&key) {
-                    divided += 1;
-                    known += usize::from(whole(&key));
+                    divided.push(key);
                 } else {
                     broken += 1;
                 }
             }
         }
-        let ended = divided >= 3
-            && 2 * (broken + divided) >= count
-            && 2 * known < divided
-            && spaced(&rows[i..=end]);
-        if count >= 3 && (broken >= 2 || ended) && (end - i + 1) <= count * 4 {
+        // The other reading has half of these in one line at most. It is made only for this
+        // question, so it is asked last.
+        let ended = || {
+            divided.len() >= 3
+                && 2 * (broken + divided.len()) >= count
+                && spaced(&rows[i..=end])
+                && 2 * divided.iter().filter(|key| whole(key)).count() < divided.len()
+        };
+        if count >= 3 && (end - i + 1) <= count * 4 && (broken >= 2 || ended()) {
             // Keep the physical header with the rows, without guessing a
             // header when the first line is actually continuation data.
             let first = if i > 0 && rows[i - 1].matches(&rows[i]) {
