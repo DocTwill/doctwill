@@ -3,6 +3,7 @@
 use super::{
     bands::{self, Bands, Hiding, MAX_COLUMNS, MAX_ROWS, Names, Writer},
     display,
+    frames::Frames,
     media::Pictures,
     merged_start::{Order, put_back, uncover},
     odf::{Element, Runs, Styles, attr, axis, count, tag},
@@ -27,7 +28,12 @@ struct Hidden {
     /// Rows and columns that show and are thinner than `bands::LINE`, with their size in points.
     low: Vec<(std::ops::Range<usize>, f32)>,
     narrow: Vec<(std::ops::Range<usize>, f32)>,
+    /// The empty cells between filled rows. The number of a style is its place in `SIDES`.
+    frames: Frames,
 }
+
+/// Whether a cell has a line at the left and at the right.
+const SIDES: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
 
 /// The size of a row or a column in a list of small ones.
 fn small(sizes: &[(std::ops::Range<usize>, f32)], at: u32) -> Option<f32> {
@@ -55,6 +61,9 @@ impl Hiding for Hidden {
     }
     fn narrow(&self, column: u32) -> Option<f32> {
         small(&self.narrow, column)
+    }
+    fn lines(&self, row: u32, columns: &[u32]) -> usize {
+        self.frames.lines(row, columns)
     }
 }
 
@@ -424,6 +433,8 @@ fn sheet<'a, 's: 'f, 'f>(
             hidden.low.push((start..at, height));
         }
         let (mut cells, mut spans) = (Vec::new(), Vec::new());
+        // The empty cells before the first filled one, with the places of their styles in `SIDES`
+        let mut empty = Vec::new();
         let (mut column, mut filled) = (0usize, 0usize);
         for cell in node.children() {
             let covered = match tag(cell) {
@@ -481,6 +492,16 @@ fn sheet<'a, 's: 'f, 'f>(
                     let cells = columns.count().saturating_mul(at - start);
                     concealed = concealed.saturating_add(cells);
                 }
+                if !gone
+                    && !covered
+                    && cells.is_empty()
+                    && column <= MAX_COLUMNS as usize
+                    && let Some(style) = style(cell, first, node)
+                {
+                    let sides = styles.sides(style);
+                    let style = SIDES.iter().position(|&own| own == sides);
+                    empty.push((first as u32..column as u32, style.map(|style| style as u32)));
+                }
                 continue;
             }
             // ODF stores a repeated row or cell only once. A run that
@@ -508,6 +529,18 @@ fn sheet<'a, 's: 'f, 'f>(
                 node: cell,
                 text,
             });
+        }
+        if !gone {
+            // A gap with more rows is one, whatever they look like.
+            for row in (start..at.min(MAX_ROWS as usize)).take(bands::FAR as usize) {
+                for (columns, style) in &empty {
+                    hidden.frames.cells(row as u32, columns.clone(), *style);
+                }
+                if !cells.is_empty() {
+                    hidden.frames.filled(row as u32);
+                    break;
+                }
+            }
         }
         // Even a valid whole-column fill can contain more rows than
         // the default output block budget. Preserve the first occurrence
@@ -538,6 +571,8 @@ fn sheet<'a, 's: 'f, 'f>(
             });
         }
     }
+    hidden.frames.end_row();
+    hidden.frames.look(|| SIDES.into());
     let (mut spans, over) = merges(&rows, limit);
     let (mut rows, below) = placed(rows, &mut spans, &hidden)?;
     // What stands below this row may lie behind an area that is not known.
