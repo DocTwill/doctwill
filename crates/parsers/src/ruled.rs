@@ -477,14 +477,68 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
                 .count()
                 == 2
         {
+            let side = behind(texts, (inner * sign, outer), sign, (low, top));
             sides.push(Edge {
-                axis: outer * sign,
+                axis: side * sign,
                 lo: low,
                 hi: top,
             });
         }
     }
     sides
+}
+
+/// Where the side of a column stands that the rules leave open. A line that begins in the column can run
+/// over the end of the rules, and the side is behind it then: a run beyond the side would be neither in
+/// the table nor in the text around it. `column` is measured outwards.
+fn behind(texts: &[Text], column: (f32, f32), sign: f32, (low, top): (f32, f32)) -> f32 {
+    /// The middle of a run, its two ends, its baseline and its size.
+    struct Run {
+        middle: f32,
+        ends: (f32, f32),
+        y: f32,
+        em: f32,
+    }
+    let (inner, outer) = column;
+    let near = |(p, _): &&Text| inner < p.x * sign && low < p.y && p.y < top;
+    let runs = texts
+        .iter()
+        .filter(near)
+        .filter(|(_, s)| !s.text.trim().is_empty());
+    let mut runs: Vec<Run> = runs
+        .map(|(p, s)| {
+            let (a, b) = (s.bbox.x * sign, (s.bbox.x + s.bbox.width) * sign);
+            Run {
+                middle: p.x * sign,
+                ends: (a.min(b), a.max(b)),
+                y: s.bbox.y,
+                em: s.font_size,
+            }
+        })
+        .collect();
+    runs.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut side = outer;
+    // A raised or lowered run belongs to its line.
+    for line in runs.chunk_by_mut(|a, b| b.y - a.y < 0.5 * a.em.max(b.em)) {
+        line.sort_by(|a, b| a.ends.0.total_cmp(&b.ends.0));
+        // The end of the line so far, and the size of its last run.
+        let mut end: Option<(f32, f32)> = None;
+        for run in line {
+            let goes_on = end.is_some_and(|(end, em)| run.ends.0 - end < 0.5 * em.min(run.em));
+            end = if run.middle < outer || goes_on {
+                Some((
+                    end.map_or(run.ends.1, |(end, _)| end.max(run.ends.1)),
+                    run.em,
+                ))
+            } else {
+                None
+            };
+            if goes_on && run.middle >= outer {
+                side = side.max(run.ends.1);
+            }
+        }
+    }
+    side
 }
 
 /// Closes the corner above the labels and beside the names of a table that the page leaves open

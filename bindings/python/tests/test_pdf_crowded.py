@@ -129,6 +129,25 @@ def test_the_outer_sides_need_no_rules(tmp_path, walls):
     assert rows(doc.content) == [row[:count] for row in CLOSE]
 
 
+@pytest.mark.parametrize("end", ["later east 14", "and later east, and then still 1420"])
+def test_a_line_that_runs_over_an_open_side_keeps_its_end(tmp_path, end):
+    # The last value goes on in another font, and the middle of this part is behind the end of the rules.
+    # The second one goes on for so long that the rules say too little about the column.
+    start = 111 + width("south ", 9)
+
+    def rest(page):
+        page.setFont("Helvetica-Oblique", 9)
+        page.drawString(start, 700 - 3 * STEP - 9, end)
+        page.setFont("Helvetica", 9)
+
+    lines = [[(-16, row[0]), (-71, row[1]), (-111, row[2])] for row in CLOSE]
+    upright = [(x, 0, 4) for x in [15, 70, 110]]
+    doc = load(draw(tmp_path / "over.pdf", lines, [(n, 15, 150) for n in range(5)], upright, before=rest))
+    assert doc.content.count(end) == 1
+    if end == "later east 14":
+        assert rows(doc.content) == [*CLOSE[:-1], [*CLOSE[-1][:2], f"south {end}"]]
+
+
 def test_the_ends_need_no_rule(tmp_path):
     doc = load(close(tmp_path / "ends.pdf", 3, [1, 2, 3], [15, 70, 110, 150]))
     assert rows(doc.content) == CLOSE
