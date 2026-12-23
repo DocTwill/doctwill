@@ -2794,7 +2794,7 @@ impl ReadingOrderStrategy for XYCutStrategy {
     fn apply(
         &self,
         mut spans: Vec<TextSpan>,
-        _context: &ReadingOrderContext,
+        context: &ReadingOrderContext,
     ) -> Result<Vec<OrderedTextSpan>> {
         // Modified by DocTwill: what was typed above or below all words of the page itself is in
         // none of its columns. Each part is cut on its own.
@@ -2805,7 +2805,11 @@ impl ReadingOrderStrategy for XYCutStrategy {
             if part.is_empty() {
                 continue;
             }
-            let groups = self.groups_of(&part);
+            let make = || self.groups_of(&part);
+            let groups = match &context.divided {
+                Some(last) => last.groups(context.page_number, &part, make),
+                None => make(),
+            };
             // Moves spans out by index (no extra clone)
             let mut slots: Vec<Option<TextSpan>> = part.into_iter().map(Some).collect();
             for (group_idx, group) in groups.iter().enumerate() {

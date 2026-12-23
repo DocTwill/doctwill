@@ -851,6 +851,8 @@ pub struct PdfDocument {
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
     tag_ordered: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: how the last regions of pages were divided for their reading order.
+    pub(crate) divided: Arc<crate::pipeline::reading_order::Divided>,
     /// Modified by DocTwill: the pages that are known to have no form field.
     pub(crate) without_fields: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how many filled fields a viewer hides, by page.
@@ -1648,6 +1650,7 @@ impl PdfDocument {
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
+            divided: Arc::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
             hidden_notes: Mutex::default(),
@@ -19515,6 +19518,7 @@ impl PdfDocument {
         // Step 6: Build reading order context (pass mcid_order if available)
         let mut context = ReadingOrderContext::new()
             .with_page(page_index as u32)
+            .with_divided(&self.divided)
             .with_preserve_input_order(prose_reordered || sidebar_reordered);
         if let Some(order) = mcid_order {
             context = context
