@@ -30,7 +30,10 @@ def test_words_of_many_scripts():
 def test_bm25_equals_its_formula():
     draw = random.Random(4)
     known = ["alpha", "beta", "gamma", "42", "東京", "人口", "ไทย", "straße"]
-    texts = [" ".join(draw.choice(known) for _ in range(draw.randint(0, 40))) for _ in range(200)] + ["", "..."]
+    texts = [" ".join(draw.choice(known) for _ in range(draw.randint(0, 40))) for _ in range(200)] + [
+        "",
+        "...",
+    ]
     asked = ["alpha beta beta 42?", "東京の人口", "Straße", "nothing here", "ไทย gamma"]
     numbers = bm25.vocabulary(asked)
     index = bm25.Index(*bm25.count(texts, numbers), numbers)
@@ -86,7 +89,9 @@ def test_store_joins_folders_and_keeps_every_part(tmp_path):
     for name, some in (("one", range(40)), ("two", range(30, 60))):
         out = vectors.Writer(tmp_path / name, "part", 8)
         for i in some:
-            rows = np.stack([true.setdefault((i, p), draw.normal(size=8).astype(np.float16)) for p in range(several[i])])
+            rows = np.stack(
+                [true.setdefault((i, p), draw.normal(size=8).astype(np.float16)) for p in range(several[i])]
+            )
             out.add([vectors.key(texts[i])] * several[i], range(several[i]), rows)
         out.close()
     store = vectors.Store(tmp_path, 8)
@@ -130,7 +135,9 @@ def test_a_long_pair_is_read_in_parts(monkeypatch):
     cut = models.pair(Letters(), "why?", passage)
     front = [ord(c) for c in f"{models.HEAD}<Instruct>: {models.TASK}\n<Query>: why?\n<Document>: "]
     tail = [ord(c) for c in models.TAIL]
-    assert len(cut) > 1 and all(len(p) <= 1000 and p[: len(front)] == front and p[-len(tail) :] == tail for p in cut)
+    assert len(cut) > 1 and all(
+        len(p) <= 1000 and p[: len(front)] == front and p[-len(tail) :] == tail for p in cut
+    )
     assert [i for p in cut for i in p[len(front) : -len(tail)]] == [ord(c) for c in passage]
     assert models.pair(Letters(), "why?", "short") == [front + [ord(c) for c in "short"] + tail]
     with pytest.raises(SystemExit, match="no room"):
@@ -171,11 +178,21 @@ def test_find_in_both_ways(tmp_path, monkeypatch):
     passages = ["red house", "red red zz", "blue car z", "green tree", "red house"]
     owners = [0, 0, 1, 1, 1]
     asked = [{"question": "red house?", "file": "b.docx"}, {"question": "tree", "file": "c.pdf"}]
-    order = find.find(passages, owners, files, asked, tmp_path, tmp_path, tmp_path / "work", say=lambda text: None)
+    order = find.find(
+        passages, owners, files, asked, tmp_path, tmp_path, tmp_path / "work", say=lambda text: None
+    )
     assert sorted(order["known"][0]) == [2, 3, 4] and order["known"][1] == []  # c.pdf gave no text
-    assert order["global"][0][:2] == [1, 2] and sorted(order["global"][0]) == [0, 1, 2, 3, 4]  # by the letters z
+    assert order["global"][0][:2] == [1, 2] and sorted(order["global"][0]) == [
+        0,
+        1,
+        2,
+        3,
+        4,
+    ]  # by the letters z
     kept = (tmp_path / "work/scores.txt").read_text()
-    again = find.find(passages, owners, files, asked, tmp_path, tmp_path, tmp_path / "work", say=lambda text: None)
+    again = find.find(
+        passages, owners, files, asked, tmp_path, tmp_path, tmp_path / "work", say=lambda text: None
+    )
     assert again == order and (tmp_path / "work/scores.txt").read_text() == kept  # nothing is computed twice
 
 
@@ -190,7 +207,11 @@ def test_ask_with_the_new_search(tmp_path, monkeypatch, capsys):
     data, texts = tmp_path / "f", tmp_path / "texts"
     data.mkdir()
     texts.mkdir()
-    said = {"a.pdf": "red house zz\n\n| x        | y |\n|----------|---|", "b.csv": "blue " * 9000, gone: "zzzzzz secret"}
+    said = {
+        "a.pdf": "red house zz\n\n| x        | y |\n|----------|---|",
+        "b.csv": "blue " * 9000,
+        gone: "zzzzzz secret",
+    }
     sources = [{"file": f, "format": f.rsplit(".", 1)[-1]} for f in [*said, "c.pdf"]]
     asked = [
         {"id": str(i), "file": f, "format": "pdf", "type": "", "question": "house?", "answerable": True}
@@ -212,14 +233,18 @@ def test_ask_with_the_new_search(tmp_path, monkeypatch, capsys):
     ask.main()
     control = [json.loads(s) for s in (out / "control.jsonl").read_text(encoding="utf-8").splitlines()]
     found = {(c["question_id"], c["scope"]): c for c in control}
-    assert sorted(found) == [(q, s) for q in "013" for s in ("global", "known")]  # no question on the left-out file
+    assert sorted(found) == [
+        (q, s) for q in "013" for s in ("global", "known")
+    ]  # no question on the left-out file
     assert not any(gone in c["documents"] or "secret" in str(c["passages"]) for c in control)
     first = found["0", "known"]
     assert first["documents"] == ["a.pdf"] and "| x | y |\n|---|---|" in first["passages"][0]
     assert sum(map(len, found["1", "known"]["passages"])) == fusion.BUDGET
     assert found["1", "global"]["documents"][0] == "a.pdf"  # the reranker likes the letters z
     assert not found["3", "known"]["sent"] and found["3", "global"]["sent"]
-    assert len((out / "tasks.jsonl").read_text(encoding="utf-8").splitlines()) == sum(c["sent"] for c in control)
+    assert len((out / "tasks.jsonl").read_text(encoding="utf-8").splitlines()) == sum(
+        c["sent"] for c in control
+    )
     monkeypatch.setattr(sys, "argv", [*given, "--search", "new"])
     with pytest.raises(SystemExit):
         ask.main()

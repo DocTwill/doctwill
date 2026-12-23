@@ -65,7 +65,9 @@ class Store:
         for f in sorted(Path(folder).rglob("*.keys")):
             k, p = np.fromfile(f, KEY), np.fromfile(f.with_suffix(".part"), np.int32)
             data = f.with_suffix(".f16")
-            n = min(len(k), len(p), data.stat().st_size // (2 * width))  # a run that was cut off may lack the end
+            n = min(
+                len(k), len(p), data.stat().st_size // (2 * width)
+            )  # a run that was cut off may lack the end
             if n:
                 names.append(k[:n])
                 part.append(p[:n])

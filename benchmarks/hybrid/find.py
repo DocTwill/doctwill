@@ -43,7 +43,9 @@ def encoded(texts, encoder, folder, say=print, block=8192):
         out = vectors.Writer(folder, f"run-{len(store.maps):03}", width)
         for a in range(0, len(lacking), block):
             mine = lacking[a : a + block]
-            cut = [vectors.parts(e.ids, models.LIMIT, end) for e in tok.encode_batch([texts[i] for i in mine])]
+            cut = [
+                vectors.parts(e.ids, models.LIMIT, end) for e in tok.encode_batch([texts[i] for i in mine])
+            ]
             out.add(
                 [names[i].tobytes() for i, c in zip(mine, cut) for _ in c],
                 [n for c in cut for n in range(len(c))],
@@ -86,7 +88,10 @@ def judged(pairs, reranker, file, say=print, block=4096):
     """The reranker's score of every (question, passage); a pair over the limit counts with its best part. `file` keeps
     them under the hash of the pair."""
     file, known = Path(file), {}
-    name = {p: hashlib.blake2b("\0".join(p).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest() for p in pairs}
+    name = {
+        p: hashlib.blake2b("\0".join(p).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+        for p in pairs
+    }
     if file.exists():
         for line in file.read_text().splitlines():
             key, score = line.split()
@@ -116,7 +121,10 @@ def find(passages, owners, files, asked, encoder, reranker, work, say=print):
     joined = candidates(passages, owners, files, asked, query, held, at)
     first = {scope: [found[: fusion.RERANKED] for found in lists] for scope, lists in joined.items()}
     pairs = [
-        (q["question"], passages[p]) for lists in first.values() for q, found in zip(asked, lists) for p in found
+        (q["question"], passages[p])
+        for lists in first.values()
+        for q, found in zip(asked, lists)
+        for p in found
     ]
     score = judged(pairs, reranker, work / "scores.txt", say)
     return {

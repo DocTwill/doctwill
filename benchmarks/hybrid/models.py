@@ -18,7 +18,9 @@ from pathlib import Path
 import numpy as np
 
 LIMIT = 8192  # tokens
-TASK = "Given a web search query, retrieve relevant passages that answer the query"  # the default of both pages
+TASK = (
+    "Given a web search query, retrieve relevant passages that answer the query"  # the default of both pages
+)
 HEAD = (
     "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct "
     'provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n'
@@ -110,4 +112,6 @@ class Model:
     def scores(self, ids, yes, no):
         """logit(yes) - logit(no) of every pair, the score that the page's CrossEncoder gives."""
         two = self.head[self.torch.tensor([yes, no], device=self.device)].float()
-        return self.last(ids, lambda h: (h.float() @ two.T) @ self.torch.tensor([1.0, -1.0], device=self.device))
+        return self.last(
+            ids, lambda h: (h.float() @ two.T) @ self.torch.tensor([1.0, -1.0], device=self.device)
+        )

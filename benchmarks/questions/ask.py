@@ -72,13 +72,11 @@ def request(name, scope, question, documents, passages, lane):
 
 def left_out():
     """The files that the public lists mark as left out: no question on them, and nothing of them in the index."""
-    found = set()
-    for path in HERE.rglob("files.jsonl"):
-        for line in path.read_text(encoding="utf-8").split("\n"):
-            row = json.loads(line) if line.strip() else {}
-            if (row.get("no_url") or "").startswith("left out"):
-                found.add(row["file"])
-    return found
+    lines = [
+        line for path in HERE.rglob("files.jsonl") for line in path.read_text(encoding="utf-8").split("\n")
+    ]
+    rows = [json.loads(line) for line in lines if line.strip()]
+    return {r["file"] for r in rows if (r.get("no_url") or "").startswith("left out")}
 
 
 def first_search(a, panel, texts, files, asked, fmt):
@@ -140,7 +138,9 @@ def main():
         for f in files
         if (a.texts / f"{f}.txt").exists()
     }
-    order, windows, given = (new_search if a.search == "new" else first_search)(a, panel, texts, files, asked, fmt)
+    order, windows, given = (new_search if a.search == "new" else first_search)(
+        a, panel, texts, files, asked, fmt
+    )
     requests = []
     for scope in panel.SCOPES:
         for q, hits in zip(asked, order[scope]):

@@ -15,6 +15,7 @@ these words.
 """
 
 import functools
+import itertools
 import re
 import sys
 import unicodedata
@@ -56,7 +57,7 @@ def words(text):
         elif len(run) == 1:
             found.append(run)
         else:
-            found += [a + b for a, b in zip(run, run[1:])]
+            found += [a + b for a, b in itertools.pairwise(run)]
     return found
 
 
