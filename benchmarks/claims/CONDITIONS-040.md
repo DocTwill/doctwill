@@ -411,3 +411,96 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       are not ours alone, those of the others on our own machine only. The answering model runs on rented servers of our
       own set-up, as in the first search.
     - **The result is published whatever it is,** for all six sets, all seven rows and both ways.
+22. **Three language models grade the answers, and two of three decide.** *Written on 23 and 24 December 2026; entered
+    on 24 December at 07:53. The scores of the first search were known, for every reader. Of the second search nothing
+    was graded, but for the 200 requests of set D in rule 21.* The owner of DocTwill decided on 23 December, 23:41 and
+    23:47, that every reply of the answering model is recorded first, for all readers and all sets, and that language
+    models then grade them; and on 24 December, 07:41, that three of them do and two of three decide. No reply is graded
+    before this rule stands on main. The fixed program (`grade_frozen.py`, its hash in rule 6) grades the same replies,
+    as it did before, and its numbers are published, too.
+    - **What this replaces.** Until now the program gave the main number. A judge could take its place only if it agreed
+      with labelled replies on at least 95 %, more often than the program did, and favoured no reader. TypeSafe was
+      tried for that twice in December and did not get there (89.6 % in the second trial, the program 87.7 %), and our
+      [page on the answers](../answers/README.md#a-second-grader-typesafe) said that there is no third round. This rule
+      ends that: the models give the main number without such a bar. How often they agree with the labels is measured
+      all the same and stands below.
+    - **What was known about the direction.** The program is strict: it compares words and numbers and does not
+      understand a reply. Of the replies that were labelled in December it refuses many right ones as it stands today,
+      47 of 162 in the first draw and 31 of 207 in the second. In the first draw this hits all readers alike, with 8 to
+      13 points too few for each. In the second it hits `ingest()` most: 14 points too few, against 6 for `load()`, 3
+      for Xberg, 1 for Tika and 0 for Docling and MarkItDown. So we expect that the models raise the shares of all
+      readers, and that of `ingest()` perhaps more than the others. This was written down before they graded.
+    - **The three graders:** Jev 1.16 of TypeSafe (`jev-1.16.0`), Gemini 4 Hydrogen of Google (`gemini-4-hydrogen`,
+      thinking level low) and Qwen3.8 Flash Next in the version of rule 21 (temperature 0, with thinking at the model's
+      default effort). Qwen3.8 Flash Next also wrote the answers. It wrote them for all readers alike and is not told
+      whose passages it had, so it can favour itself, but no reader; and its vote alone decides nothing.
+    - **What each of them sees:** the question, the expected answer with its other accepted forms and its unit, and the
+      reply. Not the reader, the way of searching, the passages, the name of the file, what the program says or what the
+      other two say. Jev and Qwen get one reply in a request. Hydrogen gets 20, each by itself with its question, in the
+      order of their SHA-256, so by chance, so that the replies of one reader do not stand together. The same question
+      with the same reply is asked once, so equal replies get one verdict, whoever gave them. No question about a file
+      that our lists leave out is among them (rule 21).
+    - **What they decide.** The measure is our rule "How a reply is labelled" of December: every part of the expected
+      answer and the same facts, in any words, language or order; a number that is equal, or rounded to the precision of
+      the expected one, or given in another unit of the same quantity; a unit where one is needed. Hydrogen and Qwen get
+      this rule word for word and say `right`, `part` (only a part of the answer), `several` (more than one candidate),
+      `wrong` or `refused` (the reply says that it cannot be told). Jev gets it as five yes-or-no questions: does the
+      reply say that it cannot be told, does it offer several candidates, does it state the same, does it answer every
+      part, does it leave out a unit that is needed. A program makes one of the same five words from the answers, in
+      this order and at a probability of 0.5 each. The instructions and the program are
+      [three_graders.py](../answers/three_graders.py) (SHA-256
+      `7249d8321a6a8ee23108e59a3e11b3a84393462a1442249617b871c1209d4a8b`).
+    - **The number of the passage.** The answering model is told to end its reply with the number of the passage. The
+      program takes that number off before anybody grades, for every reader alike: behind a word such as "passage"
+      always; in brackets, if the request held that many passages; of bare numbers only the last, if the request held
+      that many. Where a small number still stands last, all three graders get the same note, that it may be the number
+      of a passage. The fixed program knows the numbers 1 to 3 only, from the first search; it gets the cleaned reply
+      with the number 1 behind it.
+    - **Two of three.** A reply counts as right when at least two of them call it right. Where the file does not hold
+      the answer, `refused` counts as right as well, for each of them. A reply that is not right counts as refused when
+      at least two say `refused`, else as wrong. Where a grader gives no verdict, its word is `wrong`; the results page
+      says how often that was. Where a reader gave no passage there is no reply: nobody grades that, and it counts as
+      not answered.
+    - **How often they agree with the labels.** A Claude agent made them in December, no person. Seven of the 480
+      replies are left out: their question is about a file that our lists leave out, or a request for it may have held a
+      passage of one. One of the seven had been sent, without a passage, before this was noticed. The wording and the
+      settings were tried on the first draw, 236 replies, and chosen there: Jev agreed on 92.8 % with the whole rule as
+      one question and on 96.2 % with the five; Hydrogen on 97.0 % with one reply in a request and on 96.6 % with 20
+      (96.2 and 97.0 % at the high thinking level); Qwen on 94.1 % without thinking and on 95.8 % with it. Asked again
+      with the final program, Jev agreed on 95.3 %, Hydrogen on 96.6 %, Qwen on 94.9 % and two of three on 96.2 % (93.6
+      to 98.3). The second draw, 237 replies, was asked once, when the instructions and the settings were fixed (after
+      it only the step that takes off the number of the passage was repaired, which the labelled replies do not go
+      through): Jev 95.4 %, Hydrogen 96.2 %, Qwen 97.0 %, two of three 96.6 % (94.1 to 98.7); the program 86.5 % (81.5
+      to 91.1). Two of three accept 2 of the 30 wrong replies and refuse 6 of the 207 right ones. What they accept less
+      what the labels call right, by reader: `ingest()` −1.2, `load()` −1.7, Tika 0.0, Xberg 0.0, Docling 0.0,
+      MarkItDown 0.0 points.
+    - **Where the numbers stand.** Those of two of three are the main ones in every text. Those of each grader alone and
+      of the program stand at the end of the results page and in the appendix of the report, for every reader and way.
+      The public rows hold every verdict for every question, so that anybody can count with any of them.
+    - **A lead is claimed only where every model shows it:** with two of three and with Jev, Hydrogen and Qwen each
+      alone, each time with an interval that leaves out zero by at least a twentieth of its width. This holds over all
+      questions of the six sets (rule 23), in a single format, and in the blocks on macros and merged cells. Set F
+      alone, which nobody knew, has to point the same way with each of them. Elsewhere the texts give the numbers and
+      claim nothing.
+    - **The program is not asked for a lead, and with that a part of our rules of 16 and 17 December ends.** They want a
+      lead "under each grader where a row has two" ([conditions](CONDITIONS.md), "A claim is a statement about signs"),
+      that is "under the rules and also under the judge" ([page on the answers](../answers/README.md)). The rules are
+      the fixed program, so until today a lead that it did not show could not be claimed. From now on it can. We know
+      that this makes a claim easier, and for `ingest()` perhaps most, by what is written above about the direction. The
+      reason: the program refuses 15 to 29 of 100 right replies and not the same share for every reader, so a lead can
+      be missing there through the program alone. The rest of the rule of 17 December stays. Where we claim a lead that
+      the program does not show, the results page says so beside the program's numbers.
+    - **The first search** keeps the program's verdicts; no model graded it. Where the two searches stand side by side,
+      both are counted with the program, so that the grader is no part of the difference.
+    - **No change afterwards.** From the first graded reply on, the instructions, the models and this rule stay as they
+      are. A fault that is found later is repaired for all readers, and both numbers are given.
+23. **One number in front.** *Written with rule 22.* The owner of DocTwill decided at 23:44 that the README, the web
+    page and the report give one number for each reader and way of searching: over all questions of the six sets
+    together. In each of the five formats every question counts once, in Excel with macros, too; then the mean of the
+    five. The blocks on macros and on merged cells stay apart, as in rules 4 and 5.
+    - **What was known.** With the first search, on the questions that stay and graded by the program, `ingest()` stood
+      6.1 points before Tika over all files and 0.2 given the right file. On set F alone it was 6.4 and 1.1. So we did
+      not choose the number that looks better for us.
+    - **What every text says once,** where it tells the limits: five of the six sets were known, and partly used, while
+      the reader was being developed; and what set F alone shows, the only blind one, whoever leads there.
+    - **The numbers of each set** stand in one place, at the end of the results page, and in the appendix of the report.

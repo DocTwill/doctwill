@@ -108,41 +108,51 @@ FIVE = {
 
 # ------------------------------------------------------------------------------------------------ the reply
 
-_NAME = r"(?:片段|段落|passages?|excerpts?)?\s*(?:編號|编号|no\.?|#)?\s*[:：]?\s*"
+_WORD = r"(?:片段|段落|断片|passages?|excerpts?|fragment\w*|extraits?)"
+_LIST = r"\d{1,3}(?:\s*(?:[,;、&+/和及-]|and|und|et|y|e)\s*\d{1,3})*"
+_NAMED = re.compile(  # "片段 2、4", "(passage 3)": a citation whatever the number is
+    rf"\s*[,;、。|]?\s*[\[(【]?\s*(?:{_WORD}\s*(?:編號|编号|nos?\.?|#)?|編號|编号)\s*:?\s*{_LIST}\s*[\])】]?\s*[。.]?\s*$",
+    re.IGNORECASE,
+)
+_GROUP = re.compile(rf"\s*[\[(【]\s*(?P<list>{_LIST})\s*[\])】]\s*[。.]?\s*$", re.IGNORECASE)  # "[3, 1]"
 _LAST = re.compile(
-    rf"\s*(?P<mark>[,，;；、|。\n]|\s(?=[\[(（【]))\s*[\[(（【]?\s*{_NAME}(?P<n>\d{{1,2}})\s*[\])）】]?\s*[。.]?\s*$",
-    re.IGNORECASE,
-)
-_NAMED = re.compile(
-    r"\s*[\[(（【]?\s*(?:片段|段落|passages?|excerpts?)\s*(?:編號|编号|no\.?|#)?\s*[:：]?\s*(?P<n>\d{1,2})\s*[\])）】]?\s*[。.]?\s*$",
-    re.IGNORECASE,
-)
-_LEAD = re.compile(r"^\s*(?:答案|答|最短答案|answer)\s*[:：]\s*", re.IGNORECASE)
-
-
-def clean(reply, passages):
-    """The reply without the numbers of passages at its end. `passages` says how many the model got: a larger number is no
-    passage. Of several numbers only a rising row is taken ("Oslo, 2, 4"), so that "Arial, 9; 6" keeps its 9. A comma of
-    ASCII between two digits without a space is a decimal comma ("42,5"); a wide one ("459，1") is none."""
-    spaced = re.sub(
-        r"[，；。、]", lambda m: {"，": ", ", "；": "; ", "。": "。", "、": "、"}[m[0]], reply or ""
-    )
-    value, last = unicodedata.normalize("NFKC", spaced).strip(), passages + 1
-    while True:
-        match = _NAMED.search(value) or _LAST.search(value)
-        if not match or not value[: match.start()].strip():
-            break
-        number, before = int(match["n"]), value[: match.start()]
-        glued = re.search(r"\d$", before) and re.match(r"[,.]\d", value[match.start() :])
-        if glued or not 1 <= number < last:
-            break
-        value, last = before.rstrip(), number
-    return _LEAD.sub("", value).strip().strip("。;；,，").strip()
-
-
+    r"\s*(?P<mark>[,;、|。\n])\s*(?:nos?\.?|#)?\s*(?P<n>\d{1,2})\s*[。.]?\s*$", re.IGNORECASE
+)  # ", 5"
+_LEAD = re.compile(r"^\s*(?:答案|答|最短答案|answer)\s*:\s*", re.IGNORECASE)
 _BARE = re.compile(
     r"[,;]\s*\d{1,2}$"
 )  # a small number that `clean` could not tell from a passage's: the graders get NOTE
+
+
+def clean(reply, passages):
+    """The reply without the numbers of passages at its end. `passages` says how many the model got.
+
+    A number behind a word such as "passage" or "片段" is a citation in any case. Numbers in brackets are one if the model
+    got that many passages ("[3, 1]"). Of bare numbers behind a comma the last is taken, if there are that many passages;
+    what stands before it stays, as in "Arial, 9; 6". A comma of ASCII between two digits without a space is a decimal
+    comma ("42,5"); a wide one ("459，1") is none."""
+    value = re.sub(r"[，；]", lambda m: {"，": ", ", "；": "; "}[m[0]], reply or "")
+    value = unicodedata.normalize("NFKC", value).strip()
+
+    def cut(match):
+        return value[: match.start()].rstrip() if match and value[: match.start()].strip() else None
+
+    named = False
+    while (rest := cut(_NAMED.search(value))) is not None:
+        value, named = rest, True
+    if not named:
+        group, bare = _GROUP.search(value), _LAST.search(value)
+        numbers = [int(n) for n in re.findall(r"\d+", group["list"] if group else bare["n"] if bare else "")]
+        rest = cut(group or bare)
+        glued = (
+            not group
+            and bare
+            and re.search(r"\d$", rest or "")
+            and re.match(r"[,.]\d", value[bare.start() :])
+        )
+        if rest is not None and not glued and all(1 <= n <= passages for n in numbers):
+            value = rest
+    return _LEAD.sub("", value).strip().strip("。;；,，、:").strip()
 
 
 def key_of(question, reply):
