@@ -3,6 +3,7 @@
 //! Columns of running text follow the paint order, which is the only witness
 //! for the next column. Without parallel columns the position decides, as on
 //! a form: from top to bottom, and from left to right where blocks share a band.
+use super::paint::{Cell, Group, Row};
 use doctwill_pdf::geometry::Rect;
 
 pub(super) struct Unit {
@@ -28,6 +29,138 @@ impl Unit {
         }
         self.top().min(other.top()) - self.rect.y.max(other.rect.y)
     }
+}
+
+/// Blocks looked at inside another one. More of them are a drawing.
+const INSIDE: usize = 64;
+
+/// The printed lines of a block between its lowest baseline and the height that its first line reaches.
+struct Block {
+    low: f32,
+    top: f32,
+    lines: usize,
+    /// Its place among the blocks of the page.
+    at: usize,
+}
+
+/// Whether the rows of a block are further ones of a table with others above and below them, which have
+/// several fields: they stand as close as the rows of one block do, in type of the same size. A line
+/// without letters is a rule.
+fn joins((above, rows, below): (&[Row], &[Row], &[Row])) -> bool {
+    let next = |a: Option<&Row>, b: Option<&Row>| {
+        a.zip(b).is_some_and(|(a, b)| {
+            let em = a.em().max(b.em());
+            a.low() - b.top() < 4.5 * em && (a.em() - b.em()).abs() < 0.1 * em
+        })
+    };
+    let fields = |row: Option<&Row>| row.is_some_and(|row| row.cells.len() > 1);
+    let mut lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+    fields(above.last())
+        && fields(below.first())
+        && next(above.last(), rows.first())
+        && next(rows.last(), below.first())
+        && lines.any(|line| line.text().contains(char::is_alphanumeric))
+}
+
+/// Puts blocks that stand in the gaps between the rows of another one between these rows, whenever they
+/// were painted. A title and the list far below it can be one block, and the text between the two is
+/// painted after them. In a table they are rows of it. Nothing else stands there, and no two of the
+/// blocks stand beside each other: `heights` has the baselines of all pieces of the page, the lowest
+/// first. A page with columns of running text follows the paint order.
+pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'a>> {
+    let (mut blocks, mut units) = (Vec::new(), Vec::new());
+    for (at, g) in groups.iter().enumerate().filter(|(_, g)| g.axis == 0) {
+        let (Some(first), Some(last)) = (g.rows.first(), g.rows.last()) else {
+            continue;
+        };
+        let (low, top) = (last.low(), first.top() + 0.6 * first.em());
+        let cells = || g.rows.iter().flat_map(|r| &r.cells);
+        units.push(Unit {
+            rect: Rect::new(g.x0, low, g.x1 - g.x0, top - low),
+            lines: g.rows.len(),
+            chars: cells().map(Cell::length).sum(),
+        });
+        let lines = cells().map(|c| c.lines.len()).sum();
+        blocks.push(Block {
+            low,
+            top,
+            lines,
+            at,
+        });
+    }
+    if parallel(&units) {
+        return groups;
+    }
+    blocks.sort_by(|a, b| a.low.total_cmp(&b.low));
+    // The rows of a block that stand above another one, if that one stands in a gap between them.
+    let above = |block: &Block, other: &Block| {
+        let (g, h) = (&groups[block.at], &groups[other.at]);
+        let row = g.rows.partition_point(|r| r.low() >= other.top);
+        let down = g.rows.get(row).filter(|_| row > 0)?;
+        let clear = other.low >= down.top() + 0.6 * down.em();
+        let shared = g.x1.min(h.x1) - g.x0.max(h.x0);
+        (clear && shared >= 0.5 * (g.x1 - g.x0).min(h.x1 - h.x0)).then_some(row)
+    };
+    let mut into: Vec<Vec<(usize, usize)>> = vec![Vec::new(); groups.len()];
+    let mut held = vec![false; groups.len()];
+    for block in &blocks {
+        let within = |y: f32| heights.partition_point(|height| *height < y);
+        let others = (within(block.top) - within(block.low)).saturating_sub(block.lines);
+        let from = blocks.partition_point(|other| other.low <= block.low);
+        let to = blocks.partition_point(|other| other.low < block.top);
+        // Lines were found above the rows of this table that are its head.
+        let table = groups[block.at].head > 0;
+        if others == 0 || table || held[block.at] || to - from > INSIDE {
+            continue;
+        }
+        let inside = &blocks[from..to];
+        let beside = inside.windows(2).any(|pair| pair[0].top > pair[1].low);
+        if beside || inside.iter().map(|other| other.lines).sum::<usize>() != others {
+            continue;
+        }
+        let rows = inside
+            .iter()
+            .rev()
+            .map(|other| Some((above(block, other)?, other.at)));
+        if let Some(rows) = rows.collect::<Option<Vec<_>>>() {
+            rows.iter().for_each(|(_, at)| held[*at] = true);
+            into[block.at] = rows;
+        }
+    }
+    if !held.contains(&true) {
+        return groups;
+    }
+    let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(groups.len());
+    for at in (0..groups.len()).filter(|at| !held[*at]) {
+        let Some(mut g) = groups[at].take() else {
+            continue;
+        };
+        if into[at].is_empty() {
+            out.push(g);
+            continue;
+        }
+        let mut rest = std::mem::take(&mut g.rows).into_iter();
+        let (mut rows, mut from) = (Vec::new(), 0);
+        for &(row, other) in &into[at] {
+            rows.extend(rest.by_ref().take(row - from));
+            from = row;
+            let Some(late) = groups[other].take() else {
+                continue;
+            };
+            if joins((&rows, &late.rows, rest.as_slice())) {
+                rows.extend(late.rows);
+                continue;
+            }
+            if !rows.is_empty() {
+                out.push(Group::of(g.axis, std::mem::take(&mut rows)));
+            }
+            out.push(late);
+        }
+        rows.extend(rest);
+        out.push(Group::of(g.axis, rows));
+    }
+    out
 }
 
 /// How many lines of text stand beside another column of text. A page has few
