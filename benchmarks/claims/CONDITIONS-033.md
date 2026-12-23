@@ -80,16 +80,16 @@ nothing of 0.3.3 is scored before that.
     files (address, day of the fetch and SHA-256), as those of the first five sets did on 23 December. A question, an answer
     or an address that names a private person or holds a secret is left out, and the list says how many. From then on set F
     cannot be blind for a later version.
-13. **Time and memory on all 104,049 public files.** *Written on 23 December 2026, 10:01.* Not blind: the times of
+13. **Time and memory on all 104,049 public files.** *Written on 23 December 2026, 10:39.* Not blind: the times of
     0.3.2 on these files were final, and the sessions that made 0.3.3 quicker knew the totals of each format. The
-    samples on which they timed unreleased states, 9,966 PDFs and 14,242 Office files, hold none of these files. A
-    trial of this timer is the exception. On the morning of 23 December it read 400 of these files of each format, all
-    from the open half, with two unreleased states of 0.3.3 beside 0.3.2. We passed on which formats had become
-    slower, so that this could be repaired before the release. Rule 13 of [CONDITIONS-032.md](CONDITIONS-032.md) holds
-    for 0.3.3, with the changes below. The files, the 424 blocks, the warm-up files, the kind of machine, the limits
-    and the versions of the other readers are those of 22 December. **Every reader reads every block again, the slow
-    ones too, so that no time of 22 December stands beside a time of this run. The result is published whatever it
-    is.**
+    samples on which they timed unreleased states, 9,966 PDFs and 14,242 Office files, hold none of these files. The
+    trials of this timer are the exception. On 23 December, before the release, they read 400 of these files of each
+    format, all from the open half, with unreleased states of 0.3.3 beside 0.3.2. We passed on which formats had
+    become slower, and which of these files most, so that this could be repaired before the release. Rule 13 of
+    [CONDITIONS-032.md](CONDITIONS-032.md) holds for 0.3.3, with the changes below. The files, the 424 blocks, the
+    warm-up files, the kind of machine, the limits and the versions of the other readers are those of 22 December.
+    **Every reader reads every block again, the slow ones too, so that no time of 22 December stands beside a time of
+    this run. The result is published whatever it is.**
     - **0.3.2 beside 0.3.3.** The release before is timed in the same blocks, `load()` and `ingest()`, each in a
       process of its own, from its wheel on PyPI. It is there for the changelog only. It stands in no table with the
       other readers, and it does not decide which files such a table holds. In every block it runs directly beside the
