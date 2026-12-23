@@ -1518,6 +1518,8 @@ const SHORT: usize = 16;
 const NARROW: (usize, usize) = (4, 8);
 /// The lines that a title with the number of its page in front of it can have.
 const TITLE: usize = 4;
+/// Entries with a gap before their numbers that show contents on a page with tags.
+const FOUND: usize = 6;
 
 /// Whether a line and the one before it have so many letters.
 fn near(lines: &[Line], at: usize, least: usize) -> bool {
@@ -3377,7 +3379,8 @@ fn weigh(
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
     let places = if tagged { 0 } else { evidence.against(view) };
-    let index = evidence.index;
+    // So many entries whose numbers rise are contents without their name as well, as on a second page.
+    let listed = evidence.index || evidence.gaps.len() >= FOUND;
     // Whether contents need this reading, `share` of all its parts at least.
     let mut entries = |share: usize| {
         let known = gaps::Page::new(view, ctx.pages, ctx.boxes).placed(spans);
@@ -3395,7 +3398,7 @@ fn weigh(
         alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
-        if !(index || contents::shown(view)) || !entries(parts.len().div_ceil(2)) {
+        if !(listed || contents::shown(view)) || !entries(parts.len().div_ceil(2)) {
             return tables(parts, None);
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {
@@ -6298,6 +6301,42 @@ The door stays open until the last boat is in.";
             "{}",
             text_of(&parts)
         );
+    }
+
+    #[test]
+    fn contents_of_a_tagged_page_need_no_name() {
+        let titles = [
+            "The Mill",
+            "Flour",
+            "The Flood",
+            "Repairs",
+            "The Wheel",
+            "The Oven",
+            "Bread",
+            "Harvest",
+        ];
+        let read = |count: usize| {
+            let (mut spans, mut view) = (Vec::new(), Vec::new());
+            for (i, title) in titles.iter().take(count).enumerate() {
+                let (y, page) = (700. - 16. * i as f32, (4 + 3 * i).to_string());
+                spans.push(run(title, 72., y, 5., spans.len()));
+                spans.push(run(&page, 300., y, 5., spans.len()));
+                view.push(format!("{title} {page}"));
+            }
+            let view = view.join("\n\n");
+            let (marks, links) = (HeadingMarks::default(), Links::default());
+            let values = super::super::pdf_numbers::Values::in_text("");
+            let of_tags = (view.as_str(), &Listed::of(&view), true, false);
+            let height = (792., None);
+            match recover(&spans, of_tags, &marks, &links, &values, height, &|| 60) {
+                Some(Better::Page(parts)) => text_of(&parts).matches('\t').count(),
+                _ => 0,
+            }
+        };
+        // The tags join each number to its title with a blank.
+        assert_eq!(read(8), 8);
+        // Five numbers can rise by chance.
+        assert_eq!(read(5), 0);
     }
 
     #[test]
