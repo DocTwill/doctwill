@@ -125,18 +125,25 @@ NOTES = {
 
 @pytest.mark.parametrize("look", NOTES)
 def test_a_star_before_a_note_stays(tmp_path, look):
-    """The star is written on its own, and the words before it on the page end with a star or not."""
+    """The star is written on its own. The line above it can end with a star too, and be bold or slanted."""
     font, begin = NOTES[look]
     note = "Submitted by the harbour office of the town"
-    for line in ("The committee agreed to all of this in May.", "The committee agreed to all of this*"):
+    words = "The committee agreed to all of this"
+    above = {(f"{words} in May.", ""): f"{words} in May.", (f"{words}*", ""): f"{words}*"}
+    above |= {(f"{words}*", "b"): rf"**{words}\***", (f"{words}*", "i"): rf"*{words}\**"}
+    for (line, mark), shown in above.items():
         for star in ("*", "**"):
             path = make(
-                tmp_path / "a.pdf", body(), line, [[(star, "", ""), (" ", "", ""), (note, font, "")]], body()
+                tmp_path / "a.pdf",
+                body(),
+                [[(line, mark, "")]],
+                [[(star, "", ""), (" ", "", ""), (note, font, "")]],
+                body(),
             )
             blocks, text, page, passages = told(path)
             # Two stars before a blank are no mark for any reader.
             wanted = begin if star == "*" else begin.replace("\\*", "**", 1)
-            assert blocks == [line, wanted + note + wanted[3:].strip()]
+            assert blocks == [shown, wanted + note + wanted[3:].strip()]
             for other in (text, page):
                 assert f"{line}\n" in other and f"{star} {note}" in other
             assert passages.count(star + " ") == 1
