@@ -1927,9 +1927,18 @@ fn write<'p>(
                 let texts = around(&spans, &regions);
                 let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
                 let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                composed = compose::ruled(&runs, &ctx, &first);
+                // The first view of the text around the tables, if somebody asks for it.
+                let outside = OnceCell::new();
+                let read = || {
+                    outside
+                        .get_or_init(|| outside::read(pdf, i, &spans, &areas, &first, &desk, notes))
+                        .as_ref()
+                };
+                let text = || Some(outside::text(&read()?.1));
+                composed = compose::ruled(&runs, &ctx, &first).and_then(|page| page.unless(text));
                 if composed.is_none() {
-                    outer = outside::read(pdf, i, &spans, &areas, &first, &desk, notes);
+                    read();
+                    outer = outside.into_inner().flatten();
                 }
                 let beside = match (&composed, &outer) {
                     (Some(parts), _) => loose::tables(parts),

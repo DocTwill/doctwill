@@ -666,8 +666,9 @@ struct Composer<'c> {
     parts: Vec<Part>,
     /// How the texts among the parts look, with their first letters.
     looks: HashMap<usize, (Look, String)>,
-    /// Numbered lines that only their type makes headings, as the paragraphs that they are in a list.
-    numbered: Vec<(usize, String)>,
+    /// The lines that only their type makes headings, as the paragraphs that they are in a list or in
+    /// a table, and whether they begin with a number.
+    typed: Vec<(usize, String, bool)>,
     evidence: Evidence,
 }
 
@@ -689,6 +690,8 @@ pub(super) struct Evidence {
     listed: usize,
     lines: Vec<crate::pdf_lines::Line>,
     beside: usize,
+    /// Whether the text was painted in layers, which says little about its order.
+    layered: bool,
 }
 
 /// A piece of a printed line, and the block of the page that holds it with
@@ -1049,8 +1052,9 @@ impl Composer<'_> {
         self.looks.insert(place, (look, start));
         let body = match level {
             Some(n) => {
-                if known.is_none() && numbered_title(&plain).is_some() {
-                    self.numbered.push((place, paragraph()));
+                if known.is_none() {
+                    let numbered = numbered_title(&plain).is_some();
+                    self.typed.push((place, paragraph(), numbered));
                 }
                 // The size of a title shows that it is one, but not what it stands under.
                 Body::Heading(plain, tagged().unwrap_or(n))
@@ -1085,9 +1089,56 @@ impl Composer<'_> {
         }
     }
 
+    /// Titles do not stand in rows of four. Texts in large type that do are the cells of a table, with
+    /// their further lines.
+    fn cells(&mut self) {
+        let size = |at: usize| self.looks.get(&at).map_or(0., |(look, _)| look.size);
+        let place = |at: usize| (self.parts[at].rect, size(at));
+        let mut lines: Vec<_> = self
+            .typed
+            .iter()
+            .map(|line| (place(line.0), line))
+            .collect();
+        let top = |r: &Rect| r.y + r.height;
+        lines.sort_by(|a, b| top(&b.0.0).total_cmp(&top(&a.0.0)));
+        let rows = lines.chunk_by(|(a, _), (b, _)| top(&a.0) - top(&b.0) < 0.25 * a.1);
+        let mut cells: Vec<bool> = rows
+            .flat_map(|row| std::iter::repeat_n(row.len() >= 4, row.len()))
+            .collect();
+        for i in 0..lines.len() {
+            let (rect, size) = lines[i].0;
+            let below = |k: usize| {
+                let (above, same) = lines[k].0;
+                cells[k]
+                    && (same - size).abs() < 0.1 * size
+                    && above.y - top(&rect) < 0.6 * size
+                    && above.x < rect.x + rect.width
+                    && rect.x < above.x + above.width
+            };
+            if cells[i] || (0..i).rev().take(32).any(below) {
+                cells[i] = true;
+                let (at, text, _) = lines[i].1;
+                self.parts[*at].body = Body::Text(no_title(text).into_owned());
+            }
+        }
+    }
+
     /// The items of a list in large type are no headings.
     fn lists(&mut self) {
-        if self.numbered.is_empty() {
+        // A title stands above something. Lines of one look that follow each other do not.
+        let look = |line: &(usize, String, bool)| self.looks.get(&line.0).map(|(look, _)| *look);
+        let alike = self.typed.chunk_by(|a, b| {
+            let same = look(a).zip(look(b)).is_some_and(|(a, b)| {
+                (a.size - b.size).abs() < 0.1 * a.size
+                    && a.bold == b.bold
+                    && (a.x - b.x).abs() < 0.5 * a.size
+            });
+            b.0 == a.0 + 1 && !a.2 && !b.2 && same
+        });
+        for (at, text, _) in alike.filter(|lines| lines.len() >= 3).flatten() {
+            self.parts[*at].body = Body::Text(no_title(text).into_owned());
+        }
+        if !self.typed.iter().any(|(_, _, numbered)| *numbered) {
             return;
         }
         let mut items = Items::default();
@@ -1097,11 +1148,8 @@ impl Composer<'_> {
                 None => items.end(),
             }
         }
-        for (at, text) in self
-            .numbered
-            .drain(..)
-            .filter(|(at, _)| items.contains(*at))
-        {
+        let numbered = self.typed.drain(..).filter(|(_, _, numbered)| *numbered);
+        for (at, text, _) in numbered.filter(|(at, ..)| items.contains(*at)) {
             self.parts[at].body = Body::Text(text);
         }
     }
@@ -1511,7 +1559,7 @@ fn compose<'a>(
         },
         parts: Vec::new(),
         looks: HashMap::new(),
-        numbered: Vec::new(),
+        typed: Vec::new(),
         evidence: Evidence::default(),
     };
     let level = pieces.iter().filter(|p| p.level());
@@ -1610,9 +1658,14 @@ fn compose<'a>(
         }
         let groups = gaps::beside(paint::groups(pieces), &composer.page);
         let groups = columns::headed(weave::rows(groups));
-        if paint::layered(&groups) || columns::stacked(&groups) {
+        // Beside a ruled table there may be nothing but the reading from the top then, which tears
+        // every sentence of two lines. It is better only for the columns of a table, whose rows it keeps.
+        let ruled = !ctx.regions.is_empty();
+        let layered = paint::layered(&groups);
+        if layered && !ruled || columns::stacked(&groups, ruled) {
             return None;
         }
+        composer.evidence.layered |= layered;
         let groups = heads::topped(groups, ctx.boxes);
         for g in arrange::filled(groups, &heights) {
             let cells = || g.rows.iter().flat_map(|r| &r.cells);
@@ -1660,6 +1713,7 @@ fn compose<'a>(
             _ => (),
         }
     }
+    composer.cells();
     composer.lists();
     // Where a page has contents, a few titles with numbers above them are the rest of the last page.
     if composer.page.doubt() && !composer.evidence.gaps.is_empty() {
@@ -2090,23 +2144,77 @@ pub(super) fn recover(
     }
 }
 
-/// A reading of a page with ruled tables, checked against the first view of
-/// the text around them: the blocks that break a printed line are read line
-/// by line, and if a line stays broken there is no reading. The page is then
-/// read from the top, which runs columns of text into each other. So the
-/// first reading stays if it breaks no more lines than stand in such columns.
-pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Vec<Part>> {
-    let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
-    let (parts, evidence) = read(spans, ctx)?;
-    let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
-    if !kept.broken() {
-        return Some(parts);
+/// A page with ruled tables as it was painted.
+pub(super) struct Ruled {
+    parts: Vec<Part>,
+    /// The printed lines that it breaks, if they are more than stand in columns, and the runs that it joins.
+    torn: usize,
+    joined: usize,
+    /// Whether it was painted in layers that do not go down the page, or has a number behind the name
+    /// of another row.
+    doubt: bool,
+    text: Joints,
+}
+
+impl Ruled {
+    /// The page, unless another reading of the text around its tables is better: one that separates fewer
+    /// places than this one breaks lines, or any if this one is in doubt. Without another one the page
+    /// would be read from the top, each run as a paragraph.
+    pub fn unless(mut self, other: impl FnOnce() -> Option<String>) -> Option<Vec<Part>> {
+        if self.torn == 0 && !self.doubt {
+            return Some(self.parts);
+        }
+        let better = match other() {
+            Some(other) => self.doubt || self.text.broken(&displayed(&other), false).0 < self.torn,
+            None => self.torn > 0 && self.torn >= self.joined,
+        };
+        (!better).then_some(self.parts)
     }
-    let whole = compose(spans, ctx, &regions(&kept.breaks, &first)).filter(|(parts, evidence)| {
-        !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
-    });
-    let columns = kept.lost + kept.merged <= evidence.beside;
-    whole.map(|(parts, _)| parts).or(columns.then_some(parts))
+}
+
+/// A reading of a page with ruled tables, checked against the first view of
+/// the text around them. If it breaks a printed line, the blocks there are
+/// read line by line, which can run columns of text into each other: of the
+/// two readings the one that tears more places is dropped.
+pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Ruled> {
+    let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
+    let (mut parts, mut evidence) = read(spans, ctx)?;
+    let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
+    let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
+    let mut torn = 0;
+    if kept.broken() {
+        torn = kept.lost + kept.merged;
+        let whole = compose(spans, ctx, &regions(&kept.breaks, &first));
+        let whole = whole.filter(|(parts, evidence)| {
+            !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
+        });
+        if let Some((whole, _)) = whole {
+            let (parted, _) = evidence.text.broken(&rows_of(&whole).join("\n"), false);
+            if parted <= torn {
+                parts = whole;
+            }
+            torn = 0;
+        } else if torn <= evidence.beside {
+            torn = 0;
+        }
+    }
+    let around: Vec<TextSpan> = spans
+        .iter()
+        .filter(|s| {
+            let at = paint::centre(s);
+            !ctx.regions.iter().any(|r| r.contains_point(&at))
+        })
+        .cloned()
+        .collect();
+    let doubt = evidence.layered && !in_order(&parts)
+        || super::level::mispaired(&around, &rows_of(&parts).join("\n"));
+    Some(Ruled {
+        parts,
+        torn,
+        joined,
+        doubt,
+        text: evidence.text,
+    })
 }
 
 /// Whether a reading of a page keeps each place of its printed lines that a

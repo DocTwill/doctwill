@@ -1420,8 +1420,16 @@ pub(crate) fn records(fields: &[Vec<Piece>], rules: &[f32]) -> Option<Vec<Vec<St
 }
 
 /// Some producers paint a table one column at a time. Its fields then form
-/// stacks of short lines beside each other.
-pub(super) fn stacked(groups: &[Group]) -> bool {
+/// stacks of short lines beside each other. With `values`, one of the stacks
+/// has to hold figures: most of its lines have no more letters than digits.
+pub(super) fn stacked(groups: &[Group], values: bool) -> bool {
+    let figures = |g: &Group| {
+        let count = |t: &str, of: fn(char) -> bool| t.chars().filter(|c| of(*c)).count();
+        let text = |r: &Row| r.cells.iter().map(cell_text).collect::<String>();
+        let texts = g.rows.iter().map(text);
+        let value = |t: &String| count(t, char::is_alphabetic) <= count(t, char::is_numeric);
+        texts.filter(value).count() * 2 > g.rows.len()
+    };
     let stack = |g: &Group| {
         let single = g.rows.iter().filter(|r| r.cells.len() == 1).count();
         let size: usize = g.rows.iter().map(|r| r.cells[0].length()).sum();
@@ -1445,7 +1453,9 @@ pub(super) fn stacked(groups: &[Group]) -> bool {
                 j += 1;
             }
         }
-        shared >= 3 && shared * 10 >= a.rows.len().min(b.rows.len()) * 6
+        shared >= 3
+            && shared * 10 >= a.rows.len().min(b.rows.len()) * 6
+            && (!values || figures(a) || figures(b))
     })
 }
 
