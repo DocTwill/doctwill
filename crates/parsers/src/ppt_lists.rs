@@ -847,7 +847,7 @@ fn entitle<'a>(
     while title.pop_if(|item| soft(item)).is_some() {}
     if !title.is_empty() {
         out.push(Element::Heading(Heading {
-            level: 1,
+            level: crate::slide_titles::LEVEL,
             content: title,
             ..Heading::default()
         }));

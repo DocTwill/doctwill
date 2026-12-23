@@ -892,6 +892,12 @@ fn read(
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         if kind == Office::Ppt {
+            // The shared reader gives the title of a slide the level of the deck.
+            for element in &mut section.elements {
+                if let Element::Heading(title) = element {
+                    title.level = crate::slide_titles::LEVEL;
+                }
+            }
             // Each picture is named by its place among those of its slide.
             let apart = |name: &str| session.media() && session.charts.named(name).is_none();
             origins.push(deck_pictures.put(index, &mut section.elements, apart));

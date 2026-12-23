@@ -19,6 +19,8 @@ const FAR: f64 = 1.5;
 const SLACK: f64 = 0.01;
 /// How much of a title may lie on another text that begins above it. That would be a remark on it.
 const LAID: f64 = 0.25;
+/// The level of a title: that of the deck stands above it.
+pub(crate) const LEVEL: u8 = 2;
 /// The most lines of a title in a placeholder for text. More of them are points without a mark.
 const LINES: usize = 2;
 /// The most words of a text that is alone on its slide. Its letters are larger than these, in tenths of a
