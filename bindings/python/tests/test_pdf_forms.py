@@ -958,6 +958,24 @@ def test_a_tick_in_a_drawn_box_goes_to_its_label(tmp_path, far):
     assert read == "Check here if you moved ☒ Name of the town ☐ Oslo", read
 
 
+@pytest.mark.parametrize("kind", ["blanks", "frames", "list"])
+def test_a_printed_box_with_a_shadow_is_one_where_a_page_is_a_form(tmp_path, kind):
+    """The sign marks the points of a list on other pages. A form has places to write on: lines of strokes or frames."""
+    names = [("Individual", 700), ("Joint owner", 686), ("Trust", 672)]
+    draw = word(72, 720, "Who opens the account? Choose one of these three:")
+    draw += "".join(f"BT 72 {y} Td /Z 11 Tf (q) Tj /F 11 Tf (  {name}) Tj ET\n" for name, y in names)
+    for n in range(3):
+        y = 620 - 30 * n
+        draw += word(72, y, f"Name of owner {n + 1}: " + "_" * 30 * (kind == "blanks"))
+        draw += f"200 {y - 5} 200 18 re S\n" * (kind == "frames")
+    form(tmp_path / "form.pdf", [], [], more={4: stream(draw.encode())})
+    read = doctwill.load(tmp_path / "form.pdf").content
+    sign = "" if kind == "list" else "□ "
+    assert [line for line in read.splitlines() if line.startswith("-")] == [
+        f"- {sign}{name}" for name, _ in names
+    ], read
+
+
 def test_a_cross_drawn_over_a_printed_box_ticks_it(tmp_path):
     """The box is a letter of a font for signs, and somebody drew a line over it by hand."""
     font = "/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>"
