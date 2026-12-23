@@ -20,6 +20,10 @@ const GAP: f32 = 0.3;
 /// The height of a few lines, in sizes of the text of the page: three of them, or a large title.
 const SHORT: f32 = 4.;
 
+/// The area of a word of about ten letters, in squares of the size of the text. The number of a drawing
+/// that comes after the text beside it is less.
+const WORD: f32 = 5.;
+
 /// Titles above each other that stand together with the text below them.
 const LINES: usize = 4;
 
@@ -92,7 +96,10 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
     };
     let (up, across) = (back(&level), back(&these));
     let worse = |[view, painted]: &[(usize, f32); 2]| {
-        view.0 > (order.len() / 10).max(1) && painted.0 * 2 <= view.0 && painted.1 <= view.1
+        view.0 > (order.len() / 10).max(1)
+            && view.1 >= WORD * body * body
+            && painted.0 * 2 <= view.0
+            && painted.1 <= view.1
     };
     // No border parts two columns if a sentence goes on from below it to above it, from the foot of one of
     // them to the head of the next, or if the page as it was painted goes back above it half as often as well.
@@ -1126,6 +1133,51 @@ mod tests {
         let view = view.replace("## Those", "Those").replace("## Head", "Head");
         let order = better(&parts, &view, &at(11., 792.)).expect("a better order");
         assert!(order.painted);
+    }
+
+    #[test]
+    fn the_numbers_of_two_drawings_behind_the_text_are_no_fault_of_a_view() {
+        let steps = [
+            ("The cooling fan of the car", [44., 250., 784., 798.]),
+            ("Take the cover of the engine off", [45., 496., 434., 444.]),
+            ("Let the water out of the cooler", [45., 432., 419., 430.]),
+            (
+                "Take the case of the air filter off",
+                [45., 470., 364., 375.],
+            ),
+            ("Pull the plug of the motor off", [45., 361., 324., 346.]),
+            ("PB2609E", [506., 532., 494., 498.]),
+            ("PB1935E", [517., 543., 215., 220.]),
+            (
+                "Take the bolts out and lift the fan",
+                [45., 376., 193., 203.],
+            ),
+            (
+                "Put all of it back in the other order",
+                [45., 220., 134., 145.],
+            ),
+            (
+                "The fan is told by the board when to turn, see there for more",
+                [65., 551., 108., 130.],
+            ),
+        ];
+        let order = [0, 1, 2, 3, 4, 7, 8, 9, 5, 6];
+        let view = |steps: &[(&str, [f32; 4])]| {
+            let view = order.map(|i| steps[i].0).join("\n\n");
+            better(&painted(steps), &view, &at(10.5, 842.)).is_some()
+        };
+        assert!(!view(&steps));
+        // Two lines of text there are one.
+        let mut lines = steps;
+        lines[5] = (
+            "See the drawing of the fan beside it",
+            [390., 551., 488., 499.],
+        );
+        lines[6] = (
+            "The plug is the black one at its foot",
+            [390., 551., 210., 221.],
+        );
+        assert!(view(&lines));
     }
 
     #[test]
