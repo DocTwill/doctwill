@@ -2535,8 +2535,47 @@ fn heads(
     let sure = block.kind == Kind::Text
         && bold.is_none()
         && !(names || goes_on)
-        && (running(text) || list && !words.ends_with(COLONS));
+        && (running(text)
+            || !authors(words) && addresses(doc, next)
+            || list && !words.ends_with(COLONS));
     Some(sure)
+}
+
+/// Whether the words have the numbers of notes at their ends, as the names of authors above their
+/// addresses do: "Ann Lee1 and Tom Roe2".
+fn authors(words: &str) -> bool {
+    let mut words = words.split_whitespace();
+    words.any(|word| {
+        let name = word.trim_end_matches(|c: char| !c.is_alphabetic());
+        name.chars().count() > 1 && word[name.len()..].starts_with(|c: char| c.is_numeric())
+    })
+}
+
+/// Whether the paragraphs from here on are the addresses of authors or notes that count up, together as long
+/// as a line of running text.
+fn addresses(doc: &Document, first: usize) -> bool {
+    let number = |block: usize| -> Option<(u32, &str)> {
+        let text = doc.block_text(
+            doc.blocks
+                .get(block)
+                .filter(|block| block.kind == Kind::Text)?,
+        )?;
+        let digits = text.bytes().take(3).take_while(u8::is_ascii_digit).count();
+        let rest = text[digits..].trim_start();
+        let number = text[..digits].parse().ok()?;
+        rest.starts_with(char::is_uppercase)
+            .then_some((number, rest))
+    };
+    let Some((from, _)) = number(first) else {
+        return false;
+    };
+    let mut parts = (0..).map_while(|n| {
+        let (own, rest) = number(first + n)?;
+        (own as usize == from as usize + n).then_some(letters(rest))
+    });
+    let own = parts.next().unwrap_or(0);
+    let others: usize = parts.take(NEXT).sum();
+    others > 0 && own + others >= RUNNING
 }
 
 /// Whether the words of a line that fills its column can go on in the next one: the last of them is a
