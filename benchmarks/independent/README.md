@@ -3,6 +3,9 @@
 All other pages in `benchmarks/` score readers with measures this project built. This page uses a benchmark built by
 someone else, with that benchmark's own scorer, run unchanged on the output of all six readers.
 
+Three more public benchmarks, opendataloader-bench, ParseBench 2 and Microsoft's Office Comprehension Benchmark, are on
+[a page of their own](PUBLIC-BENCHMARKS.md).
+
 ## Which benchmark, and why
 
 | Benchmark | Data licence | Size | What it tests | Used |
