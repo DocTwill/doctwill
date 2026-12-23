@@ -19,11 +19,16 @@ counts once, also in Excel with macros; then the mean of the five formats.
 | `question` | its id, as in `../a/questions.jsonl` to `../f/questions.jsonl` |
 | `block` | `values`; `macros` for questions about formulas and macros; `merged cells`, a block of its own in set `f` |
 | `format`, `maker`, `file` | the file's format, and a number for its maker and for the file; they begin anew in each set |
-| `answerable` | 0 where the file does not hold the answer. The right reply is then that it cannot be told |
+| `answerable` | 0 where the file does not hold the answer |
 | `apart` | 1 for a question about something that a drawing does not show. No share counts it |
 | `withheld` | 1 for a question that we do not publish, because it tells something about a private person or the like |
 | `reader`, `files` | who read the files, and whether the passages of the `right` file or of `all` files were searched |
-| `reply`, `right` | what our grader found in the model's reply, and 1 where that is right |
+| `reply`, `right` | what our grader found in the model's reply, and 1 where that is right (see below) |
+
+A reply is `correct`, `wrong`, `refused` or `invalid`; `no passage` means that the reader gave no passage to send, so that
+the model was not asked. Where the file holds no answer, the right reply is that it cannot be told: `right` is 1 for it,
+and 0 where the model answered all the same. No share above counts these questions. The page gives them on their own, for
+the five formats: how often the model said so, with passages of the reader before it.
 
 "Tika, macros on" is Tika with its reading of macros switched on. The page uses it for the questions about macros.
 PyMuPDF4LLM reads PDF files only.
