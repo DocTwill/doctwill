@@ -24,7 +24,7 @@ use doctwill_pdf::{
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::cell::{LazyCell, OnceCell};
+use std::cell::{Cell, LazyCell, OnceCell};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -1000,6 +1000,8 @@ struct View<'p> {
     /// The reading of the page, and the lines in its margins, if they were found ahead.
     ahead: Option<Ahead>,
     heads: Option<Furniture>,
+    /// The text around its ruled tables, if it was composed ahead.
+    around: Option<Composed>,
     /// The pictures of the page, if they are asked for.
     pictures: Option<doctwill_pdf::Result<Vec<PdfImageHandle<'p>>>>,
 }
@@ -1007,6 +1009,7 @@ struct View<'p> {
 /// What the document tells about all of its pages, for those that are read ahead.
 #[derive(Clone, Copy)]
 struct Whole<'a> {
+    pages: usize,
     notes: &'a links::Annotations,
     edges: &'a Edges,
     turns: &'a BTreeMap<usize, Turn>,
@@ -1078,6 +1081,13 @@ impl<'p> View<'p> {
                 let view = (&*text, &listed, size, sheet.as_ref());
                 quietly(|| Ahead::of(pdf, i, &spans, view, cells, whole.notes)).ok()?
             });
+        let around = whole.zip(regions.as_deref()).and_then(|(whole, regions)| {
+            let regions = &regions[..grids(regions)];
+            let (view, sheet) = ((&*text, &listed), (size.1, sheet.as_ref()));
+            let of_all = (whole.pages, whole.notes);
+            let compose = || Composed::of(pdf, i, &spans, view, regions, sheet, of_all);
+            (!regions.is_empty()).then(|| quietly(compose).ok())?
+        });
         let heads = whole
             .filter(|whole| regions.is_some() && is_level(pdf, whole.turns, i))
             .and_then(|whole| {
@@ -1105,6 +1115,7 @@ impl<'p> View<'p> {
             raised,
             ahead,
             heads,
+            around,
             pictures: pictures.then(|| pdf.page_image_handles(i)),
         })
     }
@@ -1142,6 +1153,55 @@ impl<'p> View<'p> {
             let tables = (self.sheet.take(), self.regions.take());
             let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
             self.settled = Some(settled);
+        }
+    }
+}
+
+/// How many tables of a page are grids that it draws. The tables of amounts stand behind them.
+fn grids(regions: &[ruled::Region]) -> usize {
+    let drawn = regions.iter().take_while(|r| !r.column_rules.is_empty());
+    drawn.count()
+}
+
+/// The text around some ruled tables of a page, as it was painted. A thread composes it before the turn of the
+/// page, for the case that `write` has the same view and the same tables.
+struct Composed {
+    view: String,
+    areas: Vec<Rect>,
+    laid: Option<compose::Ruled>,
+}
+
+impl Composed {
+    fn of(
+        pdf: &PdfDocument,
+        i: usize,
+        spans: &[TextSpan],
+        (view, listed): (&str, &Listed),
+        regions: &[ruled::Region],
+        (height, sheet): (f32, Option<&Sheet>),
+        (pages, notes): (usize, &links::Annotations),
+    ) -> Self {
+        let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
+        let first: Vec<String> = around(spans, regions).into_iter().map(|t| t.1).collect();
+        let (links, marks) = (notes.links(pdf, i), pdf.heading_marks(i));
+        let runs = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
+        let ctx = compose::Context {
+            regions: &areas,
+            links: &links,
+            view: Some(view),
+            listed,
+            marks: Some(&marks),
+            height,
+            blanks: blanks(sheet),
+            boxes: sheet.map_or(&[], Sheet::boxes),
+            pages: &|| pages,
+            contents: false,
+        };
+        let laid = compose::ruled(&runs, &ctx, &first);
+        Self {
+            view: view.to_owned(),
+            areas,
+            laid,
         }
     }
 }
@@ -1782,6 +1842,7 @@ pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<(
     let several = steady && pages >= super::pdf_ahead::MIN_PAGES;
     let edges = several.then(|| Edges::new(pdf, pages));
     let ahead = edges.as_ref().map(|edges| Whole {
+        pages,
         notes: &notes,
         edges,
         turns: &document.turns,
@@ -1923,6 +1984,7 @@ fn write<'p>(
             raised: runs,
             ahead,
             heads,
+            around: ready,
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
@@ -2177,42 +2239,30 @@ fn write<'p>(
             // without them with its last steps.
             let (mut composed, mut outer, mut finish) = (None, None, None);
             if !regions.is_empty() {
-                let (links, marks) = (notes.links(pdf, i), pdf.heading_marks(i));
-                let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
+                let ready = Cell::new(ready);
                 let compose = |regions: &[ruled::Region], last: bool| {
                     let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
                     let texts = around(&spans, regions);
                     let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
-                    let ctx = compose::Context {
-                        regions: &areas,
-                        links: &links,
-                        view: Some(&md),
-                        listed: &listed,
-                        marks: Some(&marks),
-                        height,
-                        blanks: blanks(sheet.as_ref()),
-                        boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
-                        pages: &|| pages,
-                        contents: false,
-                    };
                     // The first view of the text around the tables, if somebody asks for it.
                     let outside = OnceCell::new();
                     let read = || outside::read(pdf, i, &spans, &areas, &first, &desk, notes);
                     let view = || Some(outside::text(&outside.get_or_init(read).as_ref()?.1));
-                    let laid = compose::ruled(&runs, &ctx, &first);
-                    let laid = laid.and_then(|laid| laid.unless(view));
+                    let same = |all: &Composed| all.view == md && all.areas == areas;
+                    let laid = ready.take().filter(same).unwrap_or_else(|| {
+                        let (view, sheet) = ((&*md, &listed), (height, sheet.as_ref()));
+                        Composed::of(pdf, i, &spans, view, regions, sheet, (pages, notes))
+                    });
+                    let laid = laid.laid.and_then(|laid| laid.unless(view));
                     let view = match laid {
                         None if last => outside.into_inner().unwrap_or_else(read),
                         _ => None,
                     };
                     (texts, laid, view)
                 };
-                // The tables of amounts stand behind the grids. Each can be a part of a larger table,
-                // which the page has if it is read without them.
-                let grids = regions
-                    .iter()
-                    .take_while(|r| !r.column_rules.is_empty())
-                    .count();
+                // Each table of amounts can be a part of a larger table, which the page has if it is
+                // read without them.
+                let grids = grids(&regions);
                 let whole = (grids < regions.len())
                     .then(|| compose(&regions[..grids], false))
                     .filter(|(_, laid, _)| {
@@ -3325,6 +3375,7 @@ mod tests {
         let notes = links::Annotations::of(&pdf);
         let (edges, turns) = (Edges::new(&pdf, 2), BTreeMap::new());
         let whole = Whole {
+            pages: pdf.page_count().unwrap(),
             notes: &notes,
             edges: &edges,
             turns: &turns,
@@ -3348,8 +3399,12 @@ mod tests {
         let later = Finish::of(&pdf, 0, &spans, view_, &values, geometry, &notes);
         let later = later.read(&pdf, 0, &spans, &text, (false, true));
         assert_eq!(told(ahead.reading), told(later));
-        // The cells of a ruled table are written from the grid.
+        // The cells of a ruled table are written from the grid, and the text around them as it was painted.
+        assert!(view(1, None).around.is_none());
         let ruled = view(1, Some(whole));
+        let around = ruled.around.as_ref().unwrap();
+        assert_eq!((&*around.view, around.areas.len()), ("", 1));
+        assert!(around.laid.is_some());
         assert!(ruled.regions.is_some_and(|all| !all.is_empty()) && ruled.ahead.is_none());
     }
 
@@ -3389,6 +3444,7 @@ mod tests {
         let follows = pdf.follows_tags(0);
         let (edges, turns) = (Edges::new(&pdf, 1), BTreeMap::new());
         let whole = Whole {
+            pages: pdf.page_count().unwrap(),
             notes: &notes,
             edges: &edges,
             turns: &turns,
@@ -3418,6 +3474,7 @@ mod tests {
         );
         let notes = links::Annotations::of(&pdf);
         let whole = Whole {
+            pages: pdf.page_count().unwrap(),
             notes: &notes,
             edges: &edges,
             turns: &turns,
