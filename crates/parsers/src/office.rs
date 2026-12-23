@@ -67,6 +67,7 @@ mod scene;
 mod silent;
 #[path = "office_slides.rs"]
 mod slides;
+pub(crate) use slides::diagram_lines;
 #[path = "office_strings.rs"]
 mod strings;
 #[path = "office_symbols.rs"]
