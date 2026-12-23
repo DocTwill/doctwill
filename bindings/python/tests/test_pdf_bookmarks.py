@@ -54,6 +54,37 @@ def test_a_bookmark_that_is_no_title_names_none(tmp_path, words):
     assert headings(report(tmp_path / "marks.pdf", [(words, 0)], titles=[words])) == []
 
 
+@pytest.mark.parametrize(("below", "found"), [([], True), (["jane@example.org"], False)])
+def test_a_bookmark_of_a_name_with_its_address(tmp_path, below, found):
+    """The speakers of a meeting and the authors of a paper can have bookmarks. A profile stays a title."""
+    page = canvas(tmp_path / "names.pdf")
+    page.bookmarkPage("jane")
+    page.addOutlineEntry("Jane Doe", "jane", 0)
+    for i, line in enumerate([*BODY, "", "Jane Doe", *below, "", *BODY, *BODY]):
+        page.setFont("Helvetica-Bold" if line == "Jane Doe" else "Helvetica", 11)
+        page.drawString(72, 760 - 14 * i, line)
+    page.save()
+    assert headings(tmp_path / "names.pdf") == ["Jane Doe"] * found
+
+
+def test_a_bookmark_of_a_name_on_a_title_page(tmp_path):
+    page = canvas(tmp_path / "thesis.pdf")
+    page.bookmarkPage("jane")
+    page.addOutlineEntry("Jane Doe", "jane", 0)
+    lines = ["Jane Doe", "", "A thesis that was given to the faculty of the graduate school of Kiel"]
+    lines += ["as one of the requirements for the degree of", "MASTER OF SCIENCE"]
+    page.setFont("Helvetica-Bold", 11)
+    page.drawCentredString(306, 700, "The soil of old harbours")
+    for i, line in enumerate(lines):
+        page.drawCentredString(306, 640 - 20 * i, line)
+    page.showPage()
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate([*BODY, *BODY]):
+        page.drawString(72, 760 - 14 * i, line)
+    page.save()
+    assert "Jane Doe" not in headings(tmp_path / "thesis.pdf")
+
+
 @pytest.mark.parametrize(
     ("words", "found"), [("July 2015", False), ("Kiel, 14.05.2019", False), ("Results of 2015", True)]
 )

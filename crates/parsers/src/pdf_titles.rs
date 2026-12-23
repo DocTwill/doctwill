@@ -924,7 +924,12 @@ impl Parts<'_> {
             || parts == PLAIN && day(words)
             || !own && !apart(lines, place, &print)
             || print.edge && step_below(lines, place, &print) > 2.5 * print.size
-            || (print.edge || name) && !running_below(lines, (words, place, &print));
+            || (print.edge || name) && !running_below(lines, (words, place, &print))
+            || small
+                && parts == PLAIN
+                && names_or_values(words)
+                && (signed(lines, place, &print)
+                    || number <= COVER && on_title_page(lines, place, &print));
         (!barred).then(|| Title {
             block,
             page: number,
@@ -2199,6 +2204,33 @@ fn mailbox(lines: &[Line], title: Place, print: &Print) -> bool {
     let below = lines[print.lines.end..].iter().take(BELOW);
     let mut words = below.filter_map(|line| line.cells.iter().take(CELLS).find(over));
     words.any(|cell| cell.text.contains('@') && cell.text.split_whitespace().count() <= 3)
+}
+
+/// Whether the lines around a name say that it is that of an author or a speaker: an address for mail right
+/// below it, or a small word alone above it, as "by" or "and".
+fn signed(lines: &[Line], title: Place, print: &Print) -> bool {
+    let mail = || cell_below(lines, title, print).is_some_and(|cell| cell.text.contains('@'));
+    let joint = |words: &str| {
+        let word = words.trim();
+        let short = (1..=4).contains(&word.chars().count());
+        short && word.chars().all(char::is_lowercase)
+            || ["By", "BY", "Von", "Par", "Por"].contains(&word)
+    };
+    mail() || line_above(lines, title, print).is_some_and(|(_, _, words)| joint(&words))
+}
+
+/// Whether two lines below a name stand in the middle of the page as it does, and something above it: on a
+/// title page the author stands below the title.
+fn on_title_page(lines: &[Line], title: Place, print: &Print) -> bool {
+    let middle = |x: (f32, f32)| (x.0 + x.1 - title.x0 - title.x1).abs() < 2. * print.size;
+    let below = lines[print.lines.end..].iter().take(AROUND);
+    let mut below = below.filter_map(|line| {
+        let cells = || line.cells.iter().filter(|c| letters(&c.text) > 0);
+        Some((cells().next()?.x0, cells().next_back()?.x1))
+    });
+    let two = below.next().zip(below.next());
+    two.is_some_and(|(a, b)| middle(a) && middle(b) && (a.0 - b.0).abs() > print.size)
+        && line_above(lines, title, print).is_some()
 }
 
 /// How many numbers the first word of a line has: two in "11.3. Noise".
