@@ -68,17 +68,7 @@ fn open_bounded(
 
 /// Parse `Caption = "..."` from a UserForm's `\x03VBFrame` text stream (MS-OVBA §2.3.5).
 fn parse_vbframe_caption(bytes: &[u8], codepage: u16) -> Option<String> {
-    let text = if codepage == 0 {
-        bytes
-            .iter()
-            .map(|&b| if b.is_ascii() { b as char } else { '\u{fffd}' })
-            .collect::<String>()
-    } else {
-        codepage::to_encoding_no_replacement(codepage)?
-            .decode_without_bom_handling(bytes)
-            .0
-            .into_owned()
-    };
+    let text = super::project::decode(codepage, bytes);
     for line in text.lines() {
         let trimmed = line.trim();
         let Some((key, val)) = trimmed.split_once('=') else {
