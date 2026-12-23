@@ -720,7 +720,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
             while nodes and (len(other) < len(nodes) or nodes[-1].id != other[len(nodes) - 1].id):
                 nodes.pop()
         # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
-        first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
+        shown = (i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES)
+        first = next(shown, 0) if c.places else 0
         path = path_to(lookup[c.block_ids[first]]) if c.places else nodes
         for n in path:
             if n.id not in titles:
@@ -794,6 +795,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                 rows=c.rows,
                 columns=c.columns,
                 places=c.places,
+                more=c.more,
+                figures=c.figures,
             )
         )
     return result

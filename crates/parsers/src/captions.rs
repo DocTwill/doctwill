@@ -1,6 +1,6 @@
 //! The titles of tables and pictures where only their words tell them.
 use doctwill_core::{
-    Document, Format, Kind, Source,
+    Block, Document, Format, Kind, Source,
     comments::Comments,
     titles::{self, Named},
 };
@@ -9,7 +9,9 @@ use doctwill_core::{
 /// The readers of the other formats know a title by its style, or by its place on the page.
 pub fn mark(doc: &mut Document) {
     use Format::{Eml, Html, Md, Odt, Rtf, Txt};
-    let shown = !doc.tables.is_empty() || doc.blocks.iter().any(|b| b.kind == Kind::Image);
+    // Of a picture that was read, only its words stand in the text.
+    let picture = |block: &Block| block.kind == Kind::Image || block.reading.is_some();
+    let shown = !doc.tables.is_empty() || doc.blocks.iter().any(picture);
     if !shown || !matches!(doc.metadata.format, Eml | Html | Md | Odt | Rtf | Txt) {
         return;
     }
