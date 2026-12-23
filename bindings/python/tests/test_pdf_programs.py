@@ -137,6 +137,40 @@ def test_a_listing_without_signs_beside_a_program(tmp_path):
     assert content(tmp_path, parts) == [WORDS, fence(PROGRAM), MORE, fence(listing), LAST]
 
 
+@pytest.mark.parametrize("programs", [True, False])
+def test_a_listing_without_signs_on_another_page_than_the_programs(tmp_path, programs):
+    """The programs of a manual tell which letters its listings have. Without them they are text."""
+    listing = ["mill start", "mill status", "name: lower mill", "wheels: two"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    for lines in (INDENTED * 2 if programs else (), listing):
+        y = write(canvas, 760, WORDS, "Helvetica")
+        y = write(canvas, y, lines, "Courier")
+        write(canvas, y, MORE, "Helvetica")
+        canvas.showPage()
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content
+    assert (fence(listing) in text) == programs
+
+
+def test_a_name_in_the_letters_of_programs_stays_on_its_line(tmp_path):
+    """A manual explains its commands line by line, or within a sentence."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = write(canvas, 760, WORDS, "Helvetica")
+    y = write(canvas, y, INDENTED * 2, "Courier")
+    canvas.showPage()
+    y = write(canvas, 760, WORDS, "Helvetica")
+    told = {"mill  start": "starts the wheel.", "mill  stop": "stops it again."}
+    for i, (command, does) in enumerate(told.items()):
+        canvas.setFont("Courier", 10)
+        canvas.drawString(72, y - 20 * i, command)
+        canvas.setFont("Helvetica", 10)
+        canvas.drawString(72 + canvas.stringWidth(command, "Courier", 10) + 6, y - 20 * i, does)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content.strip().split("\n\n")
+    lines = [f"{command} {does}".replace("  ", " ") for command, does in told.items()]
+    assert text[-2:] == lines
+
+
 def test_a_row_of_numbers_takes_no_value_from_the_line_below_it(tmp_path):
     """The numbers that win in a lottery stand between the names of the prizes."""
     numbers = "02690 41309 54044 57270 60352 65193 70201 70962 84665 89075"

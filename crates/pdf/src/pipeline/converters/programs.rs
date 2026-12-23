@@ -7,12 +7,14 @@
 use super::paragraphs::{Place, Turn};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A program has one of its signs in so many letters, or more of them.
 const RICH: usize = 20;
 /// The letters that a line of a program has at most.
 const LINE: usize = 80;
+/// The runs before and behind a text that are asked whether they stand on its line.
+const BESIDE: usize = 6;
 
 /// What the words of a text look like, without the addresses, which have signs of their own.
 #[derive(Clone, Copy, Debug, Default)]
@@ -117,8 +119,13 @@ struct Edge {
 const BLANKS: f32 = 200.;
 
 impl Programs {
-    pub(super) fn of(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> Self {
-        let own = programs(spans, places);
+    /// `fonts` are those in which other pages of the file show programs.
+    pub(super) fn of(
+        spans: &[&OrderedTextSpan],
+        places: &[Option<Place>],
+        fonts: &HashSet<String>,
+    ) -> Self {
+        let own = programs(spans, places, fonts);
         let edges = edges(spans, &own);
         Self { own, edges }
     }
@@ -195,8 +202,75 @@ fn edges(spans: &[&OrderedTextSpan], own: &[bool]) -> Vec<Edge> {
     edges
 }
 
+/// The letters that a font has in the programs of a file at least, as those of three lines, for its
+/// other texts to be programs as well.
+const SHOWN: usize = 200;
+
+/// How many letters each font of a file has in programs, and in other texts, on pages with a text in
+/// other letters. The commands of a manual have the font of its programs, but few signs.
+#[derive(Default)]
+pub(crate) struct Fonts(HashMap<String, (usize, usize)>);
+
+impl Fonts {
+    /// Looks at the runs of a page in the order in which they were painted.
+    pub(crate) fn look(&mut self, runs: &[TextSpan]) {
+        let letters = |typed: bool| -> usize {
+            let own = runs.iter().filter(|s| s.is_monospace == typed);
+            own.map(|s| s.text.trim().len()).sum()
+        };
+        let typed = letters(true);
+        if typed == 0 || 3 * letters(false) < typed {
+            return;
+        }
+        let mut from = 0;
+        while from < runs.len() {
+            if !runs[from].is_monospace {
+                from += 1;
+                continue;
+            }
+            let (mut to, mut last) = (from, runs[from].bbox.y);
+            let mut words = Words::default();
+            while let Some(run) = runs.get(to) {
+                let blank = run.text.trim().is_empty();
+                let far = (run.bbox.y - last).abs() > 2.5 * run.font_size;
+                if !blank && (far || !run.is_monospace) {
+                    break;
+                }
+                last = if blank { last } else { run.bbox.y };
+                words.add(&run.text);
+                to += 1;
+            }
+            let program = words.program();
+            for run in runs[from..to].iter().filter(|run| run.is_monospace) {
+                let own = self.0.entry(name(&run.font_name).into()).or_default();
+                let letters = if program { &mut own.0 } else { &mut own.1 };
+                *letters += run.text.chars().filter(|c| !c.is_whitespace()).count();
+            }
+            from = to.max(from + 1);
+        }
+    }
+
+    /// The fonts in which the file shows programs: at least a third of their letters are in them.
+    pub(crate) fn of_programs(self) -> HashSet<String> {
+        let own = |(name, (own, other)): (String, (usize, usize))| {
+            (own >= SHOWN && 2 * own >= other).then_some(name)
+        };
+        self.0.into_iter().filter_map(own).collect()
+    }
+}
+
+/// The name of a font without the letters before it that part the pieces of a font in a file.
+fn name(font: &str) -> &str {
+    let tag = font.split_once('+').filter(|(tag, _)| tag.len() == 6);
+    tag.map_or(font, |(_, name)| name)
+}
+
 /// The runs in typewriter letters that belong to a program, or to a command.
-fn programs(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> Vec<bool> {
+fn programs(
+    spans: &[&OrderedTextSpan],
+    places: &[Option<Place>],
+    fonts: &HashSet<String>,
+) -> Vec<bool> {
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut follows = false;
     for (i, s) in spans.iter().enumerate() {
@@ -236,12 +310,29 @@ fn programs(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> Vec<bool> {
         let own = spans.iter().filter(|s| s.span.is_monospace == typed);
         own.map(|s| s.span.text.trim().len()).sum()
     };
+    let font = |s: &Stretch| name(&spans[s.from].span.font_name);
+    let mut own: HashSet<&str> = HashSet::new();
     if known.contains(&true) && 3 * letters(false) >= letters(true) {
-        let font = |s: &Stretch| spans[s.from].span.font_name.as_str();
-        let own = stretches.iter().zip(&known).filter(|(_, known)| **known);
-        let own: HashSet<&str> = own.map(|(s, _)| font(s)).collect();
+        let shown = stretches.iter().zip(&known).filter(|(_, known)| **known);
+        own.extend(shown.map(|(s, _)| font(s)));
+    }
+    // A page of a listing that goes on over several pages can be without other text and without signs.
+    own.extend(fonts.iter().map(String::as_str));
+    // The name of an option in a table, or a command within a sentence, has other text on its line.
+    let within = |s: &Stretch| {
+        let own = &spans[s.from].span;
+        let on = |i: usize| (spans[i].span.bbox.y - own.bbox.y).abs() < 0.3 * own.font_size;
+        let text = |i: usize| {
+            let run = &spans[i].span;
+            !run.is_monospace && run.text.contains(char::is_alphabetic)
+        };
+        let before = s.from.saturating_sub(BESIDE)..s.from;
+        let behind = s.to..spans.len().min(s.to + BESIDE);
+        on(s.to - 1) && before.chain(behind).any(|i| on(i) && text(i))
+    };
+    if !own.is_empty() {
         for (stretch, known) in stretches.iter().zip(&mut known) {
-            *known |= stretch.words.any && own.contains(font(stretch));
+            *known |= stretch.words.any && own.contains(font(stretch)) && !within(stretch);
         }
     }
     let mut out = vec![false; spans.len()];

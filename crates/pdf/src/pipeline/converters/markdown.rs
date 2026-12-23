@@ -654,6 +654,8 @@ fn coalesce_camelcase_bold_fragments(s: &str) -> String {
 pub struct MarkdownOutputConverter {
     /// Line spacing threshold ratio for paragraph detection.
     paragraph_gap_ratio: f32,
+    /// Modified by DocTwill: the fonts in which the pages of the file show programs.
+    program_fonts: std::sync::Arc<HashSet<String>>,
 }
 
 impl MarkdownOutputConverter {
@@ -682,7 +684,14 @@ impl MarkdownOutputConverter {
     pub fn new() -> Self {
         Self {
             paragraph_gap_ratio: 1.5,
+            program_fonts: Default::default(),
         }
+    }
+
+    /// Modified by DocTwill: the fonts in which the pages of the file show programs.
+    pub(crate) fn with_program_fonts(mut self, fonts: std::sync::Arc<HashSet<String>>) -> Self {
+        self.program_fonts = fonts;
+        self
     }
 
     /// Check if a span should be rendered as bold.
@@ -1605,7 +1614,7 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
-        let programs = super::programs::Programs::of(&sorted, &places);
+        let programs = super::programs::Programs::of(&sorted, &places, &self.program_fonts);
         let of_program = |idx: usize| programs.has(idx);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
