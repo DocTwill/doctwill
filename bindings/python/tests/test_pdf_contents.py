@@ -151,6 +151,15 @@ def test_an_entry_is_no_heading_whatever_its_tag_says(tmp_path, tag):
     assert entries == brief(lines)
 
 
+def test_the_line_of_an_entry_can_begin_with_a_blank(tmp_path):
+    # One tag holds two entries, and a run that is only a blank stands before the second one.
+    lines = [entry(title, 5 * i) for i, title in enumerate(TITLES, 1)]
+    below = ") Tj 0 -14 Td ( ) Tj 18 0 Td ("
+    assert tagged(tmp_path, [("P", below.join(lines[:2])), ("P", ""), ("P", below.join(lines[2:]))]) == brief(
+        lines
+    )
+
+
 def test_a_part_of_an_entry_is_no_heading(tmp_path):
     parts = ["..................... 5", "The Flood ..................... D"]
     # The points behind a title can also lead to nothing.
