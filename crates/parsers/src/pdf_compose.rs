@@ -1064,6 +1064,21 @@ fn letters_of_text(looks: &BTreeMap<(i32, bool), usize>) -> (f32, bool) {
     })
 }
 
+/// The colour that most letters of a page have.
+fn ink(pieces: &[Piece]) -> Option<[u8; 3]> {
+    let mut counts = BTreeMap::<_, usize>::new();
+    for bit in pieces.iter().flat_map(|p| &p.bits) {
+        *counts.entry(shade(bit.span)).or_default() += bit.text.len();
+    }
+    let most = counts.into_iter().max_by_key(|(_, count)| *count);
+    most.map(|(shade, _)| shade)
+}
+
+fn shade(run: &TextSpan) -> [u8; 3] {
+    let color = &run.color;
+    [color.r, color.g, color.b].map(|part| (part * 255.) as u8)
+}
+
 fn title(text: &str, large: bool) -> bool {
     // The number of a section is neither a value nor the end of a sentence.
     let text = numbered_title(text).unwrap_or(text);
@@ -1201,6 +1216,9 @@ struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
+    /// Whether the page has drawn tables, and the colour of most of its letters then.
+    drawn: bool,
+    ink: Option<[u8; 3]>,
     listed: &'c Listed,
     body: f32,
     /// The size of the letters that most of the page has, and whether they are bold.
@@ -1916,8 +1934,26 @@ impl Composer<'_> {
             true => TYPED * self.body,
             false => self.body,
         };
+        // The first view of a page with drawn tables is empty, so it knows no title that only the tags name.
+        // Some programs give the tag to notes and to text, too, so its letters tell it from those as well.
+        let named = || {
+            let short = self.drawn && lines.len() < TITLE_LINES && !lines[0].typed;
+            let ratio = lines[0].em / self.body;
+            let other = || {
+                let first = lines[0].pieces.first().and_then(|p| p.bits.first());
+                let far = |(a, b): (u8, u8)| a.abs_diff(b) > 25;
+                let own = first.map(|bit| shade(bit.span));
+                (self.ink.zip(own)).is_some_and(|(ink, own)| ink.into_iter().zip(own).any(far))
+            };
+            let apart =
+                ratio >= 1.05 || ratio >= 0.95 && (lines[0].bold && !self.text.1 || other());
+            (short && apart && title(&plain, false) && heads(&plain))
+                .then(tagged)
+                .flatten()
+        };
         let level = known
             .or_else(|| level(&lines[0], &plain, body).filter(|_| !amid()))
+            .or_else(named)
             .filter(|_| !signed && !lines.iter().any(|l| l.entry) && !overlaid(&lines[0]));
         let own = known.is_none() && level.is_some() && own();
         let look = Look {
@@ -2557,6 +2593,8 @@ fn compose<'a>(
         links: ctx.links,
         marks: ctx.marks,
         headings,
+        drawn: !ctx.regions.is_empty(),
+        ink: (!ctx.regions.is_empty()).then(|| ink(&pieces)).flatten(),
         listed: ctx.listed,
         body,
         text: letters_of_text(&looks),
