@@ -150,12 +150,20 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     if miss.abs() > 0.5 * em {
         shift(&mut out[..first], miss);
     }
+    let next = next.filter(|t| (t.bbox.y - span.bbox.y).abs() < 0.2 * em);
     let miss = right - out[n - 1].1;
-    let exact = next.is_some_and(|t| {
-        (t.bbox.y - span.bbox.y).abs() < 0.2 * em && (t.bbox.x - right).abs() < 0.35 * em
-    });
+    let exact = next.is_some_and(|t| (t.bbox.x - right).abs() < 0.35 * em);
     if last < n && (miss < -0.5 * em || miss > 0.5 * em && exact) {
         shift(&mut out[n - last..], miss);
+    }
+    // The pen goes on by the space between letters behind the last letter too, and a letter for which the
+    // font gives no width has that of a whole square. The run that is painted next can stand there, and
+    // the letter ends where it begins.
+    if let (Some(next), Some(last)) = (next, seen.iter().rposition(|s| *s))
+        && (span.char_spacing > 0. || out[last].1 - out[last].0 > 0.95 * em)
+        && (out[last].0 + 0.2 * em..out[last].1).contains(&next.bbox.x)
+    {
+        out[last].1 = next.bbox.x;
     }
     // Where the previous character has to end.
     let mut next = f32::MAX;
@@ -2296,6 +2304,27 @@ pub(crate) mod tests {
         assert!(pieces(&[broken]).is_none());
         assert!(pieces(&[run("שלום", 0., 0., 5., 0)]).is_none());
         assert!(pieces(&[run("fine", 0., 0., 5., 0)]).is_some());
+    }
+
+    #[test]
+    fn a_letter_without_a_width_does_not_part_its_word() {
+        // The font gives no width for the first letter, which counts as wide as a square then.
+        let mut mu = run("µ", 50., 0., 10., 0);
+        mu.bbox.width = 10.;
+        let rest = run("έσα", 55.5, 0., 5., 1);
+        assert_eq!(pieces(&[mu.clone(), rest]).unwrap().len(), 1);
+        // The next run stands on the line below: the letter is as wide as it says.
+        let below = run("έσα", 55.5, -12., 5., 1);
+        assert_eq!(pieces(&[mu, below]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_space_between_letters_is_no_part_of_the_last_one() {
+        // Each letter is followed by four points, also the last one of a run.
+        let mut first = run("lette", 50., 0., 9., 0);
+        first.char_spacing = 4.;
+        let rest = run("rs", 90.5, 0., 5., 1);
+        assert_eq!(pieces(&[first, rest]).unwrap().len(), 1);
     }
 
     #[test]
