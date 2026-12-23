@@ -676,16 +676,34 @@ fn formula(row: &Row) -> bool {
     numbered || texts.iter().any(accent)
 }
 
+/// Whether a field ends with the sign of an integral, as "= ∫" and "(∫∫" do. What is integrated follows
+/// the sign always, so the text goes on in the next field. The sign alone, or behind a word, can be the
+/// name of a column.
+fn open_integral(c: &Cell) -> bool {
+    let last = c.lines.last().and_then(|l| l.bits.last());
+    last.is_some_and(|b| b.text.trim_end().ends_with('∫')) && {
+        let text = cell_text(c);
+        let before = text.trim_end_matches(|c: char| c == '∫' || c.is_whitespace());
+        before.ends_with(|c: char| !c.is_alphabetic())
+    }
+}
+
 /// Whether the rows are the lines of an equation, whose signs stand below each other as columns do: a
-/// sum, a product or an integral follows an "=". The sign alone can name a column of sums.
+/// sum, a product or an integral follows an "=", or an integral ends a field that is not the last one.
+/// The sign alone can name a column of sums.
 fn sums(rows: &[Row]) -> bool {
+    let open = |r: &Row| {
+        let before = r.cells.split_last().map(|(_, before)| before);
+        before.is_some_and(|before| before.iter().any(open_integral))
+    };
     rows.iter().any(|r| {
         let bits = r.cells.iter().flat_map(|c| &c.lines).flat_map(|l| &l.bits);
         let mut equals = false;
-        bits.flat_map(|b| b.text.chars()).any(|c| {
+        let named = bits.flat_map(|b| b.text.chars()).any(|c| {
             equals |= matches!(c, '=' | '≤' | '≥' | '≈' | '≡');
             equals && matches!(c, '∑' | '∏' | '∫')
-        })
+        });
+        named || open(r)
     })
 }
 
@@ -1192,6 +1210,22 @@ mod tests {
             &[("2017", 72.), ("1,318", 190.), ("13.4", 300.)],
         ]);
         assert_eq!(sums[0], "Year|∑|Mean");
+    }
+
+    #[test]
+    fn a_field_that_ends_with_an_integral_is_a_piece_of_a_formula() {
+        let page = |sign: &'static str| {
+            table(&[
+                &[("T", 72.), (sign, 200.), ("p(x) dx", 300.)],
+                &[("U", 72.), ("1", 200.), ("2", 300.)],
+                &[("V", 72.), ("3", 200.), ("4", 300.)],
+            ])
+        };
+        assert!(page("(∫∫").is_empty());
+        assert!(page("2 ∫").is_empty());
+        // The sign names a column of what was measured too, alone or behind a word.
+        assert_eq!(page("∫").len(), 3);
+        assert_eq!(page("Integral ∫").len(), 3);
     }
 
     #[test]
