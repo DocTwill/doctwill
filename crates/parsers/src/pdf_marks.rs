@@ -585,7 +585,8 @@ impl<'p> Page<'p> {
             });
         }
         stars.retain(|star| !star.rows.is_empty());
-        let (found, lost) = gaps.pairs(&all, &stars);
+        let odd: Vec<bool> = lines.iter().map(|(_, line)| !line.right()).collect();
+        let (found, lost) = gaps.pairs(&all, &stars, &odd);
         for same in found.chunk_by(|a, b| a.0 == b.0) {
             let (i, pieces) = &gaps.all[same[0].0];
             let rows = same.iter().flat_map(|(_, star)| star.rows.iter().copied());
@@ -707,24 +708,29 @@ impl Gaps {
         }
     }
 
-    /// The places that have stars of the page, as far as the letters tell one, and the stars without a place.
+    /// The places that have stars of the page, as far as the letters tell one, and the stars without a
+    /// place. `odd`: the texts whose marks do not fit as they stand.
     fn pairs<'s>(
         &self,
         all: &[char],
         stars: &'s [Star],
+        odd: &[bool],
     ) -> (Vec<(usize, &'s Star)>, Vec<&'s Star>) {
         let last = |letters: &[char], n: usize| letters[letters.len() - n..].to_vec();
         let mut both: HashMap<(Vec<char>, Vec<char>), VecDeque<usize>> = HashMap::new();
-        let mut left: HashMap<Vec<char>, VecDeque<usize>> = HashMap::new();
-        let mut right: HashMap<Vec<char>, VecDeque<usize>> = HashMap::new();
+        let mut left: HashMap<(bool, Vec<char>), VecDeque<usize>> = HashMap::new();
+        let mut right: HashMap<(bool, Vec<char>), VecDeque<usize>> = HashMap::new();
         for (gap, (before, after)) in self.beside.iter().enumerate() {
             let before = last(before, NEAR.min(before.len()));
             let after = after[..NEAR.min(after.len())].to_vec();
+            let odd = odd[self.all[gap].0];
             if before.len() == NEAR {
-                left.entry(before.clone()).or_default().push_back(gap);
+                let places = left.entry((odd, before.clone())).or_default();
+                places.push_back(gap);
             }
             if after.len() == NEAR {
-                right.entry(after.clone()).or_default().push_back(gap);
+                let places = right.entry((odd, after.clone())).or_default();
+                places.push_back(gap);
             }
             both.entry((before, after)).or_default().push_back(gap);
         }
@@ -780,13 +786,19 @@ impl Gaps {
                 }
             }
         }
-        // At last the stars at an end of their run: other words can stand beside them in the text.
+        // At last the stars at an end of their run: other words can stand beside them in the text. One that
+        // is a run of its own can be drawn anywhere, so only marks that do not fit without it tell its place.
         for (n, star) in stars.iter().enumerate() {
-            if !used.0[n] && star.own[1] == 0 && star.at >= NEAR {
-                take(&mut used, n, left.get_mut(&last(&all[..star.at], NEAR)));
-            }
-            if !used.0[n] && star.own[0] == 0 && all.len() - star.at >= NEAR {
-                take(&mut used, n, right.get_mut(&all[star.at..star.at + NEAR]));
+            let alone = star.own == [0, 0];
+            for odd in [true, false].into_iter().take(2 - usize::from(alone)) {
+                if !used.0[n] && star.own[1] == 0 && star.at >= NEAR {
+                    let key = (odd, last(&all[..star.at], NEAR));
+                    take(&mut used, n, left.get_mut(&key));
+                }
+                if !used.0[n] && star.own[0] == 0 && all.len() - star.at >= NEAR {
+                    let key = (odd, all[star.at..star.at + NEAR].to_vec());
+                    take(&mut used, n, right.get_mut(&key));
+                }
             }
         }
         let lost = stars.iter().zip(&used.0).filter(|(_, used)| !**used);
@@ -1432,6 +1444,21 @@ mod tests {
         assert_eq!(
             read(&["Table", " is", "1*"], "*Table 1* is"),
             "*Table 1* is"
+        );
+        // Drawn behind the next line, whose last letters are those of bold words elsewhere.
+        let runs = ["Onions", "Tall burger ", "Bacon, onions", "* ", "13.99"];
+        let texts = [
+            "**Onions** 1.99",
+            "**Tall burger *** 13.99",
+            "Bacon, onions",
+        ];
+        assert_eq!(
+            blocks(&page(&runs, &texts, false)),
+            [
+                "**Onions** 1.99",
+                "**Tall burger \\*** 13.99",
+                "Bacon, onions"
+            ]
         );
         // The star of an item, for which we write a hyphen.
         assert_eq!(
