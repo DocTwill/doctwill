@@ -640,6 +640,12 @@ fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
     }
 }
 
+/// How many of the heights, which are numbers in rising order, lie closer than `reach` to a place.
+fn count_near(heights: &[f32], place: f32, reach: f32) -> usize {
+    let start = heights.partition_point(|y| y - place <= -reach);
+    heights[start..].partition_point(|y| y - place < reach)
+}
+
 /// Modified by DocTwill: the letters of a page by their height, to find those
 /// that stand on the line of a piece of text.
 struct Baselines<'a> {
@@ -15979,11 +15985,12 @@ impl PdfDocument {
         // rule can require a candidate to stand ALONE on its line (#553): a
         // digit adjacent to other text — e.g. the "8" in "8th" — is content,
         // not a page number.
-        let occupied_baselines: Vec<f32> = spans
+        let mut occupied_baselines: Vec<f32> = spans
             .iter()
             .filter(|s| !s.text.trim().is_empty())
             .map(|s| s.bbox.y)
             .collect();
+        let mut in_order = false;
         // Signature set may be empty (no repeated headers/footers); the
         // bare-page-number rule below still runs.
         let signatures = self.ensure_running_artifact_signatures(page_index)?;
@@ -16010,11 +16017,13 @@ impl PdfDocument {
             // never dropped.
             if Self::is_bare_page_number_text(trimmed) {
                 let line_tol = s.font_size.max(6.0);
-                let on_line = occupied_baselines
-                    .iter()
-                    .filter(|&&oy| (oy - s.bbox.y).abs() < line_tol)
-                    .count();
-                if on_line <= 1 {
+                // Modified by DocTwill: a long page can have a number in every row.
+                if !in_order {
+                    occupied_baselines.retain(|y| !y.is_nan());
+                    occupied_baselines.sort_unstable_by(f32::total_cmp);
+                    in_order = true;
+                }
+                if count_near(&occupied_baselines, s.bbox.y, line_tol) <= 1 {
                     // Modified by DocTwill: marked as a guess, not as a tag.
                     s.artifact_type = Some(crate::extractors::text::ArtifactType::Pagination(
                         crate::extractors::text::PaginationSubtype::Guessed,
@@ -22628,6 +22637,39 @@ mod header_pass_tests {
 #[cfg(test)]
 mod resolving_tests {
     use super::*;
+
+    #[test]
+    fn heights_near_a_place_are_counted_as_one_by_one() {
+        let mut state = 11u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % n
+        };
+        let mut found = [0; 3];
+        for _ in 0..20_000 {
+            let mut height = || match below(40) {
+                0 => f32::INFINITY,
+                1 => f32::NEG_INFINITY,
+                2 => f32::NAN,
+                3 => 8.0e8,
+                v => (v * 7) as f32 / 3.0 + below(3) as f32 * 1.0e-5,
+            };
+            let mut heights: Vec<f32> = (0..12).map(|_| height()).collect();
+            let place = height();
+            let reach = [6.0, 9.0, 7.0 / 3.0, f32::INFINITY][below(4) as usize];
+            let near = heights.iter().filter(|y| (*y - place).abs() < reach);
+            let near = near.count();
+            heights.retain(|y| !y.is_nan());
+            heights.sort_unstable_by(f32::total_cmp);
+            assert_eq!(
+                count_near(&heights, place, reach),
+                near,
+                "{heights:?} {place} {reach}"
+            );
+            found[near.min(2)] += 1;
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{found:?}");
+    }
 
     #[test]
     fn a_panic_leaves_no_object_marked() {
