@@ -139,6 +139,30 @@ fn the_same_label_elsewhere_cannot_supply_a_missing_row() {
     assert!(!complete_rows(&table, vec![&top, &bottom, &bottom]));
 }
 
+/// Close any open bold/italic markers on `line`.
+///
+/// CommonMark forbids whitespace adjacent to closing emphasis markers
+/// (e.g. `**bold **` is rendered as literal asterisks). Strip trailing
+/// whitespace before closing, then restore it after the markers.
+fn close_formatting(line: &mut String, bold: &mut bool, italic: &mut bool) {
+    if !*bold && !*italic {
+        return;
+    }
+    let content_end = line.trim_end().len();
+    let trailing_ws = line[content_end..].to_string();
+    line.truncate(content_end);
+    // Close in reverse order of opening: italic first, then bold.
+    if *italic {
+        line.push('*');
+        *italic = false;
+    }
+    if *bold {
+        line.push_str("**");
+        *bold = false;
+    }
+    line.push_str(&trailing_ws);
+}
+
 /// Put `out` at the start of a line before a block-level marker is written
 /// into it.
 ///
@@ -1212,7 +1236,8 @@ impl MarkdownOutputConverter {
                     // space → open-new-markers → text. This keeps whitespace
                     // OUTSIDE emphasis delimiters, which CommonMark requires
                     // (`** text**` and `**text **` are both rejected as
-                    // literal asterisks by strict renderers).
+                    // literal asterisks by strict renderers). Modified by
+                    // DocTwill: also the blanks at the ends of a run.
                     for (i, span) in cell.spans.iter().enumerate() {
                         // A Markdown header row is already rendered bold by
                         // readers (via the `|---|` separator beneath it), so
@@ -1225,18 +1250,17 @@ impl MarkdownOutputConverter {
                         // kept. Data cells always keep their bold.
                         let has_data_rows = table.rows.len() > header_end;
                         let is_header = row_idx < header_end && has_data_rows;
-                        let is_bold = !is_header && self.is_bold_raw(span, config);
-                        let is_italic = span.is_italic;
+                        // The style of a blank does not show, so it does not end a run.
+                        let blank = span.text.trim().is_empty();
+                        let styled = |own: bool, active: bool| if blank { active } else { own };
+                        let is_bold =
+                            !is_header && styled(self.is_bold_raw(span, config), active_bold);
+                        let is_italic = styled(span.is_italic, active_italic);
                         let formatting_changed =
                             is_bold != active_bold || is_italic != active_italic;
 
                         if formatting_changed {
-                            if active_italic {
-                                cell_md.push('*');
-                            }
-                            if active_bold {
-                                cell_md.push_str("**");
-                            }
+                            close_formatting(&mut cell_md, &mut active_bold, &mut active_italic);
                         }
 
                         if i > 0 {
@@ -1267,7 +1291,21 @@ impl MarkdownOutputConverter {
                             }
                         }
 
+                        // Apply column-spanning-decimal split (issue 487
+                        // nougat_018): sailing-score cells emitted as a
+                        // single Tj "1.10" with sparse char_widths split
+                        // into two tokens "1 10".
+                        let mut processed_text = String::new();
+                        crate::document::PdfDocument::push_span_text(&mut processed_text, span);
+                        let text = processed_text.replace('|', "\\|").replace('\n', " ");
+                        let mut words = text.as_str();
                         if formatting_changed {
+                            // It was lost here: "door" and " must" became
+                            // `door**must**`.
+                            words = text.trim_start();
+                            if !cell_md.ends_with(' ') {
+                                cell_md.push_str(&text[..text.len() - words.len()]);
+                            }
                             if is_bold {
                                 cell_md.push_str("**");
                             }
@@ -1277,41 +1315,15 @@ impl MarkdownOutputConverter {
                             active_bold = is_bold;
                             active_italic = is_italic;
                         }
-
-                        // Apply column-spanning-decimal split (issue 487
-                        // nougat_018): sailing-score cells emitted as a
-                        // single Tj "1.10" with sparse char_widths split
-                        // into two tokens "1 10".
-                        let mut processed_text = String::new();
-                        crate::document::PdfDocument::push_span_text(&mut processed_text, span);
-                        let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
-                        let just_opened = is_bold || is_italic;
-                        if just_opened && (cell_md.ends_with("**") || cell_md.ends_with('*')) {
-                            while text.starts_with(' ') {
-                                text.remove(0);
-                            }
-                        }
-                        cell_md.push_str(&text);
-                        if !span.text.trim().is_empty() {
+                        cell_md.push_str(words);
+                        if !blank {
                             last = Some(span);
                         }
                     }
 
                     // Final close: CommonMark forbids whitespace adjacent
-                    // to closing markers; strip it before the markers and
-                    // re-append after.
-                    if active_italic || active_bold {
-                        let content_end = cell_md.trim_end().len();
-                        let trailing = cell_md[content_end..].to_string();
-                        cell_md.truncate(content_end);
-                        if active_italic {
-                            cell_md.push('*');
-                        }
-                        if active_bold {
-                            cell_md.push_str("**");
-                        }
-                        cell_md.push_str(&trailing);
-                    }
+                    // to closing markers; it stays behind them.
+                    close_formatting(&mut cell_md, &mut active_bold, &mut active_italic);
 
                     cell_md
                 } else {
@@ -1436,6 +1448,8 @@ impl MarkdownOutputConverter {
 
         let mut result = String::new();
         let mut prev_span: Option<&OrderedTextSpan> = None;
+        // Modified by DocTwill: the last words of the line are those of a link.
+        let mut after_link = false;
         let mut current_line = String::new();
         // Track open inline formatting to consolidate adjacent bold/italic spans.
         // When consecutive same-line spans share the same bold or italic style,
@@ -1454,30 +1468,6 @@ impl MarkdownOutputConverter {
         // or a page number, by a tag of the file or by the guess of the
         // header pass.
         let mut current_line_aside = true;
-
-        /// Close any open bold/italic markers on `line`.
-        ///
-        /// CommonMark forbids whitespace adjacent to closing emphasis markers
-        /// (e.g. `**bold **` is rendered as literal asterisks). Strip trailing
-        /// whitespace before closing, then restore it after the markers.
-        fn close_formatting(line: &mut String, bold: &mut bool, italic: &mut bool) {
-            if !*bold && !*italic {
-                return;
-            }
-            let content_end = line.trim_end().len();
-            let trailing_ws = line[content_end..].to_string();
-            line.truncate(content_end);
-            // Close in reverse order of opening: italic first, then bold.
-            if *italic {
-                line.push('*');
-                *italic = false;
-            }
-            if *bold {
-                line.push_str("**");
-                *bold = false;
-            }
-            line.push_str(&trailing_ws);
-        }
 
         // Strip markdown emphasis markers (**bold**, *italic*) from a line.
         // Used when emitting heading lines, where the `#` prefix already
@@ -1598,7 +1588,8 @@ impl MarkdownOutputConverter {
                     misnamed = item && named;
                     nothing =
                         named && sections::heads_nothing(&words(&sorted, &places, runs.clone()));
-                    let found = (!item && !items.contains(idx))
+                    let amid = place.amid && current_heading_level.is_none();
+                    let found = (!item && !amid && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
@@ -1617,7 +1608,7 @@ impl MarkdownOutputConverter {
                 // A line that goes on from one that is no title is none either.
                 running = place.running
                     || untitled
-                    || place.on && !parted && current_heading_level.is_none();
+                    || (place.on || place.amid) && !parted && current_heading_level.is_none();
                 turn = if rest { Turn::Sure } else { place.turn };
                 alike = place.alike;
                 second = place.second;
@@ -2560,6 +2551,28 @@ impl MarkdownOutputConverter {
                 let words = linkified.trim_start().len();
                 linkified.drain(..linkified.len() - words);
             }
+            // Modified by DocTwill: programs that write a link as a field of its
+            // own leave a blank between it and the sign that ends the clause, or
+            // the bracket that opens before it. No language has one there.
+            let tight = !blank
+                && !config.output.preserve_layout
+                && match span.link_uri {
+                    Some(_) => current_line.trim_end().ends_with(['(', '[']),
+                    None => {
+                        let line = current_line.trim_end().trim_end_matches('*');
+                        after_link
+                            && line.ends_with(')')
+                            && super::ends_clause(linkified.trim_start())
+                    }
+                };
+            if tight {
+                current_line.truncate(current_line.trim_end().len());
+                let words = linkified.trim_start().len();
+                linkified.drain(..linkified.len() - words);
+            }
+            if !blank {
+                after_link = span.link_uri.is_some();
+            }
             let has_word_char = linkified.chars().any(char::is_alphanumeric);
             let styled = |own: bool, active: bool| match blank {
                 true => active,
@@ -2628,6 +2641,7 @@ impl MarkdownOutputConverter {
                         super::is_reference_marker_boundary(&prev.span, &span.span)
                             || super::leads_a_note(&prev.span, &span.span);
                     if !wrap_closed
+                        && !tight
                         && no_existing_ws
                         && (visual_gap || punct_boundary || marker_boundary)
                     {
@@ -2646,6 +2660,12 @@ impl MarkdownOutputConverter {
             if is_bold != active_bold || is_italic != active_italic {
                 // Close previous formatting markers (if any)
                 close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                // Modified by DocTwill: a mark before a blank opens nothing (CommonMark 6.2), so the
+                // blank of the run goes before it: `it *must* be`, not `it* must* be`.
+                if is_bold || is_italic {
+                    let blank = linkified.len() - linkified.trim_start().len();
+                    current_line.extend(linkified.drain(..blank));
+                }
                 // Open new markers
                 if is_bold {
                     current_line.push_str("**");
@@ -4006,17 +4026,20 @@ impl<'a> Sizes<'a> {
     }
 
     /// Whether a line has the letters of the text of its page: most of the page is as large and as
-    /// bold, and no paragraph has nearly all of that. So the lines of one look are titles all or
-    /// none. The text of a slide or of a page of a newspaper can be larger than that of the other
+    /// bold, and no short paragraph has nearly all of that. So the lines of one look are titles all
+    /// or none. The text of a slide or of a page of a newspaper can be larger than that of the other
     /// pages, and bold. `run` is one of the line. A font that few letters have sets it apart, unless
     /// it is an italic one, as that of a caption, and so do capitals where the text has small letters.
     fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
         let [all, least] = [f32::INFINITY, LIKE * run.font_size].map(|size| self.up_to(size));
         let alike = self.alike(run.font_size, heavy(run));
-        // The longest of two has less than four fifths of the letters.
-        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares;
-        // Where nothing is larger, the page is a cover if it has few letters or only capitals.
-        let cover = alike.all <= paragraphs::TITLE || alike.large > alike.small;
+        // The longest of two has less than four fifths of the letters. One that has nearly all of
+        // them is a title only if it is as short as one.
+        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares
+            || alike.squares > (paragraphs::TITLE * alike.all) as u64;
+        // Where nothing is larger, the page is a cover if it has few letters or most are capitals. The
+        // letters of many scripts are neither capitals nor small ones.
+        let cover = alike.all <= paragraphs::TITLE || 2 * alike.large > alike.all;
         let more = all > least || !cover;
         // A short form in capitals is a word as any other.
         let capitals = alphabetic(line) > 3

@@ -411,12 +411,24 @@ pub(super) fn passages(
     }
 }
 
-/// Whether at least half of the cells of a table are filled, so that a value is known by its place in
-/// the row. In a form the places say nothing.
+/// Whether at least half of the places of a table hold a text, so that a value is known by its place in
+/// the row. A text that reaches down stands in each of its rows. In a form the places say nothing.
 fn is_grid(table: &Table<'_>) -> bool {
-    let cells: usize = table.lines.iter().map(|line| line.cells.len()).sum();
     let columns = table.columns.len();
-    columns > 2 && cells * 2 >= table.lines.len() * columns
+    if columns < 3 {
+        return false;
+    }
+    let above = |row| table.lines.partition_point(|line| line.row < row);
+    let text = |merge: &&Dimensions| {
+        let cell = table.sheet.at(merge.start.0, merge.start.1);
+        cell.is_some_and(|cell| !table.sheet.plain(cell).trim().is_empty())
+    };
+    let tall = table.merges.iter().filter(|m| m.end.0 > m.start.0);
+    let again = tall
+        .filter(text)
+        .map(|m| above(m.end.0 + 1) - above(m.start.0 + 1));
+    let cells = table.lines.iter().map(|line| line.cells.len());
+    cells.chain(again).sum::<usize>() * 2 >= table.lines.len() * columns
 }
 
 /// The sheet and the titles of a table in one line, and the titles alone.
