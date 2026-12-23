@@ -3,9 +3,9 @@ use super::pdf_cmap::Map;
 use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Codes to compare and bytes to append for one file. Equal maps count once. A
 /// report with a hundred complete fonts needs a third of this.
@@ -22,6 +22,8 @@ struct Fonts<'a> {
     /// Leave out fonts that have other names.
     names: Option<HashSet<String>>,
     seen: HashSet<ObjectRef>,
+    /// The last dictionaries that were not references, by their address.
+    parts: HashMap<usize, Dict>,
     /// How many there are.
     count: usize,
     /// Resources to look at.
@@ -44,6 +46,7 @@ impl<'a> Fonts<'a> {
             pdf,
             names,
             seen: HashSet::new(),
+            parts: HashMap::new(),
             count: 0,
             resources: Vec::new(),
             maps: Vec::new(),
@@ -62,11 +65,21 @@ impl<'a> Fonts<'a> {
         fonts
     }
 
-    /// Follow a reference once. Direct objects are always new.
+    /// Follow a reference once, and a dictionary that pages share because they
+    /// have it from the node above them.
     fn open(&mut self, object: Option<&Object>) -> Option<Object> {
         let id = object?.as_reference();
         if id.is_some_and(|id| !self.seen.insert(id)) {
             return None;
+        }
+        if let Object::Dictionary(part) = object? {
+            // Each page can also have its own.
+            if self.parts.len() == 1024 {
+                self.parts.clear();
+            }
+            if self.parts.insert(part.address(), part.clone()).is_some() {
+                return None;
+            }
         }
         let object = self.pdf.resolve_object(object?).ok();
         if matches!(object, Some(Object::Stream { .. })) {
@@ -293,7 +306,7 @@ fn shown(update: &Update, pages: usize, forms: &[ObjectRef]) -> Option<Vec<Objec
 
 #[cfg(test)]
 mod tests {
-    use super::super::pdf_update::sample::{encrypted, pages, stream};
+    use super::super::pdf_update::sample::{encrypted, open, pages, stream};
     use super::*;
     use doctwill_pdf::encryption::Algorithm;
     use std::collections::BTreeMap;
@@ -540,6 +553,26 @@ mod tests {
         };
         update.replace(ObjectRef::new(7, 0), &stream);
         update.open(1).unwrap()
+    }
+
+    #[test]
+    fn fonts_that_pages_have_from_one_node_are_seen_once() {
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>";
+        let fonts: String = (0..9).map(|n| format!("/F{n}{font}")).collect();
+        let own = format!("<</Type/Page/Parent 2 0 R/Resources<</Font<</F{font}>>>>>>");
+        let pdf = open(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4\
+                 /MediaBox[0 0 9 9]/Resources<</Font<<{fonts}>>>>>>"
+            ),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            own.clone(),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            own,
+        ]);
+        // Those of the node, and one of each page that has its own.
+        assert_eq!(Fonts::of(&pdf, 4, None).count, 9 + 2);
     }
 
     #[test]
