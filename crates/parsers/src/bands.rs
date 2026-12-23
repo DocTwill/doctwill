@@ -3081,6 +3081,34 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_names_alone_names_the_next_table() {
+        let found = |columns: &[(u32, u8)], rows: [u32; 2], text: bool| {
+            let mut names = Names::default();
+            let line = [(0, "Group"), (1, "Theft"), (2, "Fraud")];
+            names.alone(4, 2, text, line.into_iter());
+            // A title between the two changes nothing.
+            assert!(names.over([4, 4], &[(0, TEXT)], |_| false).is_none());
+            names
+                .over(rows, columns, |_| false)
+                .map(|(table, names)| (table, names.join(" ")))
+        };
+        let named = Some((4, "Group Theft Fraud".to_owned()));
+        let columns = [(0, TEXT), (1, NUMBER), (2, NUMBER)];
+        assert_eq!(found(&columns, [6, 8], true), named);
+        // Too far below, a single row, and a column of values without a name
+        assert_eq!(found(&columns, [7, 9], true), None);
+        assert_eq!(found(&columns, [6, 6], true), None);
+        assert_eq!(
+            found(&[(0, TEXT), (1, NUMBER), (3, NUMBER)], [6, 8], true),
+            None
+        );
+        // Years above years can be values themselves, words above them are names.
+        let years = [(0, TEXT), (1, YEAR), (2, YEAR)];
+        assert_eq!(found(&years, [6, 8], false), None);
+        assert_eq!(found(&years, [6, 8], true), named);
+    }
+
+    #[test]
     fn parts_beside_a_longer_one_are_read_alone_within_bounds() {
         // Names above a row of values in two columns, with hidden ones between them, beside a longer
         // column
