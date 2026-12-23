@@ -667,7 +667,14 @@ fn pdf_text(
             // A page keeps such a table as text. Every other document has a record of each.
             doctwill_renderers::grid(out, &crate::pdf::rows(text), Vec::new(), source.clone())?;
         } else if !text.is_empty() {
-            out.block(text, block.kind, source.clone(), block.level)?;
+            if block.kind == Kind::Heading {
+                // The title of a drawing is none of the document around it.
+                let title = text.trim_start_matches('#').replace("**", "");
+                let title = format!("**{}**", title.trim());
+                out.block(&title, Kind::Text, source.clone(), None)?;
+            } else {
+                out.block(text, block.kind, source.clone(), block.level)?;
+            }
             if doc.unescaped.contains_key(&next) {
                 out.escaped();
             }
