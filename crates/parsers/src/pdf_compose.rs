@@ -243,7 +243,7 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
     for r in rows {
         let from = out.len();
         let level = r.top() - r.low() < 0.4 * r.em();
-        if level {
+        if level || noted(r) {
             let mut pieces: Vec<&Piece> = r.cells.iter().flat_map(|c| &c.lines).collect();
             while let Some(end) = contents::beside(&pieces) {
                 let rest = pieces.split_off(end);
@@ -274,6 +274,28 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
         }
     }
     out
+}
+
+/// Whether the fields of a row are one printed line but for the raised signs of notes, as in a line
+/// whose words stand far apart.
+fn noted(r: &Row) -> bool {
+    let single = r.cells.iter().all(|c| c.lines.len() == 1);
+    let Some(base) = (r.cells.iter().max_by_key(|c| c.length())).filter(|_| single) else {
+        return false;
+    };
+    let (em, base) = (r.em(), base.lines[0].y);
+    let raised = |c: &Cell| {
+        let note = paint::names_note(&paint::cell_text(c));
+        note && (0. ..0.85 * em).contains(&(c.lines[0].y - base))
+    };
+    let apart = r
+        .cells
+        .iter()
+        .filter(|c| (c.lines[0].y - base).abs() >= 0.4 * em);
+    let (all, notes) = apart.fold((0, 0), |(all, notes), c| {
+        (all + 1, notes + usize::from(raised(c)))
+    });
+    all == notes && 3 * all <= r.cells.len()
 }
 
 /// Whether the numbers before these rows count the printed lines, as at the margin of a court paper,
@@ -534,8 +556,16 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
                 } else if j > 0 {
                     paint::space(&p.bits[j - 1], b)
                 } else if i > 0 {
-                    // A field beside a label can have several lines.
-                    joint(line.pieces[i - 1], p, &text, " ")
+                    // A field beside a label can have several lines. The sign of a note stands close to
+                    // its word.
+                    let before = line.pieces[i - 1];
+                    let level = (before.y - p.y).abs() < 0.85 * p.em.max(before.em);
+                    let near = level && (p.x0 - before.x1).abs() < 0.15 * p.em.max(before.em);
+                    let other = match before.bits.last().filter(|_| near) {
+                        Some(last) => paint::space(last, b),
+                        None => " ",
+                    };
+                    joint(before, p, &text, other)
                 } else if line.number {
                     "\t"
                 } else {
@@ -3596,5 +3626,45 @@ pub(super) mod tests {
         // Fields which it ran together, and repeated, can be apart.
         assert!(keeps_numbers("A1203 A1203", "A 12 03"));
         assert!(!keeps_numbers("A1203 A1203", "A 12 04"));
+    }
+
+    /// Lines of a paragraph one below the other, and what is painted behind them.
+    fn painted(lines: &[(&str, f32, f32)], width: f32) -> Vec<TextSpan> {
+        let span = |(i, &(text, x, y)): (usize, &(&str, f32, f32))| run(text, x, y, width, i);
+        lines.iter().enumerate().map(span).collect()
+    }
+
+    #[test]
+    fn a_line_with_the_sign_of_a_note_stays_in_its_sentence() {
+        // The sign is as large as the text and stands on a baseline of its own.
+        let read = |rise: f32| {
+            let lines = [
+                (
+                    "The committee met on the first day of the month and",
+                    72.,
+                    700.,
+                ),
+                (
+                    "heard the reports of the pilots about the old boats",
+                    72.,
+                    687.,
+                ),
+                ("of the harbour", 72., 674.),
+                ("[4]", 142., 674. + rise),
+                (" there remains a difference of", 157., 674.),
+                (
+                    "opinion about the dock that the town keeps for them",
+                    72.,
+                    661.,
+                ),
+            ];
+            bodies(&painted(&lines, 5.)).1
+        };
+        let text = "The committee met on the first day of the month and heard the reports of the \
+                    pilots about the old boats of the harbour[4] there remains a difference of \
+                    opinion about the dock that the town keeps for them";
+        for rise in [4., 5.7, 7.] {
+            assert_eq!(read(rise), [text], "raised by {rise}");
+        }
     }
 }

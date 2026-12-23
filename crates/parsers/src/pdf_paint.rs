@@ -818,6 +818,23 @@ impl<'a> Group<'a> {
         let item = drop.abs() < 0.3 * em
             && (-0.1 * em..4. * em).contains(&(p.x0 - last.x1))
             && names_item(&last.text());
+        // The rest of a line that is set to the width of its field, whose blanks can be as wide as the
+        // gap between two fields. Another line of the field ends where it does. A number that stands
+        // apart can be a value. The raised sign of a note stands close to the word before it.
+        let gap = p.x0 - last.x1;
+        let wide = || {
+            if p.text().contains(char::is_alphabetic) {
+                4.
+            } else {
+                1.2
+            }
+        };
+        let rest = cell.lines.len() > 1
+            && p.x1 <= cell.x1 + 0.3 * em
+            && (drop.abs() < 0.2 * em && gap >= 0. && gap < wide() * em
+                || (-0.85 * em..=-0.2 * em).contains(&drop)
+                    && gap.abs() < 0.5 * em
+                    && names_note(&p.text()));
         if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
@@ -827,6 +844,11 @@ impl<'a> Group<'a> {
             line.em = p.em;
             line.bits.extend(p.bits.iter().cloned());
             cell.push(line);
+        } else if rest {
+            let line = cell.lines.last_mut().unwrap();
+            line.x1 = p.x1;
+            line.em = line.em.max(p.em);
+            line.bits.extend(p.bits.iter().cloned());
         } else if p.x0 > left - 0.3 * em
             && drop > 0.45 * em
             && drop < 3.3 * em
@@ -849,6 +871,11 @@ impl<'a> Group<'a> {
         self.x1 = self.x1.max(p.x1);
         None
     }
+}
+
+/// Whether a text can be the sign of a note: "2", "[27]", "*".
+pub(super) fn names_note(text: &str) -> bool {
+    text.chars().count() <= 5 && !text.contains(char::is_alphabetic)
 }
 
 /// Whether a text is the sign or the number of an item. Digits alone can be a value.
@@ -2269,5 +2296,34 @@ pub(crate) mod tests {
         assert!(pieces(&[broken]).is_none());
         assert!(pieces(&[run("שלום", 0., 0., 5., 0)]).is_none());
         assert!(pieces(&[run("fine", 0., 0., 5., 0)]).is_some());
+    }
+
+    #[test]
+    fn numbers_apart_from_each_other_are_no_rest_of_a_line() {
+        // The days of a calendar below a text that is wider than all of them, beside another field.
+        let lines = |step: f32| {
+            let mut spans = vec![
+                run("March", 0., 0., 5., 0),
+                run("The pilots work on all of these days", 100., 0., 5., 1),
+                run("and on no other one of the month:", 100., -13., 5., 2),
+            ];
+            for i in 0..4 {
+                spans.push(run(
+                    &(12 + i).to_string(),
+                    100. + step * i as f32,
+                    -26.,
+                    5.,
+                    i + 3,
+                ));
+            }
+            let groups = groups(pieces(&spans).unwrap());
+            let cells = groups.iter().flat_map(|g| &g.rows).flat_map(|r| &r.cells);
+            cells
+                .flat_map(|c| &c.lines)
+                .map(Piece::text)
+                .skip(3)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(32.), ["12", "13", "14", "15"]);
     }
 }
