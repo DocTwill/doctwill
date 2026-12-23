@@ -9,6 +9,7 @@ import pytest
 from reportlab.lib.utils import simpleSplit
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
+from test_pdf_grow import PROSE, right, values
 
 FONTS = {
     "": ("Helvetica", 11),
@@ -183,6 +184,72 @@ def test_a_label_has_brackets_of_its_own(tmp_path):
         assert blocks == [f"See [{label}]({address}) of the harbour."]
         assert f"See {words} of the harbour." in page
         assert words in text and words in passages.replace("\\", "")
+
+
+FILES = [
+    ("Harbour dues", "1,204", "988"),
+    (r"Files in C:\dues\in", "77", "81"),
+    (r"Rent a\|b", "640", "—"),
+    ("Ice | fish", "14,231", "10,524"),
+]
+
+
+@pytest.mark.parametrize("sign", ["#", r"\#"])
+def test_a_number_sign_below_a_table_has_one_backslash(tmp_path, sign):
+    """The reader of the table writes one of its own before the sign, and that one is no sign of the page."""
+    path = tmp_path / "piers.pdf"
+    canvas = Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont(*FONTS[""])
+    canvas.drawString(72, 740, "The piers of the harbour")
+    for i, row in enumerate(FILES):
+        for x, words in zip((76, 226, 346), row):
+            canvas.drawString(x, 700 - 18 * i, words)
+    for i in range(len(FILES) + 1):
+        canvas.line(72, 713 - 18 * i, 432, 713 - 18 * i)
+    for x in (72, 222, 342, 432):
+        canvas.line(x, 713, x, 713 - 18 * len(FILES))
+    note = f"{sign} Total of the harbour office, without the northern pier"
+    canvas.drawString(72, 610, note)
+    canvas.save()
+    assert note in doctwill.convert(path, to="text").split("\n")
+    assert note in html.unescape(doctwill.convert(path, to="html"))
+    assert doctwill.load(path).content.split("\n")[-1] == note.replace("\\", "\\\\").replace(
+        "#", r"\#", sign == "#"
+    )
+    in_cells(path)
+
+
+def in_cells(path):
+    """The cells of a table have the signs of the page."""
+    text = doctwill.convert(path, to="text")
+    page = html.unescape(re.sub(r"<[^>]*>", "\n", doctwill.convert(path, to="html")))
+    for row in FILES:
+        assert "\t".join(row) in text
+        assert row[0] in page.split("\n")
+    content = doctwill.load(path).content
+    for words in (r"| Files in C:\dues\in |", r"| Rent a\\\|b |", r"| Ice \| fish |"):
+        assert words in content
+
+
+@pytest.mark.parametrize("notes", [False, True])
+def test_a_backslash_in_a_cell_is_one(tmp_path, notes):
+    """Tables without lines are found in other ways, and each of them wrote its cells in its own way."""
+    path = tmp_path / "account.pdf"
+    canvas = Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    if notes:
+        right(canvas, 430, 700, "2019")
+        right(canvas, 500, 700, "2018")
+    else:
+        for i, line in enumerate(PROSE):
+            canvas.drawString(72, 742 - 14 * i, line)
+    top = values(canvas, 685, FILES)
+    if notes:
+        for i, line in enumerate(PROSE[:2]):
+            canvas.drawString(72, top - 14 * i, f"({i + 1})")
+            canvas.drawString(96, top - 14 * i, line)
+    canvas.save()
+    in_cells(path)
 
 
 def test_code_has_no_marks(tmp_path):

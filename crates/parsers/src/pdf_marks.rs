@@ -230,10 +230,11 @@ fn cells(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let rows = text.split('\n').enumerate();
     let rows = rows.filter(move |(n, line)| *n != 1 || !rule(line));
     rows.flat_map(move |(_, line)| {
+        // A bar of the page has a backslash, and no other sign has one: `a\\| b` ends with a bar.
         let mut escaped = false;
         let cells = line.split(move |c: char| {
             let bar = c == '|' && !escaped;
-            escaped = c == '\\' && !escaped;
+            escaped = c == '\\';
             bar
         });
         cells.map(move |cell| {
@@ -424,7 +425,7 @@ impl<'p> Page<'p> {
             from = from.min(end);
             if from > start {
                 line.pieces.push((Sort::Lead, start..from));
-            } else if self.guarded && (inner.starts_with("\\|") || inner.starts_with("\\#")) {
+            } else if self.guards(inner) {
                 line.words(start..start + indent);
                 line.changed = true;
                 from += indent + 1;
@@ -502,6 +503,15 @@ impl<'p> Page<'p> {
             from = at;
         }
         line.words(from..range.end);
+    }
+
+    /// Whether a line begins with a backslash of the reader of the page, before a bar or a number sign. Some
+    /// lines of that reader stand on pages that another one put together.
+    fn guards(&self, line: &str) -> bool {
+        let mark = ["\\|", "\\#"]
+            .into_iter()
+            .find(|mark| line.starts_with(mark));
+        mark.is_some_and(|mark| self.guarded || !self.text.contains(mark))
     }
 
     /// The length of a sign of a note of ours at the start of a text.
@@ -2009,9 +2019,14 @@ mod tests {
         // The converter puts a backslash before a bar and a number sign.
         for text in ["| a | b", "# of units"] {
             let guarded = format!("\\{text}");
-            let doc = page(&[text], &[&guarded], true);
-            assert_eq!(blocks(&doc), [guarded]);
-            assert_eq!(doc.unescaped[&0], text);
+            for converted in [true, false] {
+                let doc = page(&[text], &[&guarded], converted);
+                assert_eq!(blocks(&doc), [guarded.as_str()]);
+                assert_eq!(doc.unescaped[&0], text);
+            }
+            // The page has this one itself.
+            let doc = page(&[&guarded], &[&guarded], false);
+            assert_eq!(blocks(&doc), [format!("\\{guarded}")]);
         }
     }
 

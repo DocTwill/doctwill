@@ -498,7 +498,7 @@ pub(super) fn pipes(rows: &[Vec<String>]) -> String {
             out.push_str("| ");
             for (n, word) in field.split_whitespace().enumerate() {
                 out.push_str(if n > 0 { " " } else { "" });
-                out.push_str(&word.replace('\\', "\\\\").replace('|', "\\|"));
+                out.push_str(&word.replace('|', "\\|"));
             }
             out.push(' ');
         }

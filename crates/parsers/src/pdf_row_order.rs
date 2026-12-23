@@ -1890,13 +1890,9 @@ fn relinked(mut text: String, addresses: &[&str]) -> Option<String> {
     Some(text)
 }
 
+/// Writes a cell as the other readers of a page do: only its bars have a backslash.
 fn escape(cell: &str, text: &mut String) {
-    for v in cell.chars() {
-        if matches!(v, '|' | '\\') {
-            text.push('\\');
-        }
-        text.push(v);
-    }
+    text.push_str(&cell.replace('|', "\\|"));
 }
 
 /// Whether each number of a view is in the text of these lines too. One that the view has put
