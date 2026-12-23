@@ -2499,6 +2499,68 @@ struct TjBuffer {
     /// The letter that stands where a `Tm` has put the pen back to, and the
     /// width of the run before that move.
     under_pen: Option<(char, f32)>,
+    /// Where the last letter ends, as a place in text space, and how wide the
+    /// blanks are that were painted behind it.
+    letter_end: (f32, f32),
+}
+
+/// Modified by DocTwill: how far, in em, the next letter may stand from the end of the last
+/// one if a blank between them is only painted over it. The two touch, but for rounding.
+const COVERED_BLANK: f32 = 0.01;
+
+/// Modified by DocTwill: take away the blanks between two runs, at the end of the first or at
+/// the start of the second one, if they are painted over a letter: then the next letter begins
+/// where the last one ends, and nobody sees a gap.
+///
+/// Only between two letters of one size, whose gap would part a word. The letters of a layer
+/// that nobody sees do not tell where the words of the picture end.
+fn drop_blanks_over_letters(last: &mut TextSpan, next: &mut TextSpan) {
+    let level = |span: &TextSpan| {
+        span.rotation_degrees == 0.0 && span.wmode == 0 && !span.mirrored && !span.is_invisible
+    };
+    let behind = last.text.ends_with(' ');
+    if behind == next.text.starts_with(' ')
+        || (last.bbox.y - next.bbox.y).abs() >= 1.0
+        || (last.font_size - next.font_size).abs() > 0.02 * last.font_size
+        || !last
+            .text
+            .trim_end_matches(' ')
+            .ends_with(char::is_alphabetic)
+        || !next
+            .text
+            .trim_start_matches(' ')
+            .starts_with(char::is_alphabetic)
+        || !level(last)
+        || !level(next)
+    {
+        return;
+    }
+    let (count, blanks): (_, f32) = if behind {
+        let count = last.text.len() - last.text.trim_end_matches(' ').len();
+        (count, last.char_widths.iter().rev().take(count).sum())
+    } else {
+        let count = next.text.len() - next.text.trim_start_matches(' ').len();
+        (count, next.char_widths.iter().take(count).sum())
+    };
+    // The way back to the end of the last letter is as long as the blanks.
+    let gap = next.bbox.x - last.bbox.right() + blanks;
+    let span = if behind { last } else { next };
+    let letters = span.char_widths.len();
+    if blanks <= 0.1 * span.font_size
+        || gap.abs() > COVERED_BLANK * span.font_size
+        || letters != span.text.chars().count()
+    {
+        return;
+    }
+    if behind {
+        span.text.truncate(span.text.len() - count);
+        span.char_widths.truncate(letters - count);
+    } else {
+        span.text.drain(..count);
+        span.char_widths.drain(..count);
+        span.bbox.x += blanks;
+    }
+    span.bbox.width -= blanks;
 }
 
 /// Modified by DocTwill: whether the strings on both sides of a move show one
@@ -2671,6 +2733,57 @@ impl TjBuffer {
         }
     }
 
+    /// Modified by DocTwill: note where the last letter ends, and how wide the blanks
+    /// behind it are, when the text from `at` on has been painted. Letters that are set
+    /// wide apart end before the pen does, and nothing is told there.
+    fn note_letter_end(&mut self, at: usize, spacing: f32) {
+        if spacing.abs() > 0.1 * self.font_size.abs() {
+            self.letter_end.1 = 0.0;
+            return;
+        }
+        let shown = self.unicode.get(at..).unwrap_or_default();
+        let letters = shown.trim_end_matches(' ').len();
+        let blanks = self.char_widths.iter().rev().take(shown.len() - letters);
+        let blanks = blanks.sum::<f32>();
+        if letters > 0 {
+            self.letter_end = (self.accumulated_width + self.pen_offset - blanks, blanks);
+        } else {
+            self.letter_end.1 += blanks;
+        }
+    }
+
+    /// Modified by DocTwill: take the blanks off the end of the run if the pen, `way` from
+    /// here, comes back to where the last letter ends. They are painted over that letter,
+    /// as some programs do beside joined letters, and the next letter touches it.
+    fn drop_covered_blanks(&mut self, way: f32, folded: bool) -> bool {
+        let (end, blanks) = self.letter_end;
+        let em = (self.font_size * self.horizontal_scaling / 100.0).abs();
+        let pen = self.accumulated_width + self.pen_offset + way;
+        if blanks <= 0.1 * em || (pen - end).abs() > COVERED_BLANK * em {
+            return false;
+        }
+        let letters = self.unicode.trim_end_matches(' ').len();
+        let count = self.unicode.len() - letters;
+        let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+        if count == 0
+            || letters == 0
+            || count >= self.char_widths.len()
+            || self.wmode != 0
+            || matches!(self.render_mode, 3 | 7)
+            || self.unicode.contains(backwards)
+        {
+            return false;
+        }
+        self.unicode.truncate(letters);
+        let widths = self.char_widths.split_off(self.char_widths.len() - count);
+        if let Some(last) = self.char_widths.last_mut().filter(|_| folded) {
+            // The moves of an array belong to the glyph before them.
+            *last += widths.iter().sum::<f32>();
+        }
+        self.letter_end.1 = 0.0;
+        true
+    }
+
     /// The character spacing behind the last glyph of the run in user space.
     /// None where it is narrower than the slack that a script has beside its
     /// letter, which is so in nearly every run, and where the letters stand so
@@ -2770,6 +2883,7 @@ impl TjBuffer {
             deferred_rtl_tj: false,
             last_shown: (0.0, 0),
             under_pen: None,
+            letter_end: (0.0, 0.0),
         }
     }
 
@@ -7053,6 +7167,8 @@ impl<'doc> TextExtractor<'doc> {
         // How far vowel signs that were drawn by themselves fill the place
         // behind the current run.
         let mut filled = f32::MIN;
+        // Whether the last run that was joined to the current one is only a blank.
+        let mut blank_alone = false;
 
         for (span_idx, mut span) in spans.into_iter().enumerate() {
             span.blank_before = blanks.get(span_idx).copied().flatten();
@@ -7090,6 +7206,12 @@ impl<'doc> TextExtractor<'doc> {
                     continue;
                 }
             };
+
+            // A blank that was shown by itself has a place of its own: it is meant.
+            let own_blank = std::mem::replace(&mut blank_alone, span.text.trim().is_empty());
+            if !has_rtl && !own_blank {
+                drop_blanks_over_letters(&mut current, &mut span);
+            }
 
             // Spans drawn under different writing modes must never merge,
             // even when their baselines coincide. A horizontal (`wmode=0`)
@@ -10692,6 +10814,10 @@ impl<'doc> TextExtractor<'doc> {
         let mut begun = false;
         let unit = font_size / 1000.0 * horizontal_scaling * buffer.user_h_scale;
 
+        // Modified by DocTwill: a move behind the last string leads to no letter.
+        let shown = |element: &TextElement| matches!(element, TextElement::String(text) if !text.is_empty());
+        let last_string = array.iter().rposition(shown).unwrap_or(0);
+
         for (idx, element) in array.iter().enumerate() {
             _element_count += 1;
             match element {
@@ -10762,6 +10888,14 @@ impl<'doc> TextExtractor<'doc> {
                     if !self.tj_character_array.is_empty() {
                         let last_idx = self.tj_character_array.len() - 1;
                         self.tj_character_array[last_idx].tj_offset = Some(*offset as i32);
+                    }
+
+                    // Modified by DocTwill: a move back to the last letter leaves no word.
+                    let way = -*offset / 1000.0 * font_size * horizontal_scaling;
+                    if idx < last_string && buffer.drop_covered_blanks(way, true) {
+                        self.advance_position_for_offset(*offset)?;
+                        self.fold_offset_into_buffer(&mut buffer, *offset, false);
+                        continue;
                     }
 
                     // Check if this offset indicates a word boundary
@@ -11638,6 +11772,7 @@ impl<'doc> TextExtractor<'doc> {
             .tj_span_buffer
             .as_mut()
             .expect("tj_span_buffer initialized in begin_text_object");
+        buffer.drop_covered_blanks(0.0, false);
         buffer.close_move();
         let (pending, at, index) = (
             buffer.pending_space.take(),
@@ -11706,6 +11841,7 @@ impl<'doc> TextExtractor<'doc> {
 
         Self::place_word_space(buffer, pending, at, index);
         buffer.accumulated_width += total_width;
+        buffer.note_letter_end(at, char_space);
 
         // Update text matrix position per ISO 32000-1:2008 §9.4.4. The
         // axis-swap (H vs V) is encapsulated in advance_text_matrix.
@@ -11746,6 +11882,7 @@ impl<'doc> TextExtractor<'doc> {
         let cs_hs = char_space * hs_factor;
         let ws_hs = word_space * hs_factor;
 
+        buffer.drop_covered_blanks(0.0, true);
         buffer.close_move();
         let (pending, at, index) = (
             buffer.pending_space.take(),
@@ -11808,6 +11945,7 @@ impl<'doc> TextExtractor<'doc> {
 
         Self::place_word_space(buffer, pending, at, index);
         buffer.accumulated_width += total_width;
+        buffer.note_letter_end(at, char_space);
 
         self.state_stack
             .current_mut()
