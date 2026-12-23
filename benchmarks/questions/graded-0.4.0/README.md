@@ -4,14 +4,15 @@ Every share of right answers on the [results page](../../../docs/results.md) can
 for each set. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
 
 ```sh
-python benchmarks/questions/graded-0.4.0/shares.py            # the main number of every set, for every reader
+python benchmarks/questions/graded-0.4.0/shares.py            # the main number of every set and of all together
 python benchmarks/questions/graded-0.4.0/shares.py f          # set f, format by format
 python benchmarks/questions/graded-0.4.0/shares.py f macros   # its questions about formulas and macros
 ```
 
 Only questions that the file answers count. The main number of a set is the mean of the five formats PDF, Word,
 PowerPoint, Excel and Excel with macros, without the questions on macros. In Excel with macros, and wherever one maker
-made more than a fifth of a format's files, each maker counts once.
+made more than a fifth of a format's files, each maker counts once. All sets together: in each format every question
+counts once, also in Excel with macros; then the mean of the five formats.
 
 | Column | What it says |
 |---|---|
