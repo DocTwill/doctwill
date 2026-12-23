@@ -637,6 +637,16 @@ impl Beside {
 /// Words farther away from a box, in letter sizes, are not taken for its label.
 pub(super) const LABEL: f32 = 2.5;
 
+/// How far away words can end before a box and be its label, in letter sizes. A colon points to what
+/// follows, and a column of boxes stands behind the longest of its labels.
+pub(super) fn reach(before: &str) -> f32 {
+    if before.trim_end().ends_with([':', '：']) {
+        4.0 * LABEL
+    } else {
+        LABEL
+    }
+}
+
 /// Whether a run is a part of a row of points that leads from some words to a box.
 pub(super) fn is_leader(text: &str) -> bool {
     let mut signs = text.chars().filter(|c| !c.is_whitespace()).peekable();
@@ -720,10 +730,11 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         }
         // Next to another box without a word between them it belongs to a grid.
         let alone = (0..2).any(|side| nearest[side].is_finite() && sides[side].is_none());
-        let label = |side: &Option<(usize, f32)>| {
-            side.filter(|&(j, gap)| !alone && gap <= LABEL * sign.font_size && !rtl[j])
+        let label = |side: Option<(usize, f32)>, far: f32| {
+            side.filter(|&(j, gap)| !alone && gap <= far * sign.font_size && !rtl[j])
         };
-        sides.each_ref().map(label)
+        let far = sides[0].map_or(LABEL, |(j, _)| reach(&spans[j].text));
+        [label(sides[0], far), label(sides[1], LABEL)]
     };
     let sides: Vec<_> = signs.iter().enumerate().map(look).collect();
     let clear = |sides: &[Option<(usize, f32)>; 2]| match *sides {

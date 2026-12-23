@@ -4,7 +4,7 @@
 //! a letter into some of them. Such a square beside a word, or in a table of equal ones, is a box to
 //! tick. Squares are drawn for many other reasons: the cells for the letters of a name stand side by
 //! side, the points of a diagram stand beside no word, and the keys of a legend are filled.
-use super::beside::{is_leader, is_tick, letters, LABEL};
+use super::beside::{is_leader, is_tick, letters, reach, LABEL};
 use super::is_box;
 use crate::elements::{PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
@@ -749,6 +749,11 @@ pub(super) fn boxes(
             let size = run.font_size;
             let off = run.bbox.y + 0.35 * size - middle;
             let mut gap = (run.bbox.x - place.right()).max(place.x - run.bbox.right());
+            let mut far = if run.bbox.x < place.x {
+                reach(&run.text)
+            } else {
+                LABEL
+            };
             if gap < 0.0 && off.abs() <= 0.5 * place.height {
                 let (within, rest) = parts(run, &place);
                 let mut signs = within.chars().filter(|c| !c.is_whitespace());
@@ -760,7 +765,7 @@ pub(super) fn boxes(
                 }
                 square.marked |= signs.any(|c| !is_box(c));
                 match rest {
-                    Some(rest) => gap = rest,
+                    Some(rest) => (gap, far) = rest,
                     None => continue,
                 }
             }
@@ -779,7 +784,7 @@ pub(super) fn boxes(
             line |= words;
             let way = run.bbox.width.max(0.0);
             let kind = match () {
-                () if words => Kind::Word { fits },
+                () if words => Kind::Word { fits, far },
                 () if is_leader(&run.text) || run.text.trim().chars().all(is_arrow) => Kind::Leader,
                 () => Kind::Other,
             };
@@ -873,6 +878,8 @@ enum Kind {
     Word {
         /// Whether its letters are about as high as the square.
         fits: bool,
+        /// How far away it can be, in letter sizes.
+        far: f32,
     },
     /// The points or the arrow that lead from a word to its box.
     Leader,
@@ -904,24 +911,28 @@ fn walk(mut line: Vec<InLine>) -> (bool, bool) {
     line.sort_by(|a, b| safe_float_cmp(a.0, b.0));
     let first = line.first().is_some_and(|run| run.3 != Kind::Other);
     let mut end = 0.0_f32;
-    for (gap, far, size, kind) in line {
-        if gap - end > LABEL * size {
+    for (gap, to, size, kind) in line {
+        let far = match kind {
+            Kind::Word { far, .. } => far,
+            Kind::Leader | Kind::Other => LABEL,
+        };
+        if gap - end > far * size {
             return (first, false);
         }
-        end = end.max(far);
+        end = end.max(to);
         match kind {
-            Kind::Word { fits } => return (first, fits && gap >= -0.2 * size),
+            Kind::Word { fits, .. } => return (first, fits && gap >= -0.2 * size),
             Kind::Leader | Kind::Other => {}
         }
     }
     (first, false)
 }
 
-/// The words of a run inside a square, and how far away the others are, if it has any. A word that
-/// goes on outside is not written into the square: it lies below it, where nobody sees its end.
-fn parts(run: &TextSpan, square: &Rect) -> (String, Option<f32>) {
+/// The words of a run inside a square, and how far away the nearest of the others is and can be, if it has any.
+/// A word that goes on outside is not written into the square: it lies below it, where nobody sees its end.
+fn parts(run: &TextSpan, square: &Rect) -> (String, Option<(f32, f32)>) {
     let edges = letters(run);
-    let (mut within, mut rest) = (String::new(), None::<f32>);
+    let (mut within, mut rest) = (String::new(), None::<(f32, f32)>);
     let mut at = 0;
     for word in run.text.split_inclusive(char::is_whitespace) {
         let n = word.chars().count();
@@ -937,7 +948,9 @@ fn parts(run: &TextSpan, square: &Rect) -> (String, Option<f32>) {
             within.push_str(word);
         } else if !inside(square, middle, square.y) {
             let gap = (left - square.right()).max(square.x - right).max(0.0);
-            rest = Some(rest.map_or(gap, |rest| rest.min(gap)));
+            if rest.is_none_or(|(nearest, _)| gap < nearest) {
+                rest = Some((gap, if left < square.x { reach(word) } else { LABEL }));
+            }
         }
     }
     (within, rest)

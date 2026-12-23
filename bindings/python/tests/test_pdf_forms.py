@@ -1005,6 +1005,14 @@ def test_squares_for_another_reason_are_no_boxes(tmp_path):
         assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw)))
 
 
+def test_a_colon_leads_to_its_box(tmp_path):
+    """Behind a colon a box can stand farther away than behind any other word. Such a box was left out, or
+    stood on a line of its own."""
+    draw = word(72, 700, "First survey :") + square(192, 699) + word(260, 700, "Change :") + square(380, 699)
+    draw += TICK.format(x=194, y=701, m=704, m2=196, r2=202, t2=708)
+    assert drawn(tmp_path / "far.pdf", draw) == ["First survey : ☒ Change : ☐"]
+
+
 def test_a_sum_of_money_is_the_label_of_its_box(tmp_path):
     """The first box of such a row was missing, and each of the others stood behind the sum before it."""
     draw = word(72, 720, "I wish to support the choir with a gift of:")
