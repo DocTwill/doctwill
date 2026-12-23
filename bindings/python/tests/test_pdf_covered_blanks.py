@@ -116,17 +116,32 @@ def test_the_next_letter_may_reach_into_a_joined_one(tmp_path, shown, words):
     assert words in doctwill.load(path).content
 
 
-@pytest.mark.parametrize("rest", [["i", "s", "t"], ["t", "ti", "s", "t"]])
-def test_a_joined_letter_further_on_changes_nothing(tmp_path, rest):
-    """The list of a composite font gives one glyph two letters, which have one width. The blank stands at the start
-    of the second run and lies over the fl."""
-    codes = {" ": 3, "fl": 4, "ti": 5} | {c: ord(c) for c in "aeistu"}
+def joined(path, runs):
+    """Runs of a composite font, each as (way from the start of the one before, letters). Its list gives some glyphs
+    two letters, which have one width: a glyph is 6 wide and the blank 2.5."""
+    codes = {" ": 3, "fl": 4, "ti": 5, "  t": 6} | {c: ord(c) for c in "aeistu"}
     told = b"\n".join(b"<%04x> <%s>" % (n, c.encode("utf-16-be").hex().encode()) for c, n in codes.items())
-    first, second = (
-        b"".join(b"%04x" % codes[c] for c in run) for run in (["a", "fl"], [" ", "u", "t", "e", *rest])
-    )
     font = composite(extra=b"/ToUnicode 9 0 R", descriptor=b"/W[3[250]]")
     more = {9: stream(to_unicode(b"%d beginbfchar\n%s\nendbfchar" % (len(codes), told), width=2))}
-    # A letter is 6 wide and the blank 2.5.
-    path = page(tmp_path / "list.pdf", font, b"/Ink 10 Tf <%s> Tj 9.5 0 Td <%s> Tj" % (first, second), more)
-    assert doctwill.load(path).content.strip() == "aflute" + "".join(rest)
+    shown = b" ".join(
+        b"%.2f 0 Td <%s> Tj" % (way, b"".join(b"%04x" % codes[c] for c in run)) for way, run in runs
+    )
+    return doctwill.load(page(path, font, b"/Ink 10 Tf " + shown, more)).content.strip()
+
+
+@pytest.mark.parametrize("rest", [["i", "s", "t"], ["t", "ti", "s", "t"]])
+def test_a_joined_letter_further_on_changes_nothing(tmp_path, rest):
+    """The blank stands at the start of the second run and lies over the fl."""
+    runs = [(0, ["a", "fl"]), (9.5, [" ", "u", "t", "e", *rest])]
+    assert joined(tmp_path / "list.pdf", runs) == "aflute" + "".join(rest)
+
+
+def test_a_joined_letter_at_the_end_of_a_run_in_the_middle_of_a_line(tmp_path):
+    """The third run begins 0.03 em inside the "ti" that ends the second one."""
+    runs = [(0, ["a", "fl"]), (9.5, [" ", "u", "ti"]), (11.7, [" ", "s", "t"])]
+    assert joined(tmp_path / "line.pdf", runs) == "aflutist"
+
+
+def test_a_glyph_that_stands_for_blanks_and_a_letter(tmp_path):
+    """Its one width is not that of the blanks. It begins at the last letter and ends where that one does."""
+    assert joined(tmp_path / "one.pdf", [(0, ["a", "fl"]), (6, ["  t"])]).split() == ["afl", "t"]

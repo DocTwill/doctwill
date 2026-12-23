@@ -1561,15 +1561,28 @@ struct Letters {
     count: usize,
     are_digits: bool,
     touch_arabic: bool,
+    /// Whether the last letter is a joined one.
+    end_joined: bool,
+    /// How wide the blanks behind the last letter are, if the widths of the run tell it.
+    blanks: Option<f32>,
 }
 
 impl Letters {
-    fn of(text: &str) -> Self {
+    fn of(span: &TextSpan) -> Self {
+        let text = span.text.as_str();
         let is_arabic = |c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}');
+        let count = text.chars().count();
+        let ends = text.trim_end_matches(' ');
+        let blanks = text.len() - ends.len();
+        let (letters, behind) =
+            (span.char_widths).split_at(span.char_widths.len().saturating_sub(blanks));
+        let has_blanks = blanks > 0 && has_widths_of_ends(span, count, blanks);
         Self {
-            count: text.chars().count(),
+            count,
             are_digits: text.bytes().all(|b| b.is_ascii_digit()),
             touch_arabic: !text.is_ascii() && text.chars().any(is_arabic),
+            end_joined: ends_joined(ends, || count - blanks, letters),
+            blanks: has_blanks.then(|| behind.iter().sum()),
         }
     }
 
@@ -1578,6 +1591,7 @@ impl Letters {
         self.count += separators + next.count;
         self.are_digits &= next.are_digits && separators == 0;
         self.touch_arabic |= next.touch_arabic;
+        (self.end_joined, self.blanks) = (next.end_joined, next.blanks);
     }
 }
 
@@ -2518,9 +2532,6 @@ const INTO_JOINED: f32 = 0.1;
 
 /// So many blanks behind a letter are no slip of a program.
 const MOST_BLANKS: usize = 64;
-/// Letters of the longest line. The widths of a longer run are not added up: to do so for each
-/// of its blanks would take time by the square.
-const LONGEST_LINE: usize = 4096;
 
 /// Modified by DocTwill: whether a text of so many letters ends with a joined one. Its letters
 /// have equal parts of its width, or one width in common.
@@ -2529,6 +2540,18 @@ fn ends_joined(text: &str, count: impl FnOnce() -> usize, widths: &[f32]) -> boo
     let ends = (last.next(), last.next());
     matches!(ends, (Some('b' | 'f' | 'h'..='l' | 't'), Some('f' | 't')))
         && (matches!(widths, [.., a, b] if a == b) || widths.len() != count())
+}
+
+/// Modified by DocTwill: whether so many blanks at an end of a run of `count` signs have widths
+/// of their own there. The letters of a joined one can have one width in common. The widths at
+/// the ends are right all the same if all of them add up to the run.
+fn has_widths_of_ends(span: &TextSpan, count: usize, blanks: usize) -> bool {
+    let adds_up = || {
+        let rest = span.char_widths.iter().sum::<f32>() - span.bbox.width;
+        rest.abs() <= COVERED_BLANK * span.font_size
+    };
+    let widths = span.char_widths.len();
+    widths > blanks && (widths == count || widths < count && adds_up())
 }
 
 /// Modified by DocTwill: whether the next letter, `gap` em behind the last one, touches it.
@@ -2567,46 +2590,35 @@ fn drop_blanks_over_letters(
     {
         return;
     }
-    let (count, blanks): (_, f32) = if behind {
-        let count = last.text.len() - last.text.trim_end_matches(' ').len();
-        (count, last.char_widths.iter().rev().take(count).sum())
-    } else {
-        let count = next.text.len() - next.text.trim_start_matches(' ').len();
-        (count, next.char_widths.iter().take(count).sum())
+    let count = match behind {
+        true => last.text.len() - last.text.trim_end_matches(' ').len(),
+        false => next.text.len() - next.text.trim_start_matches(' ').len(),
+    };
+    let blanks = match behind {
+        true => known.blanks,
+        false => has_widths_of_ends(next, letters.count, count)
+            .then(|| next.char_widths[..count].iter().sum()),
+    };
+    let Some(blanks) = blanks.filter(|blanks| *blanks > 0.1 * last.font_size) else {
+        return;
     };
     // The way back to the end of the last letter is as long as the blanks.
     let gap = next.bbox.x - last.bbox.right() + blanks;
-    let ends = last.text.trim_end_matches(' ');
-    let trailing = last.text.len() - ends.len();
-    let widths = &last.char_widths[..last.char_widths.len().saturating_sub(trailing)];
-    let joined = ends_joined(ends, || known.count.saturating_sub(trailing), widths);
-    let is_covered = touches(gap / last.font_size, joined);
-    let (span, letters) = if behind {
-        (last, known)
-    } else {
-        (next, letters)
-    };
-    let widths = span.char_widths.len();
-    // The letters of a joined one can have one width in common. The widths at the ends are
-    // right all the same if all of them add up to the run.
-    let adds_up = || {
-        let rest = span.char_widths.iter().sum::<f32>() - span.bbox.width;
-        rest.abs() <= COVERED_BLANK * span.font_size
-    };
-    let is_told = widths == letters.count || widths < letters.count.min(LONGEST_LINE) && adds_up();
-    if blanks <= 0.1 * span.font_size || !is_covered || !is_told {
+    if !touches(gap / last.font_size, known.end_joined) {
         return;
     }
-    letters.count -= count;
     if behind {
-        span.text.truncate(span.text.len() - count);
-        span.char_widths.truncate(widths - count);
+        (known.count, known.blanks) = (known.count - count, None);
+        last.text.truncate(last.text.len() - count);
+        last.char_widths.truncate(last.char_widths.len() - count);
+        last.bbox.width -= blanks;
     } else {
-        span.text.drain(..count);
-        span.char_widths.drain(..count);
-        span.bbox.x += blanks;
+        letters.count -= count;
+        next.text.drain(..count);
+        next.char_widths.drain(..count);
+        next.bbox.x += blanks;
+        next.bbox.width -= blanks;
     }
-    span.bbox.width -= blanks;
 }
 
 /// Modified by DocTwill: whether the strings on both sides of a move show one
@@ -7248,7 +7260,7 @@ impl<'doc> TextExtractor<'doc> {
                 continue;
             }
             let filled = std::mem::replace(&mut filled, f32::MIN);
-            let mut letters = Letters::of(&span.text);
+            let mut letters = Letters::of(&span);
             if current_span.is_none() {
                 // First span — move, no clone needed
                 shows = own;
