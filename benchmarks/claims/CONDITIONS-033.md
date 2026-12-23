@@ -53,7 +53,7 @@ nothing of 0.3.3 is scored before that.
      blind. The other five were known, and partly used, while the reader was being developed."
 5. **The main number** is that of 0.3.2, now for six sets. **What is asked before the release:** the answering model may be
    asked questions of the sets A to E before the tag v0.3.3 exists, with the passages of the five other readers and, from
-   the evening of 23 December on, with those of the state from which 0.3.3 is to be made. An answer counts only if the
+   the afternoon of 23 December on, with those of the state from which 0.3.3 is to be made. An answer counts only if the
    wheel on PyPI gives the same request, letter for letter. The model is asked no question of set F, with any reader,
    before the tag exists. No answer of this measurement is graded before the tag.
 6. **The corrected pipeline.**
