@@ -286,6 +286,36 @@ def test_a_glyph_says_no_more_than_it_has_room_for(tmp_path, name):
     assert loaded.metadata["hidden_content"]["text"] == 3
 
 
+# What one glyph shows, although its text has several letters.
+ONE_SIGN = [
+    "1/8",
+    "1\u20448",
+    "13/16",
+    "TM",
+    "No.",
+    "a.m.",
+    "km\u00b2",
+    "kg",
+    "VIII",
+    "c/o",
+    "ffi",
+    "\u682a\u5f0f\u4f1a\u793e",
+]
+
+
+@pytest.mark.parametrize("sign", ONE_SIGN)
+def test_a_fraction_is_one_sign(tmp_path, sign):
+    # A font that is not in the file, whose encoding has a letter for it.
+    encoding = "/Encoding/WinAnsiEncoding/ToUnicode 9 0 R"
+    font = {6: f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica{encoding}>>"}
+    font[9] = _to_unicode(1, {ord("l"): sign, ord("j"): "LEAK of words"})
+    content = show(72, 600, b"SEEN_8 l of it") + show(72, 500, b"SEEN_j")
+    texts, loaded, _ = read(tmp_path, content, font)
+    assert [f"SEEN_8 {sign} of it" in text for text in texts] == [True, True]
+    assert ["LEAK" in text for text in texts] == [False, False]
+    assert loaded.metadata["hidden_content"] == {"text": 1}
+
+
 def test_a_font_that_is_not_in_the_file_shows_the_sign_of_its_encoding(tmp_path):
     encoding = "<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[1/fi]>>"
     font = {6: f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding{encoding}/ToUnicode 9 0 R>>"}

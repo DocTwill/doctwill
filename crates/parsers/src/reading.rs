@@ -5,7 +5,10 @@
 //! changes what is read next.
 use super::{Answer, MIN_CONFIDENCE, Recognizer, Services, Session, digest};
 use crate::picture::{self, Piece};
-use doctwill_core::{Builder, Error, Kind, ReadStatus, Reading, Result, Sent, Source, callback};
+use doctwill_core::{
+    Builder, Error, Kind, ReadStatus, Reading, Result, Sent, Source, callback, marks,
+    scripts::Script,
+};
 use image::RgbImage;
 use regex::Regex;
 use std::sync::{Arc, LazyLock};
@@ -564,6 +567,7 @@ fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result
             }
             let width = rows.iter().map(Vec::len).max().unwrap_or(0);
             for row in &mut rows {
+                row.iter_mut().for_each(|cell| *cell = inline(cell));
                 row.resize(width, String::new());
             }
             doctwill_renderers::grid(out, &rows, Vec::new(), source.clone())?;
@@ -699,6 +703,90 @@ fn cells(line: &str) -> Option<Vec<String>> {
         }
     }
     Some(cells.into_iter().map(|c| c.trim().to_owned()).collect())
+}
+
+/// A cell as the writer of tables takes it: its words without the stars that the answer put around
+/// them, its lines and its formulas. Every other sign is text.
+fn inline(cell: &str) -> String {
+    let mut out = String::with_capacity(cell.len());
+    let mut rest = cell;
+    while let Some(sign) = rest.chars().next() {
+        let next = if sign == '\\' {
+            // A sign with a backslash is one of the text. In a formula it is a command.
+            let escaped = rest[1..]
+                .chars()
+                .next()
+                .filter(|c| "\\*_|<>`#".contains(*c));
+            escaped.map(|c| (c.to_string(), &rest[2..]))
+        } else if sign == '$' {
+            let signs = 1 + usize::from(rest[1..].starts_with('$'));
+            let end = rest[signs..].find(&rest[..signs]).map(|at| at + 2 * signs);
+            let end = end.filter(|end| *end > 2 * signs);
+            end.map(|end| (marks::own(&rest[..end]), &rest[end..]))
+        } else {
+            tag(rest).or_else(|| emphasis(rest, out.chars().next_back()))
+        };
+        rest = match next {
+            Some((text, after)) => {
+                out.push_str(&text);
+                after
+            }
+            None => {
+                out.push(sign);
+                &rest[sign.len_utf8()..]
+            }
+        };
+    }
+    out
+}
+
+/// The end of a line, or a raised or lowered text, at the beginning of a text.
+fn tag(text: &str) -> Option<(String, &str)> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:[ \t]*<br ?/?>[ \t]*|<sup>([^<>]+)</sup>|<sub>([^<>]+)</sub>)")
+            .unwrap()
+    });
+    let found = TAG.captures(text)?;
+    let shown = match (found.get(1), found.get(2)) {
+        (Some(raised), _) => Script::Raised.mark(raised.as_str()),
+        (_, Some(lowered)) => Script::Lowered.mark(lowered.as_str()),
+        _ => "\n".into(),
+    };
+    Some((shown, &text[found[0].len()..]))
+}
+
+/// The words of a bold or slanted text at the beginning of a text. The stars of a product, `5*3*2`,
+/// and those of a significance, `0.31***`, are signs: a mark opens behind no letter, digit or closing
+/// bracket, and closes before no letter or digit.
+fn emphasis(text: &str, before: Option<char>) -> Option<(String, &str)> {
+    let stars = text.len() - text.trim_start_matches('*').len();
+    let opens = |c: char| c.is_whitespace() || !c.is_ascii() || "([{/\"'-".contains(c);
+    if !(1..=3).contains(&stars) || !before.is_none_or(opens) {
+        return None;
+    }
+    let inner = &text[stars..];
+    if inner.starts_with(char::is_whitespace) {
+        return None;
+    }
+    // An answer can have any number of stars that nothing closes.
+    let near = inner.char_indices().nth(1_000).map_or(inner.len(), |c| c.0);
+    let mut from = 0;
+    while let Some(at) = inner[..near.max(from)][from..]
+        .find('*')
+        .map(|at| from + at)
+    {
+        let run = inner[at..].len() - inner[at..].trim_start_matches('*').len();
+        let (words, after) = (&inner[..at], &inner[at + run..]);
+        let closes = after
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if run == stars && closes && !words.ends_with(|c: char| c.is_whitespace() || c == '\\') {
+            return Some((inline(words), after));
+        }
+        from = at + run;
+    }
+    None
 }
 
 /// The line under the header of a pipe table.
@@ -860,6 +948,59 @@ mod tests {
         );
         assert!(out.doc.tables.iter().all(|t| t.source == source));
         assert!(out.doc.content.contains("$$\nE = mc^2\n$$"));
+    }
+
+    #[test]
+    fn marks_in_the_cells_of_an_answer_are_no_text() {
+        let table = |cells: [&str; 2]| {
+            let mut out = builder();
+            out.include_table_cells = true;
+            let [name, value] = cells;
+            let text = format!("| **Name** | *p* value |\n|---|---|\n| {name} | {value} |");
+            write(&mut out, &text, &Source::Document, Marks::Figure).unwrap();
+            let row = out.doc.block_text(&out.doc.blocks[1]).unwrap().to_owned();
+            let table = &out.doc.tables[0];
+            assert_eq!(table.headers, ["Name", "p value"]);
+            let cells = table.cells.iter().flatten().filter(|cell| cell.row == 2);
+            (row, cells.map(|cell| cell.text.clone()).collect::<Vec<_>>())
+        };
+        for (cells, row, texts) in [
+            (
+                ["**ACT score** (mean±SD)", "PEFR<br>(l/min),<br/>***all***"],
+                "| ACT score (mean±SD) | PEFR<br>(l/min),<br>all |",
+                ["ACT score (mean±SD)", "PEFR\n(l/min),\nall"],
+            ),
+            (
+                ["H<sub>2</sub>O", "10<sup>3</sup> m"],
+                "| H<sub>2</sub>O | 10<sup>3</sup> m |",
+                ["H₂O", "10³ m"],
+            ),
+            (
+                ["主旨**重點**說明", r"$$\mathrm{C}_{14}\,x^*_1$$"],
+                r"| 主旨重點說明 | $$\mathrm{C}_{14}\,x^*_1$$ |",
+                ["主旨重點說明", r"$$\mathrm{C}_{14}\,x^*_1$$"],
+            ),
+        ] {
+            let (shown, plain) = table(cells);
+            assert_eq!(shown, row);
+            assert_eq!(plain, texts, "{cells:?}");
+        }
+        // Signs of the picture that only look like marks stay in the text of the cell.
+        for text in [
+            "5*3*2",
+            "5 * 3 * 2",
+            "0.31***",
+            "1.2** (0.3)**",
+            "*p < 0.05, **p < 0.01",
+            "__init__",
+            "a < b > c",
+            r"C:\new",
+            r"$\frac{a}{b}\,*c*$",
+            "(12)*(13)*(14)",
+        ] {
+            assert_eq!(table([text, "1"]).1[0], text);
+        }
+        assert_eq!(table([r"\*note\* a\_b", "1"]).1[0], "*note* a_b");
     }
 
     #[test]

@@ -3943,23 +3943,48 @@ impl PdfDocument {
     /// Modified by DocTwill: the same tree, if its tags tell the parts of the page that holds `spans`. One tag around
     /// all the text of a page, as some programs write it, tells neither its order nor where a paragraph ends. Such a
     /// page is read by its layout, unless the tag makes a heading, an item or a cell of it, or the page is drawn row
-    /// by row: what stands beside each other belongs together there, and could be taken for columns.
+    /// by row: what stands beside each other belongs together there, and could be taken for columns. Its rows are also
+    /// better than a layout that goes to and fro on the page. The spans are `ordered` if they already stand as the
+    /// layout reads them.
+    ///
+    /// Many tags that name nothing but paragraphs, on a page full of drawings, tell no order if they go back up the
+    /// page: a menu can have its last column first, and the lower parts of a column before the upper ones.
     pub(crate) fn struct_tree_of_page(
         &self,
         page_index: usize,
         spans: &[crate::layout::TextSpan],
+        ordered: bool,
     ) -> Option<Arc<crate::structure::StructTreeRoot>> {
+        use crate::pipeline::reading_order::{drawn_row_by_row, goes_back_up, rows_are_nearer};
         let tree = self.struct_tree_trustworthy()?;
-        let content = self.structure_content(&tree).get(&(page_index as u32));
-        let mut marks = content.into_iter().flatten().filter(|c| c.mcid.is_some());
-        let alone = marks.next().filter(|_| marks.next().is_none());
-        let bare = alone.is_some_and(|only| {
-            only.heading_level.is_none()
-                && only.list_role.is_none()
-                && !only.in_table
-                && !only.preformatted
+        let page = page_index as u32;
+        let content = self.structure_content(&tree).get(&page);
+        let marks = || content.into_iter().flatten().filter(|c| c.mcid.is_some());
+        let is_plain = marks().all(|c| {
+            c.heading_level.is_none() && c.list_role.is_none() && !c.in_table && !c.preformatted
         });
-        (!bare || crate::pipeline::reading_order::drawn_row_by_row(spans)).then_some(tree)
+        let tells = match marks().take(2).count() {
+            _ if !is_plain => true,
+            0 => true,
+            1 => {
+                let (left, bottom, right, top) = self
+                    .get_page_media_box(page_index)
+                    .unwrap_or((0.0, 0.0, 612.0, 792.0));
+                let context = ReadingOrderContext::new()
+                    .with_page(page)
+                    .with_divided(&self.divided)
+                    .with_bbox(crate::geometry::Rect::from_points(left, bottom, right, top));
+                drawn_row_by_row(spans) || rows_are_nearer(spans, ordered, &context)
+            }
+            _ => {
+                let length = self
+                    .cached_page_content(page_index)
+                    .map_or(0, |data| data.len());
+                length <= crate::content::parser::LONG_STREAM
+                    || !goes_back_up(spans, &self.cached_mcid_order_for_page(&tree, page), page)
+            }
+        };
+        tells.then_some(tree)
     }
 
     /// The marked content of each page in the order of the structure tree.
@@ -5506,7 +5531,7 @@ impl PdfDocument {
         // hello_structure.pdf predate /MarkInfo but are still tagged, §14.7.1),
         // AND /MarkInfo /Suspects is not true. Suspect documents fall through to
         // the geometric `else` arm below, the spec-correct behaviour.
-        let cached_tree = self.struct_tree_of_page(page_index, &base_spans);
+        let cached_tree = self.struct_tree_of_page(page_index, &base_spans, false);
 
         let tables = if options.extract_tables {
             // text_fallback=false: extract_text preserves the pre-v0.3.47 behaviour
@@ -20377,7 +20402,8 @@ impl PdfDocument {
             // honours /MarkInfo /Suspects so markdown stays consistent with
             // extract_text / to_plain_text. (The /Table-element table path in
             // extract_page_tables intentionally keeps its own gate.)
-            let cached_tree = self.struct_tree_of_page(page_index, &spans);
+            let ordered = prose_reordered || sidebar_reordered;
+            let cached_tree = self.struct_tree_of_page(page_index, &spans, ordered);
 
             if let Some(ref struct_tree) = cached_tree {
                 // Build per-page traversal cache once, then O(1) lookup per page
@@ -20576,6 +20602,9 @@ impl PdfDocument {
             }
         }
 
+        // Modified by DocTwill: a tag can call the word before a paragraph a heading.
+        Self::keep_labels_in_their_lines(&mut ordered_spans);
+
         // Apply struct-tree-scope /ActualText (ISO 32000-1 §14.9.4):
         // replace covered MCIDs' text with the emission's replacement,
         // suppress non-anchor spans of multi-MCID subtrees. Untagged
@@ -20620,6 +20649,33 @@ impl PdfDocument {
             && r.font_size.is_finite()
             && r.font_size > 0.0
             && !crate::text::bidi::looks_rtl(&r.text)
+    }
+
+    /// Added by DocTwill: a label with a colon, such as "Methods:" in an abstract, is no heading if the text goes on right
+    /// behind it in letters of the same size, also where a tag calls it one. The rest of the line would come into the
+    /// heading, and the paragraph would begin with its second line.
+    fn keep_labels_in_their_lines(ordered_spans: &mut [crate::pipeline::OrderedTextSpan]) {
+        use crate::pipeline::StructRole;
+        let shown: Vec<usize> = (0..ordered_spans.len())
+            .filter(|&i| !ordered_spans[i].span.text.trim().is_empty())
+            .collect();
+        for pair in shown.windows(2) {
+            let (label, text) = (&ordered_spans[pair[0]], &ordered_spans[pair[1]]);
+            let (a, b) = (&label.span, &text.span);
+            let heading = |role| matches!(role, Some(StructRole::Heading(_)));
+            let em = a.font_size;
+            let gap = b.bbox.x - (a.bbox.x + a.bbox.width);
+            if heading(label.struct_role)
+                && !heading(text.struct_role)
+                && a.text.trim_end().ends_with(':')
+                && b.text.chars().any(char::is_lowercase)
+                && (a.bbox.y - b.bbox.y).abs() <= 0.1 * em
+                && (b.font_size - em).abs() <= 0.05 * em
+                && (-0.5 * em..=em).contains(&gap)
+            {
+                ordered_spans[pair[0]].struct_role = None;
+            }
+        }
     }
 
     /// Put the pieces of a printed line together that belong to different tags.

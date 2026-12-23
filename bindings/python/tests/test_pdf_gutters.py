@@ -566,3 +566,35 @@ def test_a_date_from_the_right_in_the_running_head_leaves_the_columns(tmp_path):
     text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
     assert order(*texts) in key(text), text
     assert date in text, text
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_paragraphs_beside_each_other_in_two_of_three_columns_are_no_cells(tmp_path, count):
+    texts, room, parts = prose(3, 14, 40), 464 / 3, []
+    for c, text in enumerate(texts):
+        size = count if c else count + 3
+        for n, line in enumerate(text):
+            line = line if n % size else line.capitalize()
+            line = line if (n + 1) % size else " ".join(line.split()[:2]) + "."
+            text[n] = line
+            parts.append((90 + 11 * n + (6 * (n // size) if c else 0), 60 + c * (room + 14), line))
+    content = b"".join(spaced(x, top, room, line) for top, x, line in sorted(parts))
+    text = doctwill.load(page(tmp_path / "a.pdf", content + b"0 Tw\n")).content
+    assert order(*texts) in key(text), text
+
+
+def test_a_label_before_its_paragraph_is_no_heading_though_a_tag_calls_it_one(tmp_path):
+    names, (left, right) = ["Aims:", "Methods:", "Results:"], prose(2, 14, 30)
+    data, tag, roles = b"", 0, {}
+    for n, (a, b) in enumerate(zip(left, right, strict=True)):
+        start, top, runs = 60, 90 + 11 * n, []
+        if n % 10 == 0:
+            name, a = names[n // 10], " ".join(a.split()[:-2])
+            left[n], start, roles[tag] = f"{name} {a}", 66 + width(name), b"H2"
+            runs.append(t(60, top, name, 9, b"F2"))
+        for run in [*runs, one_run(top, [(start, 299 - start, a), (313, 239, b)])]:
+            data += b"/P <</MCID %d>> BDC %sEMC\n" % (tag, run)
+            tag += 1
+    doc = doctwill.load(tagged_page(tmp_path / "a.pdf", data, range(tag), roles=roles))
+    assert order(left, right) in key(doc.content), doc.content
+    assert not [line for line in doc.content.splitlines() if line.startswith("#")], doc.content

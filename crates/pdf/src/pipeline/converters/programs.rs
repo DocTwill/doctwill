@@ -6,6 +6,7 @@
 
 use super::paragraphs::{Place, Turn};
 use crate::pipeline::OrderedTextSpan;
+use std::collections::HashSet;
 
 /// A program has one of its signs in so many letters, or more of them.
 const RICH: usize = 20;
@@ -126,9 +127,23 @@ pub(super) fn programs(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> 
     let mut page = Words::default();
     stretches.iter().for_each(|s| page.join(s.words));
     let page = page.program();
-    let known: Vec<bool> = (stretches.iter())
+    let mut known: Vec<bool> = (stretches.iter())
         .map(|s| page || s.tagged || s.words.program())
         .collect();
+    // Beside text in other letters, a page has its commands and listings in the letters of its programs.
+    // They can be without signs, as "mill start" is, but not without words, as the measures of a drawing.
+    let letters = |typed: bool| -> usize {
+        let own = spans.iter().filter(|s| s.span.is_monospace == typed);
+        own.map(|s| s.span.text.trim().len()).sum()
+    };
+    if known.contains(&true) && 3 * letters(false) >= letters(true) {
+        let font = |s: &Stretch| spans[s.from].span.font_name.as_str();
+        let own = stretches.iter().zip(&known).filter(|(_, known)| **known);
+        let own: HashSet<&str> = own.map(|(s, _)| font(s)).collect();
+        for (stretch, known) in stretches.iter().zip(&mut known) {
+            *known |= stretch.words.any && own.contains(font(stretch));
+        }
+    }
     let mut out = vec![false; spans.len()];
     for (n, stretch) in stretches.iter().enumerate() {
         // A line without signs between two others of a program.

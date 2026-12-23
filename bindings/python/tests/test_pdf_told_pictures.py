@@ -6,6 +6,7 @@ stand in the tag of the picture, and nowhere else.
 """
 
 import re
+import time
 import zlib
 from pathlib import Path
 
@@ -91,7 +92,7 @@ class Page:
                 own,
                 text,
             )
-        assert len(kids) < 80 and len(self.pictures) < 100
+        assert len(kids) < 80 and len(self.pictures) < 200
         objects = {
             1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>%s>>" % catalog,
             2: b"<</Type/Pages/Kids[%s3 0 R]/Count %d>>" % (pages, others + 1),
@@ -463,6 +464,34 @@ def test_a_page_with_many_masks_ends_soon(tmp_path: Path):
     page.pictures = {name: huge if name % 2 else picture for name, picture in page.pictures.items()}
     page.letters(100, "The letters below the picture")
     assert_silent(page.write(tmp_path / "huge.pdf"))
+
+
+def test_a_picture_is_not_unpacked_before_its_tag_tells_a_text(tmp_path: Path):
+    """Most masked pictures are logos and charts, and nothing is told for them."""
+
+    def seconds(told):
+        page = Page()
+        page.letters(730, "The letters above the picture")
+        for n in range(70):
+            page.picture(60 + 60 * (n % 7), 700 - 12 * (n // 7), told, shape("H"))
+        # One colour in 200,000 pixels takes a few hundred bytes.
+        plain = zlib.compress(bytes(3 * 450 * 450))
+        for name in list(page.pictures)[::2]:
+            look = b"%s/ColorSpace/DeviceRGB/Filter/FlateDecode/Width 450/Height 450/SMask %d 0 R" % (
+                IMAGE,
+                name + 1,
+            )
+            page.pictures[name] = stream(plain, look)
+        path = page.write(tmp_path / "plain.pdf")
+        times = []
+        for _ in range(3):
+            start = time.process_time()
+            text = doctwill.load(path).content
+            times.append(time.process_time() - start)
+        assert text.count("H") == (70 if told else 0)
+        return min(times)
+
+    assert seconds(None) < seconds("H") / 2
 
 
 @pytest.mark.parametrize("side,rows", [(11_000, 11_000), (100, 2_000_000)], ids=["large", "too much data"])
