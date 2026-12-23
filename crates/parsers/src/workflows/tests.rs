@@ -1817,6 +1817,73 @@ End Sub"#,
 }
 
 #[test]
+fn numbers_before_statements_change_nothing_but_the_places_of_jumps() {
+    let numbered = r#"Sub Check()
+10
+20    On Error GoTo 900
+30:   Sheets("Plan").Range("B2").Value = 5
+40    If Sheets("Plan").Range("A1").Value > 3 Then Sheets("Plan").Range("C2").Value = "big"
+50    If Sheets("Plan").Range("A1").Value > 4 Then
+60       Sheets("Plan").Range("C3").Value = "bigger"
+70    ElseIf Sheets("Plan").Range("A1").Value > 2 Then
+80       Sheets("Plan").Range("C4").Value = "small"
+90    End If
+100   Select Case Sheets("Plan").Range("A3").Value
+110      Case 1
+120         Sheets("Plan").Range("C7").Value = "one"
+130   End Select
+140   If Sheets("Plan").Range("A4").Value > 1 Then: Sheets("Plan").Range("C8").Value = 1
+150   Exit Sub
+900
+160   MsgBox "Error"
+170 End Sub
+Sub Next1()
+1   Sheets("Plan").Range("D2").Value = 7
+2 End Sub"#;
+    let items = read(numbered).unwrap();
+    let told: Vec<_> = items[0].description.lines().skip(2).collect();
+    assert_eq!(
+        told,
+        [
+            "• from here on, goes to 900 after an error (line 3)",
+            "• writes 5 to Plan!B2 (line 4)",
+            "• if Plan!A1 is more than 3, writes “big” to Plan!C2 (line 5)",
+            "• if Plan!A1 is more than 4 (line 6):",
+            "  • writes “bigger” to Plan!C3 (line 7)",
+            "• otherwise, if Plan!A1 is more than 2 (line 8):",
+            "  • writes “small” to Plan!C4 (line 9)",
+            "• if Plan!A3 is 1 (line 12):",
+            "  • writes “one” to Plan!C7 (line 13)",
+            "• if Plan!A4 is more than 1, writes 1 to Plan!C8 (line 15)",
+            "• exits the procedure (line 16)",
+            "• 900: (line 17)",
+            "• shows a message “Error” (line 18)",
+        ]
+    );
+    for (item, lines) in items.iter().zip(["(lines 1–19)", "(lines 20–22)"]) {
+        assert!(item.description.contains(lines), "{}", item.description);
+    }
+    assert!(
+        items[1]
+            .description
+            .ends_with("• writes 7 to Plan!D2 (line 21)")
+    );
+    // The same without numbers, apart from the place that the handler has.
+    let plain: Vec<_> = numbered
+        .lines()
+        .map(|line| match line {
+            "900" => "Failed:",
+            line => line.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':'),
+        })
+        .collect();
+    let plain = plain.join("\n").replace("GoTo 900", "GoTo Failed");
+    let plain = read(&plain).unwrap();
+    for (one, other) in items.iter().zip(&plain) {
+        assert_eq!(one.description, other.description.replace("Failed", "900"));
+    }
+}
+
+#[test]
 fn jumps_behind_a_condition_and_numbers_of_lines_are_told() {
     let p = read(
         r#"Sub Old()

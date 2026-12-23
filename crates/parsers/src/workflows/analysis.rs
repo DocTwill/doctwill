@@ -867,7 +867,12 @@ fn trace(
                     continue;
                 };
                 proc.end_line = end;
-                if words.key(0) == "end" && words.key(1) == proc.kind {
+                // Code can have a number before each statement, or one alone on a line. It matters
+                // only where a jump goes to it.
+                let whole = t.len();
+                let numbered = part == 0 && number(t.raw(0));
+                let (place, t) = t.split_at(usize::from(numbered));
+                if t.key(0) == "end" && t.key(1) == proc.kind {
                     state.finish(proc);
                     current = None;
                     continue;
@@ -876,17 +881,14 @@ fn trace(
                     continue;
                 }
                 state.compiled = conditional > 0;
-                // Old code has a number before a statement. It matters only where a jump goes to it.
-                let whole = t.len();
-                let mut t = t;
-                if part == 0 && t.len() > 1 && number(t.raw(0)) {
-                    if state.targets.contains(t.key(0)) {
-                        state.arrives();
-                        let depth = state.depth();
-                        let text = format!("{}:", t.raw(0));
-                        proc.steps.push(Step::flow(start, text, depth));
-                    }
-                    t = &t[1..];
+                if numbered && state.targets.contains(place.key(0)) {
+                    state.arrives();
+                    let depth = state.depth();
+                    let text = format!("{}:", place.raw(0));
+                    proc.steps.push(Step::flow(start, text, depth));
+                }
+                if t.is_empty() {
+                    continue;
                 }
                 if part == 0
                     && t.len() == 1
@@ -941,7 +943,7 @@ fn trace(
                 let dynamic = line.proc.dynamic_lines.len();
                 let refs = line.proc.references.len();
                 let valid = line
-                    .statement(t, part == 0 && t.len() < tokens.len())
+                    .statement(t, part == 0 && whole < tokens.len())
                     .is_some();
                 line.uncertain(t, previous);
                 // A line whose value or condition nothing needs is not open.
