@@ -87,8 +87,8 @@ HARBOUR = ["Quai du Nord", "Mole des Anglais", "Porte du Large", "Bassin a flot"
 
 @pytest.mark.parametrize("figures", [False, True])
 def test_two_columns_of_short_lines_leave_the_sentence_above_them_whole(tmp_path, figures):
-    """The page with a grid was then read from the top, each line a paragraph. The figures of a table that is painted
-    column by column stay behind their names."""
+    """The page with a grid was then read from the top, each line a paragraph. A table that is painted column by
+    column is read by its rows."""
     beside = (
         ["1 204", "987", "2 310", "655"]
         if figures
@@ -101,12 +101,9 @@ def test_two_columns_of_short_lines_leave_the_sentence_above_them_whole(tmp_path
     doc = doctwill.load(page(tmp_path / f"stacks-{figures}.pdf", content))
     lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
     assert lines[0] == " ".join(WEST[:2])
-    if figures:
-        rows = [text for row in zip(HARBOUR, beside, strict=True) for text in row]
-        assert " ".join(lines[1:]) == " ".join(rows)
-    else:
-        assert lines[1:] == [*HARBOUR, *beside]
-    assert fields(doc.content) == CATCH
+    rows = [list(row) for row in zip(HARBOUR, beside, strict=True)] if figures else []
+    assert lines[1:] == ([] if figures else [*HARBOUR, *beside])
+    assert fields(doc.content) == rows + CATCH
 
 
 FORM = [
