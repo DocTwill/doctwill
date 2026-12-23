@@ -5049,6 +5049,20 @@ impl FontInfo {
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return text;
         };
+        if let Some(sign) = super::symbol_fonts::right(c) {
+            // Symbol is the only font of signs with letters.
+            let font = self.named_glyphs().signs;
+            let symbol = font.is_some_and(|font| !font.signs_only());
+            let slot = u8::try_from(code).ok();
+            let name = slot.and_then(|code| self.diff_glyph_names.get(&code));
+            let list = &super::adobe_glyph_list::ADOBE_GLYPH_LIST;
+            let named = name.is_some_and(|name| list.get(name.as_str()) == Some(&c));
+            return if symbol || named {
+                sign.to_string()
+            } else {
+                text
+            };
+        }
         let private = super::symbol_fonts::is_code(c);
         if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
             return text;
