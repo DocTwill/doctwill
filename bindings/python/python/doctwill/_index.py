@@ -65,10 +65,15 @@ def signs(packet: dict) -> set[str]:
     return {line for line in lines if heading_text(line) in index or headed(packet, line)}
 
 
+def path_line(titles) -> str:
+    """The headings above a text as one line. A title that its section says again right below it stands there once."""
+    return " › ".join(title for title, _ in groupby(titles))
+
+
 def headed(packet: dict, line: str) -> bool:
     """Whether the first line of a passage is the heading line that names its place."""
     path = packet.get("context") or ()
-    return bool(path) and heading_text(line) in (" › ".join(path), *path)
+    return bool(path) and heading_text(line) in (path_line(path), *path)
 
 
 def lettered(packet, text: str) -> str:

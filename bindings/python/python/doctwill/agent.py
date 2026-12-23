@@ -11,7 +11,7 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import FIGURES, headed, project, unsigned
+from ._index import FIGURES, headed, path_line, project, unsigned
 from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
@@ -523,7 +523,7 @@ class AgentDocument:
         text = chunk.text
         if b.kind in {"formula", "procedure", "control"} and (told := [_value_text(t) for t in path]) != path:
             # The title of a table can be the path of a file.
-            first, rest = " › ".join(path) + "\n", " › ".join(told) + "\n"
+            first, rest = path_line(path) + "\n", path_line(told) + "\n"
             text = rest + text.removeprefix(first) if text.startswith(first) else text
             path = told
         item = {

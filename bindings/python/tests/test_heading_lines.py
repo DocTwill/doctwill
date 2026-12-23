@@ -43,6 +43,27 @@ def test_a_heading_line_has_the_signs_of_its_level(tmp_path, name, text):
     assert [unit["text"] for unit in packet.units] == [index]
 
 
+def test_a_title_that_its_section_says_again_stands_once(tmp_path):
+    rows = "".join(f"<tr><td>Boat {n} of the northern yard</td><td>{n * 7}</td></tr>" for n in range(700))
+    page = (
+        f"<h1>Harbour</h1><h2>Harbour</h2><p>{COAL}</p><h3>Cranes</h3><p>{WOOD}</p>"
+        f"<h3>Boats</h3><table><tr><th>Boat</th><th>Load</th></tr>{rows}</table>"
+        f"<h2>Piers</h2><h3>Harbour</h3><p>{COAL}</p>"
+    )
+    (tmp_path / "harbour.html").write_text(page)
+    (item,) = doctwill.ingest(tmp_path / "harbour.html")
+    first, *tables, last = item.chunks
+    assert first["text"] == f"## Harbour\n{COAL}\n### Harbour › Cranes\n{WOOD}"
+    assert len(tables) > 1
+    for packet in tables:
+        assert packet["text"].startswith("### Harbour › Boats\n| Boat | Load |\n")
+        assert all(unit["text"].startswith("Harbour › Boats\nBoat  Load\n") for unit in packet.units)
+    # It counts again below another title.
+    assert last["text"] == f"### Harbour › Piers › Harbour\n{COAL}"
+    # The data name each heading of the document.
+    assert first["context"] == ["Harbour", "Harbour"]
+
+
 def test_each_slide_begins_with_its_title(tmp_path):
     slides = [("Yards", COAL), ("Yards", WOOD), ("", "Nobody asks."), ("Barns", "Three.")]
     (item,) = doctwill.ingest(deck(tmp_path / "yards.pptx", slides))

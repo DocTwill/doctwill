@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ._index import LITERAL
+from ._index import LITERAL, path_line
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
 from ._native import UnsupportedFormatError
@@ -353,7 +353,7 @@ class DocumentGraph:
                 return ""
             # The line has the signs of the nearest heading.
             signs = path[0].line.removesuffix(path[0].text)
-            heading = signs + " › ".join(node.text for node in reversed(path))
+            heading = signs + path_line(node.text for node in reversed(path))
             if measure(heading + "\n") > max_size // 2:
                 heading = next((v.line for v in path if measure(v.line + "\n") <= max_size // 2), "")
             if signs:

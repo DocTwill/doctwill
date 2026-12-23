@@ -1099,7 +1099,7 @@ def _pieces(text, a, b, budget, measure):
         at += len(part)
 
 
-def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False):
+def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False, sheet=False):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
     A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
@@ -1108,7 +1108,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=F
     sentence end, else between words. A title joins only with text below it. Rows above join only from the unit's own
     table, whose column names the names repeat: a row is never given without them, and a table above is not entered
     from below. In a `tall` table, whose cells can reach down over several rows, a row above does not join where its
-    signs stand for other labels. A line of the names that the lines above the unit show already is not repeated.
+    signs stand for other labels. Neither does a row of a `sheet` above one that begins a group. A line of the names
+    that the lines above the unit show already is not repeated.
     Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
@@ -1167,6 +1168,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=F
         line = text[a : top - 1]
         if wide(text, top) and not wide(text, a):
             # A cell over the whole width of a table begins a group of rows: those above it are of another one.
+            return None
+        if sheet and _parted(line, text[top : _line_end(text, top)]):
             return None
         if line.startswith("|") and (not in_rows or _ruled(line)):
             return None
@@ -1248,6 +1251,13 @@ def sentence_end(text, start, end):
 def _line_end(text, at):
     end = text.find("\n", at)
     return len(text) if end < 0 else end
+
+
+def _parted(above, line):
+    """Whether a row of a worksheet begins a group, so that the one above it is of another one: its value is alone, or
+    it has one at the left where the other has none."""
+    alone = " | " in above and " | " not in line
+    return alone or above.startswith(" | ") and not line.startswith(" | ")
 
 
 def _ruled(line):
