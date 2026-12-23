@@ -68,6 +68,12 @@ pub fn several(row: &[Vec<Piece>]) -> bool {
     first > 1 && same && count > 2
 }
 
+/// Whether two numbers stand beside each other in a drawn cell, as those of several columns do.
+pub fn values_beside(cell: &[Piece]) -> bool {
+    let number = |line: &Piece| Shown::of(&line.text()) == Shown::Number;
+    (cell.windows(2)).any(|w| level(&w[0], &w[1]) && number(&w[0]) && number(&w[1]))
+}
+
 /// Whether a sign stands before the items of a list and is no value, as crosses and ticks can be.
 fn bullet(c: char) -> bool {
     "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c)
