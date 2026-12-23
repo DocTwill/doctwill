@@ -4,6 +4,7 @@ import re
 
 import doctwill
 import pytest
+from test_heading_cells import document
 
 
 def passages(path, size=4096):
@@ -92,6 +93,90 @@ def test_columns_in_which_nothing_begins_take_no_room(tmp_path, size):
     lines = [line for part in lines for line in part]
     assert lines[:3] == ["| Slab | 0.5 | 0.3 |", "| Yards of the north |", "| Rod | sold out | sold out |"]
     assert {f"| Pipe {n} | {n}.5 | {n}.7 |" for n in range(30)} < set(lines)
+
+
+def test_a_column_in_which_nothing_ends_takes_no_room(tmp_path):
+    # Every date that begins in the second column reaches into the third, which has the name of both.
+    rows = [f"May {n} | 2*June {n} | {n}00" for n in range(1, 4)]
+    path = html(tmp_path / "a.html", "!Start | ! | !End | !Members", *rows, "3*Sum | 600")
+    (packet,) = passages(path)
+    assert shown(packet["text"]) == (
+        "| Start | End | Members |",
+        [
+            "| May 1 | June 1 | 100 |",
+            "| May 2 | June 2 | 200 |",
+            "| May 3 | June 3 | 300 |",
+            "| Sum | Sum | 600 |",
+        ],
+    )
+    # Beside a first column without any text, a title is still as wide as the table.
+    rods = [f" | Rod {n} | {n}5 | {n}3" for n in range(3)]
+    path = html(tmp_path / "d.html", " | !Item | !Tons | !Price", *rods, " | 3*Of the north", *rods)
+    (packet,) = passages(path)
+    names, lines = shown(packet["text"])
+    assert (names, lines[2:4]) == ("| Item | Tons | Price |", ["| Rod 2 | 25 | 23 |", "| Of the north |"])
+    # The names of both levels stand above such a column, also where the upper one begins further left.
+    stock = [f"3*{n} rods | {n}.50" for n in range(1, 4)]
+    path = html(tmp_path / "b.html", "!3*Stock | !Price", "! | !2*Count | !in euro", *stock)
+    (packet,) = passages(path)
+    assert shown(packet["text"])[0] == "| Stock / Count | Price / in euro |"
+    # One text that ends there gives the column a place of its own.
+    path = html(tmp_path / "c.html", "!Start | ! | !End | !Members", *rows, "July 1 | late | May 7 | 800")
+    (packet,) = passages(path)
+    lines = shown(packet["text"])[1]
+    assert lines[::3] == ["| May 1 | June 1 | June 1 | 100 |", "| July 1 | late | May 7 | 800 |"]
+
+
+def test_a_column_without_a_text_gives_its_name_to_no_other(tmp_path):
+    """The names of the second part stand in the first one. In the second part, one column is empty."""
+    path = tmp_path / "a.ods"
+    rows = [["Subject", "Talks", "Work", "Work at home", "Hours"], ["Law"], ["Courts", 1, 2, 3, 6]]
+    rows += [["Police", 2, 2, 4, 8], [], [], ["Arts"], ["Music", 5, 4, None, 9], ["Dance", 6, 4, None, 10]]
+    rows = [row + [None] * (5 - len(row)) for row in rows]
+    path.write_bytes(document("ods", rows, [(2, 1, 1, 5), (7, 1, 1, 5)]))
+    (_, packet) = passages(path)
+    assert shown(packet["text"]) == (
+        "| Subject | Talks | Work | Hours |",
+        ["| Arts |", "| Music | 5 | 4 | 9 |", "| Dance | 6 | 4 | 10 |"],
+    )
+
+
+@pytest.mark.parametrize(
+    "first, line",
+    [
+        ("3*Name of the yard: | ", "| Name of the yard: | ← | ← |"),
+        (" | | Stock of the yards | ", "Stock of the yards"),
+        ("4*Stock of the yards", "Stock of the yards"),
+        ("Stock of the yards | | | ", "Stock of the yards"),
+    ],
+)
+def test_a_text_alone_above_the_names_says_which_columns_it_is_about(tmp_path, first, line):
+    """One as wide as the table or in a single cell is a title."""
+    days = ["Monday | 10 | 20 | 30", "Tuesday | 11 | 21 | 31", "Friday | 13 | 2*closed"]
+    path = html(tmp_path / "a.html", first, "!Day | !Morning | !Noon | !Night", *days)
+    (packet,) = passages(path)
+    names = "| Day | Morning | Noon | Night |"
+    assert packet["text"].split("\n")[:3] == ["Stocks", line, names]
+    assert not any(sign in unit["text"] for unit in packet.units for sign in "←↑")
+
+
+def test_a_label_that_begins_further_right_stays_there(tmp_path):
+    rows = [
+        "2*Money in the bank | 90",
+        " | In euro | 60",
+        " | In dollars | 30",
+        "2*Goods | 40",
+        " | Rods | 40",
+    ]
+    path = html(tmp_path / "a.html", "!2*Item | !2025", *rows)
+    (packet,) = passages(path)
+    assert shown(packet["text"])[1] == [
+        "| Money in the bank | Money in the bank | 90 |",
+        "|  | In euro | 60 |",
+        "|  | In dollars | 30 |",
+        "| Goods | Goods | 40 |",
+        "|  | Rods | 40 |",
+    ]
 
 
 def test_a_form_on_a_fine_grid_says_each_text_once(tmp_path):
@@ -423,8 +508,13 @@ def test_a_sign_is_no_name(tmp_path):
     path = word(tmp_path / "a.docx", lines, [(0, 1, 0, 2), (2, 1, 2, 2)])
     (packet,) = passages(path)
     names, body = shown(packet["text"])
-    assert LONG in names and "←" not in names
+    assert names == f"| Item | {LONG} | ← | Weight |"
     assert body == ["| Slab | 1 | 2 | 3 |", f"| Rod | {LONG} | ← | 4 |"]
+    assert not any("←" in unit["text"] for unit in packet.units)
+    # Markdown wants as many cells above the line of dashes as this has, also where the long name ends the row.
+    lines = [["Item", LONG, "", ""], *([f"Slab {i}", f"{i}1", f"{i}2", f"{i}3"] for i in range(4))]
+    (packet,) = passages(word(tmp_path / "b.docx", lines, [(0, 1, 0, 3)]))
+    assert packet["text"].split("\n")[1:3] == [f"| Item | {LONG} | ← | ← |", "| --- | --- | --- | --- |"]
 
 
 def test_borders_at_other_places_are_no_merged_cells(tmp_path):
