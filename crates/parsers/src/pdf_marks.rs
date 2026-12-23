@@ -9,6 +9,7 @@ use doctwill_core::emphasis::{self, Look, Part};
 use doctwill_core::marks::{self, Place};
 use doctwill_core::{Block, Document, Kind, Source};
 use doctwill_pdf::extractors::raised::letters;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
@@ -51,12 +52,13 @@ const SIGNS: [bool; 256] = {
 pub struct Signs(BTreeMap<usize, String>);
 
 impl Signs {
-    /// Keeps the runs of a page if there is a star, a hyphen or another such sign among them.
+    /// Keeps the runs of a page if there is a star, a hyphen, a bracket or another such sign among them.
     pub fn read<'t>(&mut self, page: usize, runs: impl Iterator<Item = &'t str> + Clone) {
         let ours = |run: &str| {
             run.trim_start().starts_with(['-', '#'])
                 || run.bytes().any(|b| SIGNS[usize::from(b)])
-                    && (run.contains(['*', '\\']) || MARKS.iter().any(|mark| run.contains(mark)))
+                    && (run.contains(['*', '\\', '['])
+                        || MARKS.iter().any(|mark| run.contains(mark)))
         };
         if runs.clone().any(ours) {
             let text = self.0.entry(page).or_default();
@@ -291,6 +293,8 @@ struct Page<'p> {
     /// The first letters of the runs that begin with a hyphen or a star.
     hyphens: Begun,
     stars: Begun,
+    /// Those behind each bracket, once a link asks for them.
+    brackets: OnceCell<Begun>,
 }
 
 /// The first letters of some runs, in their order.
@@ -298,8 +302,20 @@ struct Page<'p> {
 struct Begun(Vec<String>);
 
 impl Begun {
+    fn read<'t>(words: impl Iterator<Item = &'t str>) -> Self {
+        let mut begun: Vec<_> = words.map(Self::first).collect();
+        begun.sort_unstable();
+        Self(begun)
+    }
+
+    fn first(words: &str) -> String {
+        let to = words.char_indices().nth(AHEAD);
+        let near = &words[..to.map_or(words.len(), |(to, _)| to)];
+        letters(near).take(BEHIND).collect()
+    }
+
     fn has(&self, words: &str) -> bool {
-        let words: String = letters(words).take(BEHIND).collect();
+        let words = Self::first(words);
         let at = self.0.partition_point(|begun| *begun < words);
         !words.is_empty()
             && self
@@ -311,7 +327,7 @@ impl Begun {
 
 impl<'p> Page<'p> {
     fn new(text: &'p str, guarded: bool) -> Self {
-        let (mut hyphens, mut stars) = (Begun::default(), Begun::default());
+        let (mut hyphens, mut stars) = (Vec::new(), Vec::new());
         let mut from = 0;
         for run in text.split('\n') {
             let words = &text[from..];
@@ -322,12 +338,8 @@ impl<'p> Page<'p> {
                 _ => continue,
             };
             // The words behind the sign are often a run of their own.
-            let to = words.char_indices().nth(AHEAD);
-            let near = &words[..to.map_or(words.len(), |(to, _)| to)];
-            begun.0.push(letters(near).take(BEHIND).collect());
+            begun.push(words);
         }
-        hyphens.0.sort_unstable();
-        stars.0.sort_unstable();
         let has = ['<', ']', '[', '`'].map(|sign| text.contains(sign));
         let typed = MARKS.map(|mark| {
             let sign = ["<", "]", "[", "`"]
@@ -340,9 +352,18 @@ impl<'p> Page<'p> {
             typed,
             starred: text.contains('*'),
             guarded,
-            hyphens,
-            stars,
+            hyphens: Begun::read(hyphens.into_iter()),
+            stars: Begun::read(stars.into_iter()),
+            brackets: OnceCell::new(),
         }
+    }
+
+    fn brackets(&self) -> &Begun {
+        let behind = || {
+            let brackets = self.text.match_indices('[');
+            Begun::read(brackets.map(|(at, _)| &self.text[at + 1..]))
+        };
+        self.brackets.get_or_init(behind)
     }
 
     /// Takes a text apart. `listed`: the blocks beside it are items of a list.
@@ -505,22 +526,31 @@ impl<'p> Page<'p> {
         }
         let mut open = Vec::new();
         // The words of a link can close a bracket that they do not open: `[].](https://example.org)`.
-        let mut closed = None;
+        let mut closed: Option<usize> = None;
         let mut at = 0;
         while let Some(next) = text[at..].find(['[', ']']) {
             at += next;
             if text[at..].starts_with('[') {
                 open.push(at);
-            } else if let Some(start) = open.pop().or(closed) {
-                if let Some(length) = self.address(&text[start..], at - start) {
-                    found.extend([(start, 1), (at, length)]);
+            } else if let Some(&last) = open.last().or(closed.as_ref()) {
+                if let Some(length) = self.address(&text[last..], at - last) {
+                    // Or open one that they do not close: `[Rule 4 [of 5](https://example.org)`. A linked
+                    // number in brackets of the page is more common: `[[5](https://example.org)]`.
+                    let ours = |start: &&usize| !self.brackets().has(&text[**start + 1..at]);
+                    let start = open.iter().rev().chain(&closed).find(ours);
+                    found.extend([(*start.unwrap_or(&last), 1), (at, length)]);
                     // No link holds another one.
                     open.clear();
                     closed = None;
                     at += length;
                     continue;
                 }
-                closed = Some(start);
+                // Of two pairs the one whose bracket is no sign of the page can begin a link.
+                open.pop();
+                let ours = |start: usize| !self.brackets().has(&text[start + 1..at]);
+                if closed.is_none_or(|before| ours(last) || !ours(before)) {
+                    closed = Some(last);
+                }
             }
             at += 1;
         }
@@ -1589,6 +1619,41 @@ mod tests {
         let note = "* Number and kind of packages; description";
         for block in &blocks(&page(&runs, &[note, "Between", note], false))[..] {
             assert!(!block.starts_with([' ', '*']), "{block}");
+        }
+    }
+
+    #[test]
+    fn a_link_begins_at_the_bracket_that_is_no_sign_of_the_page() {
+        let link = "](https://example.org/a)";
+        for (page_text, before, label, after, wanted) in [
+            (
+                "See Rules (see [4] and [5, he said",
+                "See ",
+                "Rules (see [4] and [5",
+                ", he said",
+                r"Rules (see \[4\] and \[5",
+            ),
+            (
+                "See Rules] and [4] of, he said",
+                "See ",
+                "Rules] and [4] of",
+                ", he said",
+                r"Rules\] and \[4\] of",
+            ),
+            (
+                "See a list ![4 of, he said",
+                "See ",
+                "a list ![4 of",
+                ", he said",
+                r"a list !\[4 of",
+            ),
+            // The number of a note is the link, and its brackets stand around it.
+            ("as in [5] and [5, 7]", "as in [", "5", "] and [5, 7]", "5"),
+            ("as in [5, 7] of Lee", "as in [5, ", "7", "] of Lee", "7"),
+        ] {
+            let text = format!("{before}[{label}{link}{after}");
+            let doc = page(&[page_text], &["Before", &text, "After"], false);
+            assert_eq!(blocks(&doc)[1], format!("{before}[{wanted}{link}{after}"));
         }
     }
 

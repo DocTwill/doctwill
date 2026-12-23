@@ -71,6 +71,11 @@ fn literal(text: &str) -> String {
     text.replace('\\', "\\\\")
 }
 
+/// The same for what stands between the brackets of a link or a picture.
+fn label(text: &str) -> String {
+    literal(text).replace('[', "\\[").replace(']', "\\]")
+}
+
 pub(super) fn attribute(node: &htmd::node::Node, name: &str) -> Option<String> {
     node.attr(name)
         .map(|value| line(&value))
@@ -319,7 +324,7 @@ fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if !announced(el) {
         return None;
     }
-    let label = attribute(el.node, "alt")
+    let words = attribute(el.node, "alt")
         .or_else(|| attribute(el.node, "aria-label"))
         .or_else(|| attribute(el.node, "title"))?;
     let url = el
@@ -327,19 +332,17 @@ fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
         .attr("href")
         .and_then(|href| target(&href))
         .filter(|_| !el.context.literal);
-    let words = literal(&label);
     let text = match url {
         Some(url) => {
-            let escaped = words.replace('[', "\\[").replace(']', "\\]");
-            let title = title(el, &label);
-            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == label;
+            let title = title(el, &words);
+            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == words;
             if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
-                words
+                literal(&words)
             } else {
-                format!("[{escaped}]({}{title})", guarded(&url))
+                format!("[{}]({}{title})", label(&words), guarded(&url))
             }
         }
-        None => words,
+        None => literal(&words),
     };
     Some(format!(" {text} ").into())
 }
@@ -352,9 +355,9 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     let text = body.trim();
     if text.is_empty() {
         // Links that show only an icon say where they lead in an attribute.
-        let label = attribute(el.node, "aria-label").or_else(|| attribute(el.node, "title"));
-        return Some(match label {
-            Some(label) => format!("[{}]({})", literal(&label), guarded(&url)).into(),
+        let words = attribute(el.node, "aria-label").or_else(|| attribute(el.node, "title"));
+        return Some(match words {
+            Some(words) => format!("[{}]({})", label(&words), guarded(&url)).into(),
             None => body.into(),
         });
     }
@@ -422,12 +425,12 @@ pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
         .into_iter()
         .find_map(|name| target(&get(name)?));
     let alt = get("alt").or_else(|| get("title"));
-    let words = literal(alt.as_deref().unwrap_or_default());
+    let words = alt.as_deref().unwrap_or_default();
     let Some(url) = url.filter(|_| !el.context.literal) else {
-        return Some(words.into());
+        return Some(literal(words).into());
     };
-    let words = words.replace('[', "\\[").replace(']', "\\]");
-    let title = title(el, alt.as_deref().unwrap_or_default());
+    let title = title(el, words);
+    let words = label(words);
     let url = guarded(&url);
     Some(format!("![{words}]({url}{title})").into())
 }

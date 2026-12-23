@@ -171,6 +171,20 @@ def test_the_pieces_of_a_link_are_one_link(tmp_path):
     ]
 
 
+def test_a_label_has_brackets_of_its_own(tmp_path):
+    address = "https://example.org/rules"
+    for words, label in {
+        "Rules (see [4] and [5": r"Rules (see \[4\] and \[5",
+        "Rules 4] and more": r"Rules 4\] and more",
+        "Rules ![4": r"Rules !\[4",
+    }.items():
+        line = [("See ", "", ""), (words, "", address), (" of the harbour.", "", "")]
+        blocks, text, page, passages = told(make(tmp_path / "a.pdf", body(), [line], body()))
+        assert blocks == [f"See [{label}]({address}) of the harbour."]
+        assert f"See {words} of the harbour." in page
+        assert words in text and words in passages.replace("\\", "")
+
+
 def test_code_has_no_marks(tmp_path):
     lines = [
         [("int *p = a*b;", "m", "")],
