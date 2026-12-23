@@ -540,7 +540,7 @@ fn paragraphs(
         let mut stuck = None;
         if location.is_some_and(|at| desk.crosses(&at)) {
             positions.give_way(|run| desk.stands(run));
-            stuck = desk.cut_out(paragraph, &positions.printed(), key);
+            stuck = desk.cut_out(paragraph, &positions.printed(), positions.key);
         }
         if let Some((_, at)) = &stuck {
             location = at.or(location);
