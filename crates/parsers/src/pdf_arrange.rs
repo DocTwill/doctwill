@@ -396,6 +396,9 @@ fn parallel(units: &[Unit], of: impl Fn(&Unit) -> bool) -> bool {
 /// Blocks of a page that are looked at in pairs. More of them are a drawing, or a page of many short lines.
 const PAIRED: usize = 600;
 
+/// Three lines of text: a title stands closer above the column that it belongs to.
+const FAR: f32 = 36.;
+
 /// Lines that are painted before others above them in their column, or lines painted behind others below them, if these
 /// are fewer: one line painted late can stand above all others.
 fn raised(units: &[Unit]) -> usize {
@@ -476,6 +479,8 @@ fn misplaced(units: &[Unit], held: &[Vec<bool>]) -> Vec<usize> {
 
 /// The blocks as they were painted, but these ones each at its place: behind the last one that they have to follow and
 /// before the first one below them, as a title that was painted last, or behind all if they stand below all running text.
+/// One of a line or two, or three, that stands far above the next one of its column, while no block beside it begins
+/// higher, belongs to the whole page and not to the column, as the author of an article at the top right.
 /// `None` if running text above one of them comes behind a block below it: the columns of two articles were painted by
 /// turns then, and the headline of the lower one stands across them.
 fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Option<Vec<usize>> {
@@ -501,6 +506,15 @@ fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Option<Vec<usi
                 let below = |n: &usize| above(this, &units[*n]);
                 let between = order[last..next].iter().position(below);
                 between.map_or(next, |n| last + n)
+            }
+            (None, Some(next))
+                if this.lines <= 3 && this.rect.y - units[order[next]].top() > FAR =>
+            {
+                let before = &order[..next];
+                let first = before.iter().position(|&n| !above(&units[n], this));
+                let beside = |n: &usize| units[*n].top() <= this.top() + 2.;
+                let first = first.filter(|&first| before[first..].iter().all(beside));
+                first.unwrap_or(next)
             }
             _ => next.or(last).unwrap_or(order.len()),
         };
@@ -758,6 +772,18 @@ mod tests {
             unit(50., 720., 732., 1),
         ];
         assert_eq!(order(&notes), [4, 1, 2, 3, 0]);
+        // The author of the article at the top right, and the first line of a column.
+        let author = |low: f32| {
+            order(&[
+                number(),
+                unit(50., 100., 700., 48),
+                unit(320., 100., low - 20., 40),
+                unit(50., 716., 728., 1),
+                unit(320., 676., 700., 2),
+            ])
+        };
+        assert_eq!(author(640.), [3, 4, 1, 2, 0]);
+        assert_eq!(author(676.), [3, 1, 4, 2, 0]);
     }
 
     /// The headline of the lower one of two articles is painted last. If the running text above it comes behind the text
