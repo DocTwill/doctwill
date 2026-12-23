@@ -647,15 +647,24 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
 /// telephone number or of a form. No sentence goes on from such a field, and into one only with a
 /// small letter: the boxes for the answer can stand behind the end of a question.
 fn fields_part(a: &Line, b: &Line) -> bool {
-    // A picture beside a sentence parts the last word of a line from the others.
-    let word = |piece: &Piece| lower(&piece.text()) && lower(b.first());
+    // A picture beside a sentence parts the last word of a line from the others, and a formula that has
+    // no letters parts the words around it: ". Furthermore, | each". But a row of dots parts fields.
+    let dots = |text: &str| {
+        let signs = text.chars().filter(|c| !c.is_whitespace());
+        signs.take(2).eq("..".chars())
+    };
+    let goes_on =
+        |text: &str| !dots(text) && (lower(text) || text.starts_with(['.', ',', ';', ')']));
+    let word =
+        |piece: &Piece| (goes_on(&piece.text()) || a.last().ends_with(',')) && lower(b.first());
     // One letter in a field of its own can be the sign of an item, such as the "o" of Word.
     let sign = || match &b.pieces[..] {
         [sign, text, ..] => text.x0 - sign.x1 > 0.8 * b.em && single(sign),
         _ => false,
     };
-    short(a, true).is_some_and(|field| !word(field))
-        || !lower(b.first()) && short(b, false).is_some()
+    let gutter = gutter(a, b);
+    short(a, true, gutter).is_some_and(|field| !word(field))
+        || !lower(b.first()) && short(b, false, gutter).is_some()
         || a.last().ends_with(':') && sign()
         || labelled(a, b)
 }
@@ -668,7 +677,7 @@ fn labelled(a: &Line, b: &Line) -> bool {
         return false;
     };
     let below = |(y, far): (f32, bool)| (far || wide) && (x - y).abs() < 0.25 * b.em;
-    let field = || field(b, false).is_some_and(|(_, to)| labels::named(to));
+    let field = || field(b, false, gutter(a, b)).is_some_and(|(_, to)| labels::named(to));
     b.label > 0 || a.value().is_some_and(below) || wide && !lower(b.first()) && field()
 }
 
@@ -676,9 +685,33 @@ fn single(piece: &Piece) -> bool {
     piece.text().chars().nth(1).is_none()
 }
 
+/// Whether a sentence ends with this piece of a line.
+fn stops(piece: &Piece) -> bool {
+    let text = piece.text();
+    let end = text.trim_end_matches(['"', '”', '’', ')', ']']);
+    end.ends_with(['.', '!', '?'])
+}
+
+/// Whether two lines have a wide blank at the same place, as those of two columns have that are read
+/// across. The blanks that a typist sets behind a stop can stand there by chance.
+fn gutter(a: &Line, b: &Line) -> bool {
+    let gaps = |line: &Line| -> Vec<(f32, f32, bool)> {
+        let gaps = line.pieces[line.label..].windows(2).filter_map(|w| {
+            let wide = w[1].x0 - w[0].x1 >= WIDE * line.em;
+            wide.then(|| (w[0].x1, w[1].x0, stops(w[0])))
+        });
+        gaps.collect()
+    };
+    let (a, b, em) = (gaps(a), gaps(b), a.em.min(b.em));
+    let same = |a: &(f32, f32, bool), b: &(f32, f32, bool)| {
+        a.1.min(b.1) - a.0.max(b.0) > 0.5 * em && !(a.2 && b.2)
+    };
+    a.iter().any(|a| b.iter().any(|b| same(a, b)))
+}
+
 /// The first piece of the last or the first field of a line, if that is less than half of the line.
-fn short<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<&'b Piece<'a>> {
-    let (from, to) = field(line, last)?;
+fn short<'a, 'b>(line: &Line<'a, 'b>, last: bool, gutter: bool) -> Option<&'b Piece<'a>> {
+    let (from, to) = field(line, last, gutter)?;
     (2. * (to.x1 - from.x0) < line.x1 - line.x0).then_some(from)
 }
 
@@ -687,7 +720,11 @@ const WIDE: f32 = 1.3;
 
 /// The first and the last piece of the last or the first field of a line whose blanks part it into
 /// fields. None for another line: one that is set to the width of its column has blanks of one width.
-fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b Piece<'a>)> {
+fn field<'a, 'b>(
+    line: &Line<'a, 'b>,
+    last: bool,
+    gutter: bool,
+) -> Option<(&'b Piece<'a>, &'b Piece<'a>)> {
     let mut pieces = &line.pieces[line.label..];
     // The number or the sign of an item stands apart from its text.
     if let [sign, text @ ..] = pieces
@@ -701,7 +738,7 @@ fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b 
         return None;
     }
     let words = |p: &&Piece| p.text().split_whitespace().nth(1).is_some();
-    if most < 2. * least && most < 6. && !pieces.iter().any(words) || even(pieces, most * line.em) {
+    if most < 2. * least && most < 6. && !pieces.iter().any(words) || even(pieces, gutter) {
         return None;
     }
     let mut wide = gaps().enumerate().filter(|g| g.1 >= WIDE).map(|g| g.0);
@@ -712,13 +749,27 @@ fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b 
     }
 }
 
-/// Whether the blanks between all words of a line are about as wide as the widest one.
-fn even(pieces: &[&Piece], most: f32) -> bool {
-    let words = pieces.iter().map(|p| p.words()).collect::<Option<Vec<_>>>();
-    let words = words.map(|words| words.concat()).unwrap_or_default();
-    let mut gaps: Vec<f32> = words.windows(2).map(|w| w[1].x0 - w[0].x1).collect();
+/// Whether the blanks between all words of a line are about as wide as the widest one. A typist sets
+/// two between a sentence and the next one, but a `gutter` parts two columns.
+fn even(pieces: &[&Piece], gutter: bool) -> bool {
+    let mut words: Vec<Piece> = vec![];
+    for &piece in pieces {
+        match piece.words() {
+            Some(known) => words.extend(known),
+            // The blanks inside it are not known.
+            None if piece.text().split_whitespace().nth(1).is_some() => return false,
+            None => words.push(piece.clone()),
+        }
+    }
+    let blank = |a: &Piece, b: &Piece| {
+        let next = b.text().chars().find(|c| c.is_letter_or_digit());
+        let begins = next.is_some_and(|c| c.is_letter() && !c.is_lowercase());
+        let two = !gutter && begins && stops(a);
+        (b.x0 - a.x1) / if two { 2. } else { 1. }
+    };
+    let mut gaps: Vec<f32> = words.windows(2).map(|w| blank(&w[0], &w[1])).collect();
     gaps.sort_by(f32::total_cmp);
-    gaps.len() > 2 && most < 2. * gaps[gaps.len() / 2]
+    (gaps.last()).is_some_and(|most| gaps.len() > 2 && *most < 2. * gaps[gaps.len() / 2])
 }
 
 /// Whether line `b` holds the rest of a word that a hyphen cuts at the end of line `a`. No line ends
@@ -1092,8 +1143,11 @@ struct Composer<'c> {
     parts: Vec<Part>,
     /// The last text with its last piece, and how many parts there were behind it.
     before: Option<(Text, String, usize)>,
-    /// The parts that go on with the one before them, from the foot of another column.
-    over: Vec<usize>,
+    /// The parts that go on with the one before them, from the foot of another column, and whether
+    /// the lines of that one are set to the width of their column.
+    over: Vec<(usize, bool)>,
+    /// Where the fields of the first titles stand. Two titles beside each other can be one line.
+    titles: Vec<Rect>,
     /// How the texts among the parts look, with their first letters.
     looks: HashMap<usize, (Look, String)>,
     /// The lines that only their type makes headings, as the paragraphs that they are in a list or in
@@ -1400,14 +1454,20 @@ fn in_rows(a: &Line, b: &Line) -> bool {
     }
 }
 
-/// The titles of a page, each with the sides of the parts that stand beside it.
-struct Titles(Vec<(Rect, Vec<(f32, f32)>)>);
+/// The titles of a page.
+struct Titles {
+    /// Each title with the sides of the parts that stand beside it.
+    beside: Vec<(Rect, Vec<(f32, f32)>)>,
+    /// The fields of the lines of titles, each with the top of what stands below it. Two titles beside
+    /// each other are the fields of one line, if they were painted one after the other.
+    fields: Vec<(Rect, f32)>,
+}
 
 impl Titles {
     /// The most titles of a page, and parts beside each of them, that are looked at.
     const MOST: usize = 64;
 
-    fn of(parts: &[Part]) -> Self {
+    fn of(parts: &[Part], fields: &[Rect]) -> Self {
         let titles = parts.iter().filter(|part| match &part.body {
             Body::Heading(text, _) => {
                 let text = text.trim_end_matches(['*', '_', '"', '”', '’', '“', '»', '«', ')']);
@@ -1425,7 +1485,19 @@ impl Titles {
             let beside = beside.map(|part| (part.rect.x, part.rect.right()));
             (title.rect, beside.collect())
         });
-        Self(titles.collect())
+        let fields = fields.iter().map(|title| {
+            let below = parts.iter().map(|part| &part.rect).filter(|rect| {
+                rect.y + 0.5 * rect.height < title.y
+                    && rect.x < title.right()
+                    && rect.right() > title.x
+            });
+            let top = below.map(|rect| rect.y + rect.height);
+            (*title, top.fold(f32::MIN, f32::max))
+        });
+        Self {
+            beside: titles.collect(),
+            fields: fields.collect(),
+        }
     }
 
     /// Whether the title of another text stands between the foot of one column and the head of the
@@ -1433,12 +1505,33 @@ impl Titles {
     /// that a page shows in large letters in the middle of its text have lines of the text beside them,
     /// or they end as a sentence does.
     fn part(&self, above: &Rect, below: &Rect) -> bool {
-        self.0.iter().any(|(title, beside)| {
+        self.beside.iter().any(|(title, beside)| {
             title.y > above.y
                 && title.y + title.height < below.y + below.height
                 && title.x < above.right() - title.height
                 && title.right() > below.x + title.height
                 && !(beside.iter()).any(|(x0, x1)| *x0 < below.right() && *x1 > above.x)
+        })
+    }
+
+    /// Whether each of two columns stands below a title of its own, as two lists beside each other do.
+    /// The two titles are level, each begins where its column does, and no other title stands between
+    /// them and the text, as one does below two heads of a page.
+    fn head(&self, above: &Rect, below: &Rect) -> bool {
+        let begins =
+            |title: &Rect, text: &Rect| title.y > text.y && (title.x - text.x).abs() < title.height;
+        let own = self.fields.iter().filter(|(title, _)| {
+            title.y > above.y && title.x < above.right() && title.right() > above.x
+        });
+        let own = own.min_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        own.is_some_and(|(own, _)| {
+            begins(own, above)
+                && self.fields.iter().any(|(right, top)| {
+                    begins(right, below)
+                        && *top < below.y + below.height + 0.5 * right.height
+                        && own.right() < right.x
+                        && (own.y - right.y).abs() < 0.3 * right.height
+                })
         })
     }
 }
@@ -1473,7 +1566,7 @@ impl Composer<'_> {
         if let Some((before, last, _)) = before
             && before.runs_over(&text)
         {
-            self.over.push(first);
+            self.over.push((first, before.runs()));
             self.evidence
                 .text
                 .between(&last, &lines[0].pieces[0].text());
@@ -1743,6 +1836,10 @@ impl Composer<'_> {
         self.looks.insert(place, (look, start));
         let body = match level {
             Some(n) => {
+                let fields = lines[0].pieces.iter();
+                let fields = fields.filter_map(|p| paint::bounds(p.bits.iter()));
+                let room = Titles::MOST.saturating_sub(self.titles.len());
+                self.titles.extend(fields.take(room));
                 let tagged = tagged();
                 if known.is_none() {
                     let numbered = numbered_title(&plain).is_some();
@@ -1905,12 +2002,15 @@ impl Composer<'_> {
         if over.is_empty() {
             return;
         }
-        let titles = Titles::of(&self.parts);
-        over.retain(|&at| {
+        let titles = Titles::of(&self.parts, &self.titles);
+        over.retain(|&(at, runs)| {
             let halves = at.checked_sub(1).and_then(|last| self.parts.get(last..=at));
-            !halves.is_some_and(|halves| titles.part(&halves[0].rect, &halves[1].rect))
+            !halves.is_some_and(|halves| {
+                let (above, below) = (&halves[0].rect, &halves[1].rect);
+                titles.part(above, below) || !runs && titles.head(above, below)
+            })
         });
-        let mut over = over.into_iter().peekable();
+        let mut over = over.into_iter().map(|(at, _)| at).peekable();
         for (at, part) in std::mem::take(&mut self.parts).into_iter().enumerate() {
             let second = over.next_if(|&over| over <= at) == Some(at);
             let first = self.parts.last_mut().filter(|_| second);
@@ -2375,6 +2475,7 @@ fn compose<'a>(
         parts: Vec::new(),
         before: None,
         over: Vec::new(),
+        titles: Vec::new(),
         looks: HashMap::new(),
         typed: Vec::new(),
         unknown: Vec::new(),
@@ -3001,8 +3102,8 @@ pub(super) fn recover(
         alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
-        if !entries(parts.len().div_ceil(2)) {
-            return None;
+        if !contents::shown(view) || !entries(parts.len().div_ceil(2)) {
+            return tables(parts, None);
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {
         let page = turned::Page {
@@ -3414,6 +3515,84 @@ pub(super) mod tests {
     use crate::pdf_sheet::Area;
     use doctwill_pdf::layout::{FontWeight, TextChar};
     use paint::tests::run;
+
+    #[test]
+    fn the_blanks_of_a_typist_are_wide_but_no_columns() {
+        let parted = |above: &[(f32, &str)], below: &[(f32, &str)]| {
+            let spans = |words: &[(f32, &str)], y: f32| -> Vec<TextSpan> {
+                let words = words.iter().enumerate();
+                words
+                    .map(|(i, (x, text))| run(text, *x, y, 5., i))
+                    .collect()
+            };
+            let (above, below) = (spans(above, 712.), spans(below, 700.));
+            let (above, below) = (
+                paint::pieces(&above).unwrap(),
+                paint::pieces(&below).unwrap(),
+            );
+            fields_part(
+                &Line::new(above.iter().collect()),
+                &Line::new(below.iter().collect()),
+            )
+        };
+        // Each blank between two words is 0.75 of the size of the letters, and twice that behind a stop.
+        let above = [
+            (50., "The"),
+            (72.5, "ice"),
+            (95., "broke."),
+            (140., "The"),
+            (162.5, "miller"),
+        ];
+        let below = [
+            (50., "went"),
+            (77.5, "down"),
+            (105., "to"),
+            (122.5, "the"),
+            (145., "gate"),
+        ];
+        assert!(!parted(&above, &below));
+        // Two blanks behind a stop can stand one below the other by chance, also before a number.
+        let stops = [
+            (50., "They"),
+            (77.5, "ran"),
+            (100., "home."),
+            (140., "13"),
+            (157.5, "men"),
+        ];
+        assert!(!parted(&above, &stops));
+        // Two columns read across have their blank at one place in both lines.
+        let columns = [
+            (50., "in"),
+            (67.5, "the"),
+            (90., "night"),
+            (140., "of"),
+            (157.5, "the"),
+        ];
+        assert!(parted(&above, &columns));
+        // The blanks between the cells of a row are of one width. Those inside a cell are not known.
+        let row = [
+            (50., "Laser"),
+            (90., "2nd week"),
+            (145., "2.8 to 3.1"),
+            (210., "3.5 to 4.2"),
+        ];
+        let next = [
+            (90., "6th week"),
+            (145., "2.4 to 2.9"),
+            (210., "2.7 to 3.0"),
+        ];
+        assert!(parted(&row, &next));
+        // Two entries whose dots a scan has in pieces.
+        let entry = [
+            (50., "Doors"),
+            (80., "..."),
+            (150., "."),
+            (160., "....."),
+            (190., "oak"),
+        ];
+        let next = [(50., "roof"), (80., "..."), (150., "...."), (190., "slate")];
+        assert!(parted(&entry, &next));
+    }
 
     #[test]
     fn a_band_takes_the_order_of_the_first_view() {

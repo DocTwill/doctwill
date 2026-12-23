@@ -265,16 +265,24 @@ impl<'a> Scan<'a> {
         }
         let data = self.data;
         let mut end = at;
-        while let Some(more) = memchr::memchr2(b'(', b']', &data[end..]) {
+        let is_sign = |b: &u8| matches!(b, b'(' | b'<' | b'%' | b']');
+        while let Some(more) = data[end..].iter().position(is_sign) {
             end += more;
-            if data[end] == b']' {
-                self.closed = Some(end);
-                return true;
-            }
-            match skip_literal_string_raw(data, end) {
-                Some(behind) => end = behind,
-                None => break,
-            }
+            // A bracket in a string or a comment is none.
+            let behind = match data[end] {
+                b'(' => skip_literal_string_raw(data, end),
+                b'%' => Some(line_end(data, end)),
+                b'<' if data.get(end + 1) == Some(&b'<') => Some(end + 2),
+                b'<' => memchr::memchr(b'>', &data[end..]).map(|more| end + more + 1),
+                _ => {
+                    self.closed = Some(end);
+                    return true;
+                }
+            };
+            let Some(behind) = behind else {
+                break;
+            };
+            end = behind;
         }
         self.unclosed = true;
         false

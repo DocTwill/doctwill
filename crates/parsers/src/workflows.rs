@@ -6,6 +6,7 @@ use crate::{
     visibility::{Hidden, flagged},
 };
 mod analysis;
+mod container;
 mod describe;
 mod forms;
 mod lex;

@@ -5,7 +5,8 @@ import random
 import re
 from statistics import median
 
-from doctwill import _index, structure
+from doctwill import _index, _join, _row_units, ingest, ingestion, structure
+from doctwill._title import title
 from doctwill.layout import _NUMERIC_FIELD, DocumentGraph, _field_runs
 
 
@@ -279,6 +280,42 @@ def test_running_heads_are_looked_for_from_the_third_page_on(monkeypatch):
     assert structure._furniture(document(2)) == set() and not cleaned
     # One look at a text gives its words and its numbers, and a text between two others needs none.
     assert structure._furniture(document(4)) and len(cleaned) == 8
+
+
+def test_a_document_of_one_passage_is_not_joined_and_its_only_table_is_not_compared(tmp_path, monkeypatch):
+    """Most small files. What is left out for them says the same in full."""
+    page = "<h1>Pumps</h1><p>Two of them run.</p><table><tr><th>Name<th>Flow<tr><td>P1<td>4<tr><td>P2<td>5</table>"
+    path = tmp_path / "a.html"
+    join, separate = _join.join, _row_units.separate_tables
+    # Tables that are too long to be compared.
+    long = [{"kind": "table", "text": "x" * (_row_units._SHORT + 1)}] * 2
+
+    class Two(list):
+        def __len__(self):
+            return max(2, super().__len__())
+
+    def passages():
+        [item] = ingest(path)
+        return [(p["text"], p.get("index_text"), p["document"], p["evidence"], p.units) for p in item.chunks]
+
+    for text in (page, "<p>Pumps</p>", "<h1>Pumps</h1>" + "<p>word and word</p>" * 3000, page * 3):
+        path.write_text(text)
+        short = passages()
+        with monkeypatch.context() as patch:
+            patch.setattr(_join, "join", lambda graph, chunks, *more: join(graph, Two(chunks), *more))
+            patch.setattr(ingestion, "separate_tables", lambda packets: separate([*packets, *long]))
+            assert passages() == short
+        assert (len(short) > 1) is (len(text) > 1000 or text == page * 3)
+        assert short[0][0].startswith("# Pumps") is text.startswith("<h1>")
+
+
+def test_one_look_at_the_metadata_is_enough_for_a_document(tmp_path, monkeypatch):
+    path, looks = tmp_path / "a.html", []
+    path.write_text("<title>Pumps</title><h1>Pumps</h1><p>Two of them run.</p>")
+    monkeypatch.setattr(ingestion, "title", lambda *given: looks.append(given[2]) or title(*given))
+    [item] = ingest(path)
+    assert [p["document"]["title"] for p in item.chunks] == ["Pumps"]
+    assert [meta["format"] for meta in looks] == ["html"]
 
 
 def test_running_heads_are_those_of_a_look_at_all_texts():

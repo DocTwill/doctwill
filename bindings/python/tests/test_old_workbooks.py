@@ -381,13 +381,22 @@ def test_excel_2_has_looks_by_number_and_later_records():
         (0x0204, struct.pack("<HHHH", 4, 0, 0, 1) + b"d"),
         (0x0203, struct.pack("<HHHd", 4, 1, 1, 7.25)),
     ]
-    with read(packed([*records, (EOF, b"")])) as found:
+    data = packed([*records, (EOF, b"")])
+    with read(data) as found:
         assert values(found.sheets[0]) == [
             ("a", 1.5),
             ("b", dt.date(2023, 3, 15)),
             ("c", dt.date(2023, 3, 16)),
             ("d", 7.25),
         ]
+    shown = doctwill.load_bytes("old.xls", data)
+    assert shown.metadata["format"] == "xls" and not shown.warnings
+    assert shown.content.split("\n")[4:] == [
+        "| a | 1.50 |",
+        "| b | 3/15/23 |",
+        "| c | 3/16/23 |",
+        "| d | 7.25 |",
+    ]
 
 
 def test_the_table_of_texts_may_say_less_or_come_in_pieces():
@@ -398,9 +407,12 @@ def test_the_table_of_texts_may_say_less_or_come_in_pieces():
     lines += formula(1, 1, 2, whole(2))
     for count in (0, 1, 3):
         whole_table = [(0x00FC, struct.pack("<II", count, count) + table)]
-        with read(book(("Lager", 0, lines), tail=whole_table)) as found:
+        data = book(("Lager", 0, lines), tail=whole_table)
+        with read(data) as found:
             assert [row[0] for row in values(found.sheets[0])] == ["Bolt", "Screw driver"]
             assert found.warnings == ()
+        shown = doctwill.load_bytes("old.xls", data)
+        assert not shown.warnings and all(word in shown.content for word in words)
     cut = len(table) - 2 * 6
     pieces = [table[:cut] + b"\0", b"", b"\1" + table[cut : cut + 4] + b"\0", b"\1" + table[cut + 4 :]]
     tail = [(0x00FC, struct.pack("<II", 3, 3) + pieces[0]), *[(0x003C, piece) for piece in pieces[1:]]]
@@ -411,6 +423,19 @@ def test_the_table_of_texts_may_say_less_or_come_in_pieces():
     with read(book(("Lager", 0, lines), tail=short)) as found:
         assert [row[0] for row in values(found.sheets[0])] == ["Bolt"]
         assert "The table of texts ends early. Some values may be missing." in found.warnings
+
+
+def test_bits_that_are_no_number_show_an_error():
+    lines = [cell(0, 0, "Sum"), cell(1, 0, float("nan")), cell(2, 0, float("inf")), cell(3, 0, 5)]
+    data = book(("Lager", 0, lines))
+    with read(data) as found:
+        assert values(found.sheets[0]) == [
+            (doctwill.CellError("#NUM!"),),
+            (doctwill.CellError("#NUM!"),),
+            (5,),
+        ]
+    shown = doctwill.load_bytes("old.xls", data)
+    assert shown.content.split("\n")[2:] == ["| Sum |", "| --- |", "| #NUM! |", "| #NUM! |", "| 5 |"]
 
 
 def test_a_sheet_that_the_file_only_names_is_missed():
