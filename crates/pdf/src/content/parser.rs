@@ -2977,6 +2977,11 @@ struct LiteralRecovery {
     pictures: InlinePictures,
 }
 
+/// How many blanks stand at the start of some bytes.
+fn blanks(input: &[u8]) -> usize {
+    input.iter().take_while(|b| is_whitespace(**b)).count()
+}
+
 impl LiteralRecovery {
     #[inline]
     fn known(&self, input: &[u8]) -> bool {
@@ -3072,7 +3077,9 @@ impl LiteralRecovery {
             nom::Err::Incomplete(_) => input.len(),
         };
         let next = self.retry(input, error);
-        let advanced = input.len() - next.len();
+        // The blanks that `retry` skips are no progress. Bad bytes with zeros between them would else
+        // renew the budget each time, and strings inside each other be read again from each of theirs.
+        let advanced = input.len() - blanks(input) - next.len();
         if advanced > 1 && scanned <= advanced.saturating_mul(64).max(4096) {
             *consecutive_errors = 1;
         }
@@ -3099,9 +3106,7 @@ impl LiteralRecovery {
         // Every try skips the blanks before the operator, zeros among them.
         // Going on behind the first one only would read a long run of them,
         // such as a picture has, again from each of its bytes.
-        let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
-        let blanks = input.iter().take_while(|b| blank(b)).count();
-        let input = &input[blanks..];
+        let input = &input[blanks(input)..];
         let mut rest = input;
         let mut count = 0;
         while rest.len() > failed.len() {
@@ -5094,6 +5099,19 @@ mod literal_tests {
         .unwrap();
         check(&ops);
         assert!(parse_content_stream_paths_only(&bytes).unwrap().is_empty());
+    }
+
+    /// The zeros between bad bytes are skipped at once, and are no progress.
+    #[test]
+    fn blanks_between_bad_bytes_keep_the_error_budget() {
+        for bad in [&b"}\0"[..], b"}\x0c", b"}\0\0\0"] {
+            let mut bytes = b"BT (a) Tj ".to_vec();
+            bytes.extend_from_slice(&bad.repeat(2 * MAX_CONSECUTIVE_ERRORS));
+            bytes.extend_from_slice(b" (b) Tj ET");
+            let shown = parse_content_stream(&bytes).unwrap().into_iter();
+            let shown = shown.filter(|op| matches!(op, Operator::Tj { .. }));
+            assert_eq!(shown.count(), 1);
+        }
     }
 
     #[test]
