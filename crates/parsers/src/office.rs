@@ -1376,6 +1376,10 @@ fn render_table(
             if height.saturating_mul(end) > out.limits.max_cells {
                 return Err(Error::Limit("max_cells", out.limits.max_cells));
             }
+            if columns::absent(cell) {
+                values.resize_with(end, String::new);
+                continue;
+            }
             if colspan > 1 || rowspan > 1 {
                 merges.push(doctwill_core::Merge {
                     row: r + 1,
