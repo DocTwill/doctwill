@@ -3,6 +3,7 @@
 use super::{
     Element, Signs, Styles, attr, complete, family, heavy, is_drawing, is_foot, points, tag, worded,
 };
+use crate::tree::NodeId;
 use crate::{
     office::letters::wide,
     pdf_evidence::right_to_left,
@@ -10,7 +11,6 @@ use crate::{
     slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
     slide_titles::{self, Hand, Line},
 };
-use roxmltree::NodeId;
 use std::collections::HashMap;
 
 /// How deep groups may stand in one another. What stands deeper keeps the order of the file.

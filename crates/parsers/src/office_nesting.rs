@@ -192,7 +192,7 @@ mod tests {
             .map(|n| xml.find(&format!(">level {n}<")).unwrap())
             .collect();
         assert!(at.is_sorted() && xml.find("after").unwrap() > at[39]);
-        assert!(roxmltree::Document::parse(&xml.replace("w:", "")).is_ok());
+        assert!(crate::tree::Document::parse(&xml.replace("w:", "")).is_ok());
     }
 
     #[test]

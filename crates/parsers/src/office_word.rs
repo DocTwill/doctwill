@@ -5,10 +5,10 @@ use super::{
     package::{self, Edits, Package},
     xml::Tags,
 };
+use crate::tree::Document;
 use doctwill_core::{Error, Result};
 use office_oxide::{DocumentIR, ir::Element};
 use quick_xml::events::Event;
-use roxmltree::Document;
 use std::{collections::HashMap, ops::Range};
 
 /// What the pass finds besides the document part.

@@ -74,7 +74,7 @@ pub(crate) fn mathml(xml: &str) -> Option<String> {
 }
 
 /// Extract readable text from an inline MathML `<math>` element node.
-pub(crate) fn mathml_node(node: roxmltree::Node<'_, '_>) -> Option<String> {
+pub(crate) fn mathml_node(node: crate::tree::Node<'_, '_>) -> Option<String> {
     let mut words = Words::default();
     Node::Xml(node).text(&mut words, 0).ok()?;
     let text = words.finish();
@@ -295,7 +295,7 @@ fn tidy(text: &str) -> String {
 #[derive(Clone)]
 enum Node<'a> {
     Html(htmd::node::Node<'a>),
-    Xml(roxmltree::Node<'a, 'a>),
+    Xml(crate::tree::Node<'a, 'a>),
 }
 impl<'a> Node<'a> {
     fn tag(&self) -> &str {

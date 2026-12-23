@@ -8,12 +8,12 @@ use super::{
     small_lists::{Inner, LONG},
     without_text::{Shows, WithoutText},
 };
+use crate::tree::{Node, NodeId};
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
     scripts::Script,
 };
 use doctwill_renderers::{Grid, Look, shows};
-use roxmltree::{Node, NodeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -3097,7 +3097,7 @@ mod tests {
         .chain(["<style family=\"table-cell\" name=\"heir\" parent-style-name=\"words\"/>".into()])
         .chain(["</automatic-styles></doc>".into()])
         .collect::<String>();
-        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let tree = crate::tree::Document::parse(&xml).unwrap();
         let styles = Styles::new(tree.root_element(), None);
         for (style, number, tells) in [
             ("plain", Some(5.0), Some(true)),

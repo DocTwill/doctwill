@@ -5,8 +5,8 @@ use super::{
     services::Session,
     visibility::{Hidden, hider, left_out},
 };
+use crate::tree::Node;
 use doctwill_core::{Builder, Error, Result, Source, invalid};
-use roxmltree::Node;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{Read, Seek},

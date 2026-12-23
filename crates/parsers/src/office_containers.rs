@@ -5,11 +5,11 @@ use super::{
     package::{self, Edits, Package},
     xml::Tags,
 };
+use crate::tree::Node;
 use doctwill_core::{Error, Result};
 use memchr::memmem;
 use office_oxide::docx::{RunProperties, StyleSheet};
 use quick_xml::{escape::escape, events::Event};
-use roxmltree::Node;
 
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";

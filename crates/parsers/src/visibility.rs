@@ -1,5 +1,6 @@
 //! Calamine exposes cell values but not hidden row and column flags.
 //! Resolve worksheet parts by relationship id, then stream the visibility attributes.
+use crate::tree::Node;
 use crate::{
     bands::{DIGIT, LINE, MAX_COLUMNS},
     spreadsheet::{area, position},
@@ -11,7 +12,6 @@ use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
-use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, Cursor, Read, Seek},
@@ -1849,7 +1849,7 @@ mod tests {
                 true,
             ),
         ] {
-            let doc = roxmltree::Document::parse(xml).unwrap();
+            let doc = crate::tree::Document::parse(xml).unwrap();
             let (objects, clear) = Objects::of(doc.root_element());
             let hidden = Hidden {
                 objects,
@@ -1866,7 +1866,7 @@ mod tests {
     #[test]
     fn a_shape_is_hidden_by_its_properties_its_style_or_its_group() {
         let hidden = |xml: &str| {
-            let doc = roxmltree::Document::parse(xml).unwrap();
+            let doc = crate::tree::Document::parse(xml).unwrap();
             let shape = doc.descendants().find(|n| n.has_tag_name("here"));
             hides(shape.unwrap())
         };

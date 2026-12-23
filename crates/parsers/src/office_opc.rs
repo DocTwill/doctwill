@@ -231,7 +231,7 @@ impl Names {
         &self,
         name: &str,
         xml: &str,
-        tree: &roxmltree::Document<'_>,
+        tree: &crate::tree::Document<'_>,
         used: &mut HashSet<String>,
     ) -> Option<String> {
         let (folder, tag, key) = if name == "[Content_Types].xml" {

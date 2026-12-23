@@ -7,6 +7,7 @@ use super::{
     joined::{Joined, View},
     package::{self, Package},
 };
+use crate::tree::Node;
 use bytes::Bytes;
 use doctwill_core::{Error, Result, invalid};
 use office_oxide::{Document, DocumentFormat as Office, core::xml::ns, options::ParseOptions};
@@ -15,7 +16,6 @@ use quick_xml::{
     events::Event,
     name::{Namespace, QName, ResolveResult},
 };
-use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
