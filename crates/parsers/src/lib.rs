@@ -2,6 +2,7 @@
 mod bands;
 pub mod biff;
 mod cad;
+mod captions;
 mod charts;
 mod data;
 mod data_tables;
@@ -339,6 +340,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
             }
         }
     }
+    captions::mark(&mut out.doc);
     without_text::file(out);
     Ok(())
 }

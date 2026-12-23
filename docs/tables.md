@@ -80,7 +80,7 @@ Text in objects above the cells of an XLS, XLSX or XLSM worksheet belongs to tha
 
 `Document.passages()` fills each passage with whole rows and repeats what a reader of that passage alone would miss. `ingest()` and `read_agent()` do the same in every format except XLSX and XLSM, which have readers of their own. `read_layout()` also has its own readers for PPTX, DOCX and PDF:
 
-- what stands above the table: its caption, a title in a small table directly above it, or the place in a drawing. In `ingest()` each part of a large table without a caption has the short line right above it too, such as `**Valves in 2019**`,
+- what stands above the table: its caption, a title in a small table directly above it, or the place in a drawing. In a text of any format, a line that begins like `Table 3:` is a caption. It belongs to the table below it, or to the one above it where more tables of the file have theirs below. In `ingest()` each part of a large table without a caption has the short line right above it too, such as `**Valves in 2019**`,
 - the names of the columns, in one line with ` | ` between them, as in `Region | 2024 / Net`, also where only a table further up on the sheet, or the part of the table on an earlier page of a PDF, has them,
 - the title of the rows, a cell as wide as the table such as `| Northern depots |`, and all titles where up to three follow each other,
 - the last row above that holds nothing but a label, such as `| Europe |`, and the last label at the left for rows that leave it out. In a table that has such titles, an empty cell behind the label tells the two apart: `| Europe |  |`. A row of numbers without a label is a sum and gets none.
