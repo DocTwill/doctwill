@@ -117,6 +117,48 @@ def test_workbook_charts_leave_out_points_of_hidden_rows_and_columns():
     assert [len(c["series"]) for c in doc.metadata["charts"]] == [1, 2]
 
 
+def test_a_long_chart_keeps_its_first_and_last_points_with_their_numbers():
+    """Two of its series share the names of their points, and the third one has others."""
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    count, f = 1_300, io.BytesIO()
+    lines = [[f"Day {n}", n * 7919 % 1000 / 1000, 5 + n / 8, f"Week {n}", n / 1000] for n in range(count)]
+    with xlsxwriter.Workbook(f) as wb:
+        data = wb.add_worksheet("Data")
+        data.write_row(0, 0, ["Day", "Share", "Load", "Week", "Part"])
+        for row, line in enumerate(lines, 1):
+            data.write_row(row, 0, line)
+        chart = wb.add_chart({"type": "line"})
+        for names, values in ("AB", "AC", "DE"):
+            areas = [f"=Data!${column}$2:${column}${count + 1}" for column in (names, values)]
+            chart.add_series({"name": f"=Data!${values}$1", "categories": areas[0], "values": areas[1]})
+        data.insert_chart("G2", chart)
+    copy = io.BytesIO()
+    with zipfile.ZipFile(f) as source, zipfile.ZipFile(copy, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            part = source.read(item)
+            if "/charts/chart" in item.filename:
+                assert part.count(b">General<") >= 3
+                part = part.replace(b">General<", b">0.0%<")
+            target.writestr(item, part)
+    doc = doctwill.load_bytes("long.xlsx", copy.getvalue(), include_table_cells=True)
+    (chart,) = doc.metadata["charts"]
+    first, second = (doc.tables[number] for number in chart["tables"])
+    assert [first["headers"], second["headers"]] == [["Category", "Share", "Load"], ["Category", "Part"]]
+    kept = [*range(500), *range(count - 500, count)]
+    for table, columns in ((first, (0, 1, 2)), (second, (3, 4))):
+        cells = {(c["row"], c["column"]): (c["text"], c.get("value")) for c in table["cells"] if c["row"] > 1}
+        # A row of its own marks the gap between them.
+        expected = {(502, column): ("…", None) for column in range(1, len(columns) + 1)}
+        for at, n in enumerate(kept):
+            row = 2 + at + (at >= 500)
+            for column, place in enumerate(columns, 1):
+                value = lines[n][place]
+                shown = (value, None) if column == 1 else (f"{100 * value:.1f}%", f"{value:g}")
+                expected[row, column] = shown
+        assert cells == expected
+    assert doc.content.count("The table lists 1000 of 1300 points.") == 2
+
+
 def embedded_rows_hidden(package, rows, *, plot_hidden=False, padding=0):
     """Hide rows of the workbooks embedded in a package, and let its charts draw hidden cells.
     `padding` spaces go into each sheet of those workbooks."""
