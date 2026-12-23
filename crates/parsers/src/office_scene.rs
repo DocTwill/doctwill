@@ -399,6 +399,7 @@ impl Texts {
         title: Option<Title>,
         shows: &[[f64; 4]],
         height: f64,
+        opens: impl FnOnce() -> bool,
     ) -> Vec<slide_heads::Head> {
         let titled = self.all.iter().zip(&self.from).map(|(text, (at, _))| {
             let title = title.filter(|title| title.at == *at);
@@ -413,7 +414,7 @@ impl Texts {
             }
         });
         let titled: Vec<usize> = titled.collect();
-        slide_heads::heads(&self.all, &titled, shows, height)
+        slide_heads::heads(&self.all, &titled, shows, height, opens)
     }
 
     /// Where a heading stands in the markup.
@@ -432,6 +433,8 @@ impl Texts {
 pub(super) struct Shared {
     /// The width and the height of the slides, and what holds for the letters of all texts.
     deck: OnceLock<(Option<[f64; 2]>, Style)>,
+    /// The slide that is the title page.
+    page: OnceLock<Option<String>>,
     /// The placeholders of the layouts, and of the masters as such, that were read.
     holders: Table<(String, bool), Arc<Holders>>,
     /// Whether a picture lets nothing through, and its pixels.
@@ -449,6 +452,7 @@ impl Shared {
     pub fn new(limits: Limits) -> Self {
         Self {
             deck: OnceLock::new(),
+            page: OnceLock::new(),
             holders: Table::default(),
             seen: Table::default(),
             opaque: Table::default(),
@@ -464,6 +468,7 @@ impl Shared {
         let left = *lock(&self.pixels);
         (left == 0).then(|| Self {
             deck: self.deck,
+            page: self.page,
             holders: self.holders,
             seen: self.seen,
             ..Self::new(self.limits)
@@ -472,6 +477,16 @@ impl Shared {
 
     fn deck(&self, package: &mut Package<'_>) -> (Option<[f64; 2]>, Style) {
         *self.deck.get_or_init(|| deck(package))
+    }
+
+    /// Whether a slide is the title page of the deck.
+    fn opens(&self, package: &mut Package<'_>, part: &str) -> bool {
+        let page = self.page.get_or_init(|| {
+            let (_, slides) = super::silent::slide_parts(&mut package.zip)?;
+            let many = slides.len() > slide_heads::SLIDES;
+            slides.into_iter().next().filter(|_| many)
+        });
+        page.as_deref() == Some(part)
     }
 
     fn hides(&self, package: &mut Package<'_>, file: String) -> bool {
@@ -665,7 +680,8 @@ impl<'a> Scene<'a> {
             Some(spot?.sides)
         });
         let shows: Vec<[f64; 4]> = shows.collect();
-        let heads = texts.heads(shapes, title, &shows, size[1]);
+        let opens = || self.shared.opens(package, &self.part);
+        let heads = texts.heads(shapes, title, &shows, size[1], opens);
         let look = (&*spots, &gone, &texts, title);
         let (mut order, heads) = slide_heads::settle(
             &texts.all,
