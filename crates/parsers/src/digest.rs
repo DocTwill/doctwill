@@ -27,7 +27,7 @@ struct Making;
 
 impl Making {
     fn claim() -> Option<Self> {
-        (Helpers::free() && !MAKING.swap(true, Relaxed)).then_some(Self)
+        (Helpers::free() && !MAKING.swap(true, Relaxed)).then(|| Self)
     }
 }
 
@@ -142,6 +142,22 @@ mod tests {
         let mut lost = begun(&file);
         lost.process ^= 1;
         assert_eq!(lost.finish(), known);
+    }
+
+    #[test]
+    fn who_gets_no_place_takes_it_from_nobody() {
+        let claimed = || {
+            loop {
+                match Making::claim() {
+                    Some(making) => return making,
+                    None => std::thread::yield_now(),
+                }
+            }
+        };
+        let making = claimed();
+        assert!((0..3).all(|_| Making::claim().is_none()));
+        drop(making);
+        drop(claimed());
     }
 
     #[test]
