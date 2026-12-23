@@ -5,7 +5,7 @@
 use super::{baseline_distance, paragraphs::DOTS};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 const BLANK: char = '\u{FDD0}';
 /// How many spans above and below a marker can hold the next one like it.
@@ -360,7 +360,7 @@ pub(super) fn behind(span: &TextSpan, skip: usize) -> f32 {
 /// the one before it or after it, which can be a date, or the first letter of a name.
 pub fn unmarked(text: &str) -> String {
     let all: HashSet<Number> = (text.split('\n'))
-        .filter_map(|line| places(bare(line)))
+        .filter_map(|line| places(&closed(bare(line))))
         .flatten()
         .collect();
     let in_order = |number: &Number| {
@@ -375,8 +375,9 @@ pub fn unmarked(text: &str) -> String {
         let bare = bare(line);
         out.push_str(&line[..line.len() - bare.len()]);
         let free = || {
-            let list = places(bare).is_some_and(|places| places.iter().any(in_order));
-            list.then(|| plain_number(bare)).flatten()
+            let line = closed(bare);
+            let list = places(&line).is_some_and(|places| places.iter().any(in_order));
+            list.then(|| plain_number(&line)).flatten()
         };
         match bare.starts_with('*').then(free).flatten() {
             Some(line) => out.push_str(&line),
@@ -384,6 +385,21 @@ pub fn unmarked(text: &str) -> String {
         }
     }
     out
+}
+
+/// `**1**.Aims` as `**1.**Aims`. Between a point and a letter no mark ends anything, so the converter
+/// puts it before the point.
+fn closed(line: &str) -> Cow<'_, str> {
+    let (marks, rest) = line.split_at(line.bytes().take_while(|b| *b == b'*').count());
+    let sign = |c: char| !c.is_ascii_alphanumeric() && c != '(';
+    let (number, words) = rest.split_at(rest.find(sign).unwrap_or(0));
+    match words.strip_prefix(marks) {
+        Some(words) if !marks.is_empty() && !number.is_empty() && words.starts_with(['.', ')']) => {
+            let (point, words) = words.split_at(1);
+            Cow::Owned(format!("{marks}{number}{point}{marks}{words}"))
+        }
+        _ => Cow::Borrowed(line),
+    }
 }
 
 /// The kind of a number, its place in the row of numbers, and the sign behind it.

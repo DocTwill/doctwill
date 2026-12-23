@@ -8,6 +8,8 @@ pub use buffered::json_bytes;
 #[doc(hidden)]
 pub mod comments;
 pub mod emphasis;
+#[doc(hidden)]
+pub mod letters;
 pub mod marks;
 mod names;
 #[doc(hidden)]

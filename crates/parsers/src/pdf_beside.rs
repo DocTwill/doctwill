@@ -2,6 +2,7 @@
 //! a large number. One of its lines can stand at the height of the large letters, nearer to them than
 //! their blank is wide. It goes on in the line below it all the same, and not in the letters.
 use super::{Bit, Piece, join};
+use doctwill_core::letters::Letter;
 
 /// Text of this share of the size of the letters beside it can belong to their line.
 const SIZE: f32 = 0.6;
@@ -39,7 +40,7 @@ impl Lines {
             x0: run[0].x0,
             em: run[0].em,
             axis: run[0].axis,
-            letters: letters(run, char::is_alphabetic),
+            letters: letters(run, char::is_letter),
         };
         let mut lines: Vec<_> = pieces.iter().flat_map(runs).map(line).collect();
         lines.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -50,10 +51,10 @@ impl Lines {
     /// below it, and the two have more letters than a mark that is raised and one that is lowered. One
     /// large letter begins the first word of a text, and a sign its item.
     fn beside(&self, large: &[Bit], text: &[Bit]) -> bool {
-        let (b, own) = (&text[0], letters(text, char::is_alphabetic));
+        let (b, own) = (&text[0], letters(text, char::is_letter));
         let base = large.iter().take(NEAR).filter(|l| b.em < SIZE * l.em);
         let signs = base.flat_map(|l| l.text.chars()).take(NEAR);
-        if signs.filter(|c| c.is_alphanumeric()).nth(1).is_none() {
+        if signs.filter(|c| c.is_letter_or_digit()).nth(1).is_none() {
             return false;
         }
         let from = self.0.partition_point(|l| l.y < b.y - 2.2 * b.em);

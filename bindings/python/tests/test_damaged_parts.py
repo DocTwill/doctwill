@@ -99,6 +99,25 @@ def test_a_word_file_without_its_styles_keeps_its_text(kind):
         assert "open the file in Word, save it and read that copy" in warnings
 
 
+def test_a_byte_order_mark_changes_nothing_in_a_damaged_part(tmp_path):
+    mark = b"\xef\xbb\xbf"
+    files = parts(damaged(memo(), "word/styles.xml", "cut"))
+    plain = pack(files)
+    marked = pack({**files, "word/styles.xml": mark + files["word/styles.xml"]})
+    said = [(doc.content, *rest) for doc, *rest in (read("memo.docx", raw) for raw in (plain, marked))]
+    assert said[0] == said[1] and "Loud words" in said[1][0]
+
+    # The place of a fault that leaves the mark out falls into the middle of this letter.
+    links = "xl/worksheets/_rels/sheet1.xml.rels"
+    rows = []
+    for front in (b"", mark):
+        path = tmp_path / "links.xlsx"
+        path.write_bytes(pack({**parts(book()), links: front + '<"é">'.encode()}))
+        with doctwill.read_workbook(path) as typed:
+            rows.append([row.values for table in typed.sheets[0].tables for row in table.iter_rows()])
+    assert rows[0] == rows[1] and rows[0]
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_word_file_without_its_links_shows_nothing_hidden(kind):
     doc, passages, warnings = read("memo.docx", damaged(memo(), "word/_rels/document.xml.rels", kind))

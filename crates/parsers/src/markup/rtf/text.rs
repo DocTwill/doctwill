@@ -246,6 +246,15 @@ fn lines(text: &str) -> String {
 /// The text of runs with its marks: emphasis, raised and lowered text, struck text and links. None if
 /// the text is longer than `room`.
 pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<String> {
+    marked(runs, links, room, true)
+}
+
+/// The text of a heading, which needs no emphasis.
+pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<String> {
+    marked(runs, links, room, false)
+}
+
+fn marked(runs: &[Run], links: &[String], room: usize, emphasis: bool) -> Option<String> {
     let mut parts = Vec::with_capacity(runs.len());
     let (mut at, mut size) = (0, 0);
     for group in runs.chunk_by(|one, two| one.look.link == two.look.link) {
@@ -253,7 +262,11 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
         for (i, run) in group.iter().enumerate() {
             size += run.text.len();
             let inner = parts.len();
-            parts.push(Part::Words(run.text.as_str().into(), shown(runs, at + i)));
+            let look = match emphasis {
+                true => shown(runs, at + i),
+                false => emphasis::Look::default(),
+            };
+            parts.push(Part::Words(run.text.as_str().into(), look));
             // Raised and lowered text keeps its signs, so that x² does not read x2.
             if let Some([open, close]) = run.look.script.map(Script::tags) {
                 emphasis::wrap(&mut parts, inner, open, close);

@@ -491,9 +491,10 @@ def test_cells_under_a_merge_may_be_left_out():
 
 
 def test_nested_table_follows_its_own():
-    inner = table(row("in", "ner"), is_sub_table="true")
+    inner = table(row("in", "ner"), row("1", "2"), is_sub_table="true")
     doc = load("odt", table(row("k", "v"), row("a", tag("table-cell", p("text") + inner))) + p("After"))
-    assert doc.content == ("| k | v |\n| --- | --- |\n| a | text |\n\n| in | ner |\n| --- | --- |\n\nAfter")
+    tables = "| k | v |\n| --- | --- |\n| a | text |", "| in | ner |\n| --- | --- |\n| 1 | 2 |"
+    assert doc.content == "\n\n".join([*tables, "After"])
     assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 2, "column": 2}
 
 

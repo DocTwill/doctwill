@@ -8,8 +8,10 @@ use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
+use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
+use doctwill_core::letters::Letter;
 use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
@@ -142,25 +144,47 @@ fn the_same_label_elsewhere_cannot_supply_a_missing_row() {
 /// Close any open bold/italic markers on `line`.
 ///
 /// CommonMark forbids whitespace adjacent to closing emphasis markers
-/// (e.g. `**bold **` is rendered as literal asterisks). Strip trailing
-/// whitespace before closing, then restore it after the markers.
+/// (e.g. `**bold **` is rendered as literal asterisks): it stays behind
+/// the markers.
 fn close_formatting(line: &mut String, bold: &mut bool, italic: &mut bool) {
-    if !*bold && !*italic {
+    close_before(line, None, bold, italic);
+}
+
+/// Modified by DocTwill: the same where `next` follows. No marker between a sign and a letter closes
+/// anything, so it goes before the sign: `**Open Access**.Dieser`, not `**Open Access.**Dieser`.
+fn close_before(line: &mut String, next: Option<char>, bold: &mut bool, italic: &mut bool) {
+    // Close in reverse order of opening: italic first, then bold.
+    let marker = match (*bold, *italic) {
+        (true, true) => "***",
+        (true, false) => "**",
+        (false, true) => "*",
+        (false, false) => return,
+    };
+    line.insert_str(emphasis::closes(line, next), marker);
+    (*bold, *italic) = (false, false);
+}
+
+/// Modified by DocTwill: end the look of `line` and begin that of `words`, which follow it. What stands
+/// before the first place where a reader takes a marker for one goes on to the line: `it *must* be`,
+/// not `it* must* be`, and `Peace, *The Sea*`, not `Peace*, The Sea*`.
+fn change_formatting(
+    line: &mut String,
+    words: &mut String,
+    look: (bool, bool),
+    bold: &mut bool,
+    italic: &mut bool,
+) {
+    close_before(line, words.chars().next(), bold, italic);
+    // Signs alone have no weight that anyone could see.
+    if look == (false, false) || !words.contains(char::is_alphanumeric) {
         return;
     }
-    let content_end = line.trim_end().len();
-    let trailing_ws = line[content_end..].to_string();
-    line.truncate(content_end);
-    // Close in reverse order of opening: italic first, then bold.
-    if *italic {
-        line.push('*');
-        *italic = false;
+    if let Some(at) = emphasis::opens(line, words) {
+        line.extend(words.drain(..at));
+        line.push_str(if look.0 { "**" } else { "" });
+        line.push_str(if look.1 { "*" } else { "" });
+        (*bold, *italic) = look;
     }
-    if *bold {
-        line.push_str("**");
-        *bold = false;
-    }
-    line.push_str(&trailing_ws);
 }
 
 /// Put `out` at the start of a line before a block-level marker is written
@@ -1256,15 +1280,6 @@ impl MarkdownOutputConverter {
                         let is_bold =
                             !is_header && styled(self.is_bold_raw(span, config), active_bold);
                         let is_italic = styled(span.is_italic, active_italic);
-                        let formatting_changed =
-                            is_bold != active_bold || is_italic != active_italic;
-
-                        // Modified by DocTwill: a blank has no look of its own.
-                        let blank = span.text.trim().is_empty();
-                        let formatting_changed = formatting_changed && !blank;
-                        if formatting_changed {
-                            close_formatting(&mut cell_md, &mut active_bold, &mut active_italic);
-                        }
 
                         if i > 0 {
                             let prev = &cell.spans[i - 1];
@@ -1300,25 +1315,21 @@ impl MarkdownOutputConverter {
                         // into two tokens "1 10".
                         let mut processed_text = String::new();
                         crate::document::PdfDocument::push_span_text(&mut processed_text, span);
-                        let text = processed_text.replace('|', "\\|").replace('\n', " ");
-                        let mut words = text.as_str();
-                        if formatting_changed {
-                            // It was lost here: "door" and " must" became
-                            // `door**must**`.
-                            words = text.trim_start();
-                            if !cell_md.ends_with(' ') {
-                                cell_md.push_str(&text[..text.len() - words.len()]);
+                        let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
+                        if is_bold != active_bold || is_italic != active_italic {
+                            // One blank parts two words as well as several.
+                            if cell_md.ends_with(' ') {
+                                text.drain(..text.len() - text.trim_start().len());
                             }
-                            if is_bold {
-                                cell_md.push_str("**");
-                            }
-                            if is_italic {
-                                cell_md.push('*');
-                            }
-                            active_bold = is_bold;
-                            active_italic = is_italic;
+                            change_formatting(
+                                &mut cell_md,
+                                &mut text,
+                                (is_bold, is_italic),
+                                &mut active_bold,
+                                &mut active_italic,
+                            );
                         }
-                        cell_md.push_str(words);
+                        cell_md.push_str(&text);
                         if !blank {
                             last = Some(span);
                         }
@@ -1531,7 +1542,7 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
-        let loose = super::tagged::loose_blanks(&sorted);
+        let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
         let mut second = false;
@@ -1680,7 +1691,7 @@ impl MarkdownOutputConverter {
                 let char_count = t.chars().count();
                 if char_count > 0
                     && char_count <= 2
-                    && !t.chars().any(|c| c.is_alphanumeric())
+                    && !t.chars().any(|c| c.is_letter_or_digit())
                     && !(Self::starts_with_bullet(t) && !marks.idle(&sorted, idx))
                     && !marks.leads(&sorted, idx)
                     && mark.is_none()
@@ -1706,7 +1717,7 @@ impl MarkdownOutputConverter {
                         let mut near = near.filter_map(|j| sorted.get(j));
                         near.any(|o| {
                             o.span.rtl_place.is_some_and(|place| place.0 == line)
-                                && o.span.text.chars().any(char::is_alphanumeric)
+                                && o.span.text.chars().any(char::is_letter_or_digit)
                         })
                     });
                     // A separately painted numeric separator (decimal point in a
@@ -2249,7 +2260,8 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                let entry = turn == Turn::Entry && !same_line;
+                // A blank can stand before the first word of its line.
+                let entry = turn == Turn::Entry;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where
@@ -2335,9 +2347,11 @@ impl MarkdownOutputConverter {
                         let goes_on = !config.output.preserve_layout
                             && self.is_bold(span, config) == active_bold
                             && self.is_italic(span) == active_italic;
+                        let runs_on = told && full && line_runs_on(&current_line, &span.span.text);
                         if !goes_on {
-                            close_formatting(
+                            close_before(
                                 &mut current_line,
+                                span.span.text.chars().next().filter(|_| runs_on),
                                 &mut active_bold,
                                 &mut active_italic,
                             );
@@ -2347,7 +2361,7 @@ impl MarkdownOutputConverter {
                             for _ in 0..spacing.min(20) {
                                 current_line.push(' ');
                             }
-                        } else if told && full && line_runs_on(&current_line, &span.span.text) {
+                        } else if runs_on {
                             current_line.truncate(current_line.trim_end().len());
                         } else if !current_line.trim_end().ends_with('-')
                             && !current_line.ends_with(' ')
@@ -2575,7 +2589,7 @@ impl MarkdownOutputConverter {
             if !blank {
                 after_link = span.link_uri.is_some();
             }
-            let has_word_char = linkified.chars().any(char::is_alphanumeric);
+            let has_word_char = linkified.chars().any(char::is_letter_or_digit);
             let styled = |own: bool, active: bool| match blank {
                 true => active,
                 false => own && (has_word_char || active),
@@ -2660,23 +2674,13 @@ impl MarkdownOutputConverter {
             // When the formatting changes we close the old markers and open
             // new ones.  When it stays the same we just append the text.
             if is_bold != active_bold || is_italic != active_italic {
-                // Close previous formatting markers (if any)
-                close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
-                // Modified by DocTwill: a mark before a blank opens nothing (CommonMark 6.2), so the
-                // blank of the run goes before it: `it *must* be`, not `it* must* be`.
-                if is_bold || is_italic {
-                    let blank = linkified.len() - linkified.trim_start().len();
-                    current_line.extend(linkified.drain(..blank));
-                }
-                // Open new markers
-                if is_bold {
-                    current_line.push_str("**");
-                    active_bold = true;
-                }
-                if is_italic {
-                    current_line.push('*');
-                    active_italic = true;
-                }
+                change_formatting(
+                    &mut current_line,
+                    &mut linkified,
+                    (is_bold, is_italic),
+                    &mut active_bold,
+                    &mut active_italic,
+                );
             }
 
             // Track whether the line being built is entirely monospace. At this
@@ -3178,6 +3182,40 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     })
 }
 
+/// A price that touches its sign of money stands closer to it than this.
+const PRICE_REACH: f32 = 0.12;
+/// Lines above and below a price that are looked through for another amount. The sum
+/// of a column stands below a rule or an empty line.
+const LINES_OF_COLUMN: f32 = 6.0;
+/// Runs before and behind a price that are looked through for them.
+const MAX_RUNS_OF_COLUMN: usize = 512;
+
+/// Whether a price stands alone, as in an advertisement: its sign touches the
+/// number in run `at`, and no other amount is above or below the two. Small print
+/// below a price is no part of a column.
+fn price_alone(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
+    let (sign, number) = (&sorted[idx].span, &sorted[at].span);
+    let step = if at < idx { -1 } else { 1 };
+    if apart(sign, number, step).abs() > PRICE_REACH {
+        return false;
+    }
+    let em = sign.font_size.max(number.font_size);
+    let from = sign.bbox.x.min(number.bbox.x) - em;
+    let to = sign.bbox.right().max(number.bbox.right()) + em;
+    let near = idx.saturating_sub(MAX_RUNS_OF_COLUMN)..sorted.len().min(idx + MAX_RUNS_OF_COLUMN);
+    !sorted[near].iter().any(|run| {
+        let run = &run.span;
+        let rise = (run.bbox.y - sign.bbox.y).abs();
+        let amount = |c: char| c.is_numeric() || "$€£¥".contains(c);
+        (em * 0.3..=em * LINES_OF_COLUMN).contains(&rise)
+            && (0.5..=2.0).contains(&(run.font_size / em))
+            && run.bbox.x < to
+            && run.bbox.right() > from
+            && run.text.contains(amount)
+            && !run.text.contains(char::is_alphabetic)
+    })
+}
+
 /// The next run on the line of a sign that is not blank, seen from run `at`.
 fn on_line(
     sorted: &[&OrderedTextSpan],
@@ -3366,12 +3404,29 @@ fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 return true;
             }
             let gap = (from.x - to.right()).max(to.x - from.right());
-            if gap > 0.7 * sign.font_size || text.chars().any(char::is_alphanumeric) {
+            if gap > 0.7 * sign.font_size || text.chars().any(char::is_letter_or_digit) {
                 break;
             }
             at = next;
         }
         beside_fraction(sorted, at, step)
+    })
+}
+
+/// Whether a sign of money is much smaller than the number that it touches, as in the prices of a
+/// poster, where it often stands higher as well. The amounts of a table and their signs have one size.
+fn of_price(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let sign = &sorted[idx].span;
+    let near = [idx.checked_sub(1), Some(idx + 1)].into_iter().flatten();
+    near.filter_map(|at| sorted.get(at)).any(|number| {
+        let number = &number.span;
+        let em = number.font_size;
+        let gap = (sign.bbox.x - number.bbox.right()).max(number.bbox.x - sign.bbox.right());
+        sign.font_size < 0.8 * em
+            && number.rotation_degrees == 0.0
+            && number.text.contains(|c: char| c.is_ascii_digit())
+            && (-0.1 * em..em).contains(&(sign.bbox.y - number.bbox.y))
+            && gap.abs() <= VALUE_REACH * sign.font_size
     })
 }
 
@@ -3420,8 +3475,11 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     // money also head a column of amounts, and stand at its sum. Their loss there is
     // what calls for the reading of the page that keeps the rows of a table.
     if text.chars().all(|c| "$€£¥%".contains(c)) {
-        let number = [-1, 1].into_iter().any(|step| {
-            beside(sorted, sign, idx, step).is_some_and(|n| {
+        if of_price(sorted, idx) {
+            return true;
+        }
+        let number = [-1, 1].into_iter().find_map(|step| {
+            beside(sorted, sign, idx, step).filter(|&n| {
                 let run = &sorted[n].span;
                 let number = if step < 0 {
                     run.text.trim_end().ends_with(char::is_numeric)
@@ -3431,9 +3489,11 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 number && apart(sign, run, step) <= VALUE_REACH
             })
         });
-        return number && (text.starts_with('%') || in_text(sorted, idx));
+        return number.is_some_and(|at| {
+            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
+        });
     }
-    let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_alphanumeric);
+    let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_letter_or_digit);
     let sums = text.chars().all(|c| "=+−×÷<>≤≥".contains(c));
     let word = |step: isize| {
         let mut at = idx;
@@ -3508,7 +3568,7 @@ fn adjacent_body_span(spans: &[&OrderedTextSpan], i: usize) -> Option<usize> {
     let candidates = [i.checked_sub(1), (i + 1 < spans.len()).then_some(i + 1)];
     let mut best: Option<usize> = None;
     for c in candidates.into_iter().flatten() {
-        if !spans[c].span.text.chars().any(|ch| ch.is_alphabetic()) {
+        if !spans[c].span.text.chars().any(|ch| ch.is_letter()) {
             continue;
         }
         best = match best {
@@ -3987,7 +4047,7 @@ impl<'a> Sizes<'a> {
                 before = None;
             }
             let mut own = Letters::default();
-            for c in run.text.chars().filter(|c| c.is_alphabetic()) {
+            for c in run.text.chars().filter(|c| c.is_letter()) {
                 own.all += 1;
                 own.small += usize::from(c.is_lowercase());
                 own.large += usize::from(c.is_uppercase());

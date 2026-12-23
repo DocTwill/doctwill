@@ -33,6 +33,15 @@ impl Tables {
         }
     }
 
+    /// Leaves out a pipe table that is written as lines.
+    pub fn pass(&mut self, text: &str) {
+        if !self.0.is_empty() {
+            let rows = fields(text);
+            let at = self.0.iter().position(|shape| fits(shape, &rows));
+            at.map(|at| self.0.remove(at));
+        }
+    }
+
     /// Draws a pipe table with its merged cells. `false` if it has none.
     pub fn draw(&mut self, out: &mut Builder, text: &str, page: usize) -> Result<bool> {
         if self.0.is_empty() {
