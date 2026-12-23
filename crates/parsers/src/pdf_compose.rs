@@ -1306,6 +1306,49 @@ fn in_rows(a: &Line, b: &Line) -> bool {
     }
 }
 
+/// The titles of a page, each with the sides of the parts that stand beside it.
+struct Titles(Vec<(Rect, Vec<(f32, f32)>)>);
+
+impl Titles {
+    /// The most titles of a page, and parts beside each of them, that are looked at.
+    const MOST: usize = 64;
+
+    fn of(parts: &[Part]) -> Self {
+        let titles = parts.iter().filter(|part| match &part.body {
+            Body::Heading(text, _) => {
+                let text = text.trim_end_matches(['*', '_', '"', '”', '’', '“', '»', '«', ')']);
+                !text.ends_with(['.', '…', '。'])
+            }
+            _ => false,
+        });
+        let titles = titles.take(Self::MOST).map(|title| {
+            let middle = title.rect.y + 0.5 * title.rect.height;
+            let level = |part: &&Part| {
+                !std::ptr::eq(*part, title)
+                    && (part.rect.y..part.rect.y + part.rect.height).contains(&middle)
+            };
+            let beside = parts.iter().filter(level).take(Self::MOST);
+            let beside = beside.map(|part| (part.rect.x, part.rect.right()));
+            (title.rect, beside.collect())
+        });
+        Self(titles.collect())
+    }
+
+    /// Whether the title of another text stands between the foot of one column and the head of the
+    /// next one. It reaches over both, so the columns below it are none of those above it. The words
+    /// that a page shows in large letters in the middle of its text have lines of the text beside them,
+    /// or they end as a sentence does.
+    fn part(&self, above: &Rect, below: &Rect) -> bool {
+        self.0.iter().any(|(title, beside)| {
+            title.y > above.y
+                && title.y + title.height < below.y + below.height
+                && title.x < above.right() - title.height
+                && title.right() > below.x + title.height
+                && !(beside.iter()).any(|(x0, x1)| *x0 < below.right() && *x1 > above.x)
+        })
+    }
+}
+
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
         if rows.is_empty() {
@@ -1712,10 +1755,15 @@ impl Composer<'_> {
     /// Puts the halves of the paragraphs together that the edge of a column divides. The place of
     /// such a paragraph is where it begins: a box around both halves covers what stands beside them.
     fn halves(&mut self) {
-        let over = std::mem::take(&mut self.over);
+        let mut over = std::mem::take(&mut self.over);
         if over.is_empty() {
             return;
         }
+        let titles = Titles::of(&self.parts);
+        over.retain(|&at| {
+            let halves = at.checked_sub(1).and_then(|last| self.parts.get(last..=at));
+            !halves.is_some_and(|halves| titles.part(&halves[0].rect, &halves[1].rect))
+        });
         let mut over = over.into_iter().peekable();
         for (at, part) in std::mem::take(&mut self.parts).into_iter().enumerate() {
             let second = over.next_if(|&over| over <= at) == Some(at);

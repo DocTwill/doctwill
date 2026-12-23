@@ -968,8 +968,25 @@ impl Wrapped {
             true if joins && place.around.1.is_empty() => Fate::Open,
             true => Fate::Compound,
             false if soft => Fate::Divided,
+            false if self.parted(place, alone) => Fate::Pair,
             false => self.pair(place, alone, habits).unwrap_or_else(compound),
         }
+    }
+
+    /// The first part ends a column, and the text that goes on at the head of the next one begins
+    /// with a frequent word of its own, as in "decompo-" and "the gases". The file has no such word
+    /// in one piece or with a hyphen, and the first part is none by itself.
+    fn parted(&self, place: &Place, alone: &Alone) -> bool {
+        let (left, right) = (place.left.to_lowercase(), place.right.to_lowercase());
+        let known = alone.of(&right);
+        !place.below
+            && !place.chain()
+            && known > 1
+            && known.saturating_mul(FREQUENT) >= self.words
+            && alone.of(&left) == 0
+            && alone.of(&format!("{left}{right}")) == 0
+            && self.forms(&left, &right) == 0
+            && !makes_compound(&left, &right)
     }
 
     /// The hyphen belongs to the word.

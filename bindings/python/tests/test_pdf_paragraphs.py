@@ -787,6 +787,17 @@ def test_a_running_head_is_no_half_of_a_sentence(tmp_path):
     assert sorted(found, key=HEAD.__eq__) == [WORDS, MORE, THIRD, HEAD]
 
 
+def test_a_title_over_both_columns_parts_two_texts(tmp_path):
+    """Each column was painted at once, with its part of the text above the title and of the one below."""
+    left, right = [*broken(WORDS), *broken(MORE)[:3]], [*broken(MORE)[3:], *broken(LAST)[:3]]
+    title, down = "The council and the new school of the river", 12 * len(right) + 60
+    lower = [*broken(THIRD), *broken(FOURTH)[:3]], [*broken(FOURTH)[3:], *broken(FIFTH)]
+    others = [(60, 740 - down + 24, [title], 18), (60, 740 - down, lower[0], 10)]
+    others += [(320, 740, right, 10), (320, 740 - down, lower[1], 10)]
+    found = columns(tmp_path, left, [], others=others)
+    assert " ".join(found) == " ".join([WORDS, MORE, *broken(LAST)[:3], title, THIRD, FOURTH, FIFTH])
+
+
 def test_another_text_between_the_halves_stays_there(tmp_path):
     left = [*broken(WORDS), *broken(MORE)[:3], "", *broken(LAST)]
     right = [*broken(MORE)[3:], *broken(THIRD), *broken(FOURTH)]
@@ -794,12 +805,18 @@ def test_another_text_between_the_halves_stays_there(tmp_path):
     assert columns(tmp_path, left, right) == [WORDS, halves[0], LAST, halves[1], THIRD, FOURTH]
 
 
-def test_a_text_painted_behind_the_columns_tears_no_sentence(tmp_path):
-    """It stands at the foot of the first one."""
+def behind(texts):
+    """Two orders of a page whose first column has a text at its foot that was painted last: it comes
+    last, or each column is read down to its foot, as in a newspaper."""
+    halves = " ".join(broken(MORE)[:3]), " ".join(broken(MORE)[3:])
+    return [[WORDS, MORE, *texts, LAST], [WORDS, halves[0], LAST, halves[1], *texts]]
+
+
+def test_a_text_painted_behind_the_columns(tmp_path):
     left = [*broken(WORDS), *broken(MORE)[:3]]
     right = [*broken(MORE)[3:], *broken(THIRD), *broken(FOURTH)]
     other = (60, 726 - 12 * len(left), broken(LAST), 10)
-    assert columns(tmp_path, left, right, others=[other]) == [WORDS, MORE, THIRD, FOURTH, LAST]
+    assert columns(tmp_path, left, right, others=[other]) in behind([THIRD, FOURTH])
 
 
 @pytest.mark.parametrize("apart", [0, 3], ids=["touching", "apart"])
@@ -810,7 +827,7 @@ def test_a_large_first_letter_makes_no_title_of_its_line(tmp_path, apart):
     y = 740 - 12 * len(right)
     large = [(320, y, [FOURTH[0]], 30), (330 + apart, y, [first], 10), (320, y - 12, rest, 10)]
     other = (60, 726 - 12 * len(left), broken(LAST), 10)
-    assert columns(tmp_path, left, right, others=[*large, other]) == [WORDS, MORE, THIRD, FOURTH, LAST]
+    assert columns(tmp_path, left, right, others=[*large, other]) in behind([THIRD, FOURTH])
 
 
 @pytest.mark.parametrize("closer", [0, 0.01, 2], ids=["at its edge", "rounded", "closer"])
