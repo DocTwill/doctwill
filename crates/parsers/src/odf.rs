@@ -2123,6 +2123,8 @@ impl Notes {
 struct Above {
     list: usize,
     depth: usize,
+    /// How many levels deeper its list has it
+    shift: usize,
     /// Whether the entry has a further paragraph
     loose: bool,
     /// How many blocks there were behind it
@@ -2571,9 +2573,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
     fn entry(
         &mut self,
         out: &mut Builder,
+        node: Element<'a>,
         place: Place<'a>,
         label: Option<&str>,
-        node: Element<'a>,
         text: &str,
     ) -> Result<()> {
         let source = self.source(out);
@@ -2581,7 +2583,10 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let depth = match (label, above) {
             // An entry deeper than one level below the one above would read as code.
             (Some(_), _) => place.level.min(above.map_or(0, |above| above.depth + 1)),
-            (None, Some(above)) if above.list == place.list => above.depth,
+            // Behind a list in an entry its text goes on at the depth of the entry.
+            (None, Some(above)) if above.list == place.list => {
+                place.level.saturating_sub(above.shift).min(above.depth)
+            }
             // The list shows no labels, or a table or a picture stands above.
             (None, _) => {
                 return out.prose(&breaks(text), Kind::Text, source, None);
@@ -2616,18 +2621,13 @@ impl<'a> Reader<'a, '_, '_, '_> {
         self.above = Some(Above {
             list: place.list,
             depth,
+            shift: place.level.saturating_sub(depth),
             loose: label.is_none(),
             blocks: out.doc.blocks.len(),
         });
         Ok(())
     }
 
-    /// A comment reads as it does in other documents. Slides leave comments out, like their notes.
-    fn comment(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
-        if !self.comments {
-            return Ok(());
-        }
-        let (mut lines, mut aside) = (Vec::new(), Vec::new());
     /// Whether an entry stands alone, like the number of an article, as in Word files.
     fn is_alone(&mut self, node: Element<'a>) -> bool {
         let Some(list) = lists::outermost(node) else {
@@ -2643,6 +2643,12 @@ impl<'a> Reader<'a, '_, '_, '_> {
         }
     }
 
+    /// A comment reads as it does in other documents. Slides leave comments out, like their notes.
+    fn comment(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
+        if !self.comments {
+            return Ok(());
+        }
+        let (mut lines, mut aside) = (Vec::new(), Vec::new());
         for child in node.children().filter(|n| n.is_element()) {
             self.styles
                 .lines(child, &mut lines, &mut aside, depth + 1, false)?;
