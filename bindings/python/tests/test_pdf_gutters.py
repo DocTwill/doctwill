@@ -566,3 +566,18 @@ def test_a_date_from_the_right_in_the_running_head_leaves_the_columns(tmp_path):
     text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
     assert order(*texts) in key(text), text
     assert date in text, text
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_paragraphs_beside_each_other_in_two_of_three_columns_are_no_cells(tmp_path, count):
+    texts, room, parts = prose(3, 14, 40), 464 / 3, []
+    for c, text in enumerate(texts):
+        size = count if c else count + 3
+        for n, line in enumerate(text):
+            line = line if n % size else line.capitalize()
+            line = line if (n + 1) % size else " ".join(line.split()[:2]) + "."
+            text[n] = line
+            parts.append((90 + 11 * n + (6 * (n // size) if c else 0), 60 + c * (room + 14), line))
+    content = b"".join(spaced(x, top, room, line) for top, x, line in sorted(parts))
+    text = doctwill.load(page(tmp_path / "a.pdf", content + b"0 Tw\n")).content
+    assert order(*texts) in key(text), text
