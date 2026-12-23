@@ -57,10 +57,12 @@ _COMMENT = re.compile(r"\*\*Comment(?: \(.*?\))?:\*\*")
 _SHARE = 4
 
 
-def title(doc, graph) -> str:
-    """The document's title, or "" when it shows none."""
+def title(doc, graph, meta=None) -> str:
+    """The document's title, or "" when it shows none. `meta` is the metadata of the document, where the caller has it:
+    each look at it makes new objects."""
+    meta = doc.metadata if meta is None else meta
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
-    stated = _plain(str((doc.metadata.get("properties") or {}).get("title") or ""))
+    stated = _plain(str((meta.get("properties") or {}).get("title") or ""))
     name = _unfiled(stated, opening)
     if _borne_out(stated, opening):
         return name
@@ -69,7 +71,7 @@ def title(doc, graph) -> str:
         text = _plain(head.text)
         shown = text if len(text) <= _LONGEST and _named(text) else ""
     else:
-        shown = _typed(opening) if doc.metadata.get("format") in _TYPED else ""
+        shown = _typed(opening) if meta.get("format") in _TYPED else ""
     # The heading of a text says more than the name of its file, which says more than nothing.
     return shown or (name if name != stated and _borne_out(name, opening) else "")
 

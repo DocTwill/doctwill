@@ -674,14 +674,13 @@ class DocumentGraph:
         found, before = {}, None
         if all(b.kind != "table" or b.id in captions for b in self.blocks):
             return found
-        from ._units import _WIDEST, FEW, UNIT, count_tokens
 
         def shorter(text, most):
-            if len(text) > _WIDEST * most:
+            if len(text) > _units._WIDEST * most:
                 return False
             if len(text.encode()) < most:
                 return True
-            return counter.fits(text, most - 1) if counter else count_tokens(text) < most
+            return counter.fits(text, most - 1) if counter else _units.count_tokens(text) < most
 
         def above(line, table):
             boxes = line.get("bbox_pt"), table.get("bbox_pt")
@@ -702,8 +701,8 @@ class DocumentGraph:
                 and "\n" not in before.text
                 and not before.text.startswith("[^")
                 and re.search(r"\w", before.text)
-                and shorter(before.text, FEW)
-                and not shorter(b.text, UNIT - FEW)
+                and shorter(before.text, _units.FEW)
+                and not shorter(b.text, _units.UNIT - _units.FEW)
             ):
                 found[b.id] = before
             before = b

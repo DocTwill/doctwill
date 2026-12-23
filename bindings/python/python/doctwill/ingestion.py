@@ -221,7 +221,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     # A page heading belongs to one report page. Joining adjacent pages,
     # model entries or expressions would also give them a shared citation.
     powerbi = meta.get("format") in {"pbix", "pbit", "pbip", "pbir", "bim", "tmdl"}
-    name = "" if powerbi else title(doc, graph)
+    name = "" if powerbi else title(doc, graph, meta)
     room = tokens(name) + 1 if name else 0
     if room > size // 4:
         name, room = "", 0

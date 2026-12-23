@@ -25,6 +25,7 @@ from ._native import (
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
+from .structure import naming_tables
 
 
 def _encode(payload):
@@ -328,8 +329,6 @@ class AgentDocument:
         # The later parts of tables over pages, and the parts that name their columns.
         self._naming = {}
         if graph._tables or graph._shown:
-            from .structure import naming_tables
-
             self._naming = naming_tables(graph, self._nodes)
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])

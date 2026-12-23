@@ -8,6 +8,7 @@ from collections import Counter
 from dataclasses import replace
 
 from ._index import FIGURES, heading_text
+from ._merged import _first_row
 
 # A heading must be a source block, never a generated summary or a data cell.
 _SCOPE = re.compile(
@@ -234,8 +235,6 @@ def _candidates(graph):
 
 def project(graph):
     """Derive a separate tree strictly from the current document."""
-    from .layout import Block
-
     selected = {
         v["id"]: (v["level"], v["signal"])
         for v in _candidates(graph)
@@ -244,6 +243,8 @@ def project(graph):
     }
     if not selected:
         return graph
+    from .layout import Block
+
     new = []
     stack = []
     previous = None
@@ -408,8 +409,6 @@ def inherited_names(graph, lookup):
     continues, where those name as many columns as the part's own first row holds and that row is not the same
     names written again. Markdown and HTML both show the first row of every part as its header, so in such a part
     that row is data. A Markdown part gets the line of names, an HTML part the names of each of its columns."""
-    from ._merged import _first_row
-
     inherited = _without_names(graph, lookup)
     if not inherited:
         return {}
