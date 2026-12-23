@@ -270,7 +270,7 @@ impl Iterator for Pages<'_> {
 fn page(kind: Format, bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
     use Format::*;
     let map = (kind == Pnm).then(|| workstation::floats(bytes)).flatten();
-    let im = match kind {
+    let mut im = match kind {
         Pnm if map.is_some() => light::floats(&map.unwrap(), limits)?,
         Avif => return modern::avif(bytes, limits),
         Heic => modern::heic(bytes, limits)?,
@@ -338,7 +338,24 @@ fn page(kind: Format, bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result
         }
     };
     check(limits, im.width(), im.height())?;
+    if matches!(kind, Sgi | Qoi | Exr | Dpx | Dds) {
+        uncovered(&mut im);
+    }
     Ok(Page::new(im, Orientation::NoTransforms))
+}
+
+/// Some programs leave zeros in the fourth part of each pixel. A picture without any cover would be an
+/// empty page, so it is shown as if it had none of these parts.
+fn uncovered(im: &mut DynamicImage) {
+    let (samples, size) = match im {
+        DynamicImage::ImageRgba8(im) => (im.as_mut(), 4),
+        DynamicImage::ImageLumaA8(im) => (im.as_mut(), 2),
+        _ => return,
+    };
+    if samples.iter().skip(size - 1).step_by(size).all(|&v| v == 0) {
+        let covers = samples.iter_mut().skip(size - 1).step_by(size);
+        covers.for_each(|v| *v = 255);
+    }
 }
 
 /// A decoder that calls itself for each level that a file describes can need more than the 2 MiB of an

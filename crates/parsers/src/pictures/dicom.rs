@@ -209,6 +209,14 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Page> {
         };
         raw(data, room, said.big, w, h, channels)
     };
+    let short = samples.short;
+    let done = |image| {
+        let mut page = Page::new(image, Orientation::NoTransforms);
+        if short {
+            page.warnings.push(crate::media::EARLY_JPEG.into());
+        }
+        Ok(page)
+    };
     if (samples.width, samples.height) != (w, h) || samples.channels != channels {
         return Err(invalid("another size than the header says"));
     }
@@ -227,7 +235,7 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Page> {
             } else {
                 Colours::Plain
             };
-        return Ok(Page::new(samples.picture()?, Orientation::NoTransforms));
+        return done(samples.picture()?);
     }
     if photo == "PALETTE COLOR" {
         let part = |tag| said.value(tag);
@@ -253,10 +261,7 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Page> {
             })
         };
         let data = samples.data.iter().flat_map(|&v| colour(v)).collect();
-        return Ok(Page::new(
-            from_bytes(w, h, 3, data)?,
-            Orientation::NoTransforms,
-        ));
+        return done(from_bytes(w, h, 3, data)?);
     }
     let mask = ((1u32 << bits.min(16)) - 1) as u16;
     let value = |&v: &u16| {
@@ -286,10 +291,7 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Page> {
         if turned { 255 - step } else { step }
     };
     let data = samples.data.iter().map(step).collect();
-    Ok(Page::new(
-        from_bytes(w, h, 1, data)?,
-        Orientation::NoTransforms,
-    ))
+    done(from_bytes(w, h, 1, data)?)
 }
 
 fn raw(data: &[u8], room: u32, big: bool, w: u32, h: u32, channels: usize) -> Samples {
