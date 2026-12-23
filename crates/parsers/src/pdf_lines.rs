@@ -11,6 +11,8 @@
 //! their own: a number then stands beside the wrong text. A label stays beside
 //! its words unless the words wrap from the line above.
 use doctwill_core::letters::Letter;
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
@@ -159,7 +161,21 @@ fn apart(window: &[char], split: usize, chars: &[char]) -> usize {
 /// The letters and digits of a text without their accents, which readings
 /// can put on another letter, and with ligatures written out.
 pub(crate) fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.nfkd().filter(|c| c.is_letter_or_digit())
+    // A sign of ASCII stays as it is and lets no accent pass, so what stands between two of them is
+    // taken apart by itself.
+    let mut rest = text;
+    let pieces = std::iter::from_fn(move || {
+        let plain = rest.bytes().next()?.is_ascii();
+        let end = rest.bytes().position(|c| c.is_ascii() != plain);
+        let (piece, after) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = after;
+        Some(if plain { (piece, "") } else { ("", piece) })
+    });
+    pieces.flat_map(|(plain, other)| {
+        let plain = plain.bytes().filter(u8::is_ascii_alphanumeric);
+        let other = other.nfkd().filter(|c| c.is_letter_or_digit());
+        plain.map(char::from).chain(other)
+    })
 }
 
 /// What another reading does with the places that the first one keeps, and
@@ -405,8 +421,13 @@ fn places(pieces: &[String], rows: &[String]) -> Vec<Option<usize>> {
 pub(crate) struct Index {
     chars: Vec<char>,
     rows: Vec<usize>,
-    runs: HashMap<[char; WINDOW], Vec<usize>>,
+    /// How many pieces were looked for, and the places of the runs, made when there are many.
+    asked: Cell<usize>,
+    runs: OnceCell<HashMap<[char; WINDOW], Vec<usize>>>,
 }
+
+/// Pieces that are looked for in all the letters. The places of all runs cost as much as these.
+const FEW: usize = 32;
 
 impl Index {
     pub fn of(rows: &[String]) -> Self {
@@ -415,27 +436,41 @@ impl Index {
             starts.push(chars.len());
             chars.extend(letters(row));
         }
-        let mut runs: HashMap<[char; WINDOW], Vec<usize>> = HashMap::new();
-        for (at, run) in chars.windows(WINDOW).enumerate() {
-            let Ok(run) = run.try_into() else { continue };
-            let seen = runs.entry(run).or_default();
-            // More places than this make a piece ambiguous in any case.
-            if seen.len() < 3 {
-                seen.push(at);
-            }
-        }
         Self {
             chars,
             rows: starts,
-            runs,
+            asked: Cell::new(0),
+            runs: OnceCell::new(),
         }
+    }
+
+    /// Where a run of letters stands. More places than three make a piece ambiguous in any case.
+    fn starts(&self, run: &[char; WINDOW]) -> Cow<'_, [usize]> {
+        let runs = || self.chars.windows(WINDOW).enumerate();
+        self.asked.set(self.asked.get() + 1);
+        if self.asked.get() <= FEW {
+            let same = runs().filter(|(_, other)| other[0] == run[0] && *other == run);
+            return same.map(|(at, _)| at).take(3).collect();
+        }
+        let all = self.runs.get_or_init(|| {
+            let mut all: HashMap<[char; WINDOW], Vec<usize>> = HashMap::new();
+            for (at, run) in runs() {
+                let Ok(run) = run.try_into() else { continue };
+                let seen = all.entry(run).or_default();
+                if seen.len() < 3 {
+                    seen.push(at);
+                }
+            }
+            all
+        });
+        Cow::Borrowed(all.get(run).map_or(&[], Vec::as_slice))
     }
 
     /// Where the letters of a piece stand among the letters of all rows, if
     /// they stand there once and the piece has enough of them to be found.
     pub fn place(&self, piece: &str) -> Option<usize> {
         let piece: Vec<char> = letters(piece).collect();
-        let starts = self.runs.get(piece.get(..WINDOW)?)?;
+        let starts = self.starts(piece.first_chunk()?);
         let mut found = (starts.iter()).filter(|&&at| self.chars[at..].starts_with(&piece));
         let first = *found.next()?;
         (found.next().is_none() && starts.len() < 3).then_some(first)
@@ -591,6 +626,67 @@ mod tests {
         assert_eq!((out.kept, out.lost, out.mended), (1, 1, 0));
         let blocks: Vec<_> = out.breaks.iter().map(|b| b.blocks).collect();
         assert_eq!(blocks, vec![(0, 1)]);
+    }
+
+    /// Texts of a few parts each, drawn by lot.
+    fn draw(count: usize, parts: &[&str], mut each: impl FnMut(&[&str])) {
+        let mut seed = 7u64;
+        let mut next = |count: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 8) as usize % count
+        };
+        for _ in 0..count {
+            let text: Vec<_> = (0..next(9)).map(|_| parts[next(parts.len())]).collect();
+            each(&text);
+        }
+    }
+
+    #[test]
+    fn letters_are_those_of_the_text_taken_apart() {
+        // The two signs below and above a letter change places.
+        let parts = [
+            "ab",
+            "7",
+            " ",
+            "-",
+            "é",
+            "e\u{301}",
+            "s\u{307}\u{323}",
+            "\u{323}",
+            "ﬁ",
+            "²",
+            "½",
+            "가",
+            "\u{1100}\u{1161}",
+            "中",
+            "ſ",
+            "…",
+            "\u{1d400}",
+        ];
+        draw(20_000, &parts, |text| {
+            let text = text.concat();
+            let whole: String = text.nfkd().filter(|c| c.is_alphanumeric()).collect();
+            assert_eq!(letters(&text).collect::<String>(), whole, "{text:?}");
+        });
+    }
+
+    #[test]
+    fn a_piece_is_found_in_one_place_with_and_without_the_index() {
+        let (mut found, mut none) = (0, 0);
+        draw(3_000, &["abcd", "abce", "dabc", "12", "é", "x"], |parts| {
+            let rows = rows(&[&parts.concat(), "abcdabce", "12xx12xx1"]);
+            let index = Index::of(&rows);
+            let pieces = || (1..=parts.len()).map(|end| parts[end / 3..end].concat());
+            let first: Vec<_> = pieces().map(|piece| index.place(&piece)).collect();
+            index.asked.set(FEW);
+            let second: Vec<_> = pieces().map(|piece| index.place(&piece)).collect();
+            assert_eq!(first, second, "{rows:?}");
+            found += first.iter().flatten().count();
+            none += first.len() - first.iter().flatten().count();
+        });
+        assert!(found > 2_000 && none > 2_000, "{found} {none}");
     }
 
     #[test]
