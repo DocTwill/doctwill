@@ -76,6 +76,7 @@ pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocumen
         return (pdf, Unseen::default());
     }
     let numbers = found.iter().map(|(index, _)| *index).collect();
+    let torn = found.iter().any(|(_, page)| page.torn);
     let unclear = found.iter().filter(|(_, page)| page.unclear);
     let holds = found.iter().filter(|(_, page)| page.withheld > 0);
     let mut unseen = Unseen {
@@ -85,7 +86,12 @@ pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocumen
         closed: Vec::new(),
     };
     match replaced(&pdf, pages, found) {
-        Some(copy) => (copy, unseen),
+        Some(copy) => {
+            if torn {
+                copy.note_incomplete_operands();
+            }
+            (copy, unseen)
+        }
         None => {
             unseen.closed = numbers;
             (pdf, unseen)

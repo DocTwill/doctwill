@@ -41,7 +41,7 @@ use crate::replacement::Glyphs;
 use image::RgbImage;
 use memchr::memmem;
 use notes::{drawings, Note};
-use scan::{all_numbers, name, numbers, one, pieces, plain, Piece, Scan};
+use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
 use shape::{
     bands, cells, corners, count_cells, on, outline, straight, Area, Clip, Grid, Point, Shape,
 };
@@ -98,7 +98,7 @@ const GLYPH: usize = 40;
 const LOOK: usize = 1 << 14;
 /// The operators that paint something (8.2, table 50).
 const PAINTS: [&[u8]; 16] = [
-    b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh", b"Do", b"BI", b"Tj", b"TJ",
+    b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh", b"Do", b"ID", b"Tj", b"TJ",
     b"'", b"\"",
 ];
 /// How many comparisons the decoding of one pixel costs.
@@ -124,6 +124,8 @@ pub struct ShownPage {
     /// The drawing is too large to tell which text shows. Text that may be
     /// hidden is left out.
     pub unclear: bool,
+    /// A string, an array or a dictionary has no end, which takes text with it.
+    pub torn: bool,
 }
 
 /// A form without the text that it does not show at one of its places.
@@ -193,6 +195,7 @@ type Dict = HashMap<String, Object>;
 type Inks = HashMap<(*const Object, SmallVec<[u32; 8]>), (Rc<Object>, Ink)>;
 type Colour = [f32; 3];
 const WHITE: Colour = [1.0; 3];
+const BLACK: Ink = Ink::Colour([0.0; 3]);
 
 fn near(a: Colour, b: Colour) -> bool {
     (0..3).all(|i| (a[i] - b[i]).abs() <= SAME)
@@ -537,6 +540,14 @@ impl Names {
     fn drawn(&self, doc: &PdfDocument, name: &str) -> Option<ObjectRef> {
         let drawn = self.part(doc, "XObject");
         drawn.as_dict()?.get(name)?.as_reference()
+    }
+
+    /// Whether a name stands for a shading. Any other one paints nothing.
+    fn shades(&self, doc: &PdfDocument, name: &str) -> bool {
+        let shadings = self.part(doc, "Shading");
+        shadings
+            .as_dict()
+            .is_some_and(|shadings| shadings.contains_key(name))
     }
 
     fn space(&self, doc: &PdfDocument, name: &str, may: impl Fn(usize) -> bool) -> Space {
@@ -1105,8 +1116,8 @@ impl State {
             leading: 0.0,
             mode: 0,
             kind,
-            fill: Ink::Colour([0.0; 3]),
-            stroke: Ink::Colour([0.0; 3]),
+            fill: BLACK,
+            stroke: BLACK,
             fill_space: Space::Gray,
             stroke_space: Space::Gray,
             fill_alpha: 1.0,
@@ -1157,6 +1168,21 @@ struct Frame {
     content: Arc<Vec<u8>>,
     scope: Rc<Scope>,
     drawn: Drawn,
+}
+
+/// How far a content stream was read, and what it has set by then.
+struct Reading {
+    at: usize,
+    /// Whether that place is in a text object.
+    text: bool,
+    /// Whether it has lost all that viewers skip.
+    is_plain: bool,
+    state: State,
+    saved: Saved<State>,
+    sequences: Vec<Sequence>,
+    /// Where the current path starts, and the rule by which it clips.
+    path: Option<usize>,
+    clip: Option<bool>,
 }
 
 /// What a content stream belongs to.
@@ -1447,8 +1473,11 @@ struct Walk<'d> {
     replaced: Vec<Replaced>,
     /// Where the reading of a frame stopped. What follows is left out.
     ends: Vec<(usize, usize)>,
-    /// What viewers skip in a frame, so that the next reader must not see it.
-    skipped: Vec<(usize, Range<usize>)>,
+    /// The frames that have lost what viewers skip, how many strings that was, and
+    /// whether a string, an array or a dictionary had no end.
+    plain: Vec<usize>,
+    unread: usize,
+    torn: bool,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1506,7 +1535,9 @@ impl<'d> Walk<'d> {
             said: ([0.0; 2], None),
             replaced: Vec::new(),
             ends: Vec::new(),
-            skipped: Vec::new(),
+            plain: Vec::new(),
+            unread: 0,
+            torn: false,
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
@@ -1537,22 +1568,57 @@ impl<'d> Walk<'d> {
         left > 0
     }
 
-    fn read(&mut self, frame: usize, mut state: State, depth: usize) {
-        let doc = self.doc;
-        if let Some(plain) = plain(&self.frames[frame].content) {
-            self.frames[frame].content = Arc::new(plain);
-            self.skipped.push((frame, 0..0));
+    fn read(&mut self, frame: usize, state: State, depth: usize) {
+        let mut reading = Reading {
+            at: 0,
+            text: false,
+            is_plain: false,
+            state,
+            saved: Saved::default(),
+            sequences: Vec::new(),
+            path: None,
+            clip: None,
+        };
+        while let Some(rest) = self.follow(frame, reading, depth) {
+            // The next reader gets the stream without this, and without a doubt about it.
+            let content = &self.frames[frame].content;
+            let plain = plain(content, rest.at, rest.text, self.patience.get_mut());
+            self.frames[frame].content = Arc::new(plain.content);
+            self.plain.push(frame);
+            self.unread += plain.strings;
+            self.torn |= plain.torn;
+            reading = Reading {
+                is_plain: true,
+                ..rest
+            };
         }
+    }
+
+    /// Follow a stream up to its end, or up to something that viewers skip.
+    fn follow(&mut self, frame: usize, reading: Reading, depth: usize) -> Option<Reading> {
+        let doc = self.doc;
+        let Reading {
+            at,
+            text,
+            is_plain,
+            mut state,
+            mut saved,
+            mut sequences,
+            mut path,
+            mut clip,
+        } = reading;
         let content = Arc::clone(&self.frames[frame].content);
         let scope = Rc::clone(&self.frames[frame].scope);
         let data = &content[..];
-        let mut scan = Scan::new(data);
-        let mut saved = Saved::default();
-        let mut sequences: Vec<Sequence> = Vec::new();
-        // Where the current path starts, and the rule by which it clips.
-        let (mut path, mut clip) = (None, None);
+        let mut scan = Scan::behind(data, at, text);
+        // A stream that was cleaned has only pictures with an end.
+        let budget = self.patience.get();
+        scan.room = (!is_plain).then_some(budget);
         let mut before: &[u8] = b"";
         while let Some((op, operands)) = scan.next() {
+            if scan.odd && !is_plain {
+                break;
+            }
             let args = &data[operands.clone()];
             let bytes = operands.start..scan.at;
             let same = std::mem::replace(&mut before, op) == b"q";
@@ -1567,9 +1633,7 @@ impl<'d> Walk<'d> {
                 b"q" => saved.save(&state, same),
                 b"Q" => state = saved.restore().unwrap_or(state),
                 b"cm" => {
-                    if let Some([a, b, c, d, e, f]) = numbers(args) {
-                        state.matrix = Matrix { a, b, c, d, e, f }.multiply(&state.matrix);
-                    }
+                    state.matrix = matrix_of(args).multiply(&state.matrix);
                 }
                 b"W" => clip = Some(false),
                 b"W*" => clip = Some(true),
@@ -1584,14 +1648,15 @@ impl<'d> Walk<'d> {
                     }
                     clip = None;
                 }
-                b"sh" => {
+                b"sh" if scope.shades(doc, &name(args).unwrap_or_default()) => {
                     let area = vec![corners(state.clip.area)];
                     let mark = (Ink::Unknown, state.marks()[0].1);
                     self.paint(Shape::new(area, false), mark, &state);
                     self.painted();
                 }
-                b"g" => state.fill = gray(args).unwrap_or(state.fill),
-                b"G" => state.stroke = gray(args).unwrap_or(state.stroke),
+                // A number that is not there is 0 to a viewer that goes on.
+                b"g" => state.fill = gray(args).unwrap_or(BLACK),
+                b"G" => state.stroke = gray(args).unwrap_or(BLACK),
                 b"rg" => state.fill = rgb(args).unwrap_or(state.fill),
                 b"RG" => state.stroke = rgb(args).unwrap_or(state.stroke),
                 b"k" => state.fill = cmyk(args).unwrap_or(state.fill),
@@ -1627,17 +1692,24 @@ impl<'d> Walk<'d> {
                     self.last = None;
                 }
                 b"Tf" => {
-                    if let (Some(name), Some(size)) = (name(args), one(args)) {
-                        state.kind.select(doc, &scope, &name);
-                        state.kind.size = size;
+                    state
+                        .kind
+                        .select(doc, &scope, &name(args).unwrap_or_default());
+                    // Without a size, nothing shows.
+                    state.kind.size = one(args).unwrap_or(0.0);
+                }
+                b"Tc" => state.kind.after = one(args).unwrap_or(0.0),
+                b"Tw" => state.kind.word = one(args).unwrap_or(0.0),
+                b"Tz" => state.kind.stretch = one(args).map_or(state.kind.stretch, |v| v / 100.0),
+                b"TL" => state.leading = one(args).unwrap_or(0.0),
+                b"Ts" => state.kind.rise = one(args).unwrap_or(0.0),
+                b"Tr" => {
+                    // Other numbers are no modes and change nothing.
+                    let mode = one(args).unwrap_or(0.0) as i32;
+                    if (0..=7).contains(&mode) {
+                        state.mode = mode;
                     }
                 }
-                b"Tc" => state.kind.after = one(args).unwrap_or(state.kind.after),
-                b"Tw" => state.kind.word = one(args).unwrap_or(state.kind.word),
-                b"Tz" => state.kind.stretch = one(args).map_or(state.kind.stretch, |v| v / 100.0),
-                b"TL" => state.leading = one(args).unwrap_or(state.leading),
-                b"Ts" => state.kind.rise = one(args).unwrap_or(state.kind.rise),
-                b"Tr" => state.mode = one(args).map_or(state.mode, |v| v as i32),
                 b"Td" | b"TD" => {
                     if let Some([x, y]) = numbers(args) {
                         if op == b"TD" {
@@ -1648,10 +1720,8 @@ impl<'d> Walk<'d> {
                     self.last = None;
                 }
                 b"Tm" => {
-                    if let Some([a, b, c, d, e, f]) = numbers(args) {
-                        state.line = Matrix { a, b, c, d, e, f };
-                        state.text = state.line;
-                    }
+                    state.line = matrix_of(args);
+                    state.text = state.line;
                     self.last = None;
                 }
                 b"T*" => {
@@ -1674,7 +1744,7 @@ impl<'d> Walk<'d> {
                     self.show(frame, &mut state, show, bytes, scan.shown);
                 }
                 b"Do" => self.draw(frame, &state, operands, depth),
-                b"BI" => self.picture(&state, Source::Inline(frame, scan.at)),
+                b"ID" => self.picture(&state, Source::Inline(frame, operands.start)),
                 b"BMC" => sequences.push(Sequence {
                     hidden: false,
                     replaced: None,
@@ -1705,8 +1775,24 @@ impl<'d> Walk<'d> {
                 _ => {}
             }
         }
+        if let Some(room) = scan.room {
+            self.may(budget - room);
+        }
+        if scan.odd && !is_plain {
+            return Some(Reading {
+                at: scan.from,
+                text: scan.text,
+                is_plain,
+                state,
+                saved,
+                sequences,
+                path,
+                clip,
+            });
+        }
         // The end of a stream closes what it left open.
         sequences.into_iter().for_each(|open| self.close(open));
+        None
     }
 
     fn close(&mut self, sequence: Sequence) {
@@ -1723,7 +1809,7 @@ impl<'d> Walk<'d> {
         let Space::Other(object) = space else {
             return match space {
                 Space::Pattern => Ink::Unknown,
-                _ => Ink::Colour([0.0; 3]),
+                _ => BLACK,
             };
         };
         let part = |i: usize| object.as_array().and_then(|parts| parts.get(i));
@@ -3080,7 +3166,7 @@ impl<'d> Walk<'d> {
         let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);
         let apart = self.notes.iter().filter(|note| note.apart && !gone(note));
         let apart = apart.count();
-        let whole = self.ends.is_empty() && self.skipped.is_empty();
+        let whole = self.ends.is_empty() && self.plain.is_empty();
         let whole = whole && missing.iter().flatten().count() == 0;
         if marks.is_empty() && apart == 0 && whole {
             return None;
@@ -3088,7 +3174,7 @@ impl<'d> Walk<'d> {
         let pairs = self.runs.iter().zip(&missing);
         let withheld = pairs.filter(|(run, gone)| gone.is_some() && !run.copy);
         let withheld = withheld.count() + marks.iter().filter(|(_, gone)| !gone).count();
-        let withheld = withheld + apart;
+        let withheld = withheld + apart + self.unread;
         // What to write in place of parts of each frame.
         let mut cuts: Vec<Vec<(Range<usize>, Vec<u8>)>> = vec![Vec::new(); self.frames.len()];
         for (run, gone) in self.runs.iter().zip(&missing) {
@@ -3100,8 +3186,9 @@ impl<'d> Walk<'d> {
         for (frame, end) in &self.ends {
             cuts[*frame].push((*end..self.frames[*frame].content.len(), Vec::new()));
         }
-        for (frame, bytes) in &self.skipped {
-            cuts[*frame].push((bytes.clone(), Vec::new()));
+        // These are written as they are now.
+        for frame in &self.plain {
+            cuts[*frame].push((0..0, Vec::new()));
         }
         for (mark, _) in marks {
             let content = &self.frames[mark.frame].content;
@@ -3113,7 +3200,7 @@ impl<'d> Walk<'d> {
             cuts[mark.frame].push((mark.bytes.clone(), text));
         }
         let ends = self.ends.iter().map(|end| end.0);
-        let changed = ends.chain(self.skipped.iter().map(|skipped| skipped.0));
+        let changed = ends.chain(self.plain.iter().copied());
         let changed: HashSet<_> = changed.collect();
         let cut = |note: &Note| note.frame.is_some_and(|frame| changed.contains(&frame));
         let notes = self.notes.iter();
@@ -3168,6 +3255,7 @@ impl<'d> Walk<'d> {
                         unclear: !self.may(0)
                             || !self.ends.is_empty()
                             || traced.is_some_and(|traced| traced.unclear),
+                        torn: self.torn,
                     });
                 }
             };

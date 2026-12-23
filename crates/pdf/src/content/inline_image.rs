@@ -9,6 +9,7 @@
 //! say: PDF 2.0 has one for the length, and one that is not packed has a width,
 //! a height and bits. Behind any other one the commands go on, which are plain
 //! text, and the bytes of a packed picture are not.
+use super::packed_length::Packing;
 use super::parser::{is_whitespace, is_whitespace_or_delimiter};
 use crate::lexer::skip_ws;
 use crate::object::Object;
@@ -54,9 +55,43 @@ pub struct InlinePictures {
 impl InlinePictures {
     /// See [`inline_data`].
     pub fn data(&self, stream: &[u8], entries: Range<usize>) -> Option<InlineData> {
+        let told = Entries::read(&stream[entries.start.min(entries.end)..entries.end]);
+        self.find(stream, entries, told.as_ref())
+    }
+
+    /// The data of a picture, if viewers find the same. They look for the end behind
+    /// the bytes that its points need or its packing tells, so that a text in these is
+    /// not on the page. An error gives the place where they go on then. `room` is how
+    /// many bytes may be unpacked.
+    pub(crate) fn as_shown(
+        &self,
+        stream: &[u8],
+        entries: Range<usize>,
+        room: &mut usize,
+    ) -> Result<InlineData, usize> {
+        let told = Entries::read(&stream[entries.start.min(entries.end)..entries.end]);
+        let id = (entries.end + 2).min(stream.len());
+        let found = self.find(stream, entries, told.as_ref());
+        let least = told.and_then(|told| told.least_end(stream, id, room));
+        let least = least.unwrap_or(id).min(stream.len());
+        found
+            .filter(|found| found.after >= least + 2)
+            .ok_or_else(|| {
+                // One of them takes these two letters for the end wherever they stand.
+                let end = memmem::find(&stream[least..], b"EI");
+                end.map_or(stream.len(), |end| least + end + 2)
+            })
+    }
+
+    fn find(
+        &self,
+        stream: &[u8],
+        entries: Range<usize>,
+        told: Option<&Entries>,
+    ) -> Option<InlineData> {
         let id = (entries.end + 2).min(stream.len());
         let entries = &stream[entries.start.min(entries.end)..entries.end];
-        if let Some(found) = of_stated_length(stream, id, entries) {
+        if let Some(found) = told.and_then(|told| of_stated_length(stream, id, told)) {
             return Some(found);
         }
         let packed_as_text = [&b"/A85"[..], b"/ASCII85Decode"]
@@ -130,8 +165,12 @@ fn holds_beginning(bytes: &[u8]) -> bool {
 
 /// The data of a picture, if its entries tell their length and `EI` stands where
 /// they end by it. `id` is the place behind the operator `ID`.
-fn of_stated_length(stream: &[u8], id: usize, entries: &[u8]) -> Option<InlineData> {
-    let lengths = lengths(entries)?;
+fn of_stated_length(stream: &[u8], id: usize, told: &Entries) -> Option<InlineData> {
+    let lengths = match told.stated {
+        Some(length) => vec![length],
+        None if told.packing.is_some() => return None,
+        None => told.lengths()?,
+    };
     // One blank follows `ID`. Some programs write the two bytes of a line end.
     let blanks: &[usize] = match *stream.get(id..id + 2)? {
         [b'\r', b'\n'] => &[2, 1],
@@ -157,50 +196,109 @@ fn of_stated_length(stream: &[u8], id: usize, entries: &[u8]) -> Option<InlineDa
     })
 }
 
-/// How many bytes a picture has by its entries: as many as they state, else, if
-/// it is not packed, as its points need. Where the page gives its colours a name
-/// of its own, they can be one, three or four numbers.
-fn lengths(entries: &[u8]) -> Option<Vec<usize>> {
-    let (mut width, mut height, mut bits, mut is_mask) = (None, None, 8, false);
-    let (mut stated, mut is_packed) = (None, false);
-    let mut colours: &[usize] = &[1, 3, 4];
-    let number = |value: &Object| usize::try_from(value.as_integer()?).ok();
-    let mut rest = skip_ws(entries);
-    while !rest.is_empty() {
-        let (behind, key) = parse_object(rest).ok()?;
-        let (behind, value) = parse_object(skip_ws(behind)).ok()?;
-        rest = skip_ws(behind);
-        match key.as_name()? {
-            "W" | "Width" => width = number(&value),
-            "H" | "Height" => height = number(&value),
-            "BPC" | "BitsPerComponent" => bits = number(&value)?,
-            "IM" | "ImageMask" => is_mask = matches!(value, Object::Boolean(true)),
-            "CS" | "ColorSpace" => {
-                let family = value.as_array().and_then(|array| array.first());
-                colours = match family.unwrap_or(&value).as_name() {
-                    Some("G" | "DeviceGray" | "CalGray" | "I" | "Indexed") => &[1],
-                    Some("RGB" | "DeviceRGB" | "CalRGB" | "Lab") => &[3],
-                    Some("CMYK" | "DeviceCMYK") => &[4],
-                    _ => colours,
-                };
+/// What the entries of a picture say about its data.
+struct Entries {
+    /// How many bytes they are.
+    stated: Option<usize>,
+    /// How many points it has in a row, how many rows, and how many bits a colour.
+    size: Option<(usize, usize)>,
+    bits: usize,
+    /// How many numbers a point has. Where the page gives its colours a name of its
+    /// own, they can be one, three or four.
+    colours: &'static [usize],
+    packing: Option<Packing>,
+}
+
+impl Entries {
+    fn read(entries: &[u8]) -> Option<Self> {
+        let (mut width, mut height, mut bits, mut is_mask) = (None, None, 8, false);
+        let (mut stated, mut packing, mut is_late) = (None, None, false);
+        let mut colours: &[usize] = &[1, 3, 4];
+        let number = |value: &Object| usize::try_from(value.as_integer()?).ok();
+        // The first of a list, or the only one.
+        let first = |value: &Object| match value.as_array() {
+            Some(values) => values.first().cloned(),
+            None => Some(value.clone()),
+        };
+        let mut rest = skip_ws(entries);
+        while !rest.is_empty() {
+            let (behind, key) = parse_object(rest).ok()?;
+            let (behind, value) = parse_object(skip_ws(behind)).ok()?;
+            rest = skip_ws(behind);
+            match key.as_name()? {
+                "W" | "Width" => width = number(&value),
+                "H" | "Height" => height = number(&value),
+                "BPC" | "BitsPerComponent" => bits = number(&value)?,
+                "IM" | "ImageMask" => is_mask = matches!(value, Object::Boolean(true)),
+                "CS" | "ColorSpace" => {
+                    let family = value.as_array().and_then(|array| array.first());
+                    colours = match family.unwrap_or(&value).as_name() {
+                        Some("G" | "DeviceGray" | "CalGray" | "I" | "Indexed") => &[1],
+                        Some("RGB" | "DeviceRGB" | "CalRGB" | "Lab") => &[3],
+                        Some("CMYK" | "DeviceCMYK") => &[4],
+                        _ => colours,
+                    };
+                }
+                "F" | "Filter" => {
+                    let name = first(&value);
+                    let name = name.as_ref().and_then(Object::as_name);
+                    packing = Some(name.unwrap_or_default().to_string());
+                }
+                "DP" | "DecodeParms" => {
+                    let change = first(&value);
+                    let change = change.as_ref().and_then(Object::as_dict);
+                    let change = change.and_then(|parts| parts.get("EarlyChange")?.as_integer());
+                    is_late = change == Some(0);
+                }
+                "L" | "Length" => stated = number(&value),
+                _ => {}
             }
-            "F" | "Filter" => is_packed = true,
-            "L" | "Length" => stated = number(&value),
-            _ => {}
         }
+        if is_mask {
+            (bits, colours) = (1, &[1]);
+        }
+        let mut told = Self {
+            stated,
+            size: width.zip(height),
+            bits,
+            colours,
+            packing: None,
+        };
+        told.packing = packing.map(|name| Packing {
+            name,
+            is_late,
+            needed: told.lengths().and_then(|lengths| lengths.into_iter().min()),
+        });
+        Some(told)
     }
-    if stated.is_some() || is_packed {
-        return stated.map(|length| vec![length]);
+
+    /// How many bytes the points of the picture need.
+    fn lengths(&self) -> Option<Vec<usize>> {
+        let (width, height) = self.size?;
+        let length = |colours: &usize| {
+            let row = width.checked_mul(*colours)?.checked_mul(self.bits)?;
+            row.div_ceil(8).checked_mul(height)
+        };
+        Some(self.colours.iter().filter_map(length).collect())
     }
-    if is_mask {
-        (bits, colours) = (1, &[1]);
+
+    /// Where the data end at the earliest. `id` is the place behind the operator `ID`.
+    fn least_end(&self, stream: &[u8], id: usize, room: &mut usize) -> Option<usize> {
+        let behind = stream.get(id..)?;
+        let Some(packing) = &self.packing else {
+            return id
+                .checked_add(1)?
+                .checked_add(self.lengths()?.into_iter().min()?);
+        };
+        let blanks = match packing.name.as_str() {
+            "LZW" | "LZWDecode" | "RL" | "RunLengthDecode" => {
+                1 + usize::from(behind.starts_with(b"\r\n"))
+            }
+            _ => behind.iter().take_while(|b| is_whitespace(**b)).count(),
+        };
+        let start = id + blanks;
+        Some(start + packing.length(stream.get(start..)?, room)?)
     }
-    let (width, height) = (width?, height?);
-    let length = |colours: &usize| {
-        let row = width.checked_mul(*colours)?.checked_mul(bits)?;
-        row.div_ceil(8).checked_mul(height)
-    };
-    Some(colours.iter().filter_map(length).collect())
 }
 
 #[cfg(test)]

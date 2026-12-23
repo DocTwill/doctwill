@@ -12508,7 +12508,8 @@ impl PdfDocument {
         self.flattened_tags.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn note_incomplete_operands(&self) {
+    /// Tell that a string, an array or a dictionary among the commands has no end.
+    pub fn note_incomplete_operands(&self) {
         self.incomplete_operands.store(true, Ordering::Relaxed);
     }
 
@@ -16757,6 +16758,8 @@ impl PdfDocument {
             // Check if the loaded object is an Array (indirect array)
             if let Some(contents_array) = contents.as_array() {
                 // The reference pointed to an array of streams
+                // Modified by DocTwill: a blank stands between two of them, not the
+                // end of a line. To viewers a comment runs on into the next one.
                 let mut combined = Vec::new();
 
                 for content_item in contents_array.iter() {
@@ -16773,7 +16776,7 @@ impl PdfDocument {
                     })() {
                         Ok(decoded) => {
                             combined.extend_from_slice(&decoded);
-                            combined.push(b'\n');
+                            combined.push(b' ');
                         }
                         Err(e) => {
                             log::warn!(
@@ -16809,7 +16812,7 @@ impl PdfDocument {
                 })() {
                     Ok(decoded) => {
                         combined.extend_from_slice(&decoded);
-                        combined.push(b'\n');
+                        combined.push(b' ');
                     }
                     Err(e) => {
                         log::warn!(
