@@ -1052,7 +1052,7 @@ pub(super) fn named(view: &str) -> bool {
 }
 
 /// Whether a line of a page names contents, or a list of its figures and tables.
-pub(super) fn name(line: &str) -> bool {
+pub fn name(line: &str) -> bool {
     let line = line.trim_matches(|c: char| "#*_|".contains(c) || c.is_whitespace());
     if line.len() > 120 {
         return false;

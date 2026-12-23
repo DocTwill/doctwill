@@ -29,7 +29,7 @@ pub use doctwill_parsers::{
     xls_book,
 };
 #[doc(hidden)]
-pub use doctwill_parsers::{Digest, beside, page_table, picture_titles};
+pub use doctwill_parsers::{Digest, beside, names_contents, page_table, picture_titles};
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;
 use input::{open_file, read_bytes};

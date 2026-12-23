@@ -218,6 +218,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
         while k < len(lines) and lines[k][1] <= b:
             owner[k] = key
             k += 1
+    # A list of contents that fills a unit is found apart from the text beside it, so that it hides no text and can be
+    # ranked behind it. The titles of a shorter one, alone in a unit, would come before the sections that they name.
+    lists = [list_ for list_ in packet.get("contents") or () if count_tokens(text[slice(*list_)]) >= size]
+    ends_of = [b for _, b in lists]
+    listed = [
+        (at := bisect_left(ends_of, b)) < len(lists) and lists[at][0] <= a
+        for a, b in (lines if lists else ())
+    ]
     # The first line of the table, or the heading line right above it, and the first line below the table. That heading
     # names the text below the table too.
     top, below, over = 0, len(lines), ""
@@ -545,13 +553,24 @@ def units(packet, primary=None, size=UNIT, measure=None):
         n = tokens(text[a:b])
         if i and i in (top, below):
             other = owner[i] in slide and showing() not in (None, slide[owner[i]])
-            flush()
+            # Between a list and a table, headings alone are no unit.
+            if not (listed and i == top and all(s[4] or s[5] in titles for s in current)):
+                flush()
             above = "" if other else over
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
             carry_heading(slide)
+        if (
+            current
+            and listed
+            and a < b
+            and listed[i] != listed[current[-1][5]]
+            and (listed[i] or 4 * used >= size)
+        ):
+            # A heading above a list goes with it, and its last few lines with the text below them.
+            carry_heading()
         if current and i in ends and 2 * used >= size and fits_whole(i):
             # A question and its answers start a unit, rather than being cut.
             carry_heading()

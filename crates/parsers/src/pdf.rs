@@ -72,6 +72,7 @@ mod listed;
 mod loose;
 #[path = "pdf_merged.rs"]
 mod merged;
+pub use gaps::name as names_contents;
 pub use merged::page_table;
 #[path = "pdf_outside.rs"]
 mod outside;

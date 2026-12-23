@@ -27,6 +27,8 @@ class _Place(TypedDict, total=False):
     # The blocks that excerpt_span touches, in passage order: they hold every line of the stretch that `source_ids`
     # do not. All blocks of the packet where their places are not known. It holds `source_ids`.
     excerpt_source_ids: list[str]
+    # Only where it is true: the stretch is a table of contents, a list of figures or tables or an index.
+    contents: bool
 
 
 class EmbeddingLayer(_Place):
@@ -169,6 +171,13 @@ def _relations(refs):
         yield text, ref.get("id")
 
 
+def _lists(text, span, lists, others):
+    """Whether a stretch is one of the lists, with nothing but headings above it. `others` are the places of all other
+    texts."""
+    start, end = span[0], span[0] + len(text[slice(*span)].rstrip())
+    return any(a < end <= b and not any(x < a and start < y for x, y in others) for a, b in lists)
+
+
 def embedding_layers(packet: dict) -> list[EmbeddingLayer]:
     """Project a single packet, without looking up neighboring text or running a workflow."""
     return _layers(packet if isinstance(packet, ChunkPacket) else ChunkPacket(packet), False)
@@ -275,6 +284,12 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     # stretch of the passage that it covers, while the caller still returns the same parent packet.
     for text, start, end, cited, names in pieces:
         add("detail", text, cited, [start, end], names)
+    if lists := packet.get("contents"):
+        places = [entry["span"] for entry in packet.get("evidence", ()) if "span" in entry]
+        others = [(x, y) for x, y in places if not any(a <= x and y <= b for a, b in lists)]
+        for layer in layers[0 if len(pieces) < 2 else 1 :]:
+            if "span" in layer and _lists(packet["text"], layer["span"], lists, others):
+                layer["contents"] = True
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.
     line = ""
