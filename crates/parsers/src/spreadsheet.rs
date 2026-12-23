@@ -2,6 +2,7 @@
 use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style, decoded},
+    frames::Sides,
     merged_start::{Moved, Order, put_back, uncover},
     office::sheet_title,
     room::{self, End, Gauge, Lost, Merged},
@@ -253,6 +254,17 @@ pub(super) fn styles(styles: &[calamine::Style]) -> Vec<Style> {
         .collect()
 }
 
+/// Whether cells in these styles have a line at the left and at the right.
+fn sides(styles: &[calamine::Style]) -> Sides {
+    let sides = styles.iter().map(|style| {
+        let borders = style.borders.as_ref();
+        borders.map_or((false, false), |borders| {
+            (borders.left.is_visible(), borders.right.is_visible())
+        })
+    });
+    sides.collect()
+}
+
 /// The merged areas of a sheet, and the number of those that cannot be read.
 pub(super) fn merges(
     book: &mut Book<'_>,
@@ -434,6 +446,7 @@ fn read(
     // The passages of a workbook hold its notes. Its text counts those of the cells that show.
     let mut notes = None;
     let mut noted = 0;
+    let sides = OnceCell::new();
     let sizes = OnceCell::new();
     let parts = || {
         let part = |name| visibility.get(name).map_or("", |hidden| &hidden.part);
@@ -504,6 +517,8 @@ fn read(
         // The first row with a formula that the list has no room for.
         let mut untold = None;
         let cells = usual.cells(&mut book, name, hidden)?;
+        let look = || self::sides(cells.styles());
+        hidden.frames.look(|| sides.get_or_init(look).clone());
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
