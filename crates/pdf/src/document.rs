@@ -10343,12 +10343,15 @@ impl PdfDocument {
 
                 if words.len() >= 2 {
                     // Modified by DocTwill: the area of a picture, higher than eight
-                    // lines, can reach into a title beside it. That of a title and
-                    // its picture has the whole line.
+                    // lines, can reach into a title beside it, over a part of its
+                    // height and of its words. An area drawn for words has the
+                    // whole height, that of a title and its picture all words.
                     let inside = |r: &[f32; 4], x: f32| r[0] - 1.0 <= x && x <= r[2] + 1.0;
+                    let more = 0.2 * (sy1 - sy0);
                     overlapping.retain(|(r, ..)| {
-                        let high = r[3] - r[1] > 8.0 * (sy1 - sy0);
-                        !high || words.iter().all(|w| inside(r, (w.2 + w.3) * 0.5))
+                        r[3] - r[1] <= 8.0 * (sy1 - sy0)
+                            || r[1] - more <= sy0 && sy1 <= r[3] + more
+                            || words.iter().all(|w| inside(r, (w.2 + w.3) * 0.5))
                     });
                     // Best link covering a word's midpoint, preferring the link
                     // with the largest vertical overlap on this baseline (so a
