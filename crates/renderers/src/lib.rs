@@ -98,7 +98,7 @@ pub fn table_row<'a>(
 
 mod header;
 mod look;
-pub use header::Header;
+pub use header::{Beside, Header, names_beside};
 pub use look::{Look, Looks, shows};
 
 use doctwill_core::{Document, Error, Merge, Table, TableStyle, invalid};
