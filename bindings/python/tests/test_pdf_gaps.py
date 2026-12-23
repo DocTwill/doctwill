@@ -422,6 +422,39 @@ def test_the_numbers_of_the_lines_of_a_letter_stay_apart(tmp_path):
     assert not any("\t" in line for line in tagged(tmp_path, parts))
 
 
+COLUMNS = [
+    ("The Upper Village", ["The brook runs past the", "old church and the inn."]),
+    ("The Lower Village", ["Two bridges lead to", "the market."]),
+    ("The Hills", ["No road goes there", "in the winter."]),
+]
+
+
+@pytest.mark.parametrize("below", [False, True])
+def test_columns_of_text_that_stand_close_to_contents_keep_their_order(tmp_path, below):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    top = 540 if below else TOP
+    for x, (title, text) in zip((72, 220, 390), COLUMNS):
+        canvas.setFont("Times-Bold", 14)
+        canvas.drawString(x, top, title)
+        canvas.setFont(FONT, SIZE)
+        for i, line in enumerate(text):
+            canvas.drawString(x, top - 18 - 12 * i, line)
+    y = 700 if not below else TOP
+    canvas.setFont("Times-Bold", 14)
+    canvas.drawString(LEFT, y, "Contents")
+    canvas.setFont(FONT, SIZE)
+    for i, (title, page) in enumerate(zip(TITLES, PAGES), 1):
+        canvas.drawString(LEFT, y - 4 - 16 * i, title)
+        canvas.drawRightString(RIGHT, y - 4 - 16 * i, str(page))
+    for _ in range(max(PAGES)):
+        canvas.showPage()
+    canvas.save()
+    found = [line.lstrip("# ") for line in blocks(doctwill.load(tmp_path / "a.pdf"))]
+    contents = ["Contents", *lines(TITLES, PAGES)]
+    columns = [part for title, text in COLUMNS for part in (title, " ".join(text))]
+    assert found == (contents + columns if below else columns + contents)
+
+
 def test_a_number_above_its_title_is_none_of_the_title_before_it(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont("Times-Bold", 16)

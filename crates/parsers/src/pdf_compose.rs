@@ -1145,13 +1145,13 @@ impl Composer<'_> {
         Some(from..to)
     }
 
-    /// Writes contents whose rows look like those of a table, a line for each entry, and the text
+    /// Writes contents whose rows look like those of a table, a line for each entry, and the rows
     /// above them. `own` are the rows with several fields. How many rows this takes, if they are
     /// contents.
     fn contents(&mut self, rows: &[Row], own: Range<usize>, axis: i8) -> Option<usize> {
         let (own, entries) = gaps::entries(rows, own, &self.page, axis == 0)?;
         if own.start > 0 {
-            self.text(&rows[..own.start]);
+            self.rows(&rows[..own.start], 0, axis, false);
         }
         for entry in entries {
             let mut lines: Vec<Line> = entry.title.into_iter().map(Line::new).collect();
@@ -1202,9 +1202,15 @@ impl Composer<'_> {
         let body = g.rows.split_off(g.head);
         let mut rows = columns::settle(g.rows);
         // The rows before the next table that are known to be its head.
-        let mut known = rows.len();
+        let known = rows.len();
         rows.extend(columns::settle(body));
-        if let Some(columns) = prose(&rows) {
+        self.rows(&rows, known, axis, true);
+    }
+
+    /// Writes some rows, the first ones of which are `known` to be the head of a table. `contents` tells
+    /// whether to look for contents among them.
+    fn rows(&mut self, rows: &[Row], mut known: usize, axis: i8, contents: bool) {
+        if let Some(columns) = prose(rows) {
             for column in &columns {
                 self.text(column);
             }
@@ -1214,8 +1220,8 @@ impl Composer<'_> {
         // A title of several lines makes rows of one field, which end the rows of a table. With leaders
         // such a row is an entry by itself.
         let led = |own: &Range<usize>| rows[own.clone()].iter().any(columns::leader);
-        let whole = self.fielded(&rows).filter(|own| !led(own));
-        if let Some(end) = (whole.clone()).and_then(|own| self.contents(&rows, own, axis)) {
+        let whole = self.fielded(rows).filter(|own| contents && !led(own));
+        if let Some(end) = (whole.clone()).and_then(|own| self.contents(rows, own, axis)) {
             (at, known) = (end, 0);
         }
         while let Some((from, to)) = columns::band(&rows[at + known..]) {
@@ -1233,7 +1239,7 @@ impl Composer<'_> {
                 Some((from, to))
             };
             if let Some((from, end)) = band {
-                let own = Some(from..end).filter(|own| whole.as_ref() != Some(own));
+                let own = Some(from..end).filter(|own| contents && whole.as_ref() != Some(own));
                 let own = own.map(|own| own.start - at..own.end - at);
                 if let Some(end) = own.and_then(|own| self.contents(&rows[at..], own, axis)) {
                     (at, known) = (at + end, 0);

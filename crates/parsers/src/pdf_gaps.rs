@@ -570,7 +570,7 @@ pub(super) fn entries<'r, 'a>(
             .iter()
             .flat_map(|list| Listing::new(list, all, &own).entries());
         let entries = entries.collect();
-        return Some((own, entries));
+        return Some(within(all, own, entries));
     };
     // The rows of one field next to them can be lines of the first and the last title.
     let line = |&row: &usize| all[row].cells.len() == 1;
@@ -590,7 +590,45 @@ pub(super) fn entries<'r, 'a>(
     entries.retain(|entry| entry.rows.1 >= own.start && entry.rows.0 < own.end);
     let first = entries.first()?.rows.0.min(own.start);
     let last = entries.last()?.rows.1 + 1;
-    Some((first..last.max(own.end), entries))
+    Some(within(all, first..last.max(own.end), entries))
+}
+
+/// The entries from the first number to the last one, if columns of text stand so close above or below
+/// them that they share their rows with them. Such a row has words in several fields, and one of them
+/// begins where no field of a title does.
+fn within<'r, 'a>(
+    all: &[Row],
+    own: Range<usize>,
+    mut entries: Vec<Entry<'r, 'a>>,
+) -> (Range<usize>, Vec<Entry<'r, 'a>>) {
+    let (mut first, mut last) = (own.end, own.start);
+    let mut edges: Vec<f32> = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.number.is_some()) {
+        (first, last) = (first.min(entry.rows.0), last.max(entry.rows.1 + 1));
+        edges.extend(entry.title.iter().flatten().map(|piece| piece.x0));
+    }
+    edges.sort_unstable_by(f32::total_cmp);
+    let fits = |c: &Cell| {
+        let at = edges.partition_point(|x| *x < c.x0 - c.em());
+        edges.get(at).is_some_and(|x| *x <= c.x0 + c.em())
+    };
+    let beside = |r: &Row| {
+        let texts: Vec<String> = r.cells.iter().map(paint::cell_text).collect();
+        let named = texts.last().is_some_and(|text| word(text));
+        let words = texts.iter().filter(|text| letters(text)).count();
+        words > 1 && !named && !r.cells.iter().all(fits)
+    };
+    let text = |entry: &Entry| {
+        entry.number.is_none() && all[entry.rows.0..=entry.rows.1].iter().any(beside)
+    };
+    let above = entries.iter().any(|e| e.rows.1 < first && text(e));
+    let below = entries.iter().any(|e| e.rows.0 >= last && text(e));
+    let own = Range {
+        start: if above { first } else { own.start },
+        end: if below { last } else { own.end },
+    };
+    entries.retain(|entry| own.start <= entry.rows.0 && entry.rows.1 < own.end);
+    (own, entries)
 }
 
 /// A view of a page as it will be written: contents that it has as a table, or with their numbers
