@@ -13,7 +13,7 @@ TEXT = (
 )
 
 
-def column(page, x, titles):
+def column(page, x, titles, *, centred=False):
     """A narrow column of justified text, and titles with more of it below them."""
 
     def line(words, y, full=True):
@@ -37,12 +37,22 @@ def column(page, x, titles):
 
     y = text(760)
     for title in titles:
-        y -= 25
+        y -= 13
         page.setFont("Helvetica-Bold", 11)
         for part in title:
-            page.drawString(x, y, part)
+            if centred:
+                page.drawCentredString(x + WIDTH / 2, y, part)
+            else:
+                page.drawString(x, y, part)
             y -= 12
         y = text(y - 11)
+
+
+def grid(page):
+    page.grid([60, 130, 213], [300, 320, 340])
+    page.setFont("Helvetica", SIZE)
+    for x, y, word in [(64, 326, "Post"), (134, 326, "Hours"), (64, 306, "Harbour"), (134, 306, "Twenty")]:
+        page.drawString(x, y, word)
 
 
 def painted(path, title):
@@ -50,10 +60,7 @@ def painted(path, title):
     page = canvas(path)
     for x in (60, 230, 400):
         column(page, x, [title] if x == 230 else [])
-    page.grid([60, 130, 213], [300, 320, 340])
-    page.setFont("Helvetica", SIZE)
-    for x, y, word in [(64, 326, "Post"), (134, 326, "Hours"), (64, 306, "Harbour"), (134, 306, "Twenty")]:
-        page.drawString(x, y, word)
+    grid(page)
     page.save()
     return path
 
@@ -75,4 +82,17 @@ def test_short_lines_above_a_text_stay_apart(tmp_path):
     lines = ["Book club", "Tuesday at seven", "At the home of", "Nancy Miller", "14 East Harbour Street 2b"]
     lines += ["THE OLD LIGHTHOUSE", "How it was built", "Jane Doe"]
     content = doctwill.load(painted(tmp_path / "newsletter.pdf", lines)).content
+    assert [line.strip("#* ") for line in content.splitlines() if line.strip("#* ") in lines] == lines
+
+
+def test_lines_in_the_middle_of_a_column_stay_apart(tmp_path):
+    # "Dr." has room behind the line above it, measured from the column and not from the other lines.
+    lines = ["Lectures on Sunday", "At Half Past Eleven", "The Old Boat House", "14 East Harbour Street"]
+    lines += ["THE OLD HARBOUR", "How Our Harbour Grew", "Dr. Jane Doe"]
+    page = canvas(tmp_path / "lectures.pdf")
+    for x in (35, 220, 405):
+        column(page, x, [lines, ["Books"]] if x == 220 else [["Books"], ["Boats"]], centred=True)
+    grid(page)
+    page.save()
+    content = doctwill.load(tmp_path / "lectures.pdf").content
     assert [line.strip("#* ") for line in content.splitlines() if line.strip("#* ") in lines] == lines

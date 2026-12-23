@@ -672,6 +672,22 @@ fn one_type(a: &Line, b: &Line) -> bool {
     slanted(a) == slanted(b) && !parted
 }
 
+/// The edges of the first line of the running text that follows the rest of a title, if the title stands
+/// between them and the line is wide enough to show the margins of the column. A title has larger letters
+/// than its text, or bold ones. Names above the columns of a table can be smaller than its rows, and stand
+/// beside the first of them.
+fn column_below(lines: &[Line], body: f32) -> Option<(f32, f32)> {
+    let title = &lines[0];
+    let alike =
+        |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
+    let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
+    let text = !below.bold && (below.em - body).abs() < 0.05 * body;
+    let shows = title.bold || title.em > below.em;
+    let over = title.x0 > below.x0 - title.em && title.x1 < below.x1 + title.em;
+    let wide = below.x1 - below.x0 >= 14. * body;
+    (text && shows && over && wide).then_some((below.x0, below.x1))
+}
+
 /// Whether a short field ends line `a` or begins line `b`, as in the lines of an address with its
 /// telephone number or of a form. No sentence goes on from such a field, and into one only with a
 /// small letter: the boxes for the answer can stand behind the end of a question.
@@ -1722,8 +1738,8 @@ impl Composer<'_> {
                     || a.last().ends_with('-');
                 // Its next word has no room there. A line in the middle of the column has it on both sides.
                 let title = || {
-                    let edge = self.edge_below(&lines[end..]);
-                    let edge = edge.map(|edge| edge.max(right) + (a.x0 - left).max(0.) + em);
+                    let edge = column_below(&lines[end..], self.body)
+                        .map(|(x0, x1)| x1.max(right) + (a.x0 - x0.min(left)).max(0.) + em);
                     edge.is_some_and(|edge| one_type(a, b) && continues(a, b, edge, pitch, item))
                 };
                 close =
@@ -1760,17 +1776,6 @@ impl Composer<'_> {
         }
         let last = lines.last().and_then(|line| line.pieces.last());
         self.before = last.map(|piece| (text, piece.text(), self.parts.len()));
-    }
-
-    /// Where the first line of the running text ends that follows the rest of a title, if it is wide enough
-    /// to show the margin of the column.
-    fn edge_below(&self, lines: &[Line]) -> Option<f32> {
-        let title = &lines[0];
-        let alike =
-            |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
-        let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
-        let text = !below.bold && (below.em - self.body).abs() < 0.05 * self.body;
-        (text && below.x1 - below.x0 >= 14. * self.body).then_some(below.x1)
     }
 
     /// Whether a line belongs to a program: all its letters have one width, and the first view does not
@@ -4371,6 +4376,26 @@ pub(super) mod tests {
             out.len()
         };
         assert_eq!([PIECES, PIECES + 1].map(lines), [1, 2]);
+    }
+
+    #[test]
+    fn a_text_below_a_title_shows_its_column() {
+        // The left edge, the width and the size of a title above a text of 9 points from 72 to 272.
+        let shown = |x: f32, width: f32, size: f32| {
+            let mut title = run("Universities and colleges", x, 700., width / 25., 0);
+            title.font_size = size;
+            let mut text = run("In the year from the autumn on", 72., 680., 200. / 30., 1);
+            text.font_size = 9.;
+            let (title, text) = ([title], [text]);
+            let pieces = [&title, &text].map(|runs| paint::pieces(runs).unwrap());
+            let [title, text] = &pieces;
+            let lines = [title, text].map(|pieces| Line::new(pieces.iter().collect()));
+            column_below(&lines, 9.).is_some()
+        };
+        assert!(shown(72., 150., 11.));
+        // The names above a table are smaller than its rows, or stand beside the first one.
+        assert!(!shown(72., 150., 7.));
+        assert!(!shown(300., 60., 11.));
     }
 
     #[test]
