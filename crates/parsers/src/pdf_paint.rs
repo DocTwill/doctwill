@@ -760,13 +760,14 @@ impl<'a> Piece<'a> {
         digit(first) != digit(last)
     }
 
-    /// Whether at least two of its words begin like a number.
+    /// Whether at least two of its words begin like a number or are a dash in the place of one.
     pub fn counts(&self) -> bool {
         let words = |b: &'_ Bit<'a>| b.text.split_whitespace();
         let number = |w: &&str| {
             let digit = |c: char| c.is_ascii_digit();
             w.starts_with(digit)
                 || w.starts_with(['(', '-', '−', '–', '$', '.']) && w.contains(digit)
+                || matches!(*w, "-" | "−" | "–" | "—")
         };
         self.bits
             .iter()
