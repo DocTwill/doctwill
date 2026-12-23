@@ -308,3 +308,28 @@ def test_no_blank_parts_a_link_from_the_sign_that_belongs_to_it(tmp_path, ruled)
     # Nor is a row of dots such a sign, or the ending of a name. French has a blank.
     assert "[about ships] . . . . . 5" in text
     assert "[example.org/minutes] .pdf and the French ask [pourquoi] ?" in text
+
+
+def test_an_amount_is_no_address(tmp_path):
+    # Some programs make a link of all that has a point between two signs.
+    path = tmp_path / "fees.pdf"
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    page = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 10)
+    rows = (
+        ("the fee is $4,205.00", "https://4,205.00", "$4,205.00"),
+        ("the paper doi.org.10.1136", "https://doi.org.10.1136/annals-2021", "doi.org.10.1136"),
+        ("the harbour quay.example", "https://quay.example", "quay.example"),
+        ("the lamp 192.0.2.7:8080", "http://192.0.2.7:8080/lamp", "192.0.2.7:8080"),
+    )
+    for i, (words, address, label) in enumerate(rows):
+        page.drawString(72, 700 - 40 * i, words)
+        left = 72 + page.stringWidth(words[: -len(label)], "Helvetica", 10)
+        right = 72 + page.stringWidth(words, "Helvetica", 10)
+        page.linkURL(address, (left, 697 - 40 * i, right, 709 - 40 * i))
+    page.save()
+    text = doctwill.load(path).content
+    assert "the fee is $4,205.00" in text
+    assert "the paper doi.org.10.1136" in text
+    assert "the harbour [quay.example](https://quay.example)" in text
+    assert "the lamp [192.0.2.7:8080](http://192.0.2.7:8080/lamp)" in text
