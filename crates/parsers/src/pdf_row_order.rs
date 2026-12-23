@@ -642,13 +642,25 @@ fn titles<'a>(
             rest = &rest[lines[next].0.len()..];
             parts.push(next);
         }
-        if rest.is_empty() && parts.len() > 1 && !cut(&parts) {
+        let own: Vec<_> = parts.iter().map(|&i| lines[i].1.as_str()).collect();
+        if rest.is_empty() && parts.len() > 1 && !cut(&parts) && !glued(title, &own) {
             let first = parts.iter().min().copied();
             found.extend(parts.into_iter().map(|i| (i, "")));
             found.extend(first.map(|i| (i, *title)));
         }
     }
     found
+}
+
+/// Whether a title has words in one that its lines have apart, as the names of narrow columns in large
+/// type. A word can go on in the next line, and the letters of one can stand apart.
+fn glued(title: &str, lines: &[&str]) -> bool {
+    let words = |line: &&str| {
+        let words = line.split_whitespace();
+        words.filter(|word| word.chars().nth(1).is_some()).count()
+    };
+    let shown: usize = lines.iter().map(words).sum();
+    shown > title.split_whitespace().count() + lines.len()
 }
 
 /// The titles that stand beside each other on a line of the page, each of one cell or more of it. A
@@ -1730,7 +1742,12 @@ pub(super) fn recover(
             };
             let own = || (vec![lines[at].1.as_str()], 1);
             let title = title.or_else(|| Some((alone()?, 1)));
-            let (found, count) = title.or_else(paragraphs).unwrap_or_else(own);
+            let title = title.or_else(paragraphs).filter(|(found, count)| {
+                let own: Vec<_> = lines[at..at + count].iter().map(|l| l.1.as_str()).collect();
+                let mut titles = found.iter().filter(|text| text.starts_with('#'));
+                !titles.any(|title| glued(title, &own))
+            });
+            let (found, count) = title.unwrap_or_else(own);
             at += count;
             let found = found.into_iter().filter(|text| !text.is_empty());
             for (i, paragraph) in found.enumerate() {

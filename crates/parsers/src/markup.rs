@@ -3,8 +3,10 @@ mod charset;
 mod citations;
 mod elements;
 mod html;
+mod lifted;
 mod lists;
 mod mail;
+mod nodes;
 mod rtf;
 mod shallow;
 mod sheets;
@@ -74,7 +76,7 @@ pub(crate) fn mathml(xml: &str) -> Option<String> {
 }
 
 /// Extract readable text from an inline MathML `<math>` element node.
-pub(crate) fn mathml_node(node: roxmltree::Node<'_, '_>) -> Option<String> {
+pub(crate) fn mathml_node(node: crate::tree::Node<'_, '_>) -> Option<String> {
     let mut words = Words::default();
     Node::Xml(node).text(&mut words, 0).ok()?;
     let text = words.finish();
@@ -190,8 +192,10 @@ struct Words<'a> {
     tables: Vec<Node<'a>>,
     /// How long the text was at each of them
     places: Vec<usize>,
-    /// Keep the targets of links. A cell holds its plain value.
+    /// Keep the targets of links, as the text of a paragraph does.
     links: bool,
+    /// Keep the addresses of links in the cell of a table. Without them a cell holds its plain value.
+    addresses: bool,
     /// Tell the signs around words that look different from the words of the file, for a writer that
     /// escapes these.
     marks: bool,
@@ -277,6 +281,24 @@ impl Words<'_> {
         }
     }
 
+    /// Makes a link of what was written from `begin` on. Only the first line of it is one, as no link
+    /// reaches over the end of a line. An address says nothing beside itself.
+    fn link(&mut self, begin: usize, address: &str) {
+        let text = &self.text[begin..];
+        let start = begin + text.len() - text.trim_start().len();
+        let label = self.text[start..].lines().next().unwrap_or_default();
+        let label = label.trim_end();
+        let shown = marks::words(label);
+        let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == shown;
+        if label.is_empty() || same(address) || address.strip_prefix("mailto:").is_some_and(same) {
+            return;
+        }
+        let end = start + label.len();
+        self.text
+            .insert_str(end, &marks::own(&format!("]({address})")));
+        self.text.insert_str(start, &marks::own("["));
+    }
+
     /// The text with the marks of [`scripts`] around what is raised and lowered in it.
     fn lines(self) -> String {
         tidy(&self.text)
@@ -295,7 +317,7 @@ fn tidy(text: &str) -> String {
 #[derive(Clone)]
 enum Node<'a> {
     Html(htmd::node::Node<'a>),
-    Xml(roxmltree::Node<'a, 'a>),
+    Xml(crate::tree::Node<'a, 'a>),
 }
 impl<'a> Node<'a> {
     fn tag(&self) -> &str {
@@ -343,6 +365,19 @@ impl<'a> Node<'a> {
                 unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
             }
         }
+    }
+
+    /// The parts of a hidden element that show themselves again.
+    fn lit(&self) -> Vec<Self> {
+        match self {
+            Self::Html(n) => unseen::islands(n).into_iter().map(Self::Html).collect(),
+            Self::Xml(_) => vec![],
+        }
+    }
+
+    /// Whether nothing in the element shows.
+    fn gone(&self) -> bool {
+        self.hidden() && !matches!(self, Self::Html(n) if unseen::again(n))
     }
 
     /// Whether the page gives the element no place at all. One that is only invisible leaves its
@@ -449,6 +484,11 @@ impl<'a> Node<'a> {
             _ => {}
         }
         if self.hidden() || self.copy() {
+            for (at, part) in self.lit().iter().enumerate() {
+                // Hidden words keep their place.
+                words.text.push_str(if at > 0 { " " } else { "" });
+                part.text(words, depth + 1)?;
+            }
             return Ok(());
         }
         if self.table() {
@@ -517,7 +557,7 @@ impl<'a> Node<'a> {
         if line {
             words.line();
         }
-        let begin = words.text.len();
+        let (begin, tables, mark) = (words.text.len(), words.tables.len(), words.mark);
         let (start, end) = match tag {
             "superscript" => elements::signs("sup"),
             "subscript" => elements::signs("sub"),
@@ -525,9 +565,14 @@ impl<'a> Node<'a> {
             "msqrt" => ("√(", ")"),
             "mfenced" => ("(", ")"),
             "label" => ("", " "),
-            // In XML, `s` or `q` can be the name of any field.
-            _ if matches!(self, Self::Html(_)) => elements::signs(tag),
-            _ => ("", ""),
+            _ => match self {
+                Self::Html(node) => match lifted::script(node) {
+                    Some(script) => script.marks().into(),
+                    None => elements::signs(tag),
+                },
+                // In XML, `s` or `q` can be the name of any field.
+                Self::Xml(_) => ("", ""),
+            },
         };
         words.sign(start);
         let opened = words.text.len();
@@ -546,6 +591,7 @@ impl<'a> Node<'a> {
                 child.text(words, depth + 1)?;
                 if begun && words.marked() {
                     words.text.truncate(words.mark.0);
+                    words.mark = (0, 0);
                 }
                 continue;
             }
@@ -566,10 +612,14 @@ impl<'a> Node<'a> {
         } else {
             words.sign(end);
         }
-        if let Self::Xml(n) = self
-            && depth > 0
-        {
-            xml::annotate(*n, words, begin);
+        // What stands in a list or a table inside of a link has a place of its own.
+        let whole = words.tables.len() == tables && words.mark == mark;
+        match self {
+            Self::Html(n) if tag == "a" && words.addresses && whole => {
+                elements::addressed(n, words, begin);
+            }
+            Self::Xml(n) if depth > 0 => xml::annotate(*n, words, begin),
+            _ => {}
         }
         if line && !matches!(tag, "br" | "break") && !words.marked() {
             words.text.push('\n');
@@ -675,17 +725,18 @@ impl<'a> Node<'a> {
     }
 
     /// The text of a cell or a caption, with the marks of [`scripts`] and [`marks`]. Tables inside go to
-    /// `children`.
-    fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
-        let mut words = self.words()?;
+    /// `children`. With `addresses`, links keep theirs.
+    fn cell(&self, children: &mut Vec<Self>, addresses: bool) -> Result<String> {
+        let mut words = self.words(addresses)?;
         children.append(&mut words.tables);
         Ok(words.lines())
     }
 
     /// The same as it was found, with the tables inside and their places in it.
-    fn words(&self) -> Result<Words<'a>> {
+    fn words(&self, addresses: bool) -> Result<Words<'a>> {
         let mut words = Words {
             marks: true,
+            addresses,
             ..Words::default()
         };
         self.text(&mut words, 0)?;
@@ -798,7 +849,7 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
     let mut body = vec![];
     let mut foot = vec![];
     let mut loose = vec![];
-    for item in table.children().filter(|v| !v.hidden()) {
+    for item in table.children().filter(|v| !v.gone()) {
         match item.tag() {
             "tr" | "row" => loose.push(item),
             "thead" | "tbody" | "tfoot" => {
@@ -807,7 +858,7 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
                 }
                 let rows = item
                     .children()
-                    .filter(|r| matches!(r.tag(), "row" | "tr") && !r.hidden())
+                    .filter(|r| matches!(r.tag(), "row" | "tr") && !r.gone())
                     .collect();
                 match item.tag() {
                     "thead" => head.push(rows),
@@ -830,6 +881,8 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
 trait More: Default {
     /// Whether a small list in a cell is a part of its text. A cell of a sheet has a single value.
     const LISTS: bool;
+    /// Whether the text of a cell tells where its links lead. A sheet has them beside its cells.
+    const ADDRESSES: bool;
 
     /// How the cell and the first text in it look, where that was asked.
     fn look(&self) -> Option<Look>;
@@ -837,6 +890,7 @@ trait More: Default {
 
 impl More for Option<Look> {
     const LISTS: bool = true;
+    const ADDRESSES: bool = true;
 
     fn look(&self) -> Option<Look> {
         *self
@@ -861,7 +915,7 @@ impl<T: More> Plan<T> {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.cell(&mut vec![])?;
+            plan.caption = label.cell(&mut vec![], T::ADDRESSES)?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -1024,7 +1078,7 @@ impl<T: More> Plan<T> {
                             plan.columns = plan.columns.max(new_c + vis_w);
                         } else {
                             let mut nested = vec![];
-                            let value = cell.cell(&mut nested)?;
+                            let value = cell.cell(&mut nested, false)?;
                             if !value.is_empty() || !nested.is_empty() {
                                 for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
                                     *had = true;
@@ -1056,7 +1110,7 @@ impl<T: More> Plan<T> {
         depth: usize,
         more: &mut impl FnMut(&Node, &str, &mut (usize, Around)) -> T,
     ) -> Result<(String, Vec<Self>)> {
-        let words = cell.words()?;
+        let words = cell.words(T::ADDRESSES)?;
         if words.tables.is_empty() {
             return Ok((words.lines(), vec![]));
         }

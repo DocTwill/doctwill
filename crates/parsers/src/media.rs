@@ -416,9 +416,13 @@ pub(crate) fn drawn(
     // one with words, and to find such a picture again, which then has as many bytes.
     let size = ahead.as_ref().map_or(bytes.len(), |ahead| ahead.size());
     let digest = || words.map_or_else(|| doctwill_core::sha256(bytes), |w| w.sha256.clone());
+    let dark = session.dark;
     let alike = session.drawn.get(&size);
-    let known = alike.map(|alike| (digest(), alike));
+    let known = alike.map(|alike| ((digest(), dark), alike));
     if let Some(&first) = known.as_ref().and_then(|(key, alike)| alike.get(key)) {
+        let Some(first) = first else {
+            return Ok(());
+        };
         let mut reading = out.doc.readings[first].clone();
         reading.source = source;
         reading.start_block = out.doc.blocks.len();
@@ -428,8 +432,9 @@ pub(crate) fn drawn(
         out.doc.readings.push(reading);
         return Ok(());
     }
-    let key = known.map(|(key, _)| key);
-    let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, crop) {
+    let key = known.map(|((key, _), _)| key);
+    let stand = |crop| pictures::Stand { crop, dark };
+    let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, stand(crop)) {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             Err(Error::Io(error))
         }
@@ -449,6 +454,9 @@ pub(crate) fn drawn(
         return Ok(());
     }
     let key = key.unwrap_or_else(digest);
+    // Until its text is written it is one whose words are not told, wherever it stands again.
+    let alike = session.drawn.entry(size).or_default();
+    alike.insert((key.clone(), dark), None);
     // A picture that the file draws at no size gives no text at all, and one that it crops
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
@@ -517,6 +525,8 @@ pub(crate) fn drawn(
     if out.doc.blocks.len() == start {
         return Ok(());
     }
+    // Where it stood before, it did not surely show its words.
+    session.drawn_hidden.remove(&key);
     let name = match (records, kind) {
         (false, _) => "PDF in EMF",
         (true, Format::Emf) => "EMF text records",
@@ -540,7 +550,9 @@ pub(crate) fn drawn(
         reason: None,
     });
     let alike = session.drawn.entry(size).or_default();
-    alike.insert(key, index);
+    // Told once is told for every ground.
+    alike.insert((key.clone(), !dark), Some(index));
+    alike.insert((key, dark), Some(index));
     Ok(())
 }
 

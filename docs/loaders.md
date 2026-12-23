@@ -47,7 +47,7 @@ Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit
 
 ## Streaming rows and records
 
-`Loader.rows(path)` yields lists of strings for CSV or TSV, including the first row. For a PBIX report, [stream a visible model table](powerbi.md#stored-rows) with `Loader.rows(path, table="Orders")`. Power BI nulls are `None`. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`.
+`Loader.rows(path)` yields lists of strings for CSV or TSV, including the first row. For a PBIX report, [stream a visible model table](powerbi.md#stored-rows) with `Loader.rows(path, table="Orders")`. Power BI nulls are `None`. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`. They and `read_workbook` give the values as the file holds them, also [signs that no viewer shows](ingestion.md#files-without-text), which `load()` leaves out.
 
 ~~~python
 from contextlib import closing
@@ -109,7 +109,19 @@ What the page hides is left out, and `warnings` counts it. Formulas and comments
 
 Excel takes away the quotes around fields, so tab-separated text named `.xls` is read as `csv`, without them. A file named `.tsv` keeps them.
 
-Files of other spreadsheet programs raise an error: SYLK, DIF, Gnumeric, Lotus 1-2-3 and dBase. With `xls_engine="libreoffice"` LibreOffice converts those that are named `.xls`.
+### Files of other spreadsheet programs
+
+`load()`, `ingest()` and `read_workbook()` read three more formats, also when the file has the name `.xls`:
+
+| `format` | The file | What comes out |
+| --- | --- | --- |
+| `slk` | SYLK (`.slk`, `.sylk`), one sheet as text | values with their number formats, formulas, notes, hidden rows and columns |
+| `dif` | DIF (`.dif`), one table as text | values. The format has no number formats, so a date is what the program wrote |
+| `gnumeric` | a Gnumeric workbook, packed or as plain XML | the same as from XLSX for values, number formats, merged ranges, notes, hyperlinks, hidden sheets, rows and columns |
+
+A Gnumeric file holds no results of formulas. As everywhere, DocTwill calculates nothing: `read_workbook()` lists each formula in `uncached_formulas`, and `load()` writes `[no cached result]` and the formula. Save the workbook as XLSX in Gnumeric to get the numbers. Its charts, pictures and shapes are not read, and a warning counts them.
+
+A file named `.txt` or `.csv` stays text, whatever it holds. Lotus 1-2-3 and dBase files raise an error. With `xls_engine="libreoffice"` LibreOffice converts those that are named `.xls`.
 
 ## Limits for Office and OpenDocument packages
 

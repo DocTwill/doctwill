@@ -23,7 +23,7 @@ use bytes::Bytes;
 use doctwill_core::Limits;
 use flate2::{Decompress, FlushDecompress};
 use libdeflater::Decompressor;
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr_iter, memmem};
 use office_oxide::ir::{DocumentIR, Element};
 use std::{
     collections::{HashMap, HashSet},
@@ -504,17 +504,20 @@ fn latent(styles: &[u8]) -> Option<Range<usize>> {
                 left = behind.trim_ascii_start();
                 break;
             }
-            let known = SAID.iter().position(|name| next.starts_with(name))?;
+            // Two letters tell which name it can be.
+            let letters = next.get(2..4)?;
+            let known = SAID.iter().position(|name| name[2..4] == *letters)?;
+            let value = next.strip_prefix(SAID[known])?;
             // Two of one name, or two without a space between them, are not XML.
             if next.len() == left.len() || std::mem::replace(&mut said[known], true) {
                 return None;
             }
-            let value = &next[SAID[known].len()..];
-            left = &value[memchr(b'"', value)? + 1..];
+            // Most values are one digit.
+            left = &value[value.iter().position(|b| *b == b'"')? + 1..];
         }
     }
     // None within a value either.
-    let tags = table.iter().filter(|b| **b == b'<').count();
+    let tags = memchr_iter(b'<', table).count();
     (entries > 0 && tags == entries).then_some(start..start + table.len())
 }
 
@@ -1306,6 +1309,10 @@ mod tests {
         for entries in [
             entry.repeat(2),
             format!("\r\n  {entry}\n\t<w:lsdException\n w:locked=\"0\"  />\n"),
+            entry.replace(
+                " w:uiPriority",
+                " w:semiHidden=\"1\" w:locked=\"\" w:qFormat=\"1\" w:unhideWhenUsed=\"1\" w:uiPriority",
+            ),
         ] {
             let styles = table(&entries);
             assert_eq!(read(NAME, &styles), table(&" ".repeat(entries.len())));
@@ -1329,6 +1336,11 @@ mod tests {
             &entry.replace("\" w:", "\"w:"),
             &entry.replace("w:uiPriority", "w:name"),
             &entry.replace("w:uiPriority", "w:vanish"),
+            &entry.replace("w:uiPriority", "w:uiPriorities"),
+            &entry.replace("w:uiPriority", "x:uiPriority"),
+            &entry.replace("w:uiPriority=\"9\"", "w:u"),
+            &entry.replace("w:uiPriority=\"9\"", "w:"),
+            &entry.replace("\"9\"/>", "\"9/>"),
             &entry.replace("w:uiPriority", "xmlns:w"),
             &entry.replace("w:lsdException", "w:lsdExceptions"),
             &entry.replace("/>", ">"),

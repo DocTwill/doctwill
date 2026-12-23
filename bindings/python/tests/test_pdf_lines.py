@@ -322,6 +322,31 @@ def test_words_a_blank_apart_are_no_cells(tmp_path):
         assert " ".join(day) in " ".join(re.sub("[#*]", "", out).split()), out
 
 
+@pytest.mark.parametrize("sign", ["\u00d7", "\u00b1"])
+def test_a_sign_that_joins_two_numbers_parts_no_column(tmp_path, sign):
+    """A paper sets each number and each sign of "512 × 128" as a text of its own, 0.22 em apart."""
+    rows = [("Input layer", "512", "128", "1"), ("Pooling", "256", "64", "16"), ("Fold", "128", "32", "32")]
+    rows += [
+        ("Pooling again", "64", "16", "64"),
+        ("Second fold", "64", "16", "64"),
+        ("Last layer", "8", "2", "64"),
+    ]
+    content, y = text(72, 700, "Layers") + text(200, 700, "Output shape"), 686
+    for name, *numbers in rows:
+        x = 200
+        for number in numbers:
+            for part in (sign, number) if x > 200 else (number,):
+                content += text(x, y, part)
+                x += 9 * (0.556 * len(part) if part != sign else 0.584) + 0.22 * 9
+        content += text(72, y, name)
+        y -= 14
+    for y in (710, 696, 610):
+        content += b" 72 %d 210 0.6 re f" % y
+    out = doctwill.load(page(tmp_path / "sizes.pdf", content, (400, 780))).content
+    for name, *numbers in rows:
+        assert f"| {name} | {f' {sign} '.join(numbers)} |" in out, out
+
+
 @pytest.mark.parametrize(
     ("shown", "words"),
     [

@@ -7,12 +7,14 @@ import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from itertools import groupby
 from pathlib import Path
 
+from . import _chart_parts, _join, _pdf_tables, _records, _slide_blocks, _units, structure
 from ._index import LITERAL, path_line
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
-from ._native import UnsupportedFormatError
+from ._native import UnsupportedFormatError, _cleared
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
@@ -20,6 +22,10 @@ from .layers import EmbeddingLayer, embedding_layers
 _BLANK = re.compile(r"\|[| ]*(?:\n[| :-]+(?:\n[| ]*)*)?|(?:\s|<[a-z/!][^>]*>)*")
 # What tells where a block stands: its page, slide or sheet and its part of a drawing.
 _PLACE = ("page", "page_hint", "slide", "sheet", "layout", "layer", "insert")
+# Blocks of these kinds are text and nothing else, wherever they stand.
+_PROSE = frozenset({"text", "normal"})
+# The types of the sources of blocks that a graph of a text has no short way for.
+_ELSEWHERE = frozenset({"slide", "cad"})
 
 
 @dataclass
@@ -53,6 +59,8 @@ class LayoutChunk:
     columns: list[tuple[int, int]] | None = field(default=None, kw_only=True)
     # Where each block stands in the text, [start, end), in a passage of a small table with the text beside it.
     places: dict[str, tuple[int, int]] | None = field(default=None, kw_only=True)
+    # So many lines at its start are titles and labels, in a part of a row that is too long for one passage.
+    _above: int | None = field(default=None, kw_only=True, repr=False)
 
     @property
     def layers(self) -> list[EmbeddingLayer]:
@@ -129,7 +137,9 @@ class DocumentGraph:
         for block in self.blocks:
             index = block.source.get("table_index")
             if index is None:
-                table = shown.get(block.id) if shown else None
+                if not shown:
+                    continue
+                table = shown.get(block.id)
             else:
                 table = tables[index] if index < len(tables) else None
             if table is not None:
@@ -139,6 +149,13 @@ class DocumentGraph:
         return found, blank
 
     def add(self, kind, text, source, parent=None, **attrs):
+        """Add a text of a second look at the file, which still has the signs that no viewer shows."""
+        if text and not text.isascii():
+            text = _cleared(text)
+        return self._keep(kind, text, source, parent, attrs)
+
+    def _keep(self, kind, text, source, parent, attrs):
+        """Add a text of the native document, which has lost these signs."""
         node = Block(f"{self.digest}:b{len(self.blocks) + 1}", kind, text, source, parent, attrs)
         self.blocks.append(node)
         return node.id
@@ -233,9 +250,7 @@ class DocumentGraph:
 
     def outline(self):
         """Return the document's inferred hierarchy with source positions and subtree extents."""
-        from .structure import project, sections
-
-        return sections(project(self))
+        return structure.sections(structure.project(self))
 
     def chunks(
         self,
@@ -265,9 +280,11 @@ class DocumentGraph:
         tables, blank = self._sized()
         parents = set()
         for block in self.blocks:
+            ancestor = block.parent
+            if not ancestor or ancestor in parents:
+                continue
             if not block.text or block.kind in {"footer", "header", "notes"} or block.id in blank:
                 continue
-            ancestor = block.parent
             while ancestor and ancestor not in parents:
                 parents.add(ancestor)
                 ancestor = lookup[ancestor].parent
@@ -279,10 +296,10 @@ class DocumentGraph:
             if lookup[k].text and k not in blank and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
-        # A table that the native code cuts shows the line below its title, too.
+        # A table that the native code cuts shows the lines below its title, too.
         cut = {k for k in self._lines if k in captions and tables.get(k)}
-        under = {k: lookup[self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
-        attached.update(b.id for b in under.values())
+        under = {k: [lookup[line] for line in self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
+        attached.update(b.id for between in under.values() for b in between)
         if pack_neighbors:
             titles = self._titles(captions, attached, blank, getattr(measure, "_counter", None))
             captions.update(titles)
@@ -291,15 +308,14 @@ class DocumentGraph:
         numbers = self._numbers
         if numbers is None and captions and self._ids:
             numbers = {key: number for number, key in self._ids.items()}
-        from .structure import inherited_names, naming_tables
-
         cuts = self._native is not None and self._numbers is not None
-        inherited = {} if cuts else inherited_names(self, lookup)
-        naming = naming_tables(self, lookup) if cuts else {}
+        inherited = {} if cuts else structure.inherited_names(self, lookup)
+        naming = structure.naming_tables(self, lookup) if cuts else {}
+        kinds = {b.kind for b in self.blocks}
         # Headings the drawing reader made for a sheet or a group of its objects.
         sections = {
             b.parent
-            for b in self.blocks
+            for b in (self.blocks if "cad" in kinds else ())
             if b.kind == "cad" and b.parent and lookup[b.parent].kind == "heading"
         }
         chunks = []
@@ -308,7 +324,8 @@ class DocumentGraph:
         budget = LineBudget(measure, max_size)
         # The rows of a Markdown table that lines hold, counted from one: its header is row 1.
         table_rows = []
-        previous = None
+        # What the last block shares with others in its passage, and its parent and place if it is prose.
+        previous = placed = None
 
         def flush():
             if lines:
@@ -328,8 +345,6 @@ class DocumentGraph:
             members.clear()
             table_rows.clear()
 
-        from itertools import groupby
-
         def ordered():
             for grid_id, group in groupby(self.blocks, key=lambda b: b.parent if b.kind == "row" else None):
                 if grid_id is None:
@@ -346,10 +361,6 @@ class DocumentGraph:
                 for chunk in _row_chunks(lookup[grid_id], group, max_size, measure, pack_rows):
                     chunk.index = len(chunks)
                     chunks.append(chunk)
-
-        from . import _records
-        from ._chart_parts import cut as cut_chart
-        from ._units import UNIT
 
         # The heading path of each parent, as far as it fits: the blocks of a section share it.
         paths = {}
@@ -391,7 +402,9 @@ class DocumentGraph:
                 from .ingestion import _Tokens
 
                 by_line = _Tokens()
-            room, counted = (min(max_size, UNIT), by_line) if pack_neighbors else (max_size, measure)
+            if not records:
+                return
+            room, counted = (min(max_size, _units.UNIT), by_line) if pack_neighbors else (max_size, measure)
             for text, refs, view in _records.passages(records, room, room, counted, pack_neighbors):
                 parts = [text] if measure(text) <= max_size else list(_split(text, "", max_size, measure))
                 for part in parts:
@@ -403,8 +416,24 @@ class DocumentGraph:
                     chunks.append(chunk)
             records.clear()
 
-        for b in ordered() if any(b.kind == "row" for b in self.blocks) else self.blocks:
+        for b in ordered() if "row" in kinds else self.blocks:
             if _kinds and b.kind not in _kinds:
+                continue
+            place = (b.parent, tuple(map(b.source.get, _PLACE))) if b.kind in _PROSE else None
+            if (
+                lines
+                and place is not None
+                and placed == place
+                and b.text
+                and b.id not in attached
+                and b.id not in captions
+                and "level" not in b.attributes
+                and not (sections or records)
+                and budget.fits(lines, b.text)
+            ):
+                # Most blocks are text that goes on where the passage stands.
+                lines.append(b.text)
+                members.append(b)
                 continue
             # Ingestion includes the whole binding on the procedure itself. Keep
             # the separate control node for callers traversing the layout graph.
@@ -471,15 +500,15 @@ class DocumentGraph:
             if (
                 key != previous
                 or isolate
-                or (helper and lines and by_line and by_line("\n".join([*lines, b.text])) > UNIT)
+                or (helper and lines and by_line and by_line("\n".join([*lines, b.text])) > _units.UNIT)
             ):
                 flush()
-            previous = key
+            previous, placed = key, place
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
             if tables.get(b.id) and (b.kind == "table" or b.id in captions):
-                title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
+                title = [t for t in (captions.get(b.id), *under.get(b.id, ())) if t]
                 names = naming.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
                 # What the first part shows from above the table needs no passage of its own.
@@ -526,7 +555,7 @@ class DocumentGraph:
                 self._headings.add(text.split("\n", 1)[0])
             if b.kind == "chart" and measure(f"{heading}\n{text}") > max_size:
                 flush()
-                for part in cut_chart(text, heading, max_size, measure):
+                for part in _chart_parts.cut(text, heading, max_size, measure):
                     chunks.append(LayoutChunk(part, [b.id], [b.source], b.parent, len(chunks)))
                 continue
             # Keep merged ranges whole even where they span many visual rows.
@@ -637,17 +666,13 @@ class DocumentGraph:
         flush_records()
         flush()
         if pack_neighbors:
-            from ._join import join
-
-            chunks = join(self, chunks, max_size, measure)
+            chunks = _join.join(self, chunks, max_size, measure)
         if _kinds and "procedure" in _kinds:
             from ._workflows import macro_index
 
             macro_index(chunks, lookup, measure, max_size)
         if graph_aided or index_titles:
-            from .structure import enrich
-
-            return enrich(self, chunks, max_size, measure, index_titles=index_titles)
+            return structure.enrich(self, chunks, max_size, measure, index_titles=index_titles)
         return chunks
 
     def _titles(self, captions, attached, blank, counter=None):
@@ -655,7 +680,9 @@ class DocumentGraph:
         says what the table shows, so each part of the table repeats it as a caption. A small table takes the text
         beside it as a whole (`_beside`). The text of a note belongs to the text above it. `blank` holds the IDs of the
         tables without text, and `counter` counts the tokens of this document."""
-        from ._pdf_tables import near
+        found, before = {}, None
+        if all(b.kind != "table" or b.id in captions for b in self.blocks):
+            return found
         from ._units import _WIDEST, FEW, UNIT, count_tokens
 
         def shorter(text, most):
@@ -667,11 +694,8 @@ class DocumentGraph:
 
         def above(line, table):
             boxes = line.get("bbox_pt"), table.get("bbox_pt")
-            return not all(boxes) or (boxes[0][1] <= boxes[1][1] and near(*boxes))
+            return not all(boxes) or (boxes[0][1] <= boxes[1][1] and _pdf_tables.near(*boxes))
 
-        found, before = {}, None
-        if all(b.kind != "table" or b.id in captions for b in self.blocks):
-            return found
         for b in self.blocks:
             if not b.text or b.kind in {"footer", "header", "notes"} or b.id in blank:
                 continue
@@ -715,11 +739,13 @@ class DocumentGraph:
         counter, unit = getattr(measure, "_counter", None), getattr(measure, "_unit", 0)
         parts = native._table_passages(index, max_size, lead, count, counter, unit=unit, **beside)
         chunks = []
-        for text, above, rows, places, columns in parts:
+        for text, above, rows, places, columns, lines in parts:
             refs = [lookup[ids[i]] for i in above if i in ids]
             source = {**b.source, **(dict(zip(("row", "last_row"), places, strict=True)) if places else {})}
             keys, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
-            chunks.append(LayoutChunk(text, keys, sources, b.parent, 0, rows=rows, columns=columns))
+            chunks.append(
+                LayoutChunk(text, keys, sources, b.parent, 0, rows=rows, columns=columns, _above=lines)
+            )
         return chunks
 
 
@@ -733,11 +759,15 @@ _LONGEST_SCRIPT = 256
 
 
 def _boundary(text, end):
-    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
-    but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An exponent
-    stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
+    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word or line of a
+    cell there, but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An
+    exponent stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
     half = end // 2
     space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
+    line = text.rfind("<br>", half, end + 3)
+    if line > 0:
+        # The mark behind the last line can reach over the end.
+        space = max(space, line + 3 if line + 4 <= end else line - 1)
     end = space + 1 if space >= 0 else end
     if text.find("](", half, end + _LONGEST_LINK) >= 0:
         for link in _LINK.finditer(text, half, end + _LONGEST_LINK):
@@ -886,9 +916,9 @@ def _field_runs(blocks):
 
     for i, kind, _, source, text in blocks:
         pair = None
-        if kind == "text":
+        # A field ends with its number, and few lines of prose do.
+        if kind == "text" and text[-1:] != "." and not text[-1:].isalpha():
             text = text.strip()
-            # A field ends with its number, and few lines of prose do.
             if text[-1:].isdecimal() or text.endswith((",", "%")):
                 pair = _NUMERIC_FIELD.fullmatch(text)
         if not pair:
@@ -904,29 +934,27 @@ def _field_runs(blocks):
     return matches
 
 
-def _native_graph(graph, path, ocr, native=None, notes=()):
-    from doctwill import Loader
-    from doctwill import UnsupportedFormatError as NativeUnsupported
+def _native_graph(graph, path, ocr, native=None, notes=(), meta=None):
+    if native is None:
+        from doctwill import Loader
 
-    from ._slide_blocks import aside, whole_charts
-    from .structure import Lines, is_entry
-
-    try:
-        doc = native if native is not None else Loader(ocr=ocr).load(path)
-    except NativeUnsupported as exc:
-        raise UnsupportedFormatError(f"No layout reader for {path.suffix}") from exc
+        try:
+            native = Loader(ocr=ocr).load(path)
+        except UnsupportedFormatError as exc:
+            raise UnsupportedFormatError(f"No layout reader for {path.suffix}") from exc
+    doc = native
     graph.warnings.extend(doc.warnings)
-    meta = doc.metadata
+    meta = doc.metadata if meta is None else meta
     stack = []
     graph._native, graph._ids, graph._tables = doc, {}, doc._table_layout()
     # A table is known by the block that it begins with.
     records = {table["start_block"]: n for n, table in enumerate(graph._tables)}
     table_ids = {}
-    blocks = whole_charts(doc._compat_blocks(plain=True), meta)
-    if away := aside(meta):
+    blocks = _slide_blocks.whole_charts(doc._compat_blocks(plain=True), meta)
+    if away := _slide_blocks.aside(meta):
         blocks = [block for block in blocks if block[0] not in away]
     fields = _field_runs(blocks)
-    lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
+    lines = structure.Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
     # The notes of cells follow the text of all sheets, each below the title of its own.
@@ -936,7 +964,19 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     spoken = [] if noted else list(reversed(notes))
     # The title of a slide heads all of its text, also what stands before it, and nothing of the next slide.
     slide, untitled = None, []
+    ids, nodes = graph._ids, graph.blocks
     for place, (index, kind, level, source, text) in enumerate(blocks):
+        if (
+            kind == "text"
+            and slide is None
+            and not (spoken or read or fields)
+            and (len(text) > 140 or text[:1].isalpha() and not structure.begins(text))
+            and source["type"] not in _ELSEWHERE
+        ):
+            # Most blocks of a text are nothing of all that is asked below.
+            ids[index] = bid = f"{graph.digest}:b{len(nodes) + 1}"
+            nodes.append(Block(bid, kind, text, source, stack[-1][1] if stack else None, {}))
+            continue
         if source.get("slide") != slide:
             slide, untitled = source.get("slide"), []
             stack.clear()
@@ -955,7 +995,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             and len(text) <= 140
             and (marker := _SECTION.match(text.strip()))
             and not lines.joined(place)
-            and not is_entry(text)
+            and not structure.is_entry(text)
         ):
             kind = "heading"
             unit = marker.group().lower()
@@ -980,7 +1020,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             attrs["parent_cell"] = table.get("parent_cell")
             if _unnamed(table):
                 attrs["unnamed"] = True
-        bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
+        bid = graph._keep(kind, text, source, stack[-1][1] if stack else None, attrs)
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
@@ -1011,8 +1051,6 @@ def _parallel_sections(items):
     A grid of short labels and values must keep its row order. This linear pass
     also handles pages above the native geometric splitter's unit limit.
     """
-    from itertools import groupby
-
     ordered = []
     for _, page in groupby(items, key=lambda item: item["page"]):
         page = list(page)
@@ -1093,32 +1131,30 @@ def _unnamed(table):
     return not table["header_rows"] and table["header_table"] is None and not table["repeats"]
 
 
-def _pages(graph, path, ocr, native=None):
-    from doctwill import Loader
-    from doctwill.compat import UnifiedDocumentLoader, as_document
-
-    from ._native import _page_table
+def _pages(graph, path, ocr, native=None, meta=None):
+    from doctwill import compat
 
     pdf = path.suffix.lower() == ".pdf"
     if native is not None:
         # As with a deck, a graph that was read by itself cuts the text of its tables.
         graph._native, graph._ids, graph._numbers, graph._shown = native, {}, {}, {}
-    if native is None and pdf and ocr is None:
+    elif pdf and ocr is None:
+        from doctwill import Loader
+
         native = Loader(image_references=True).load(path)
-    elif native is None:
-        loader = UnifiedDocumentLoader(ocr_provider=ocr)
+    else:
+        loader = compat.UnifiedDocumentLoader(ocr_provider=ocr)
         native = loader.load(path, extract_images=True, ocr_images=ocr is not None).native
-    doc = as_document(native, plain=True)
+    meta = native.metadata if meta is None else meta
     ids = {}
-    if not pdf and doc.metadata.extra.get("incomplete"):
-        graph.warnings.extend(doc.metadata.extra["warnings"])
-    result = {"content": doc.json_content}
+    if not pdf and meta.get("incomplete"):
+        graph.warnings.extend(native.warnings)
     graph._tables = tables = native._table_layout()
     stack = []
     last = None
     # The places of the last texts of a PDF page.
     place, near = None, deque(maxlen=_BESIDE)
-    items = result["content"]
+    items = compat.items_of(native, meta, tables)
     if pdf:
         items = _parallel_sections(items)
     for item in items:
@@ -1153,11 +1189,13 @@ def _pages(graph, path, ocr, native=None):
             pdf and kind == "table" and table is None and graph._numbers is not None and "reading" not in loc
         )
         if shown and all(line.startswith("|") for line in text.split("\n")):
+            from ._native import _page_table
+
             table = next(iter(_page_table(text)._table_layout()), None)
         attrs = {"unnamed": True} if table and _unnamed(table) else {}
         if kind == "heading":
             attrs["level"] = level
-        block = graph.add(kind, text, loc, above[0].id if above else None, **attrs)
+        block = graph._keep(kind, text, loc, above[0].id if above else None, attrs)
         if table and "table_index" not in loc:
             graph._shown[block] = table
         if graph._numbers is not None:
@@ -1189,8 +1227,8 @@ def _pages(graph, path, ocr, native=None):
         captions(graph)
         connect(
             graph,
-            getattr(doc.metadata, "table_continuations", ()),
-            getattr(doc.metadata, "table_parts", ()),
+            meta.get("table_continuations", ()),
+            meta.get("table_parts", ()),
         )
     else:
         _link_titles(graph, native, ids)
@@ -1200,11 +1238,11 @@ def _link_titles(graph, native, ids):
     """Give each table and picture its title. Which one that is, above it or below, the reader tells from all
     titles of the document."""
     graph._lines = {}
-    for shown, title, line in native._titles():
+    for shown, title, between in native._titles():
         if shown in ids and title in ids:
             graph.link(ids[shown], "caption", ids[title])
-            if line in ids:
-                graph._lines[ids[shown]] = ids[line]
+            if between := [ids[line] for line in between if line in ids]:
+                graph._lines[ids[shown]] = between
 
 
 def _word_pages(graph, path):

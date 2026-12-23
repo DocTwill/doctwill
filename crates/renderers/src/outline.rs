@@ -1,15 +1,17 @@
 //! The blocks of a document read back into places and items for the HTML, XML
 //! and text writers. The Markdown stays the one rendering of record: this only
-//! reads what it says, so every output shows the same words in the same order.
+//! reads what it says, so every output shows the same words in the same order. Only a table in a cell
+//! of another one stands behind that one in Markdown, and in its cell in HTML and XML.
 use crate::definitions::Definitions;
 use crate::inline::{self, Marks, Span};
 use doctwill_core::{
-    Block, Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described,
-    scripts,
+    Block, Document, Format, Kind, Result, Source, comments::Comments, plain::described, scripts,
 };
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::mem;
+use std::ops::Range;
 
 /// The page, sheet, slide or drawing layout a block belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,8 +105,8 @@ pub enum Item<'a> {
     },
     Table(Grid<'a>),
     Code {
-        language: &'a str,
-        text: &'a str,
+        language: Cow<'a, str>,
+        text: Cow<'a, str>,
         place: Option<usize>,
     },
     Figure {
@@ -113,15 +115,67 @@ pub enum Item<'a> {
     },
 }
 
+impl Item<'_> {
+    /// The same item with a text of its own.
+    fn owned(self) -> Item<'static> {
+        let spans = inline::owned;
+        match self {
+            Item::Heading {
+                level,
+                spans: words,
+            } => Item::Heading {
+                level,
+                spans: spans(words),
+            },
+            Item::Paragraph {
+                role, spans: words, ..
+            } => Item::Paragraph {
+                role,
+                spans: spans(words),
+                object: None,
+            },
+            Item::List { ordered, entries } => Item::List {
+                ordered,
+                entries: entries.into_iter().map(Entry::owned).collect(),
+            },
+            Item::Table(grid) => Item::Table(grid.owned()),
+            Item::Code {
+                language,
+                text,
+                place,
+            } => Item::Code {
+                language: language.into_owned().into(),
+                text: text.into_owned().into(),
+                place,
+            },
+            Item::Figure { spans: words, size } => Item::Figure {
+                spans: spans(words),
+                size,
+            },
+        }
+    }
+}
+
 /// The number of an entry, also as the file writes it: `12` and `)`.
-type Number<'a> = (u64, &'a str, &'a str);
+type Number<'a> = (u64, Cow<'a, str>, char);
 
 #[derive(Debug)]
 pub struct Entry<'a> {
     pub number: Option<Number<'a>>,
     pub spans: Vec<Span<'a>>,
-    /// Lists nested in this entry.
-    pub lists: Vec<Item<'a>>,
+    /// What stands below its words and still belongs to it: lists, paragraphs, code and tables.
+    pub below: Vec<Item<'a>>,
+}
+
+impl Entry<'_> {
+    fn owned(self) -> Entry<'static> {
+        let number = self.number;
+        Entry {
+            number: number.map(|(value, digits, sign)| (value, digits.into_owned().into(), sign)),
+            spans: inline::owned(self.spans),
+            below: self.below.into_iter().map(Item::owned).collect(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -151,6 +205,36 @@ pub struct Cell<'a> {
     pub address: Option<String>,
     pub formula: Option<&'a str>,
     pub spans: Vec<Span<'a>>,
+    /// The tables that stand in it, each below its caption.
+    pub items: Vec<Item<'a>>,
+}
+
+/// Tables stand in cells of each other down to this depth. The writers call themselves for each step.
+const DEEPEST: usize = 32;
+
+impl Grid<'_> {
+    fn owned(self) -> Grid<'static> {
+        let cell = |cell: Cell<'_>| Cell {
+            column: cell.column,
+            rowspan: cell.rowspan,
+            colspan: cell.colspan,
+            address: cell.address,
+            formula: None,
+            spans: inline::owned(cell.spans),
+            items: cell.items.into_iter().map(Item::owned).collect(),
+        };
+        let row = |row: Row<'_>| Row {
+            number: row.number,
+            header: row.header,
+            cells: row.cells.into_iter().map(cell).collect(),
+        };
+        Grid {
+            range: None,
+            columns: self.columns,
+            object: None,
+            rows: self.rows.into_iter().map(row).collect(),
+        }
+    }
 }
 
 /// The items of one place, in reading order.
@@ -181,8 +265,13 @@ pub fn marks(format: Format) -> Marks {
     }
 }
 
-/// Read the document place by place and hand each place to `emit`.
-pub fn walk<'a>(doc: &'a Document, mut emit: impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
+/// Read the document place by place and hand each place to `emit`. With `inside`, a table in a cell of
+/// another one stands in that cell.
+pub fn walk<'a>(
+    doc: &'a Document,
+    inside: bool,
+    mut emit: impl FnMut(Part<'a>) -> Result<()>,
+) -> Result<()> {
     let mut walker = Walker::new(doc);
     let mut starts: Vec<(usize, usize)> = doc
         .tables
@@ -197,12 +286,16 @@ pub fn walk<'a>(doc: &'a Document, mut emit: impl FnMut(Part<'a>) -> Result<()>)
         if next_table < starts.len() && starts[next_table].0 <= i {
             // A table and any table that begins inside it, each in full.
             let mut end = i;
-            while next_table < starts.len() && starts[next_table].0 <= end.max(i) {
-                let table = &doc.tables[starts[next_table].1];
-                walker.table(table, &mut emit)?;
-                end = end.max(table.end_block);
+            while let Some(&(start, number)) = starts.get(next_table) {
+                let above = end.max(i)..start;
+                if !above.is_empty() && !(inside && walker.captioned(above.clone(), number)) {
+                    break;
+                }
+                walker.table(number, above, inside, &mut emit)?;
+                end = end.max(doc.tables[number].end_block);
                 next_table += 1;
             }
+            walker.close_tables();
             i = end.max(i + 1);
             continue;
         }
@@ -223,7 +316,9 @@ struct Walker<'a> {
     /// Lines of a pipe table being read, and whether a table block wrote them.
     pipes: Vec<(usize, usize, Option<usize>)>,
     pipes_are_table: bool,
-    code: Option<(usize, usize)>,
+    /// The last table of the text and those in its cells, in their order.
+    tables: Vec<Inner<'a>>,
+    coding: Option<(usize, usize)>,
     /// The page on which a row of backticks began code that has not ended.
     fenced: Option<usize>,
     /// The end of the last line read, to tell a continued paragraph from a new one.
@@ -242,8 +337,21 @@ struct Run<'a> {
     object: Option<Object<'a>>,
 }
 
+struct Inner<'a> {
+    /// Its place in `Document.tables`.
+    number: usize,
+    captions: Vec<Item<'a>>,
+    grid: Grid<'a>,
+    /// The place of the table around it in `Walker::tables`, and its row and cell there.
+    cell: Option<[usize; 3]>,
+    depth: usize,
+}
+
 struct Level<'a> {
     indent: usize,
+    /// The column in which the words of its last entry begin. What begins there or further in, below
+    /// these words, is part of the entry.
+    inside: usize,
     ordered: bool,
     entries: Vec<Entry<'a>>,
     /// The entry still growing: its number and text range.
@@ -275,7 +383,8 @@ impl<'a> Walker<'a> {
             lists: Vec::new(),
             pipes: Vec::new(),
             pipes_are_table: false,
-            code: None,
+            tables: Vec::new(),
+            coding: None,
             fenced: None,
             last: usize::MAX,
             comments: file.map(Comments::new),
@@ -362,19 +471,21 @@ impl<'a> Walker<'a> {
 
     fn close_paragraph(&mut self) {
         if let Some(run) = self.paragraph.take() {
-            let doc = self.doc;
-            let text = &doc.content[run.start..run.end];
-            let before = &doc.content[..run.start];
-            let indented = before.ends_with('\t') || before.ends_with("    ");
-            let spans = match run.object {
-                Some(_) => inline::spans(text, self.typed()),
-                // Such a line is code for a viewer, which shows the comments in it.
-                None if self.marks == Marks::Person && indented => {
-                    inline::spans(text, Marks::Markdown)
-                }
-                None => self.spans(text),
+            let content = &self.doc.content;
+            // Such a line is code for a viewer, which shows the comments in it.
+            let inside = self.lists.last().map_or(0, |list| list.inside);
+            let code = self.marks == Marks::Person && self.column(run.start) >= inside + 4;
+            let marks = match run.object {
+                Some(_) => self.typed(),
+                None if code => Marks::Markdown,
+                None => self.marks,
             };
-            self.items.push(Item::Paragraph {
+            let definitions = self.definitions.as_ref();
+            let spans = match at_margin(content, run.start, run.end) {
+                Some(text) => inline::owned(spans(&text, marks, definitions)),
+                None => spans(&content[run.start..run.end], marks, definitions),
+            };
+            self.push(Item::Paragraph {
                 role: Role::Plain,
                 spans,
                 object: run.object,
@@ -383,9 +494,50 @@ impl<'a> Walker<'a> {
     }
 
     fn close_code(&mut self) {
-        if let Some((start, end)) = self.code.take() {
-            let doc = self.doc;
-            fenced(&doc.content[start..end], None, "", &mut self.items);
+        if let Some((mut start, end)) = self.coding.take() {
+            let content = &self.doc.content;
+            let text = content[start..end].trim_start_matches(' ');
+            // The lines between two fences stand as far in as the first one does.
+            if text.starts_with("```") || text.starts_with("~~~") {
+                start = end - text.len();
+            }
+            match at_margin(content, start, end) {
+                Some(text) => {
+                    let mut items = Vec::new();
+                    fenced(&text, None, "", &mut items);
+                    items.into_iter().for_each(|item| self.push(item.owned()));
+                }
+                None => self.code(&content[start..end]),
+            }
+        }
+    }
+
+    /// Adds the blocks of code in a text.
+    fn code(&mut self, text: &'a str) {
+        let mut items = Vec::new();
+        fenced(text, None, "", &mut items);
+        items.into_iter().for_each(|item| self.push(item));
+    }
+
+    /// Adds an item, to the entry of a list that is still open or to the place.
+    fn push(&mut self, item: Item<'a>) {
+        match self.lists.last_mut().and_then(|l| l.entries.last_mut()) {
+            Some(entry) => entry.below.push(item),
+            None => self.items.push(item),
+        }
+    }
+
+    /// Ends the lists that something in this column is no part of. What stands below the words of an
+    /// entry, and not further out than they, belongs to it.
+    fn within(&mut self, column: usize) {
+        self.close_paragraph();
+        self.close_pipes();
+        self.close_code();
+        while self.lists.last().is_some_and(|list| column < list.inside) {
+            self.pop_list();
+        }
+        if let Some(level) = self.lists.last_mut() {
+            close_entry(level, self.doc, self.marks, self.definitions.as_ref());
         }
     }
 
@@ -433,13 +585,13 @@ impl<'a> Walker<'a> {
         }
         match kind {
             Kind::Heading => {
-                self.close();
+                self.within(self.column(block.start));
                 let title = heading_text(text);
                 let level = block
                     .level
                     .unwrap_or_else(|| (text.len() - text.trim_start_matches('#').len()) as u8)
                     .clamp(1, 6);
-                self.items.push(Item::Heading {
+                self.push(Item::Heading {
                     level,
                     spans: self.spans(title),
                 });
@@ -482,10 +634,8 @@ impl<'a> Walker<'a> {
             }
             Kind::Table | Kind::TableHeader | Kind::TableRow => {
                 // Rows outside any recorded table: a PDF grid or rows on their own.
-                self.close_paragraph();
-                self.close_lists();
                 if !self.pipes_are_table || block.kind != Kind::TableRow {
-                    self.close_pipes();
+                    self.within(self.column(block.start));
                 }
                 self.pipes_are_table = true;
                 let number = row_number(&block.source);
@@ -501,19 +651,19 @@ impl<'a> Walker<'a> {
                 }
             }
             Kind::Code => {
-                self.close_paragraph();
-                self.close_lists();
-                self.close_pipes();
+                if self.coding.is_none() {
+                    self.within(self.column(block.start));
+                }
                 // Words above a listing in the same block.
                 if block.kind == Kind::Code
                     && let Some(text) = doc.unescaped.get(&index)
                 {
                     self.close_code();
-                    fenced(text, None, "", &mut self.items);
+                    self.code(text);
                     self.last = block.end;
                     return Ok(());
                 }
-                self.code = Some(match self.code {
+                self.coding = Some(match self.coding {
                     Some((start, _)) => (start, block.end),
                     None => (block.start, block.end),
                 });
@@ -529,8 +679,8 @@ impl<'a> Walker<'a> {
                 fenced(text, place, "json", &mut self.items);
             }
             Kind::Image => {
-                self.close();
-                self.items.push(match described(text) {
+                self.within(self.column(block.start));
+                self.push(match described(text) {
                     // The sign of a picture holds the words themselves, without marks.
                     Some(words) => Item::Figure {
                         spans: inline::spans(words, Marks::None),
@@ -567,14 +717,30 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
+    /// The column in which the text at `start` begins, counted from the start of its line. A tab reaches to
+    /// the next fourth column.
+    fn column(&self, start: usize) -> usize {
+        let content = &self.doc.content;
+        let blank = |c: char| matches!(c, ' ' | '\t');
+        let before = content[..start].trim_end_matches(blank).len();
+        let text = &content[start..];
+        let words = start + text.len() - text.trim_start_matches(blank).len();
+        match before == 0 || content.as_bytes()[before - 1] == b'\n' {
+            true => columns(&content[before..words], 0),
+            false => 0,
+        }
+    }
+
     /// One line of a text block: a list entry, a quote, a row of a pipe table,
     /// or part of a paragraph. `start..end` is the line without its line break.
     fn line(&mut self, start: usize, end: usize, object: Option<Object<'a>>) {
         let doc = self.doc;
         let content = &doc.content;
-        let joined = self.last != usize::MAX && content.get(self.last..start) == Some("\n");
-        // Two blanks before the end of a line: only the line ends there.
-        let broken = joined && content[..self.last].ends_with("  ");
+        let gap = content.get(self.last..start).unwrap_or_default();
+        let joined = gap.trim_start_matches(' ') == "\n";
+        // Two blanks before the end of a line: only the line ends there. They can stand between two
+        // blocks, because each line of an HTML file is one.
+        let broken = joined && (gap.len() > 2 || content[..self.last].ends_with("  "));
         self.last = end;
         let text = &content[start..end];
         let trimmed = text.trim_start();
@@ -590,41 +756,43 @@ impl<'a> Walker<'a> {
             && trimmed.trim_end().ends_with('|')
             && trimmed.trim_end().len() > 1
         {
-            self.close_paragraph();
-            self.close_lists();
-            if !joined || self.pipes_are_table {
-                self.close_pipes();
+            if !joined || self.pipes_are_table || self.pipes.is_empty() {
+                self.within(self.column(start));
             }
             self.pipes.push((start, end, None));
             return;
         }
         self.close_pipes();
         // A number that is held back goes on with a list, or it begins a paragraph.
-        let begins = !joined || (!broken && !self.lists.is_empty());
+        let below = self.paragraph.is_none() && !self.lists.is_empty();
+        let begins = !joined || (!broken && below);
         if object.is_none()
             && let Some((number, offset)) = list_marker(trimmed, markdown)
                 .or_else(|| self.held_number(trimmed).filter(|_| begins))
         {
             self.close_paragraph();
+            let column = self.column(start);
             let (mut number, mut from) = (number, indent + offset);
-            let mut at = indent;
+            let mut at = column;
+            let mut inside = columns(&text[indent..from], column);
             // An item can begin with the first item of another list: `- - one`.
             while markdown
                 && self.lists.len() < 16
                 && let Some((next, offset)) = list_marker(&text[from..], markdown)
             {
-                self.entry(at, number, start + from, start + from);
-                (at, number, from) = (from, next, from + offset);
+                self.entry(at, inside, number, start + from, start + from);
+                at = inside;
+                inside = columns(&text[from..from + offset], inside);
+                (number, from) = (next, from + offset);
             }
-            self.entry(at, number, start + from, end);
+            self.entry(at, inside, number, start + from, end);
             return;
         }
         if markdown && object.is_none() {
             if let Some(rest) = trimmed.strip_prefix('>') {
-                self.close_paragraph();
-                self.close_lists();
+                self.within(self.column(start));
                 let body = rest.trim();
-                self.items.push(Item::Paragraph {
+                self.push(Item::Paragraph {
                     role: Role::Quote,
                     spans: self.spans(body),
                     object: None,
@@ -632,27 +800,27 @@ impl<'a> Walker<'a> {
                 return;
             }
             if rule(trimmed) {
-                self.close_paragraph();
-                self.close_lists();
+                self.within(self.column(start));
                 return;
             }
-            // Below the first line of an item a heading is no block of its own. Further in it is code.
-            let inside = self.lists.last().map_or(0, |list| list.indent + 2);
-            if indent < inside + 4
+            // Four columns further in than the words of its item it is code.
+            let column = self.column(start);
+            let inside = self.lists.last().map_or(0, |list| list.inside);
+            if column < inside + 4
                 && let Some((level, title)) = titled(trimmed)
             {
-                self.close_paragraph();
-                self.close_lists();
-                self.items.push(Item::Heading {
+                self.within(column);
+                self.push(Item::Heading {
                     level,
                     spans: self.spans(title),
                 });
                 return;
             }
         }
-        // An indented line right below a list entry continues it, and so does one behind a line break.
+        // An indented line right below a list entry continues it, and so does one behind a line break. In a
+        // Markdown file every such line does.
         if joined
-            && (indent > 0 || broken)
+            && (indent > 0 || broken || self.marks == Marks::Person)
             && object.is_none()
             && let Some(level) = self.lists.last_mut()
             && let Some(open) = &mut level.open
@@ -660,11 +828,10 @@ impl<'a> Walker<'a> {
             open.2 = end;
             return;
         }
-        self.close_lists();
         match &mut self.paragraph {
             Some(run) if joined && run.object.is_none() && object.is_none() => run.end = end,
             _ => {
-                self.close_paragraph();
+                self.within(self.column(start));
                 self.paragraph = Some(Run {
                     start: start + indent,
                     end,
@@ -693,44 +860,46 @@ impl<'a> Walker<'a> {
         let date = begins.len() < body.len() && begins.starts_with(['.', ')']);
         let item = (1..=3).contains(&digits) && body.len() < text.len() && !body.is_empty();
         (item && !date).then_some(())?;
-        let number = (line[..digits].parse().ok()?, &line[..digits], &rest[..1]);
+        let sign = rest.chars().next()?;
+        let number = (line[..digits].parse().ok()?, line[..digits].into(), sign);
         Some((Some(number), line.len() - body.len()))
     }
 
-    fn entry(&mut self, indent: usize, number: Option<Number<'a>>, start: usize, end: usize) {
+    /// Begins an entry with the text `start..end`. Its marker stands in the column `indent`, its words begin
+    /// in the column `inside`.
+    fn entry(
+        &mut self,
+        indent: usize,
+        inside: usize,
+        number: Option<Number<'a>>,
+        start: usize,
+        end: usize,
+    ) {
         let ordered = number.is_some();
         while self.lists.len() > 1 && self.lists.last().is_some_and(|l| indent < l.indent) {
             self.pop_list();
         }
+        // The other kind of list at this depth ends the one before.
+        while (self.lists.last()).is_some_and(|l| indent < l.indent + 2 && l.ordered != ordered) {
+            self.pop_list();
+        }
         let open = Some((number, start, end));
         let (doc, marks, definitions) = (self.doc, self.marks, self.definitions.as_ref());
-        match self.lists.last_mut() {
-            None => self.lists.push(Level {
-                indent,
-                ordered,
-                entries: Vec::new(),
-                open,
-            }),
-            // Deeper: a list inside the open entry.
-            Some(level) if indent >= level.indent + 2 => {
-                close_entry(level, doc, marks, definitions);
-                self.lists.push(Level {
-                    indent,
-                    ordered,
-                    entries: Vec::new(),
-                    open,
-                });
-            }
-            Some(level) if level.ordered == ordered => {
-                close_entry(level, doc, marks, definitions);
+        if let Some(level) = self.lists.last_mut() {
+            close_entry(level, doc, marks, definitions);
+            if indent < level.indent + 2 {
                 level.open = open;
-            }
-            // The other kind of list at this depth ends this one.
-            Some(_) => {
-                self.pop_list();
-                self.entry(indent, number, start, end);
+                level.inside = inside;
+                return;
             }
         }
+        self.lists.push(Level {
+            indent,
+            inside,
+            ordered,
+            entries: Vec::new(),
+            open,
+        });
     }
 
     fn pop_list(&mut self) {
@@ -738,18 +907,10 @@ impl<'a> Walker<'a> {
             return;
         };
         close_entry(&mut level, self.doc, self.marks, self.definitions.as_ref());
-        let list = Item::List {
+        self.push(Item::List {
             ordered: level.ordered,
             entries: level.entries,
-        };
-        match self
-            .lists
-            .last_mut()
-            .and_then(|parent| parent.entries.last_mut())
-        {
-            Some(entry) => entry.lists.push(list),
-            None => self.items.push(list),
-        }
+        });
     }
 
     fn close_lists(&mut self) {
@@ -773,7 +934,7 @@ impl<'a> Walker<'a> {
         if !table && !separator {
             // Lines that merely begin and end with a bar are text.
             for (start, end, _) in lines {
-                self.items.push(Item::Paragraph {
+                self.push(Item::Paragraph {
                     role: Role::Plain,
                     spans: self.spans(&content[start..end]),
                     object: None,
@@ -800,6 +961,7 @@ impl<'a> Walker<'a> {
                     address: None,
                     formula: None,
                     spans: self.cell(pipe_text(raw, self.marks)),
+                    items: Vec::new(),
                 })
                 .collect();
             rows.push(Row {
@@ -808,7 +970,7 @@ impl<'a> Walker<'a> {
                 cells,
             });
         }
-        self.items.push(Item::Table(Grid {
+        self.push(Item::Table(Grid {
             range: None,
             columns,
             object: None,
@@ -816,28 +978,97 @@ impl<'a> Walker<'a> {
         }));
     }
 
-    /// A table recorded in `Document.tables`, read from its row blocks.
-    fn table(
-        &mut self,
-        table: &'a Table,
-        emit: &mut impl FnMut(Part<'a>) -> Result<()>,
-    ) -> Result<()> {
+    /// Where a table stands, and the picture that it was read from.
+    fn stands(&self, number: usize) -> (Place<'a>, Option<usize>) {
         let doc = self.doc;
-        let end = table.end_block.min(doc.blocks.len());
-        let start = table.start_block.min(end);
-        let blocks = &doc.blocks[start..end];
+        let table = &doc.tables[number];
+        let blocks = table.start_block..table.end_block;
+        let first = doc.blocks.get(blocks.start).filter(|_| !blocks.is_empty());
         let place = match &table.source {
             Source::Document
             | Source::Element { .. }
             | Source::Lines { .. }
-            | Source::Row { .. } => blocks
-                .first()
-                .map_or(Place::Document, |b| Place::of(&b.source)),
+            | Source::Row { .. } => first.map_or(Place::Document, |b| Place::of(&b.source)),
             source => Place::of(source),
         };
-        self.enter(place, emit)?;
-        self.close();
-        self.read_from(blocks.first().and_then(|b| b.reading));
+        (place, first.and_then(|b| b.reading))
+    }
+
+    /// The cell around a table that follows the one of this cell or the last one in its cells: the place
+    /// of its table in `tables`, its row and itself, and how deep the table in it stands.
+    fn around(&self, number: usize) -> Option<([usize; 3], usize)> {
+        let cell = self.doc.tables[number].parent_cell.as_ref()?;
+        let before = self.tables.last()?.number < number;
+        let at = (self.tables).binary_search_by_key(&cell.table_index, |table| table.number);
+        let at = at.ok().filter(|_| before)?;
+        let around = &self.tables[at];
+        let row = cell.row.checked_sub(1)?;
+        let cells = &around.grid.rows.get(row)?.cells;
+        let place = cells.binary_search_by_key(&cell.column, |cell| cell.column);
+        let (place, depth) = (place.ok()?, around.depth + 1);
+        let here = self.stands(number) == (self.place, self.reading);
+        (here && depth <= DEEPEST).then_some(([at, row, place], depth))
+    }
+
+    /// Whether these blocks behind a table are the caption of the next one, which stands in a cell.
+    fn captioned(&self, blocks: Range<usize>, number: usize) -> bool {
+        let here = |block: &Block| {
+            block.kind == Kind::Caption
+                && (Place::of(&block.source), block.reading) == (self.place, self.reading)
+        };
+        self.doc.blocks[blocks].iter().all(here) && self.around(number).is_some()
+    }
+
+    /// Puts the tables in cells into their cells, and the one around them into the text.
+    fn close_tables(&mut self) {
+        let inner = self.tables.len() > 1;
+        // A table stands behind the one around it, so nothing is missing in the last one.
+        while let Some(mut table) = self.tables.pop() {
+            if inner {
+                let cells = table.grid.rows.iter_mut().flat_map(|row| &mut row.cells);
+                cells.for_each(|cell| cell.items.reverse());
+            }
+            let grid = Item::Table(table.grid);
+            match table.cell {
+                Some([at, row, cell]) => {
+                    let cell = &mut self.tables[at].grid.rows[row].cells[cell];
+                    cell.items.push(grid);
+                    cell.items.extend(table.captions.into_iter().rev());
+                }
+                None => self.push(grid),
+            }
+        }
+    }
+
+    /// A table recorded in `Document.tables`, read from its row blocks. The blocks `above` are the caption
+    /// of one that stands in a cell.
+    fn table(
+        &mut self,
+        number: usize,
+        above: Range<usize>,
+        inside: bool,
+        emit: &mut impl FnMut(Part<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let doc = self.doc;
+        let table = &doc.tables[number];
+        let end = table.end_block.min(doc.blocks.len());
+        let start = table.start_block.min(end);
+        let blocks = &doc.blocks[start..end];
+        let around = inside.then(|| self.around(number)).flatten();
+        let mut captions = Vec::new();
+        if around.is_some() {
+            // The entry of a list with these tables stays open.
+            let (at, lists) = (self.items.len(), mem::take(&mut self.lists));
+            above.into_iter().try_for_each(|b| self.block(b, emit))?;
+            captions = self.items.split_off(at);
+            self.lists = lists;
+        } else {
+            let (place, reading) = self.stands(number);
+            self.close_tables();
+            self.enter(place, emit)?;
+            self.read_from(reading);
+            self.within(blocks.first().map_or(0, |b| self.column(b.start)));
+        }
         let sheet = match &table.source {
             Source::Sheet { sheet, .. } | Source::Cell { sheet, .. } => Some(sheet.as_str()),
             _ => None,
@@ -957,6 +1188,7 @@ impl<'a> Walker<'a> {
                         address,
                         formula,
                         spans,
+                        items: Vec::new(),
                     });
                 }
                 rows.push(Row {
@@ -966,12 +1198,20 @@ impl<'a> Walker<'a> {
                 });
             }
         }
-        self.items.push(Item::Table(Grid {
+        let grid = Grid {
             range: table.range.as_deref(),
             columns: table.columns,
             object: Object::of(&table.source),
             rows,
-        }));
+        };
+        let (cell, depth) = around.unzip();
+        self.tables.push(Inner {
+            number,
+            captions,
+            grid,
+            cell,
+            depth: depth.unwrap_or(0),
+        });
         self.last = blocks.last().map_or(self.last, |b| b.end);
         Ok(())
     }
@@ -991,28 +1231,49 @@ fn close_entry<'a>(
     definitions: Option<&Definitions<'a>>,
 ) {
     if let Some((number, start, end)) = level.open.take() {
-        let text = &doc.content[start..end];
-        let line = text.split('\n').next().unwrap_or(text);
-        // An item can begin with a heading.
-        let title = titled(line).filter(|_| marks.markdown());
-        let mut words = Vec::new();
-        let rest = match title {
-            Some((_, title)) => {
-                words.push(Span::Strong(spans(title, marks, definitions)));
-                text[line.len()..].trim_start()
-            }
-            None => text,
+        let spans = match at_margin(&doc.content, start, end) {
+            Some(text) => inline::owned(entry_spans(&text, marks, definitions)),
+            None => entry_spans(&doc.content[start..end], marks, definitions),
         };
-        if title.is_some() && !rest.is_empty() {
-            words.push(Span::Break);
-        }
-        words.extend(spans(rest, marks, definitions));
         level.entries.push(Entry {
             number,
-            spans: words,
-            lists: Vec::new(),
+            spans,
+            below: Vec::new(),
         });
     }
+}
+
+/// The text at `start..end` without the blanks that only put its further lines below the first one, which
+/// begins further in. None if there are none.
+fn at_margin(content: &str, start: usize, end: usize) -> Option<String> {
+    let text = &content[start..end];
+    text.contains("\n ").then_some(())?;
+    let margin = start - content[..start].rfind('\n').map_or(0, |at| at + 1);
+    (margin > 0).then_some(())?;
+    let lines = text.split('\n').map(|line| {
+        let blanks = line.bytes().take(margin).take_while(|b| *b == b' ');
+        &line[blanks.count()..]
+    });
+    Some(lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// The words of an item, which can begin with a heading.
+fn entry_spans<'a>(
+    text: &'a str,
+    marks: Marks,
+    definitions: Option<&Definitions<'a>>,
+) -> Vec<Span<'a>> {
+    let line = text.split('\n').next().unwrap_or(text);
+    let Some((_, title)) = titled(line).filter(|_| marks.markdown()) else {
+        return spans(text, marks, definitions);
+    };
+    let mut words = vec![Span::Strong(spans(title, marks, definitions))];
+    let rest = text[line.len()..].trim_start();
+    if !rest.is_empty() {
+        words.push(Span::Break);
+        words.extend(spans(rest, marks, definitions));
+    }
+    words
 }
 
 /// The level and the title of a line that is a heading.
@@ -1068,11 +1329,20 @@ fn list_marker(line: &str, markdown: bool) -> Option<(Option<Number<'_>>, usize)
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) {
         let at = gap(digits + 1)?;
-        let written = (&line[..digits], &line[digits..=digits]);
-        let number = (line[..digits].parse().ok()?, written.0, written.1);
+        let sign = char::from(bytes[digits]);
+        let number = (line[..digits].parse().ok()?, line[..digits].into(), sign);
         return Some((Some(number), at));
     }
     None
+}
+
+/// The column behind a text that begins in the column `from`.
+fn columns(text: &str, from: usize) -> usize {
+    let next = |at: usize, c: char| match c {
+        '\t' => at / 4 * 4 + 4,
+        _ => at + 1,
+    };
+    text.chars().fold(from, next)
 }
 
 /// A thematic break: three or more of one of `-`, `*` or `_`, with spaces between.
@@ -1335,8 +1605,8 @@ fn fenced<'a>(text: &'a str, place: Option<usize>, plain: &'a str, items: &mut V
             None if run >= 3 => {
                 if !text[loose..start].trim().is_empty() {
                     items.push(Item::Code {
-                        language: plain,
-                        text: text[loose..start].trim_end_matches(['\n', '\r']),
+                        language: plain.into(),
+                        text: text[loose..start].trim_end_matches(['\n', '\r']).into(),
                         place,
                     });
                 }
@@ -1350,8 +1620,10 @@ fn fenced<'a>(text: &'a str, place: Option<usize>, plain: &'a str, items: &mut V
             Some((m, n)) if mark == Some(m) && run >= n && bare[run..].trim().is_empty() => {
                 let from = body.take().unwrap_or(start);
                 items.push(Item::Code {
-                    language,
-                    text: text[from.min(start)..start].trim_end_matches(['\n', '\r']),
+                    language: language.into(),
+                    text: text[from.min(start)..start]
+                        .trim_end_matches(['\n', '\r'])
+                        .into(),
                     place,
                 });
                 fence = None;
@@ -1362,14 +1634,16 @@ fn fenced<'a>(text: &'a str, place: Option<usize>, plain: &'a str, items: &mut V
     }
     if let Some(from) = body {
         items.push(Item::Code {
-            language,
-            text: text[from.min(text.len())..].trim_end_matches(['\n', '\r']),
+            language: language.into(),
+            text: text[from.min(text.len())..]
+                .trim_end_matches(['\n', '\r'])
+                .into(),
             place,
         });
     } else if !text[loose..].trim().is_empty() {
         items.push(Item::Code {
-            language: plain,
-            text: text[loose..].trim_end_matches(['\n', '\r']),
+            language: plain.into(),
+            text: text[loose..].trim_end_matches(['\n', '\r']).into(),
             place,
         });
     }
@@ -1406,7 +1680,7 @@ mod tests {
         assert_eq!(list_marker("- item", true), Some((None, 2)));
         assert_eq!(
             list_marker("12) item", true),
-            Some((Some((12, "12", ")")), 4))
+            Some((Some((12, "12".into(), ')')), 4))
         );
         assert_eq!(list_marker("---", true), None);
         assert_eq!(list_marker("-5 degrees", true), None);
@@ -1444,13 +1718,16 @@ mod tests {
         assert_eq!(picture_size("[Image 640 × 480]"), Some((640, 480)));
         let mut items = Vec::new();
         fenced("```json\n{\"a\": 1}\n```", Some(3), "", &mut items);
-        assert!(matches!(
-            items[..],
-            [Item::Code {
-                language: "json",
-                text: "{\"a\": 1}",
-                place: Some(3)
-            }]
-        ));
+        let [
+            Item::Code {
+                language,
+                text,
+                place: Some(3),
+            },
+        ] = &items[..]
+        else {
+            panic!("{items:?}");
+        };
+        assert_eq!((&**language, &**text), ("json", "{\"a\": 1}"));
     }
 }

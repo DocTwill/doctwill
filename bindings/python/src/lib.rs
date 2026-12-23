@@ -317,6 +317,7 @@ type TablePassage = (
     Option<(usize, usize)>,
     Option<(usize, usize)>,
     Option<Vec<(usize, usize)>>,
+    Option<usize>,
 );
 
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
@@ -461,12 +462,13 @@ impl PyDocument {
             .collect();
         view(py, &layout)
     }
-    /// The first block of each table or picture that has a title, with the block of the title and that
-    /// of a short line between the title and its table.
-    fn _titles(&self) -> Vec<(usize, usize, Option<usize>)> {
+    /// The first block of each table or picture that has a title, with the block of the title and those
+    /// of the short lines between the title and its table.
+    fn _titles(&self) -> Vec<(usize, usize, Vec<usize>)> {
+        let lines = |pair: &doctwill::Pair| pair.lines.into_iter().flatten().collect();
         let pairs = self.titles().pairs.iter();
         pairs
-            .map(|pair| (pair.shown, pair.title, pair.line))
+            .map(|pair| (pair.shown, pair.title, lines(pair)))
             .collect()
     }
     /// The block of each picture on a PDF page that has a title, with the block of the title.
@@ -552,8 +554,9 @@ impl PyDocument {
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
     /// those of the table, and those of the sheet or file. The first and last columns of each range
-    /// that it shows follow, where these are not all columns. With `unit`, the groups of columns of a
-    /// wide table fit in search units of that size. `caption` holds the blocks of the caption and
+    /// that it shows follow, where these are not all columns, and then how many titles and labels stand
+    /// above the text of a part of one row. With `unit`, the groups of columns of a wide table fit in
+    /// search units of that size. `caption` holds the blocks of the caption and
     /// `names` the names of the columns, where the caller knows them. With `lines`, each title above
     /// the rows has a line of its own.
     #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, unit=0, caption=None, names=None, lines=false))]
@@ -634,7 +637,7 @@ impl PyDocument {
                 let ends = ranges.into_iter().map(|range| (range.start + 1, range.end));
                 ends.collect()
             });
-            (piece.text, above, rows, source, columns)
+            (piece.text, above, rows, source, columns, piece.above)
         };
         Ok(pieces.into_iter().map(passage).collect())
     }
@@ -1212,26 +1215,53 @@ fn _plain_marks<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStrin
     project(text, doctwill::plain_marks)
 }
 
-/// The same as people type them, `10^3` and `m2`: the form of the text for a search.
+/// The same as people type them, `10^3` and `m2`, also for the characters `³` and `²`: the form of the
+/// text for a search.
 #[pyfunction]
 fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
     project(text, doctwill::typed_scripts)
 }
 
-/// The same for a title, where the figures are `³` and `²` already. With `brackets` also for `x^(a)`, to
-/// compare it with a text that may show it.
+/// The same for the characters alone, where a tag is what the file says.
 #[pyfunction]
-fn _typed_title<'py>(
-    text: &Bound<'py, PyString>,
-    brackets: bool,
-) -> PyResult<Bound<'py, PyString>> {
-    project(
-        text,
-        match brackets {
-            true => |text| doctwill::typed_title(text, true),
-            false => |text| doctwill::typed_title(text, false),
-        },
-    )
+fn _typed_signs<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_signs)
+}
+
+/// How many characters of a text take more room typed than as they stand, such as `㎡` for `m2`.
+#[pyfunction]
+fn _costly_signs(text: &str) -> usize {
+    doctwill::costly_signs(text)
+}
+
+/// The text with all of these but the first ones out of the sight of any reader of it.
+#[pyfunction]
+fn _held_signs(text: &str, first: usize) -> String {
+    doctwill::held_signs(text, first)
+}
+
+/// The text with the characters that `_held_signs` took out of sight.
+#[pyfunction]
+fn _released_signs(text: &str) -> String {
+    doctwill::released_signs(text)
+}
+
+/// The same for a title, also for `x^(a)` in it, to compare it with a text that may show it.
+#[pyfunction]
+fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_title)
+}
+
+/// A text without the signs that no viewer shows, as the native reader leaves them out.
+#[pyfunction]
+fn _cleared<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::cleared)
+}
+
+/// Whether a line names contents, such as `Table of contents`, `Inhalt`, `目次` or `List of figures`.
+#[pyfunction]
+fn _names_contents(line: &str) -> bool {
+    doctwill::names_contents(line)
 }
 
 /// Use the Office reader's alternative text rule on worksheet drawings.
@@ -1386,7 +1416,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_costly_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_held_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_released_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_cleared, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
+    m.add_function(wrap_pyfunction!(_names_contents, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;

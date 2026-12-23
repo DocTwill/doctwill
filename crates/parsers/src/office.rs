@@ -15,7 +15,7 @@ mod doc_lists;
 #[path = "office_encoding.rs"]
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
-mod fields;
+pub(crate) mod fields;
 #[path = "office_frames.rs"]
 pub(crate) mod frames;
 #[path = "office_heads.rs"]
@@ -54,7 +54,7 @@ mod origins;
 mod package;
 #[path = "office_paper.rs"]
 mod paper;
-pub(crate) use package::ampersands;
+pub(crate) use package::{aligned, ampersands};
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
 #[path = "office_reports.rs"]
@@ -488,8 +488,7 @@ fn read(
             {
                 recover!();
             }
-            let mut xml = xml?;
-            crate::odf::usual_prefixes_first(&mut xml);
+            let xml = xml?;
             let mut styles = String::new();
             let mut styles_untrusted = session.settled;
             if package.index_for_name("styles.xml").is_some() {
@@ -507,10 +506,7 @@ fn read(
                     {
                         return Err(invalid(mend::UNSTYLED));
                     }
-                    Ok(mut text) => {
-                        crate::odf::usual_prefixes_first(&mut text);
-                        styles = text;
-                    }
+                    Ok(text) => styles = text,
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
                         styles_untrusted = true;
@@ -666,7 +662,7 @@ fn read(
         (kind == Office::Doc).then(|| doc_lists::Labels::read(bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
         let mut original = Vec::<u8>::from(std::mem::take(bytes));
-        labels.conceal(&mut original, out);
+        labels.conceal(&mut original, out)?;
         *bytes = original.into();
     }
     if let Some(old) = &streams
@@ -800,6 +796,7 @@ fn read(
         titles::raise(slide, section);
         bullets::apply(slide, section);
         bullets::diagrams(section, &mut ids);
+        crate::slide_heads::raise(&mut section.elements);
         origins.push(ids);
     }
     let mut shape_ids = Vec::new();
@@ -916,6 +913,12 @@ fn read(
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         if kind == Office::Ppt {
+            // The shared reader gives the title of a slide the level of the deck.
+            for element in &mut section.elements {
+                if let Element::Heading(title) = element {
+                    title.level = crate::slide_titles::LEVEL;
+                }
+            }
             // Each picture is named by its place among those of its slide.
             let apart = |name: &str| session.media() && session.charts.named(name).is_none();
             origins.push(deck_pictures.put(index, &mut section.elements, apart));
@@ -1034,6 +1037,7 @@ fn read(
             }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
+            session.dark = signs.dark(index, id);
             // An object that is a chart has its mark for a name.
             let name = match &item {
                 Element::Image(image) if kind == Office::Ppt => image.alt_text.as_deref(),
@@ -1376,6 +1380,10 @@ fn render_table(
             let end = column.saturating_add(colspan);
             if height.saturating_mul(end) > out.limits.max_cells {
                 return Err(Error::Limit("max_cells", out.limits.max_cells));
+            }
+            if columns::absent(cell) {
+                values.resize_with(end, String::new);
+                continue;
             }
             if colspan > 1 || rowspan > 1 {
                 merges.push(doctwill_core::Merge {

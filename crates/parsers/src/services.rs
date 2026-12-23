@@ -8,7 +8,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
-    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid,
+    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid, silent::clear_in,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -414,6 +414,7 @@ impl Services {
             let mut out = Builder::new(path, doctwill_core::Format::Pbix, bytes, options.limits)?;
             super::powerbi::parse(&mut out, bytes, options.location_markers, true)?;
             super::without_text::file(&mut out);
+            clear(&mut out, &mut []);
             Ok(out.doc)
         })
     }
@@ -542,6 +543,8 @@ impl Services {
         session.notes = notes.then(Vec::new);
         super::parse(&mut out, bytes, &mut session)?;
         session.report(&mut out);
+        let mut notes = session.notes.take().unwrap_or_default();
+        clear(&mut out, &mut notes);
         let unescaped = std::mem::take(&mut out.doc.unescaped);
         let pictures = std::mem::take(&mut out.doc.pictures);
         let doc = &out.doc;
@@ -555,7 +558,6 @@ impl Services {
         if failed {
             out.warn("Document cache write failed".into());
         }
-        let notes = session.notes.take().unwrap_or_default();
         Ok(Read {
             doc: out.doc,
             package: session.recovered.map(Into::into),
@@ -610,7 +612,7 @@ impl Services {
             Ok(format) => format,
             Err(_) => crate::route::input(path, &bytes, options.limits)?.0.format,
         };
-        if !matches!(format, Format::Xlsx | Format::Xlsm) {
+        if !crate::route::is_workbook(format) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
         let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, true)?;
@@ -631,6 +633,22 @@ impl Services {
         let mut book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
         settle(&mut book.document, digest);
         Ok(book)
+    }
+}
+
+/// The last step of every reader: leaves out the signs that no viewer shows.
+fn clear(out: &mut Builder, notes: &mut [(Beside, String)]) {
+    let mut count = out.doc.clear();
+    for (beside, text) in notes {
+        count += clear_in(text);
+        if let Beside::Cell(sheet, _) = beside {
+            clear_in(sheet);
+        }
+    }
+    if count > 0 {
+        super::visibility::left_out(out, "characters", count);
+        // They can have been all that the file has.
+        super::without_text::file(out);
     }
 }
 
@@ -776,8 +794,9 @@ pub(crate) struct Session<'a> {
     /// Takes the notes of a deck or an XLS workbook that is read for passages.
     pub notes: Option<Vec<(Beside, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
-    /// number of its bytes and their digest.
-    pub(crate) drawn: HashMap<usize, HashMap<String, usize>>,
+    /// number of its bytes, their digest and whether it stands on a dark ground, which can show other
+    /// words. None for one whose words are not told there.
+    pub(crate) drawn: HashMap<usize, HashMap<(String, bool), Option<usize>>>,
     /// What those pictures left out of their text: told once for the document.
     pub(crate) drawn_left: DrawnLeft,
     /// The metafiles that the file crops or draws at no size. `None`
@@ -790,6 +809,8 @@ pub(crate) struct Session<'a> {
     pub(crate) drawings: Option<crate::office::held::Drawings>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
+    /// Whether the picture in hand surely stands on a dark ground.
+    pub(crate) dark: bool,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -823,6 +844,7 @@ impl<'a> Session<'a> {
             package: None,
             drawings: None,
             drawn_hidden: Default::default(),
+            dark: false,
             settled: false,
         }
     }

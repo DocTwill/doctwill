@@ -18,6 +18,7 @@ const BRT_BEGIN_BOOK: u16 = 131;
 const BRT_END_BUNDLE_SHS: u16 = 144;
 const BRT_END_SHEET_DATA: u16 = 146;
 const BRT_BUNDLE_SH: u16 = 156;
+const BRT_WS_FMT_INFO: u16 = 485;
 
 /// Bytes of one record to look at. The longest one of interest names a sheet and its relation, of
 /// 31 and 255 characters at most.
@@ -126,8 +127,11 @@ pub(super) fn sheets(part: &[u8]) -> Result<Vec<(String, String)>> {
 pub(super) fn scan(part: impl Read) -> Result<Hidden> {
     let mut records = Records::open(part, BRT_BEGIN_SHEET)?;
     let mut hidden = Hidden::default();
+    // A column without a record of its own has the usual width, and that is none.
+    let mut bare = false;
     loop {
         match records.next()? {
+            Some(BRT_WS_FMT_INFO) => bare = records.number(0)? == 0,
             Some(BRT_ROW_HDR) => {
                 let row = records.number(0)?;
                 let height = u16::from_le_bytes(records.bytes(8)?);
@@ -145,15 +149,20 @@ pub(super) fn scan(part: impl Read) -> Result<Hidden> {
                 let (first, last) = (records.number(0)?, records.number(4)?);
                 let width = records.number(8)?;
                 let [flags] = records.bytes(16)?;
-                if flags & 1 != 0 || width == 0 {
-                    match first <= last && last < 16_384 {
-                        true => hidden.hide_columns(first..last + 1),
-                        false => hidden.unclear = true,
-                    }
+                let shows = flags & 1 == 0 && width > 0;
+                match first <= last && last < 16_384 {
+                    true if shows => hidden.show_columns(first..last + 1),
+                    true => hidden.hide_columns(first..last + 1),
+                    false => hidden.unclear |= !shows,
                 }
             }
             // The columns stand in front of the cells.
-            Some(BRT_END_SHEET_DATA) => return Ok(hidden),
+            Some(BRT_END_SHEET_DATA) => {
+                if bare {
+                    hidden.hide_other_columns();
+                }
+                return Ok(hidden);
+            }
             Some(_) => (),
             None => return Err(invalid("its cells have no end")),
         }
@@ -272,6 +281,35 @@ pub(super) mod tests {
             lines(&[part, record(146, b"")].concat()),
             (vec![8], vec![], false)
         );
+    }
+
+    #[test]
+    fn a_column_of_no_usual_width_shows_only_by_a_record_of_its_own() {
+        let part = |width: u32| {
+            let usual = [&width.to_le_bytes()[..], &[8, 0, 44, 1, 0, 0, 0, 0]].concat();
+            let columns = [
+                column(0, 1, 2304, 2),
+                column(3, 16_383, 2304, 1),
+                column(4, 4, 9, 2),
+            ];
+            let columns = [record(390, b""), columns.concat(), record(391, b"")].concat();
+            let cells = [record(145, b""), row(0, 300, 0), record(146, b"")].concat();
+            [
+                record(129, b""),
+                record(485, &usual),
+                columns,
+                cells,
+                record(130, b""),
+            ]
+            .concat()
+        };
+        for (width, first) in [(0, 2), (1, 3), (2304, 3), (u32::MAX, 3)] {
+            let (_, columns, unclear) = lines(&part(width));
+            assert_eq!(
+                (columns[0], columns.len() as u32, unclear),
+                (first, 16_384 - first, false)
+            );
+        }
     }
 
     #[test]

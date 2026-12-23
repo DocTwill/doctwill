@@ -141,7 +141,7 @@ fn digits(text: &str) -> bool {
 }
 
 /// A value and the raised text behind it, the mark of a note or an exponent, in each of the forms of
-/// [`scripts`](crate::scripts): `1,234²`, `56^(a)`, `10^3` and `5<sup>2</sup>`.
+/// [`scripts`](crate::scripts): `1,234²`, `56^(a)`, `56^[1]`, `10^3` and `5<sup>2</sup>`.
 fn unraised(text: &str) -> Option<(&str, &str)> {
     match text.as_bytes().last()? {
         b'0'..=b'9' => {
@@ -150,6 +150,7 @@ fn unraised(text: &str) -> Option<(&str, &str)> {
             Some((value, &text[value.len() + 1..]))
         }
         b')' => (text.rsplit_once('^')).filter(|(_, mark)| mark.starts_with('(')),
+        b']' => (text.rsplit_once('^')).filter(|(_, mark)| mark.starts_with('[')),
         b'>' => text.strip_suffix("</sup>")?.rsplit_once("<sup>"),
         0x80.. => {
             let raised = |c| matches!(c, '²' | '³' | '¹' | '\u{2070}'..='\u{207e}');
@@ -445,6 +446,7 @@ mod tests {
                     // With the mark of a note, or an exponent
                     "1,234²",
                     "56^(a)",
+                    "56^[1]",
                     "5.0% ⁽¹⁾",
                     "$ 12<sup>a, b</sup>",
                     "10^-3",
