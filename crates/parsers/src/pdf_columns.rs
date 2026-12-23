@@ -7,7 +7,7 @@ use super::compose::{Body, LONG, runs_on, wraps};
 use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
-use super::paint::{Cell, Group, Piece, Row, cell_text};
+use super::paint::{Cell, Group, Joint, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
@@ -560,7 +560,12 @@ pub(super) fn grid(
     if listing(body) && !ruled(body, walls) || sums(body) || spread(body) {
         return None;
     }
-    let cols = layout(body, walls);
+    let chart = if head == 0 && walls.is_empty() {
+        bars(body)
+    } else {
+        None
+    };
+    let cols = chart.or_else(|| layout(body, walls));
     // The names above the first values can each stand over a group of columns.
     let names = head + several::values(body).unwrap_or(0);
     if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
@@ -574,6 +579,58 @@ pub(super) fn grid(
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
     (wide(body) && !justified(body)).then_some(Grid::Lines)
+}
+
+/// The amount that a figure stands for, without its currency or unit.
+fn worth(text: &str) -> Option<f64> {
+    let first = text.find(|c: char| c.is_ascii_digit())?;
+    let digits: String = text[first..]
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .collect();
+    let digits = digits.trim_end_matches(['.', ',']);
+    // A sign before three digits or one that stands twice parts the thousands.
+    let point = digits.rfind(['.', ',']).filter(|&at| {
+        let (before, rest) = digits.split_at(at);
+        rest.len() != 4 && !before.contains(&rest[..1])
+    });
+    let digits = digits.char_indices().filter_map(|(at, c)| match c {
+        _ if Some(at) == point => Some('.'),
+        _ => c.is_ascii_digit().then_some(c),
+    });
+    let worth: f64 = digits.collect::<String>().parse().ok()?;
+    let less = text[..first].contains(['-', '\u{2212}', '\u{2013}', '(']);
+    Some(if less { -worth } else { worth })
+}
+
+/// The two columns of a chart whose figures stand behind the names of its bars: each one at the end of
+/// its bar, and so the greater ones farther to the right. In a table they stand in columns.
+fn bars(rows: &[Row]) -> Option<Vec<Column>> {
+    let figure = |r: &Row| match &r.cells[..] {
+        [_, c] if c.lines[0].joint == Joint::Behind => Some((c.x0, worth(&cell_text(c))?)),
+        _ => None,
+    };
+    let mut figures: Vec<(f32, f64)> = rows.iter().map(figure).collect::<Option<_>>()?;
+    figures.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let far = 0.5 * rows[0].em();
+    let (mut steps, mut last) = (0, *figures.first()?);
+    for next in &figures[1..] {
+        if next.0 - last.0 > far {
+            if next.1 <= last.1 {
+                return None;
+            }
+            (steps, last) = (steps + 1, *next);
+        }
+    }
+    let column = |at: usize| {
+        let cells = rows.iter().map(|r| &r.cells[at]);
+        Column {
+            x0: cells.clone().map(|c| c.x0).fold(f32::MAX, f32::min),
+            x1: cells.map(|c| c.x1).fold(f32::MIN, f32::max),
+        }
+    };
+    let (names, figures) = (column(0), column(1));
+    (steps >= 2 && names.x1 <= figures.x0).then(|| vec![names, figures])
 }
 
 /// Whether rows are the justified lines of a text: each of them fills the space between the same two

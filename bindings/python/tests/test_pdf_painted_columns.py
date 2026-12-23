@@ -201,6 +201,35 @@ def test_the_columns_can_be_painted_in_another_order(tmp_path):
     assert rows(text) == [list(row) for row in lamps], text
 
 
+def test_the_figures_at_the_ends_of_bars_are_one_column(tmp_path):
+    """The greater a figure, the farther to the right it stands. In a table the figures stand in columns."""
+    bars = [
+        ("Painful postures", "35.8"),
+        ("Heavy loads", "17.8"),
+        ("Lifting persons", "5.5"),
+        ("The same movement", "59.0"),
+    ]
+    names = b"".join(right(200, 330 + 24 * i, name) for i, (name, _) in enumerate(bars))
+    figures = b"".join(t(210 + 4 * float(figure), 330 + 24 * i, figure) for i, (_, figure) in enumerate(bars))
+    text = load(tmp_path, prose(5, 12, 480) + names + figures)
+    assert rows(text) == [list(bar) for bar in bars], text
+    bill = [
+        ("Seeds", "12.5", ""),
+        ("Harvest", "", "84.5"),
+        ("Soil", "16.4", ""),
+        ("Market", "", "91.0"),
+        ("Pots", "11.3", ""),
+    ]
+    columns = b"".join(
+        t(x, 330 + 16 * i, row[c])
+        for c, x in enumerate([44, 230, 330])
+        for i, row in enumerate(bill)
+        if row[c]
+    )
+    text = load(tmp_path, prose(5, 12, 480) + columns, "bill.pdf")
+    assert rows(text) == [list(row) for row in bill], text
+
+
 def test_the_labels_of_a_drawing_do_not_tear_the_items_of_a_list(tmp_path):
     items = [
         ["Solid case for strength in all kinds of weather"],
