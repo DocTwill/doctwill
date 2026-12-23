@@ -47,7 +47,7 @@ mod edge_rows;
 #[path = "pdf_folios.rs"]
 mod folios;
 #[path = "pdf_page_numbers.rs"]
-mod numbers;
+pub(super) mod numbers;
 #[path = "pdf_stamps.rs"]
 mod stamps;
 #[path = "pdf_standing.rs"]
@@ -55,7 +55,7 @@ mod standing;
 #[path = "pdf_stuck.rs"]
 mod stuck;
 pub(super) use folios::Labels;
-use numbers::{alone, parted, phrase, single, value};
+use numbers::{alone, lone, parted, phrase, single, value, western, worded};
 pub(super) use stamps::Stamps;
 use standing::Standing;
 
@@ -328,7 +328,7 @@ impl<'a> Row<'a> {
     fn introduces(&self, next: &Row) -> bool {
         self.text.split_once(' ').is_some_and(|(word, n)| {
             word.chars().all(char::is_alphabetic)
-                && n.parse::<usize>().is_ok()
+                && lone(n).is_some()
                 && !alone(&self.text)
                 && self.numbered().is_none()
                 && self.rect.x <= next.rect.x + PLACE
@@ -982,7 +982,7 @@ fn fenced(lines: String) -> String {
 fn words(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut last: Option<bool> = None;
-    for c in text.chars() {
+    for c in text.chars().map(western) {
         let digit = c.is_ascii_digit();
         if !(digit || c.is_letter_or_digit()) {
             last = None;
@@ -1006,8 +1006,8 @@ fn letters(text: &str) -> usize {
 fn brief(text: &str) -> bool {
     let numbers = text.split(|c: char| !c.is_numeric());
     let mut numbers = numbers.filter(|n| !n.is_empty());
-    let year = |n: &str| n.parse().is_ok_and(|n: usize| (1900..2100).contains(&n));
-    let short = |n: &str| n.len() < 5 && !year(n);
+    let year = |n: &str| lone(n).is_some_and(|n| (1900..2100).contains(&n));
+    let short = |n: &str| n.chars().count() < 5 && !year(n);
     letters(text) == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none()
 }
 
@@ -1019,8 +1019,7 @@ fn amount(text: &str) -> bool {
 
 /// A line with nothing but a year, unless that is the number of its page.
 fn year(text: &str, page: usize) -> bool {
-    let year = text.trim().parse::<usize>();
-    year.is_ok_and(|n| (1900..2100).contains(&n) && n != page + 1)
+    lone(text).is_some_and(|n| (1900..2100).contains(&n) && n != page + 1)
 }
 
 /// The letters of a key, or its numbers when it has no letter.
@@ -1038,7 +1037,7 @@ fn spell(out: &mut String, text: &str) {
         }
     };
     space(out);
-    for c in text.chars() {
+    for c in text.chars().map(western) {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
             continue;
@@ -1208,8 +1207,7 @@ impl Margins {
     /// A lone number of four digits and more is a measure of a plan or an
     /// amount, unless it is that of its page or one close by counts on.
     fn odd(&self, text: &str, page: usize) -> bool {
-        let number = text.trim().parse::<usize>();
-        let Some(number) = number.ok().filter(|&n| n >= 1000 && n != page + 1) else {
+        let Some(number) = lone(text).filter(|&n| n >= 1000 && n != page + 1) else {
             return false;
         };
         let mut around = page.saturating_sub(AROUND)..=page + AROUND;
@@ -1226,7 +1224,7 @@ impl Margins {
     /// Whether a page close by has this lone number in its place, or one that
     /// counts on from it.
     fn goes_on(&self, row: &Row, page: usize) -> bool {
-        let Ok(number) = row.text.trim().parse::<usize>() else {
+        let Some(number) = lone(&row.text) else {
             return false;
         };
         let mut around = page.saturating_sub(AROUND)..=page + AROUND;
@@ -1387,8 +1385,8 @@ impl Margins {
             for n in number.iter().filter(digit) {
                 let n: i64 = n.parse().ok()?;
                 let same = |n: i64| words.iter().position(|w| w.parse() == Ok(n));
-                let next = same(n + pages).or_else(|| same(n));
-                words.remove(next.or_else(|| same(n - pages))?);
+                let next = same(n.saturating_add(pages)).or_else(|| same(n));
+                words.remove(next.or_else(|| same(n.saturating_sub(pages)))?);
             }
             Some(Mark::of(words))
         };
@@ -2146,6 +2144,15 @@ impl Furniture {
                 })
                 .filter(|p| !(p.header && numbered && exercise(&p.text, p.size, body, page)))
                 .collect();
+            let said = folios::Printed::said(&rows, visible, (page, body), labels, margins);
+            let said = said.into_iter();
+            for said in
+                said.filter(|p| !(p.header && numbered && exercise(&p.text, p.size, body, page)))
+            {
+                if !found.printed.iter().any(|p| p.stands(&said)) {
+                    found.printed.push(said);
+                }
+            }
         }
         // A run without a letter or a digit draws a line, and is none.
         let rows: Vec<Row> = rows.into_iter().filter(|r| read(&r)).collect();

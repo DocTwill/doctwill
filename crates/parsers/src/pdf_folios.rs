@@ -1,8 +1,8 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
 use super::{
-    APART, BAND, Margins, PLACE, QUAD, Row, Shown, alone, holds, label, plain, repeated, single,
-    squeeze, value,
+    APART, BAND, CHAPTERED, DEEP, FEW, Margins, NEAR, PLACE, QUAD, Row, Shown, alone, holds, label,
+    lone, plain, repeated, single, squeeze, value, worded, year,
 };
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 
@@ -106,12 +106,126 @@ fn advancing(bands: &[Vec<(Rect, String)>], page: usize, run: &TextSpan, n: usiz
         other.iter().any(|(r, text)| {
             (r.y - b.y).abs() <= PLACE
                 && ((r.x - b.x).abs() <= PLACE || (r.x + r.width - b.x - b.width).abs() <= PLACE)
-                && text.parse::<usize>() == Ok(next)
+                && lone(text) == Some(next)
         })
     })
 }
 
+/// The most numbers with their word that a page is asked for: its own and those of the documents that it
+/// belongs to.
+const SAID: usize = 4;
+/// The most numbers alone, as a margin can hold a part of a table.
+const LONE: usize = 32;
+
+/// How many pages before and behind have the numbers before and behind at the place of `n`, one page
+/// after the other or, as left and right pages have places of their own, every second one.
+fn chain(bands: &[Vec<(Rect, String)>], page: usize, at: &Rect, n: usize) -> usize {
+    let there = |r: &Rect| {
+        let middle = r.x + r.width / 2. - at.x - at.width / 2.;
+        let mut sides = [r.x - at.x, r.right() - at.right(), middle].into_iter();
+        (r.y - at.y).abs() <= PLACE && sides.any(|by| by.abs() <= PLACE)
+    };
+    let has = |j: usize, m: usize| {
+        let mut runs = bands.get(j).into_iter().flatten();
+        runs.any(|(r, text)| there(r) && lone(text) == Some(m))
+    };
+    let rows = [1, 2].into_iter().map(|by| {
+        let mut before = (1..=FEW).map(|k| (page.checked_sub(k * by), n.checked_sub(k * by)));
+        let before = before.position(|(j, m)| !j.zip(m).is_some_and(|(j, m)| has(j, m)));
+        let behind = (1..=FEW).position(|k| !has(page + k * by, n.saturating_add(k * by)));
+        before.unwrap_or(FEW) + behind.unwrap_or(FEW)
+    });
+    rows.max().unwrap_or(0)
+}
+
+/// The pieces of a line that can be the number of a page: its runs, and those that stand together.
+fn pieces(row: &Row) -> Vec<(String, Rect)> {
+    let run = |run: &&TextSpan| (run.text.trim().to_owned(), run.bbox);
+    let mut out: Vec<(String, Rect)> = row.spans.iter().map(run).collect();
+    let near = |a: &&TextSpan, b: &&TextSpan| b.bbox.x - a.bbox.right() <= APART * row.size;
+    for cell in row.spans.chunk_by(near).filter(|cell| cell.len() > 1) {
+        let words: Vec<&str> = cell.iter().map(|run| run.text.trim()).collect();
+        let area = cell.iter().map(|run| run.bbox).reduce(|a, b| a.union(&b));
+        out.extend(area.map(|area| (words.join(" "), area)));
+    }
+    out
+}
+
 impl Printed {
+    /// The numbers of the page in its margins, whatever stands around them. No other text says the word
+    /// for a page with the number of its page and the count of them all, or with one that counts on at its
+    /// place. A number alone, no larger than a title over the pages, counts on over three pages. It leaves as a
+    /// paragraph of its own only: the signs of notes and the ranks in a list count on as well.
+    pub fn said(
+        rows: &[Row],
+        visible: Rect,
+        (page, body): (usize, f32),
+        labels: &Labels,
+        margins: &Margins,
+    ) -> Vec<Self> {
+        let (edge, top) = (DEEP * visible.height, visible.y + visible.height);
+        let own = |said: (usize, Option<usize>)| said == (page + 1, Some(labels.pages));
+        let next = |at: &Rect, (n, count): (usize, Option<usize>)| {
+            let there = |r: &Rect| {
+                let level = (r.y - at.y).abs() <= PLACE;
+                level && ((r.x - at.x).abs() <= PLACE || (r.right() - at.right()).abs() <= PLACE)
+            };
+            // The closest page on each side that has such a number there.
+            let goes_on = |j: usize| {
+                let runs = margins.runs.as_slice().get(j)?.iter();
+                let mut said = runs
+                    .filter(|(r, _)| there(r))
+                    .filter_map(|(_, t)| worded(t))
+                    .peekable();
+                said.peek()?;
+                let on = |m: usize| m.saturating_add(page) == n.saturating_add(j);
+                Some(said.any(|(m, all)| all == count && on(m)))
+            };
+            let before = (1..=NEAR)
+                .filter_map(|by| page.checked_sub(by))
+                .find_map(goes_on);
+            let behind = (1..=NEAR).find_map(|by| goes_on(page + by));
+            before == Some(true) || behind == Some(true)
+        };
+        let deep = |r: &&Row| r.y - visible.y <= edge || top - r.y <= edge;
+        let header = |row: &Row| row.y > visible.y + visible.height / 2.;
+        let near = || rows.iter().filter(deep);
+        let pieces = near().flat_map(|row| {
+            let all = pieces(row).into_iter();
+            all.map(move |(text, rect)| (header(row), row.size, text, rect))
+        });
+        let said = pieces.filter_map(|piece| Some((worded(&piece.2)?, piece)));
+        let said = said
+            .take(SAID)
+            .filter(|(said, (_, _, _, at))| own(*said) || next(at, *said));
+        let printed = |(header, size, text, rect), count| Self {
+            header,
+            text,
+            size,
+            rect,
+            row: None,
+            count,
+        };
+        let mut found: Vec<Self> = said.map(|(_, piece)| printed(piece, true)).collect();
+        let runs = near().flat_map(|row| row.spans.iter().map(move |run| (header(row), run)));
+        let alone = runs.filter_map(|(header, run)| {
+            let text = run.text.trim();
+            let small = run.font_size < CHAPTERED.0 * body && !year(text, page);
+            Some((
+                lone(text).filter(|_| small)?,
+                (header, run.font_size, text, run.bbox),
+            ))
+        });
+        let bands = margins.runs.as_slice();
+        let on = alone
+            .take(LONE)
+            .filter(|&(n, (_, _, _, at))| chain(bands, page, &at, n) >= FEW);
+        found.extend(on.map(|(_, (header, size, text, at))| {
+            printed((header, size, text.to_owned(), at), false)
+        }));
+        found
+    }
+
     pub fn find(
         rows: &[Row],
         visible: Rect,
@@ -144,7 +258,7 @@ impl Printed {
         let last = *row.spans.last()?;
         for run in [last, first] {
             let text = run.text.trim();
-            if !text.bytes().any(|b| b.is_ascii_digit()) || !single(text) {
+            if value(text).is_none() || !single(text) {
                 continue;
             }
             let end = std::ptr::eq(run, last);
@@ -163,11 +277,10 @@ impl Printed {
             let named = text
                 .split_once(char::is_whitespace)
                 .is_some_and(|(word, _)| word.chars().all(char::is_alphabetic));
-            let count = text.split_once('/').is_some_and(|(a, b)| {
-                a.trim().parse::<usize>() == Ok(page + 1)
-                    && b.trim().parse::<usize>() == Ok(labels.pages)
-            });
-            let numeric = text.parse::<usize>().ok().filter(|&n| n > 0);
+            let count = text
+                .split_once('/')
+                .is_some_and(|(a, b)| lone(a) == Some(page + 1) && lone(b) == Some(labels.pages));
+            let numeric = lone(text).filter(|&n| n > 0);
             let established = end
                 && numeric.is_some_and(|n| {
                     labels.number(page) == Some(n) || advancing(bands, page, run, n)
