@@ -5380,6 +5380,7 @@ impl<'doc> TextExtractor<'doc> {
         self.flush_tj_span_buffer()?;
 
         self.resolve_arabic_forms();
+        self.turn_hidden_layer();
 
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
             (self.document, self.mcid_scope_stack.first())
@@ -7010,6 +7011,26 @@ impl<'doc> TextExtractor<'doc> {
             joined.extend(source.by_ref().take(plain.max(1)));
         }
         self.spans = joined;
+    }
+
+    /// The hidden text over a scan has its words as they are read, but some programs write the letters as
+    /// they are painted, from the left. The spelling of the page tells: letters that only end words begin
+    /// them there. Its runs are put in order like those of any painted line then.
+    fn turn_hidden_layer(&mut self) {
+        /// So many words tell, and so many times as many as those that say the opposite.
+        const WORDS: usize = 3;
+        let kept = |span: &TextSpan| span.is_invisible && span.rtl_keep_order;
+        let words = self.spans.iter().filter(|span| kept(span));
+        let words = words.map(|span| crate::text::bidi::last_letters(&span.text));
+        let (first, last) = words.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1));
+        if first < WORDS || first < WORDS * last {
+            return;
+        }
+        for span in self.spans.iter_mut().filter(|span| kept(span)) {
+            span.rtl_painted = Painted::of(&span.text, &[]);
+            span.text = crate::text::bidi::logical_run(&span.text, &[]);
+            span.rtl_keep_order = false;
+        }
     }
 
     /// Contextual Arabic may occur after the first use of the face. Do
