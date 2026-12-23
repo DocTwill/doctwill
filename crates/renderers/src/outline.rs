@@ -572,9 +572,11 @@ impl<'a> Walker<'a> {
     fn line(&mut self, start: usize, end: usize, object: Option<Object<'a>>) {
         let doc = self.doc;
         let content = &doc.content;
-        let joined = self.last != usize::MAX && content.get(self.last..start) == Some("\n");
-        // Two blanks before the end of a line: only the line ends there.
-        let broken = joined && content[..self.last].ends_with("  ");
+        let gap = content.get(self.last..start).unwrap_or_default();
+        let joined = gap.trim_start_matches(' ') == "\n";
+        // Two blanks before the end of a line: only the line ends there. They can stand between two
+        // blocks, because each line of an HTML file is one.
+        let broken = joined && (gap.len() > 2 || content[..self.last].ends_with("  "));
         self.last = end;
         let text = &content[start..end];
         let trimmed = text.trim_start();
@@ -991,28 +993,48 @@ fn close_entry<'a>(
     definitions: Option<&Definitions<'a>>,
 ) {
     if let Some((number, start, end)) = level.open.take() {
-        let text = &doc.content[start..end];
-        let line = text.split('\n').next().unwrap_or(text);
-        // An item can begin with a heading.
-        let title = titled(line).filter(|_| marks.markdown());
-        let mut words = Vec::new();
-        let rest = match title {
-            Some((_, title)) => {
-                words.push(Span::Strong(spans(title, marks, definitions)));
-                text[line.len()..].trim_start()
-            }
-            None => text,
+        let spans = match at_margin(&doc.content, start, end) {
+            Some(text) => inline::owned(entry_spans(&text, marks, definitions)),
+            None => entry_spans(&doc.content[start..end], marks, definitions),
         };
-        if title.is_some() && !rest.is_empty() {
-            words.push(Span::Break);
-        }
-        words.extend(spans(rest, marks, definitions));
         level.entries.push(Entry {
             number,
-            spans: words,
+            spans,
             lists: Vec::new(),
         });
     }
+}
+
+/// The text of an item without the blanks that only put its further lines below the first one. None if
+/// there are none.
+fn at_margin(content: &str, start: usize, end: usize) -> Option<String> {
+    let text = &content[start..end];
+    text.contains("\n ").then_some(())?;
+    let margin = start - content[..start].rfind('\n').map_or(0, |at| at + 1);
+    let lines = text.split('\n').map(|line| {
+        let blanks = line.bytes().take(margin).take_while(|b| *b == b' ');
+        &line[blanks.count()..]
+    });
+    Some(lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// The words of an item, which can begin with a heading.
+fn entry_spans<'a>(
+    text: &'a str,
+    marks: Marks,
+    definitions: Option<&Definitions<'a>>,
+) -> Vec<Span<'a>> {
+    let line = text.split('\n').next().unwrap_or(text);
+    let Some((_, title)) = titled(line).filter(|_| marks.markdown()) else {
+        return spans(text, marks, definitions);
+    };
+    let mut words = vec![Span::Strong(spans(title, marks, definitions))];
+    let rest = text[line.len()..].trim_start();
+    if !rest.is_empty() {
+        words.push(Span::Break);
+        words.extend(spans(rest, marks, definitions));
+    }
+    words
 }
 
 /// The level and the title of a line that is a heading.

@@ -61,6 +61,8 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 
 In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`. A viewer counts the items of a list by itself, so it would show the item `5.` behind `2.` as 3. Such a number has a backslash too, `5\. five`, and stands in a paragraph of its own. A comment in a Markdown file, `<!-- so -->`, stays in its Markdown, and the page, the plain text and the XML leave it out. So do the lines `[label]: https://example.org` that only give a link `[words][label]` its address.
 
+A line that ends in the document ends with `<br>` in HTML and `<br/>` in XML too, as in an address or below a greeting. Where the end of a line only wraps the text, in the source of a Markdown or XML file, the text goes on.
+
 Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<sup>3</sup>`, `H<sub>2</sub>O`. Plain text has the signs of Unicode, `10³` and `H₂O`, or `x^(ab)` and `y_(max)` where there are none. The search text of a passage has `10^3` and `H2O`.
 
 Text that is crossed out is `<del>` in HTML and XML. In Markdown, passages and plain text it is `~~40~~ 35`, because without the signs both prices would read as valid.
