@@ -1715,6 +1715,20 @@ def test_a_sentence_over_columns_of_boxes_does_not_name_them(tmp_path):
     assert all(question in read for question, _ in STAY)
 
 
+@pytest.mark.parametrize("gap", [30, 36, 50])
+def test_a_box_within_a_line_gets_no_mark_of_a_list(tmp_path, gap):
+    """Programs paint a blank between the answers of a row. Each box behind a wide gap got the mark of an
+    item, though the line went on: "☐ Oral drops - ☐ Rhythm"."""
+    draw, x = word(60, 700, "Are you using any of these?", 9), 60
+    for name in ("not at school", "Oral drops", "Rhythm", "Other"):
+        draw += square(x, 687, 8) + word(x + 12, 688, name, 9)
+        x += 12 + 4.5 * len(name) + gap
+        draw += word(x - gap / 2 - 2, 688, " ", 9)
+    draw += word(60, 650, "The office answers within two weeks after the form has come.", 9)
+    found = doctwill.load(form(tmp_path / "row.pdf", [], [], more={4: stream(draw.encode())})).content
+    assert "☐ not at school ☐ Oral drops ☐ Rhythm ☐ Other" in found
+
+
 def shared_by_many(path, shared, many):
     """A form with many buttons of a group, states of a button, entries to choose from or layers."""
     draw, fields, more = "", [], {}
