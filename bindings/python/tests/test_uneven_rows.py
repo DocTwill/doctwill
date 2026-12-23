@@ -287,12 +287,16 @@ def test_a_docx_file_whose_rows_leave_out_many_columns(tmp_path, n):
     rows = row((n // 2, "Berth"), (n - n // 2, "Boat"), (1, "Crew")) + row((1, "4 people"), left=n) * 1000
     file = tmp_path / "table.docx"
     file.write_bytes(word(f"<w:tbl>{rows}</w:tbl>{paragraph('End.')}"))
+    # On Linux `ru_maxrss` begins with the peak of the program that starts this one, which is pytest.
     read = (
         "import resource, sys, doctwill\n"
         "table = doctwill.load(sys.argv[1], include_table_cells=True, max_cells=2_000_000).tables[0]\n"
         "last = table['cells'][-1]\n"
         "print(table['rows'], last['row'], last['column'], last['text'], len(table['cells']))\n"
-        "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (2**20 if sys.platform == 'darwin' else 2**10))\n"
+        "if sys.platform == 'linux':\n"
+        "    print(next(int(line.split()[1]) for line in open('/proc/self/status') if line[:6] == 'VmHWM:') >> 10)\n"
+        "else:\n"
+        "    print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (2**20 if sys.platform == 'darwin' else 2**10))\n"
     )
     run = subprocess.run([sys.executable, "-c", read, file], capture_output=True, text=True, check=True)
     places, memory = run.stdout.splitlines()
