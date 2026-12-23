@@ -569,6 +569,9 @@ pub(super) struct Shown {
     others: bool,
     open_rows: Vec<u16>,
     columns: Vec<bool>,
+    /// The columns that their records show. The others have the usual width, which can be none.
+    open_columns: Vec<bool>,
+    bare: bool,
     /// Rows that show and are lower than `bands::LINE`, in ascending order, each with its height in
     /// twentieths of a point, and the widths of all columns in parts of a digit, where the file has
     /// one below that size.
@@ -764,6 +767,8 @@ impl Shown {
                     sheet.hide_columns(word(data, 0), word(data, 2), hidden);
                     sheet.narrow_columns(word(data, 0), word(data, 2), word(data, 4));
                 }
+                // STANDARDWIDTH, behind the cells
+                0x0099 => sheet.bare = word(data, 0) == Some(0),
                 // COLWIDTH of Excel 2
                 0x0024 => {
                     let end = |at: usize| data.get(at).copied().map(u16::from);
@@ -853,6 +858,9 @@ impl Shown {
         sheet.open_rows.dedup();
         sheet.low.sort_unstable();
         sheet.low.dedup_by_key(|&mut (row, _)| row);
+        if sheet.bare {
+            sheet.hide_other_columns();
+        }
         sheet.frames.end_row();
         Some(sheet)
     }
@@ -899,18 +907,30 @@ impl Shown {
     }
 
     fn hide_columns(&mut self, first: Option<u16>, last: Option<u16>, hidden: Option<bool>) {
-        if hidden == Some(false) {
-            return;
-        }
+        let shows = hidden == Some(false);
         match (first.map(usize::from), last.map(usize::from)) {
             (Some(first), Some(last)) if first <= last => {
                 self.lost |= hidden.is_none();
-                self.columns.resize(COLUMNS, false);
+                let columns = match shows {
+                    true => &mut self.open_columns,
+                    false => &mut self.columns,
+                };
+                columns.resize(COLUMNS, false);
                 if first < COLUMNS {
-                    self.columns[first..=last.min(COLUMNS - 1)].fill(true);
+                    columns[first..=last.min(COLUMNS - 1)].fill(true);
                 }
             }
+            _ if shows => {}
             _ => self.unclear = Some("rows or columns"),
+        }
+    }
+
+    /// Hides each column without a record that shows it, in a sheet whose usual width is none.
+    fn hide_other_columns(&mut self) {
+        self.columns.resize(COLUMNS, false);
+        self.open_columns.resize(COLUMNS, false);
+        for (hidden, open) in self.columns.iter_mut().zip(&self.open_columns) {
+            *hidden |= !open;
         }
     }
 
@@ -1557,6 +1577,30 @@ mod tests {
         let shown = sheet(&[columns.concat(), row(0, 0), row(1, 0x20)]);
         assert_eq!(hidden(8, |column| shown.column(column)), [1, 3, 5]);
         assert_eq!(hidden(8, |row| shown.row(row)), [1]);
+    }
+
+    #[test]
+    fn a_column_of_no_usual_width_shows_only_by_a_record_of_its_own() {
+        let columns = || {
+            [
+                column(0, 1, 2304, 0),
+                column(3, 3, 2304, 1),
+                column(5, 5, 40, 0),
+            ]
+        };
+        let closed = |records: &[Vec<u8>]| {
+            let shown = sheet(records);
+            assert!(!shown.lost && shown.unclear.is_none());
+            hidden(8, |column| shown.column(column))
+        };
+        // The record stands behind the cells.
+        let usual = |width: u16| [&columns()[..], &[words(0x0099, [width])]].concat();
+        assert_eq!(closed(&usual(0)), [2, 3, 4, 6, 7]);
+        assert_eq!(closed(&usual(1)), [3]);
+        assert_eq!(closed(&columns()), [3]);
+        assert_eq!(closed(&[words(0x0099, [0])]), (0..8).collect::<Vec<_>>());
+        // One that is cut says nothing of the width.
+        assert_eq!(closed(&[entry(0x0099, &[0])]), Vec::<u32>::new());
     }
 
     #[test]

@@ -22,7 +22,7 @@ def test_identical_replacements_in_distinct_elements(tmp_path, name):
 
 def test_one_replacement_across_several_content_items(tmp_path):
     entries = [(0, b"/ActualText(Winter)/K[0 1 2]")]
-    source = document(tmp_path / "one.pdf", [["P", "Q", "R"]], entries)
+    source = document(tmp_path / "one.pdf", [["Wi", "mt", "er"]], entries)
     assert doctwill.load(source).content.strip() == "Winter"
 
 

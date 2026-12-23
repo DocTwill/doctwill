@@ -294,6 +294,12 @@ pub(super) fn ends_after(out: &mut Builder, kind: &str, read: usize, limit: Limi
     Ok(())
 }
 
+/// Says that a file ends before `what`, such as `the rows from row 7`.
+pub(super) fn ends_before(out: &mut Builder, what: &str, limit: Limit) {
+    out.warn(format!("Left out {what} on: {}.", said(limit)));
+    out.field("incomplete", true);
+}
+
 /// Says that sheets are left out with their names.
 pub(super) fn left_out(out: &mut Builder, first: &str, count: usize, limit: Limit) {
     let what = match count {

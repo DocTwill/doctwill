@@ -37,8 +37,9 @@ const DATA: [&str; 7] = [
 /// What the pages of a document hold but do not show.
 #[derive(Default)]
 pub(super) struct Unseen {
-    /// How many strings were left out.
+    /// How many strings were left out, and the pages that hold them.
     withheld: usize,
+    pub pages: Vec<usize>,
     /// Pages too large to tell which of their text shows.
     unclear: Vec<usize>,
     /// Pages that still hold their hidden text, because the file does not let
@@ -86,7 +87,7 @@ pub(super) fn shown(
         (shown, looks.map(|looks| looks.page(page)))
     };
     let mut unseen = Unseen::default();
-    let mut found = Vec::new();
+    let (mut found, mut torn) = (Vec::new(), false);
     // A page is written before the next one is looked at, so that no more of
     // them are held than are read ahead.
     let copies = super::pdf_ahead::in_order(pages, steady, read, |read| {
@@ -98,7 +99,9 @@ pub(super) fn shown(
                 continue;
             };
             found.push(page);
+            torn |= shown.torn;
             unseen.withheld += shown.withheld;
+            unseen.pages.extend((shown.withheld > 0).then_some(page));
             unseen.unclear.extend(shown.unclear.then_some(page));
             let copies: &mut Option<_> = copies.get_or_insert_with(|| Copies::of(&pdf, pages));
             if copies
@@ -117,7 +120,12 @@ pub(super) fn shown(
         return (pdf, unseen, seen);
     }
     match copies.and_then(|copies| copies.update.open_pages(pages)) {
-        Some(copy) => (copy, unseen, Vec::new()),
+        Some(copy) => {
+            if torn {
+                copy.note_incomplete_operands();
+            }
+            (copy, unseen, Vec::new())
+        }
         None => {
             unseen.closed = found;
             (pdf, unseen, Vec::new())

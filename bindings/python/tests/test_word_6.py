@@ -29,37 +29,60 @@ def style(name, properties=b"", base=0xFFF, character=False, built_in=0xFFE):
 
 
 def index(ends, records, step, place=None):
-    """A page with the runs that end here, and a list that names it. A record has its size in units of `step`, and a
-    `place` of so many bytes on the page."""
+    """A page with the runs that end here. A record has its size in units of `step`, and a `place` of so many bytes on
+    the page. Equal ones stand there once."""
     place = place or (1 if step == 1 else 7)
-    page, free = bytearray(512), 510
+    page, free, held = bytearray(512), 510, {}
     page[511] = len(records)
     struct.pack_into(f"<{len(ends)}I", page, 0, *ends)
     for i, record in enumerate(records):
-        if record:
+        if record and record not in held:
             free = (free - len(record) - 1) & ~1
             page[free : free + len(record) + 1] = bytes([len(record) // step]) + record
-            page[4 * len(ends) + i * place] = free // 2
+            held[record] = free // 2
+        page[4 * len(ends) + i * place] = held.get(record, 0)
     return bytes(page)
 
 
+def indexes(ends, records, step, page):
+    """The same for any number of runs: as many pages as they need, from this one on, and the list that names them."""
+    firsts, free, held = [], 0, set()
+    for n, record in enumerate(records):
+        need = 11 + (record not in held) * (len(record) + 2)
+        if need > free:
+            firsts.append(n)
+            free, held = 500, set()
+            need = 13 + len(record)
+        free -= need
+        held.add(record)
+    parts = zip(firsts, [*firsts[1:], len(records)], strict=True)
+    pages = [index(ends[first : last + 1], records[first:last], step) for first, last in parts]
+    listed = struct.pack(f"<{len(pages) + 1}I", *(ends[n] for n in firsts), ends[-1])
+    return pages, listed + struct.pack(f"<{len(pages)}H", *range(page, page + len(pages)))
+
+
 def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=None, groups=()):
-    """`paragraphs` holds the style number and the runs, (text, properties), of each paragraph. The last `notes`
-    of them are footnotes. `pieces` cuts the text for a fast save: how many characters, and their property word."""
+    """`paragraphs` holds the style number and the runs, (text, properties), of each paragraph, and for one of a table
+    its own properties. The last `notes` of them are footnotes. `pieces` cuts the text for a fast save: how many
+    characters, and their property word."""
     runs, numbers, width = [], [], 2 if wide else 1
     ends, marks = [START], [START]
-    for number, parts in paragraphs:
-        numbers.append(struct.pack("<H", number))
+    for number, parts, *own in paragraphs:
+        properties = b"".join(own)
+        numbers.append(struct.pack("<H", number) + properties + bytes(len(properties) % 2))
         for text, properties in parts:
             runs.append(properties)
             ends.append(ends[-1] + width * len(text))
         ends[-1] += width
         marks.append(ends[-1])
-    texts = ["".join(text for text, _ in parts) + "\r" for _, parts in paragraphs]
+    texts = ["".join(text for text, _ in parts) + ("\7" if own else "\r") for _, parts, *own in paragraphs]
     text, late = "".join(texts), sum(map(len, texts[len(texts) - notes :]))
     body = text.encode("utf-16-le" if wide else "cp1252")
     body += bytes(-len(body) % 512)
     page = (START + len(body)) // 512
+    signs, named = indexes(ends, runs, 1, page)
+    lines, listed = indexes(marks, numbers, 2, page + len(signs))
+    page += len(signs + lines)
     head, more = bytearray(START), bytearray()
     struct.pack_into("<HHHH", head, 0, magic, 0x65, 0, 0x0409)
     struct.pack_into("<H", head, 10, 0x1000 * wide | 4 * (pieces is not None))
@@ -78,13 +101,13 @@ def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=Non
     clx += struct.pack("<BI", 2, 4 * len(cuts) + len(places)) + struct.pack(f"<{len(cuts)}I", *cuts) + places
     for at, record in [
         (0x60, sheet),
-        (0xB8, struct.pack("<IIH", ends[0], ends[-1], page)),
-        (0xC0, struct.pack("<IIH", marks[0], marks[-1], page + 1)),
+        (0xB8, named),
+        (0xC0, listed),
         (0x160, clx if pieces else b""),
     ]:
-        struct.pack_into("<II", head, at, START + len(body) + 1024 + len(more), len(record))
+        struct.pack_into("<II", head, at, 512 * page + len(more), len(record))
         more += record
-    text = bytes(head) + body + index(ends, runs, 1) + index(marks, numbers, 2) + bytes(more)
+    text = bytes(head) + body + b"".join(signs + lines) + bytes(more)
     return compound_file({"WordDocument": text + bytes(-len(text) % 512) + bytes(4096)})
 
 
@@ -305,3 +328,87 @@ def test_the_styles_of_a_word_2_file_state_its_headings(tmp_path):
     file = word_2([(text + "\r\n", [0]) for text, *_ in lines], [n for _, n, _ in lines], ["Normal", "Title"])
     path.write_bytes(file)
     assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]
+
+
+IN_TABLE = bytes([24, 1])
+
+
+def row(edges, *cells, joined=(), grey=False, more=b""):
+    """The paragraphs of a row of a table: its cells, and its end, which says where they stand. `joined` numbers the
+    cells that are one with that before them, and `more` stands behind the definition."""
+    flags = [2 if n in joined else int(n + 1 in joined) for n in range(len(cells))]
+    value = bytes([len(cells)]) + struct.pack(f"<{len(edges)}h", *edges)
+    value += b"".join(bytes([flag, *bytes(9)]) for flag in flags)
+    define = bytes([190]) + struct.pack("<H", len(value) + 1) + value
+    if grey:
+        define += bytes([191, 2 * len(cells)]) + struct.pack("<H", 5 << 10) * len(cells)
+    end = IN_TABLE + bytes([25, 1]) + define + more
+    return [*((0, [(cell, b"")], IN_TABLE) for cell in cells), (0, [], end)]
+
+
+def tables(path):
+    return [(t["rows"], t["columns"], len(t["merges"])) for t in doctwill.load(path).to_dict()["tables"]]
+
+
+@pytest.mark.parametrize(("magic", "wide"), KINDS)
+def test_a_table_of_word_6_has_the_columns_that_a_person_sees(tmp_path, magic, wide):
+    path = tmp_path / "old.doc"
+    rows = [
+        row((0, 2000, 4000, 6000), "Part", "Pieces", "Price", grey=True),
+        # Word rounds the edges of each row by itself, and an author draws them by hand.
+        row((0, 2012, 4000, 6000), "Bolt", "10", "0.20"),
+        row((-8, 2000, 3985, 6010), "Nut", "20", "0.10"),
+    ]
+    text = [(0, [("Before.", b"")]), *rows[0], *rows[1], *rows[2], (0, [("Between.", b"")])]
+    # A cell that is merged across stands for each of its columns, and the others are empty.
+    wider = row((0, 2000, 4000, 6000), "Part", "In stock", "", joined=[2])
+    text += [*wider, *row((0, 2000, 4000, 6000), "", "Berlin", "Bonn"), *rows[1], (0, [("Behind.", b"")])]
+    path.write_bytes(word_6(text, magic=magic, wide=wide))
+    assert tables(path) == [(3, 3, 0), (3, 3, 1)]
+    content = doctwill.load(path).content
+    assert (
+        "| Part | Pieces | Price |\n| --- | --- | --- |\n| Bolt | 10 | 0.20 |\n| Nut | 20 | 0.10 |" in content
+    )
+    assert "In stock</t" in content and 'colspan="2"' in content
+    (result,) = doctwill.ingest(path)
+    assert any("In stock" in chunk["text"] and "Berlin" in chunk["text"] for chunk in result.chunks)
+
+
+def test_cells_of_word_6_that_are_one_lose_no_words(tmp_path):
+    path = tmp_path / "old.doc"
+    edges = (0, 3000, 6000)
+    other = row(edges, "Bolt", "10")
+    # Word leaves the merged cell empty. A file in which it is not keeps it.
+    path.write_bytes(word_6([*row(edges, "SEEN one", "SEEN two", joined=[1]), *other, (0, [("End.", b"")])]))
+    checked(path, ["SEEN one", "SEEN two", "Bolt"])
+    assert tables(path) == [(2, 2, 0)]
+    # A row alone is a frame around its words, also where the merged cell has no width.
+    path.write_bytes(word_6([*row((0, 6000, 6000), "SEEN three", "", joined=[1]), (0, [("End.", b"")])]))
+    assert doctwill.load(path).content.split() == ["SEEN", "three", "End."]
+    # Codes behind the definition change the row in a way that it does not say, so nothing is joined.
+    late = row(edges, "SEEN four", "", joined=[1], more=bytes([195, 0, 1]))
+    path.write_bytes(word_6([*late, *other, (0, [("End.", b"")])]))
+    checked(path, ["SEEN four", "Bolt"])
+    assert tables(path) == [(2, 2, 0)]
+
+
+def test_definitions_of_rows_of_word_6_that_cannot_be_right(tmp_path):
+    path = tmp_path / "old.doc"
+    good = row((0, 2000, 4000), "SEEN one", "SEEN two")
+    end = IN_TABLE + bytes([25, 1])
+    cells = good[:2]
+    for bad in (
+        b"",
+        bytes([190]),
+        bytes([190, 0, 0]),
+        bytes([190, 1, 0]),
+        bytes([190, 2, 0, 200]),
+        bytes([190, 255, 255, 2, 0, 0]),
+        # More cells than a row can have, and edges that go backwards
+        bytes([190, 4, 0, 64, 0, 0]),
+        bytes([190, 8, 0, 2]) + struct.pack("<3h", 4000, 2000, -9),
+        bytes([190, 8, 0, 2]) + struct.pack("<3h", 0, 0, 0),
+    ):
+        path.write_bytes(word_6([*good, *cells, (0, [], end + bad), *good, (0, [("SEEN three.", b"")])]))
+        checked(path, ["SEEN one", "SEEN two", "SEEN three."])
+        assert sum(rows for rows, _, _ in tables(path)) == 3

@@ -2,6 +2,8 @@
 
 import io
 import struct
+import subprocess
+import sys
 import zipfile
 from itertools import pairwise
 
@@ -269,3 +271,40 @@ def test_a_row_of_a_docx_file_may_leave_out_places(tmp_path):
     assert (cells["Yard"], cells["Actual"], cells["4712"]) == ((1, 1, 1, 1), (1, 3, 1, 1), (2, 3, 1, 1))
     # This one begins a whole column later.
     assert (cells["4731"], cells["4732"]) == ((4, 2, 1, 1), (4, 3, 1, 1))
+
+
+@pytest.mark.parametrize("n", [600, 1500])
+def test_a_docx_file_whose_rows_leave_out_many_columns(tmp_path, n):
+    def row(*cells, left=0):
+        gap = f'<w:trPr><w:gridBefore w:val="{left}"/></w:trPr>' if left else ""
+        width = '<w:tcW w:w="900" w:type="dxa"/>'
+        cells = (
+            f'<w:tc><w:tcPr>{width}<w:gridSpan w:val="{wide}"/></w:tcPr>{paragraph(text)}</w:tc>'
+            for wide, text in cells
+        )
+        return f"<w:tr>{gap}{''.join(cells)}</w:tr>"
+
+    rows = row((n // 2, "Berth"), (n - n // 2, "Boat"), (1, "Crew")) + row((1, "4 people"), left=n) * 1000
+    file = tmp_path / "table.docx"
+    file.write_bytes(word(f"<w:tbl>{rows}</w:tbl>{paragraph('End.')}"))
+    read = (
+        "import resource, sys, doctwill\n"
+        "table = doctwill.load(sys.argv[1], include_table_cells=True, max_cells=2_000_000).tables[0]\n"
+        "last = table['cells'][-1]\n"
+        "print(table['rows'], last['row'], last['column'], last['text'], len(table['cells']))\n"
+        "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (2**20 if sys.platform == 'darwin' else 2**10))\n"
+    )
+    run = subprocess.run([sys.executable, "-c", read, file], capture_output=True, text=True, check=True)
+    places, memory = run.stdout.splitlines()
+    assert places == f"1001 1001 {n + 1} 4 people 1003"
+    # A cell for each column that a row leaves out took 480 MB for 600 columns, and more than one GB for 1,500.
+    assert int(memory) < 250
+
+
+def test_a_cell_may_be_as_wide_as_a_number_allows(tmp_path):
+    """Such a width also marks the columns that a row leaves out."""
+    width = f'<w:tcW w:w="{2**31 - 1}" w:type="dxa"/>'
+    row = "".join(f"<w:tc><w:tcPr>{width}</w:tcPr>{paragraph(text)}</w:tc>" for text in ("Boat", "Crew"))
+    file = tmp_path / "table.docx"
+    file.write_bytes(word(f"<w:tbl><w:tr>{row}</w:tr><w:tr>{row}</w:tr></w:tbl>{paragraph('End.')}"))
+    assert doctwill.load(file).content.count("| Boat | Crew |") == 2
