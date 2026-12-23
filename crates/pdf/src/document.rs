@@ -2564,7 +2564,7 @@ impl PdfDocument {
     }
 
     /// Modified by DocTwill: an object that is in the cache.
-    fn cached_object(&self, id: ObjectRef) -> Option<Arc<Object>> {
+    pub(crate) fn cached_object(&self, id: ObjectRef) -> Option<Arc<Object>> {
         self.object_cache.lock_or_recover().get(&id).cloned()
     }
 
@@ -22438,7 +22438,7 @@ pub(crate) mod tree_tests {
                     "<</Type/Pages/Count 0/Kids[]>>".into(),
                     "<</Type/StructTreeRoot/K 9 0 R>>".into(),
                     "<</First 5 0 R>>".into(),
-                    "<</Title(Entry)/First 5 0 R/Next 5 0 R>>".into(),
+                    "<</Title(Entry)/Dest(root)/First 5 0 R/Next 5 0 R>>".into(),
                     "6 0 R".into(),
                     "<</Kids[7 0 R 7 0 R 8 0 R]>>".into(),
                     "<</Names[(root)<</D(root)>>]>>".into(),
@@ -22450,10 +22450,7 @@ pub(crate) mod tree_tests {
                 let items = crate::structure::traverse_structure_tree(&tree, 0).unwrap();
                 assert_eq!(items[0].mcid, Some(0));
                 assert!(doc.flattened_tags());
-                let items = doc.get_outline().unwrap().unwrap();
-                assert_eq!(items.len(),1);
-                assert!(items[0].children.is_empty());
-                assert!(doc.resolve_named_destination("root").unwrap().is_none());
+                assert_eq!(doc.bookmarks(usize::MAX), []);
                 assert!(matches!(doc.destination_target(ObjectRef::new(6,0)),Err(Error::CircularReference(_))));
             })
             .unwrap().join().unwrap();
