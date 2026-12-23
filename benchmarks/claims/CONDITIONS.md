@@ -444,6 +444,10 @@ the reference are not under test (above). If the rule leans at all, it leans tow
 
 ## A claim is a statement about signs (decided on 17 December 2026)
 
+*Added on 24 December 2026:* the answers to the second search of 0.4.0 are graded by three language models. A lead in
+them has to stand under two of three and under each of the three alone, and no longer under the fixed rules as well
+([rule 22 of 0.4.0](CONDITIONS-040.md)). Nothing else below changes by that.
+
 Every claim of the page is made in one place, by one rule, on the final page:
 
 - **The rule.** "DocTwill is ahead of X" on a row stands only where the difference of a DocTwill view to X is above
@@ -858,7 +862,8 @@ The rule was widened after the first counts.
 - **A claim against another reader** (decided on 16 December 2026). "DocTwill answers more questions than X" is
   said only where the paired interval on the same questions leaves out zero under the fixed rules, and also under
   the judge. This holds whichever grader gives the main number. Where the two disagree, the page says "no difference
-  shown"; without the judge's difference it claims nothing.
+  shown"; without the judge's difference it claims nothing. *Since 24 December 2026 three language models grade, and a
+  claim needs each of them but no longer the fixed rules ([rule 22 of 0.4.0](CONDITIONS-040.md)).*
 - **A grader's lean is shown, never corrected** (decided on 16 December 2026). In the first proof the rules
   refused fewer right replies of Xberg than of all readers, so they favoured it. The page lists each reader's
   interval for each grader and proof, and corrects no number for it.

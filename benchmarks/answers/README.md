@@ -189,6 +189,12 @@ Answers are graded by fixed rules and by TypeSafe (`jev-1.14.0`), with labels by
 DocTwill itself calls no model: the judge belongs to the benchmark only. It was decided on 16 December 2026,
 before any reply was graded.
 
+*Added on 24 December 2026:* this section tells what held until then. The answers to the second search of 0.4.0 are
+graded by three language models, two of three decide, and the fixed rules stand beside them, by decisions of DocTwill's
+owner of 23 and 24 December 2026 ([rule 22](../claims/CONDITIONS-040.md)). So three things below no longer hold: that
+there is no third round, that a judge needs 95 percent to give the main number, and that a claim has to stand under the
+fixed rules as well. It has to stand under each of the three models instead. How a reply is labelled stays.
+
 - **What decides what.** Code decides refusals, questions without an answer, numbers, units, dates and whether the
   cited passage holds the answer: the judge cannot turn a wrong number or a wrong unit into a right one. The judge
   decides whether the reply says the same as the expected answer, in other words, another language, another order or
