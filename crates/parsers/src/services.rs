@@ -389,8 +389,8 @@ impl Services {
             .map(|(doc, _)| doc)
     }
 
-    /// The document before its digest, when that takes longer. Until then the metadata holds an empty
-    /// one, and [`Digest::finish`] gives it.
+    /// The document before its digest. Until then the metadata holds an empty one, and
+    /// [`Digest::finish`] gives it.
     #[doc(hidden)]
     pub fn begin(
         &self,
@@ -486,10 +486,9 @@ impl Services {
         notes: bool,
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
-        let aside = self.cache_dir.is_none()
-            && (crate::office::reads(route.format) || route.format == doctwill_core::Format::Pdf);
+        let later = self.cache_dir.is_none();
         // The original container is the source of the digest and size.
-        let (mut out, bytes, digest) = begun(path, route.format, bytes, options, aside)?;
+        let (mut out, bytes, digest) = begun(path, route.format, bytes, options, later)?;
         let bytes = workbook_input(&mut out, bytes, package);
         if let Some(notice) = route.notice {
             out.warn(notice);
@@ -660,7 +659,7 @@ struct Read {
     doc: Document,
     package: Option<Vec<u8>>,
     notes: Vec<(Beside, String)>,
-    /// Still to come, for a file that is large.
+    /// Still to come.
     digest: Option<Digest>,
 }
 
@@ -677,17 +676,18 @@ fn settle(doc: &mut Document, digest: Option<Digest>) {
     }
 }
 
-/// A document without text, and the bytes for its reader. With `aside` the digest of a large file is
-/// made beside the reader.
+/// A document without text, and the bytes for its reader. The digest of the file may come `later`: when
+/// somebody asks for it, or for a large file of a dear reader as soon as a thread beside it has made it.
 fn begun(
     path: &Path,
     format: doctwill_core::Format,
     bytes: Bytes,
     options: Options,
-    aside: bool,
+    later: bool,
 ) -> Result<(Builder, Bytes, Option<Digest>)> {
     let mut out = Builder::undigested(path, format, bytes.len(), options.limits)?;
-    let digest = aside.then(|| Digest::begin(&bytes)).flatten();
+    let beside = crate::office::reads(format) || format == doctwill_core::Format::Pdf;
+    let digest = later.then(|| Digest::begin(&bytes, beside)).flatten();
     if digest.is_none() {
         out.doc.metadata.sha256 = self::digest(&bytes);
     }

@@ -823,8 +823,8 @@ impl PyLoader {
     /// Read bytes with a name hint. A recognized signature takes precedence over the extension.
     fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
         self._admit(data.len())?;
-        py.detach(move || self.0.load_bytes(name, data.to_vec()))
-            .map(PyDocument::new)
+        py.detach(move || self.0.begin_bytes(name, data.to_vec()))
+            .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
     }
     /// The document of a PPTX, PPT or PPS deck or an XLS workbook, and the notes that it leaves
