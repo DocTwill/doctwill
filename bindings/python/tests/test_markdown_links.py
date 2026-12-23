@@ -41,7 +41,10 @@ def path(tmp_path):
 
 def links(page):
     found = re.findall(r'<a href="([^"]*)"(?: title="([^"]*)")?[^>]*>(.*?)</a>', page)
-    return [(re.sub("<[^>]*>", "", words), address.replace("&amp;", "&"), title) for address, title, words in found]
+    return [
+        (re.sub("<[^>]*>", "", words), address.replace("&amp;", "&"), title)
+        for address, title, words in found
+    ]
 
 
 def test_a_link_has_the_address_of_its_label(path):
@@ -62,7 +65,11 @@ def test_the_lines_with_the_addresses_are_no_text_of_the_page(path):
     assert "the guide (https://example.org/guide), the FAQ (https://example.org/faq)" in text
     assert "All pumps" not in text and "Questions" not in text
     # What only looks like one stays as it is.
-    for kept in ("[x][none], [y], [g], [g] and the text[^1]", "[y]: https://example.org/none", "[^1]: A note."):
+    for kept in (
+        "[x][none], [y], [g], [g] and the text[^1]",
+        "[y]: https://example.org/none",
+        "[^1]: A note.",
+    ):
         assert kept in text
     assert "[c]: https://example.org/code" in text
 
