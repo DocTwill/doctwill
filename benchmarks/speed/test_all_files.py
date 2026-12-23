@@ -137,22 +137,44 @@ def test_a_file_of_middling_size_stands_at_the_head_of_a_warm_up_list():
 
 
 def test_every_reader_comes_equally_often_at_every_place():
-    assert cut.NOT == evaluate.NOT and cut.READERS == evaluate.READERS
+    assert cut.NOT == evaluate.NOT and cut.READERS == evaluate.READERS and cut.BEFORE == evaluate.BEFORE
     for fmt, ways in evaluate.WAYS.items():
         n = len(ways)
-        orders = [cut.order(fmt, i) for i in range(2 * n)]
+        # without the release before: the order of 22 December 2026
+        orders = [[w for w in cut.order(fmt, i) if w in ways] for i in range(2 * n)]
         assert orders[0] == list(ways) and orders[1] == [*ways[1:], ways[0]] and orders[n] == orders[0][::-1]
         for place in range(n):
             assert set(collections.Counter(o[place] for o in orders).values()) == {2}
 
 
+def test_the_release_before_stands_beside_the_new_one_and_goes_first_in_every_second_block():
+    for fmt, ways in evaluate.WAYS.items():
+        n = len(ways)
+        orders = [cut.order(fmt, i) for i in range(2 * n)]
+        assert all(sorted(o) == sorted(evaluate.TIMED[fmt]) for o in orders)
+        for new, old in cut.BEFORE.items():
+            after = [o.index(old) - o.index(new) for o in orders]
+            assert after[:n:2] == [1] * len(after[:n:2]) and after[1:n:2] == [-1] * len(after[1:n:2])
+            assert sum(after) == 0  # in the next full turn it is the other way round
+
+
+def test_the_longest_blocks_of_the_run_before_go_out_first(tmp_path):
+    lines = ["block,began,ended", "b-pdf-001,2026-12-22T23:59:00Z,2026-12-23T01:00:30Z"]
+    (tmp_path / "blocks.csv").write_text(
+        "\n".join([*lines, "b-dxf-002,2026-12-22T14:36:07Z,2026-12-22T14:36:09Z\n"])
+    )
+    assert cut.took(tmp_path / "blocks.csv") == {"b-pdf-001": 3690, "b-dxf-002": 2}
+
+
 TIMES = {"doctwill": 1, "doctwill-ingest": 2, "tika": 3, "xberg": 0.5, "markitdown": 40, "docling": 100}
+OLD = {"doctwill-before": 1.5, "doctwill-ingest-before": 5}  # the release before
 
 
 @pytest.fixture
 def results(tmp_path):
     """Three blocks of Word files. One was read twice, the later try with absurd times; one file was left out of the set,
-    one ran out of Docling's time, one is not given to Xberg, one is given to nobody, and one was timed again."""
+    one ran out of Docling's time, one is not given to Xberg, one is given to nobody, one was timed again, and one the
+    release before had not finished."""
     plan, facts = {}, []
     for b in ("s-docx-000", "b-docx-001", "b-docx-002"):
         names = [f"{sha(f'{b}{i}')}.docx" for i in range(9 if b == "b-docx-002" else 8)]
@@ -160,9 +182,11 @@ def results(tmp_path):
         facts += [{"sha256": n[:64], "format": "docx", "skip": []} for n in names]
     gone, late = plan["b-docx-001"]["files"][:2]
     skipped, again = plan["b-docx-002"]["files"][0], plan["s-docx-000"]["files"][0]
+    better = plan["s-docx-000"]["files"][1]
     nobody = plan["b-docx-002"]["files"][-1]
     next(f for f in facts if f["sha256"] == skipped[:64])["skip"] = ["xberg"]
-    next(f for f in facts if f["sha256"] == nobody[:64])["skip"] = list(evaluate.WAYS["docx"])
+    next(f for f in facts if f["sha256"] == nobody[:64])["skip"] = list(evaluate.TIMED["docx"])
+    next(f for f in facts if f["sha256"] == better[:64])["skip"] = list(OLD)
     (tmp_path / "results").mkdir()
     for b, v in plan.items():
         for later in (0, 1) if b == "b-docx-002" else (0,):
@@ -173,14 +197,15 @@ def results(tmp_path):
                 start |= {"warmup": [1.0, 1.0], "warmup_not_ok": 0}
                 rows.append({"kind": "reader", "engine": e, "block": b, "starts": [start]})
                 for i, n in enumerate(v["files"], 1):
-                    if n == nobody or e == "xberg" and n == skipped:
+                    if n == nobody or e == "xberg" and n == skipped or e in OLD and n == better:
                         continue
-                    ms = 10.0 * i * TIMES[e] * (1000 if later else 1)
+                    times = {**TIMES, **OLD}[e]
+                    ms = 10.0 * i * times * (1000 if later else 1)
                     r = {"kind": "row", "file": n, "format": "docx", "bytes": 1, "attempt": 1, "engine": e}
                     r |= {
                         "ms": ms,
                         "cpu_ms": ms,
-                        "peak_mib": 100.0 * TIMES[e] + i,
+                        "peak_mib": 100.0 * times + i,
                         "chars": 7,
                         "status": "ok",
                     }
@@ -217,6 +242,30 @@ def test_the_numbers_are_the_ones_that_were_put_in(results):
     assert got["tried"]["docx"]["xberg"] == 22 and got["same_files"]["docx"]["files"] == 21
     assert got["memory"]["docx"]["tika"]["max_mib"] == 308.0
     assert evaluate.numbers(results.folder, True)["pairs"]["doctwill|tika|docx"]["files"] == 8
+
+
+def test_the_release_before_stands_only_beside_the_new_one_and_has_its_own_numbers(results):
+    got = evaluate.numbers(results.folder, False)
+    p, q = (
+        got["pairs"]["doctwill|doctwill-before|docx"],
+        got["pairs"]["doctwill-ingest|doctwill-ingest-before|five"],
+    )
+    assert [p["ratio"], p["low"], p["high"], q["ratio"]] == pytest.approx([1.5, 1.5, 1.5, 2.5])
+    assert p["files"] == 22 == q["files"] and p["other_max_mib"] == 158.0
+    assert sum("before" in k for k in got["pairs"]) == 2 * 4  # both ways; docx, five, office, all
+    assert not any(
+        "before" in e
+        for k in ("read", "tried", "same_files", "memory", "first")
+        for e in str(got[k]).split("'")
+    )
+    old = evaluate.numbers(results.folder, False, before=True)
+    # the file that it had not finished was given to the others all the same
+    assert (
+        old["given"]["docx"] == 23 == old["tried"]["docx"]["tika"] and old["tried"]["docx"]["doctwill"] == 22
+    )
+    assert old["pairs"]["doctwill|tika|docx"]["ratio"] == pytest.approx(3 / 1.5)
+    assert old["pairs"]["doctwill|doctwill-ingest|docx"]["ratio"] == pytest.approx(5 / 1.5)
+    assert old["same_files"]["docx"]["files"] == 20 and not any("before" in k for k in old["pairs"])
 
 
 def test_the_published_rows_hold_no_name_and_the_same_run_gives_the_same_bytes(results, tmp_path):

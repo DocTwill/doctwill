@@ -17,7 +17,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
-pub use contents::{brief, entry, leaders, led, listed, values};
+pub use contents::{brief, entry, leaders, leading, led, listed, number, parted, values, written};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;

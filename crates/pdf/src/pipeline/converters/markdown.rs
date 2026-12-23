@@ -11,6 +11,7 @@ use crate::structure::table_extractor::Table;
 use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
+use doctwill_core::letters::Letter;
 use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
@@ -1690,7 +1691,7 @@ impl MarkdownOutputConverter {
                 let char_count = t.chars().count();
                 if char_count > 0
                     && char_count <= 2
-                    && !t.chars().any(|c| c.is_alphanumeric())
+                    && !t.chars().any(|c| c.is_letter_or_digit())
                     && !(Self::starts_with_bullet(t) && !marks.idle(&sorted, idx))
                     && !marks.leads(&sorted, idx)
                     && mark.is_none()
@@ -1716,7 +1717,7 @@ impl MarkdownOutputConverter {
                         let mut near = near.filter_map(|j| sorted.get(j));
                         near.any(|o| {
                             o.span.rtl_place.is_some_and(|place| place.0 == line)
-                                && o.span.text.chars().any(char::is_alphanumeric)
+                                && o.span.text.chars().any(char::is_letter_or_digit)
                         })
                     });
                     // A separately painted numeric separator (decimal point in a
@@ -2259,7 +2260,8 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                let entry = turn == Turn::Entry && !same_line;
+                // A blank can stand before the first word of its line.
+                let entry = turn == Turn::Entry;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where
@@ -2588,7 +2590,7 @@ impl MarkdownOutputConverter {
             if !blank {
                 after_link = span.link_uri.is_some();
             }
-            let has_word_char = linkified.chars().any(char::is_alphanumeric);
+            let has_word_char = linkified.chars().any(char::is_letter_or_digit);
             let styled = |own: bool, active: bool| match blank {
                 true => active,
                 false => own && (has_word_char || active),
@@ -3175,6 +3177,40 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     })
 }
 
+/// A price that touches its sign of money stands closer to it than this.
+const PRICE_REACH: f32 = 0.12;
+/// Lines above and below a price that are looked through for another amount. The sum
+/// of a column stands below a rule or an empty line.
+const LINES_OF_COLUMN: f32 = 6.0;
+/// Runs before and behind a price that are looked through for them.
+const MAX_RUNS_OF_COLUMN: usize = 512;
+
+/// Whether a price stands alone, as in an advertisement: its sign touches the
+/// number in run `at`, and no other amount is above or below the two. Small print
+/// below a price is no part of a column.
+fn price_alone(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
+    let (sign, number) = (&sorted[idx].span, &sorted[at].span);
+    let step = if at < idx { -1 } else { 1 };
+    if apart(sign, number, step).abs() > PRICE_REACH {
+        return false;
+    }
+    let em = sign.font_size.max(number.font_size);
+    let from = sign.bbox.x.min(number.bbox.x) - em;
+    let to = sign.bbox.right().max(number.bbox.right()) + em;
+    let near = idx.saturating_sub(MAX_RUNS_OF_COLUMN)..sorted.len().min(idx + MAX_RUNS_OF_COLUMN);
+    !sorted[near].iter().any(|run| {
+        let run = &run.span;
+        let rise = (run.bbox.y - sign.bbox.y).abs();
+        let amount = |c: char| c.is_numeric() || "$€£¥".contains(c);
+        (em * 0.3..=em * LINES_OF_COLUMN).contains(&rise)
+            && (0.5..=2.0).contains(&(run.font_size / em))
+            && run.bbox.x < to
+            && run.bbox.right() > from
+            && run.text.contains(amount)
+            && !run.text.contains(char::is_alphabetic)
+    })
+}
+
 /// The next run on the line of a sign that is not blank, seen from run `at`.
 fn on_line(
     sorted: &[&OrderedTextSpan],
@@ -3363,7 +3399,7 @@ fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 return true;
             }
             let gap = (from.x - to.right()).max(to.x - from.right());
-            if gap > 0.7 * sign.font_size || text.chars().any(char::is_alphanumeric) {
+            if gap > 0.7 * sign.font_size || text.chars().any(char::is_letter_or_digit) {
                 break;
             }
             at = next;
@@ -3437,8 +3473,8 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         if of_price(sorted, idx) {
             return true;
         }
-        let number = [-1, 1].into_iter().any(|step| {
-            beside(sorted, sign, idx, step).is_some_and(|n| {
+        let number = [-1, 1].into_iter().find_map(|step| {
+            beside(sorted, sign, idx, step).filter(|&n| {
                 let run = &sorted[n].span;
                 let number = if step < 0 {
                     run.text.trim_end().ends_with(char::is_numeric)
@@ -3448,9 +3484,11 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 number && apart(sign, run, step) <= VALUE_REACH
             })
         });
-        return number && (text.starts_with('%') || in_text(sorted, idx));
+        return number.is_some_and(|at| {
+            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
+        });
     }
-    let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_alphanumeric);
+    let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_letter_or_digit);
     let sums = text.chars().all(|c| "=+−×÷<>≤≥".contains(c));
     let word = |step: isize| {
         let mut at = idx;
@@ -3525,7 +3563,7 @@ fn adjacent_body_span(spans: &[&OrderedTextSpan], i: usize) -> Option<usize> {
     let candidates = [i.checked_sub(1), (i + 1 < spans.len()).then_some(i + 1)];
     let mut best: Option<usize> = None;
     for c in candidates.into_iter().flatten() {
-        if !spans[c].span.text.chars().any(|ch| ch.is_alphabetic()) {
+        if !spans[c].span.text.chars().any(|ch| ch.is_letter()) {
             continue;
         }
         best = match best {
@@ -4004,7 +4042,7 @@ impl<'a> Sizes<'a> {
                 before = None;
             }
             let mut own = Letters::default();
-            for c in run.text.chars().filter(|c| c.is_alphabetic()) {
+            for c in run.text.chars().filter(|c| c.is_letter()) {
                 own.all += 1;
                 own.small += usize::from(c.is_lowercase());
                 own.large += usize::from(c.is_uppercase());
