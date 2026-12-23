@@ -72,18 +72,23 @@ struct Block {
 }
 
 /// Whether the rows of a block are further ones of a table with others above and below them, which have
-/// several fields: they stand as close as the rows of one block do, in type of the same size. A line
-/// without letters is a rule. Lines of a text stand as close to those around them as its lines do.
+/// several fields: they stand as close as the rows of one block do, in type of the same size. The names
+/// of the columns can be a little larger than the rows. A line without letters is a rule. Lines of a text
+/// stand as close to those around them as its lines do.
 fn joins((above, rows, below): (&[Row], &[Row], &[Row])) -> bool {
-    let next = |a: Option<&Row>, b: Option<&Row>, reach: f32| {
+    let next = |a: Option<&Row>, b: Option<&Row>, reach: f32, sizes: f32| {
         a.zip(b).is_some_and(|(a, b)| {
             let em = a.em().max(b.em());
-            a.low() - b.top() < reach * em && (a.em() - b.em()).abs() < 0.1 * em
+            a.low() - b.top() < reach * em && (a.em() - b.em()).abs() < sizes * em
         })
     };
-    let near =
-        |reach| next(above.last(), rows.first(), reach) && next(rows.last(), below.first(), reach);
     let fields = |row: Option<&Row>| row.is_some_and(|row| row.cells.len() > 1);
+    let first = above.iter().filter(|row| fields(Some(row))).count() == 1 && fields(above.last());
+    let names = if first { 0.2 } else { 0.1 };
+    let near = |reach| {
+        next(above.last(), rows.first(), reach, names)
+            && next(rows.last(), below.first(), reach, 0.1)
+    };
     let mut lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     (fields(above.last()) && fields(below.first()) && near(4.5) || near(1.7))
         && lines.any(|line| line.text().contains(char::is_alphanumeric))
