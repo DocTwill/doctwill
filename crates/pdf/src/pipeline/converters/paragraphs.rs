@@ -30,6 +30,8 @@ const HANG: f32 = 6.;
 const INDENT: f32 = 3.;
 /// The letters that a label before an item can have.
 const LABEL: usize = 8;
+/// The lines before and behind one in the order of reading that can be its neighbours in print.
+const REACH: usize = 400;
 /// The lines that go on in other letters where these say nothing about the end of a title.
 const JUMPS: usize = 3;
 /// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
@@ -47,6 +49,8 @@ pub enum Turn {
     /// The line above ends an entry of a table of contents with the number of its page, or this one
     /// begins such an entry or an item behind a middle dot.
     Entry,
+    /// It begins the next entry of a list: its number counts on from the one before.
+    Next,
     /// Nothing shows that a paragraph begins.
     On,
     /// It goes on by its words as well: the line above is full and ends in mid-sentence.
@@ -122,6 +126,8 @@ struct Line {
     ring: bool,
     /// Whether it begins with the sign, the number or a label of an item.
     signed: bool,
+    /// The number that it begins with as the entries of a list do.
+    number: Option<(char, u32)>,
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -265,6 +271,24 @@ fn signed(text: &str) -> bool {
         || unnumbered(text).len() < text.len()
 }
 
+/// The number of an entry in a list and the sign behind it: "12.", "12)", "(12)" and "[12]". The number
+/// before a decimal point is none.
+fn numbered(text: &str) -> Option<(char, u32)> {
+    let open = text.chars().next().filter(|c| matches!(c, '[' | '('));
+    let rest = &text[open.map_or(0, char::len_utf8)..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let mut behind = rest[digits..].chars();
+    let close = behind.next()?;
+    let whole = match (open, close) {
+        (Some('['), ']') => digits <= 4,
+        (Some('('), ')') | (None, ')') => digits <= 3,
+        (None, '.') => digits <= 3 && behind.next().is_none_or(|c| !c.is_ascii_digit()),
+        _ => false,
+    };
+    let sign = open.unwrap_or(close);
+    (whole && digits > 0).then(|| Some((sign, rest[..digits].parse().ok()?)))?
+}
+
 /// Whether a text has a comma or a stop behind a word. Those within a number are none.
 fn marks(text: &str) -> bool {
     let mark = |c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | '،' | '؛' | '؟' | '۔');
@@ -356,6 +380,7 @@ impl Line {
             dot: text.starts_with(DOTS),
             ring: text.starts_with(ring),
             signed: signed(text),
+            number: numbered(text),
         }
     }
 
@@ -573,6 +598,21 @@ impl<'a> Column<'a> {
         self.step(i) < 0.9 * entries.fold(0., |a: f32, b| if a > 0. { a.min(b) } else { b })
     }
 
+    /// Whether a line begins the next entry of a list: the last one that began with a number at the
+    /// same place counts one less.
+    fn counts(&self, i: usize) -> bool {
+        let line = &self.lines[i];
+        let Some((sign, number)) = line.number else {
+            return false;
+        };
+        let before = self.lines[i.saturating_sub(REACH)..i].iter().rev();
+        let last = before
+            .filter(|l| (l.x0 - line.x0).abs() < 1.2 * line.em)
+            .filter_map(|l| l.number.filter(|other| other.0 == sign))
+            .next();
+        last.is_some_and(|last| last.1 + 1 == number)
+    }
+
     /// Whether a line is part of the same entry as the one above it: the number of its page stands at
     /// the end of the last line.
     fn entry(&self, i: usize) -> bool {
@@ -676,6 +716,9 @@ impl<'a> Column<'a> {
         let step = self.step(i);
         if step > pitch.map_or_else(|| text().max(1.5 * em), |pitch| most * pitch) {
             return Turn::Far;
+        }
+        if self.counts(i) {
+            return Turn::Next;
         }
         if sure {
             return Turn::Sure;

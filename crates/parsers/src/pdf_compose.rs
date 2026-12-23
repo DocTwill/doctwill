@@ -969,9 +969,9 @@ impl Composer<'_> {
                 close = entry || wide && continues(a, b, right, pitch, item);
                 let goes_on = match turns[end] {
                     _ if entry => true,
-                    Turn::Far | Turn::Edge | Turn::Entry => false,
                     Turn::On | Turn::Sure => true,
                     Turn::Open => close,
+                    Turn::Far | Turn::Edge | Turn::Entry | Turn::Next => false,
                 };
                 if !goes_on {
                     break;

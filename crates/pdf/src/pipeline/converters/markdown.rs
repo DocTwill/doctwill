@@ -2264,8 +2264,9 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                // A blank can stand before the first word of its line.
-                let entry = turn == Turn::Entry;
+                // Modified by DocTwill: an item with a number that is known here keeps its own way.
+                // A blank can stand before the first word of a line.
+                let entry = turn == Turn::Entry || turn == Turn::Next && !span_is_ordered;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where

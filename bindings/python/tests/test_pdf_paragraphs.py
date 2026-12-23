@@ -173,6 +173,34 @@ def test_paragraphs_of_one_line_have_no_wide_step(tmp_path, asked, first):
     assert blocks(tmp_path) == [*asked, *(f"({i}) {words}" for i, words in enumerate(texts, 1))]
 
 
+def entries(path, signs, below):
+    """Entries whose last lines are as full as the others."""
+    canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(FONT, SIZE)
+    texts = []
+    for sign in signs:
+        lines = wrap(canvas, f"{sign} {WORDS} {MORE}")[:3]
+        texts.append(" ".join(lines))
+        for line in lines:
+            canvas.drawString(LEFT, y, line)
+            y -= 13.2
+    canvas.save()
+    return texts
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("sign", ["[{}]", "({})"])
+def test_a_number_that_counts_on_begins_an_entry(tmp_path, sign, below):
+    texts = entries(tmp_path, [sign.format(n) for n in (11, 12, 13)], below)
+    assert blocks(tmp_path)[below:] == texts
+
+
+def test_a_number_that_does_not_count_on_stays_in_its_text(tmp_path):
+    texts = entries(tmp_path, ["[11]", "[40]", "[12]"], False)
+    assert blocks(tmp_path) == [" ".join(texts)]
+
+
 def test_lines_that_get_longer_fill_no_column(tmp_path):
     """Each of them is the widest of the lines above it."""
     items = [
