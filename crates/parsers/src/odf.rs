@@ -108,6 +108,21 @@ fn holds_text(frame: Element<'_>) -> bool {
             .any(|name| holds(name))
 }
 
+/// The title and the description of the frame around a picture.
+pub(super) fn described<'a>(image: Element<'a>) -> Vec<&'a str> {
+    let frame = image.parent_element().filter(|n| tag(*n) == "frame");
+    let words = frame.map(|frame| frame.children().filter_map(description).collect());
+    let mut words: Vec<&str> = words.unwrap_or_default();
+    words.dedup();
+    words
+}
+
+/// What somebody wrote about a picture, as one text.
+pub(super) fn words(image: Element<'_>) -> Option<String> {
+    let words = described(image);
+    (!words.is_empty()).then(|| words.join(". "))
+}
+
 /// The family of the style that a drawing names.
 fn family(node: Element<'_>) -> &'static str {
     let named = node.attributes().find(|a| a.name() == "style-name");
@@ -454,6 +469,8 @@ pub(super) struct Styles<'a> {
     default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
+    /// The caller gets the pictures, and nobody reads them.
+    pub hands: bool,
     /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
     pub metafiles: bool,
     /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
@@ -1788,6 +1805,7 @@ pub(super) fn parse(
         shared_tree.map(|tree| tree.root_element()),
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
+    styles.hands = !styles.pictures && pictures.as_ref().is_some_and(|p| p.session.hands());
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     if shared_tree.is_none() {
@@ -1837,6 +1855,7 @@ pub(super) fn parse(
         later: Vec::new(),
         note: None,
         known: Map::default(),
+        signed: HashSet::new(),
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
@@ -1926,6 +1945,7 @@ pub(super) fn parse(
             let ms = (!masters.is_empty()).then(|| {
                 let mut s = Styles::new(shared.root_element(), None);
                 s.pictures = reader.styles.pictures;
+                s.hands = reader.styles.hands;
                 s.metafiles = reader.styles.metafiles;
                 s.formulas = reader.styles.formulas;
                 s
@@ -2054,6 +2074,8 @@ fn worded(node: Element<'_>) -> bool {
 struct Reader<'a, 's, 'v, 'p> {
     /// With OCR, what reads the pictures at their place.
     pictures: Option<Pictures<'s, 'v, 'p>>,
+    /// The frames whose description is in the sign of their picture.
+    signed: HashSet<NodeId>,
     styles: Styles<'a>,
     master_styles: Option<Styles<'a>>,
     markers: bool,
@@ -2278,6 +2300,10 @@ impl<'a> Reader<'a, '_, '_, '_> {
             }
             "page" => return self.page(out, node, depth),
             "title" | "desc" if !self.styles.gone(node) => {
+                let signed = |frame: Element<'_>| self.signed.contains(&frame.id());
+                if node.parent_element().is_some_and(signed) {
+                    return Ok(());
+                }
                 if let Some(text) = description(node) {
                     let source = self.source(out);
                     out.prose(&breaks(text), Kind::Image, source, None)?;
@@ -2313,11 +2339,22 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let sign = (self.signs).of(self.slide - 1, id, words.as_deref());
         let source = self.source(out);
         let start = out.doc.blocks.len();
+        if self.styles.hands {
+            for child in frame.children().filter(|n| n.is_element()) {
+                if description(child).is_none() {
+                    self.block(out, child, depth + 1)?;
+                }
+            }
+            if out.doc.blocks.len() > start {
+                return Ok(());
+            }
+        }
         if let Some(words) = &words {
             out.picture(words, &breaks(words), source.clone())?;
         }
         let own = out.doc.blocks.len();
-        for child in frame.children().filter(|n| n.is_element()) {
+        let rest = frame.children().filter(|n| n.is_element());
+        for child in rest.filter(|_| !self.styles.hands).collect::<Vec<_>>() {
             if description(child).is_none() {
                 self.block(out, child, depth + 1)?;
             }
@@ -2438,6 +2475,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
 
     /// A picture, by the part of the package that holds it or written in.
     fn picture(&mut self, out: &mut Builder, node: Element<'a>) -> Result<()> {
+        if self.styles.hands {
+            return self.hand(out, node);
+        }
         if !self.styles.pictures {
             if !self.styles.metafiles {
                 return Ok(());
@@ -2485,6 +2525,54 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return pictures.inline(out, data.text().unwrap_or_default(), source);
         }
         Ok(())
+    }
+
+    /// The same for a caller who gets it: its sign with the words of its frame, and what a drawing says itself.
+    fn hand(&mut self, out: &mut Builder, node: Element<'a>) -> Result<()> {
+        let source = self.source(out);
+        let frame = node.parent_element().map(|frame| frame.id());
+        let name = attr(node, "href").filter(|h| !h.is_empty());
+        let is_cut =
+            name.is_some_and(|name| self.cut_hrefs.contains(name.trim_start_matches("./")));
+        let is_cut = is_cut || frame_is_cut(node, &self.styles);
+        let Some(pictures) = self.pictures.as_mut() else {
+            return Ok(());
+        };
+        let words = words(node);
+        let Some(name) = name else {
+            if let Some(data) = node.children().find(|n| tag(*n) == "binary-data") {
+                let blocks = out.doc.blocks.len();
+                pictures.session.handed.words = words;
+                pictures.inline(out, data.text().unwrap_or_default(), source)?;
+                pictures.session.handed.words = None;
+                let signed = out.doc.blocks.len() > blocks;
+                self.signed.extend(frame.filter(|_| signed));
+            }
+            return Ok(());
+        };
+        if name.contains(':') || name.starts_with('/') || name.contains("..") {
+            let reason = format!("it is the separate file {name}, which is not opened");
+            pictures.session.not_read(out, &source, reason);
+            return Ok(());
+        }
+        let bytes = match (pictures.parts)(name.trim_start_matches("./")) {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                pictures.session.skipped_image(out, &source, reason);
+                return Ok(());
+            }
+        };
+        if crate::media::given(out, pictures.session, &source, words.as_deref(), &bytes)? {
+            // Its sign has the words of the frame.
+            self.signed.extend(frame);
+        }
+        if !self.styles.metafiles || !crate::pictures::is_metafile(&bytes) {
+            return Ok(());
+        }
+        if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {
+            cut.add(doctwill_core::sha256(&bytes), None);
+        }
+        crate::media::drawn(out, pictures.session, source, &bytes)
     }
 
     fn paragraph(

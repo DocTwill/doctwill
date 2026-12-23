@@ -296,6 +296,7 @@ impl Before {
     /// Forgets what was read since.
     fn restore(self, out: &mut Builder, session: &mut Session) {
         session.video = Default::default();
+        session.handed.clear();
         let doc = &mut out.doc;
         doc.metadata.fields = self.fields;
         doc.warnings.truncate(self.warnings);
@@ -439,6 +440,12 @@ fn read(
             named,
             session.options.include_macro_source,
         );
+    }
+    // The signs of the pictures that a caller gets stand with the other objects of their sheet.
+    let signed = session.hands() && !session.ocr();
+    if signed {
+        let shapes = Some(&mut shapes[..]);
+        pictures(out, session, bytes, (&names, &visibility), shapes)?;
     }
     let mut worksheet_merges = serde_json::Map::new();
     // The places that tables may still cover when they take in empty columns and rows.
@@ -856,17 +863,8 @@ fn read(
         }
         out.field("formulas", Value::Array(formulas));
     }
-    if session.media() {
-        // Pictures add to the cells and must not cost them.
-        match zip::ZipArchive::new(Cursor::new(bytes)) {
-            Ok(mut package) => {
-                super::sheet_media::extract(out, session, &mut package, &names, &visibility)?
-            }
-            Err(error) => {
-                session.incomplete = true;
-                out.warn(format!("Workbook pictures skipped: {error}"));
-            }
-        }
+    if session.media() && !signed {
+        pictures(out, session, bytes, (&names, &visibility), None)?;
     }
     session.read_media(out, 0)?;
     if merged.lost > 0 {
@@ -889,6 +887,26 @@ fn read(
         book.close(visibility, opts.date_system == DateSystem::Date1904);
     }
     Ok(())
+}
+
+/// The pictures of the sheets. They add to the cells and must not cost them.
+fn pictures(
+    out: &mut Builder,
+    session: &mut Session,
+    bytes: &[u8],
+    (names, sheets): (&[String], &HashMap<String, Hidden>),
+    shapes: Option<&mut [Vec<super::sheet_shapes::Shape>]>,
+) -> Result<()> {
+    match zip::ZipArchive::new(Cursor::new(bytes)) {
+        Ok(mut package) => {
+            super::sheet_media::extract(out, session, &mut package, names, sheets, shapes)
+        }
+        Err(error) => {
+            session.incomplete = true;
+            out.warn(format!("Workbook pictures skipped: {error}"));
+            Ok(())
+        }
+    }
 }
 
 /// What the first reading of a sheet tells the second one, which writes its tables.

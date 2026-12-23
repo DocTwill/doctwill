@@ -36,12 +36,21 @@ pub(crate) struct Shape {
     pub link: Option<String>,
     /// The input range of a drop-down or list box (`FmlaRange` / `ListFillRange`).
     pub range: Option<String>,
+    /// Its line is the sign of a picture that the caller gets.
+    pub sign: bool,
 }
 
 /// The kind of a shape whose lines only describe a picture. They do not show on the sheet.
 const PICTURE: &str = "Picture";
 
 impl Shape {
+    pub fn picture() -> Self {
+        Self {
+            kind: Some(PICTURE.into()),
+            ..Self::default()
+        }
+    }
+
     pub fn is_picture(&self) -> bool {
         self.kind.as_deref() == Some(PICTURE)
     }
@@ -450,6 +459,7 @@ fn controls(
                 kind,
                 link,
                 range,
+                sign: false,
             },
             hider,
         );
@@ -748,7 +758,14 @@ pub(super) fn emit(
         return Ok(());
     }
     let mut lost = None;
-    for shape in shapes.into_iter().filter(|shape| !shape.is_picture()) {
+    for shape in shapes {
+        if shape.is_picture() && !shape.sign {
+            continue;
+        }
+        let kind = match shape.sign {
+            true => Kind::Image,
+            false => Kind::Text,
+        };
         let source = match shape.at {
             Some((row, column)) => Source::Cell {
                 sheet: sheet.into(),
@@ -763,7 +780,7 @@ pub(super) fn emit(
         let limit = crate::room::whole(out, |out| {
             for line in &shape.lines {
                 let text = line.replace('\n', &marks::own("  \n"));
-                out.prose(&text, Kind::Text, source.clone(), None)?;
+                out.prose(&text, kind, source.clone(), None)?;
             }
             Ok(())
         })?;

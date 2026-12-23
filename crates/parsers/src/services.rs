@@ -7,10 +7,9 @@ use crate::{
     digest::Digest,
     workbook::{Count, Measure},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
-    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid, silent::clear_in,
+    Builder, Document, Error, Options, Result, Source, callback, invalid, silent::clear_in,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -847,6 +846,8 @@ pub(crate) struct Session<'a> {
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Whether the picture in hand surely stands on a dark ground.
     pub(crate) dark: bool,
+    /// The pictures that the caller gets, until all of the text is written.
+    pub(crate) handed: crate::handed::Handed,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -884,6 +885,7 @@ impl<'a> Session<'a> {
             drawings: None,
             drawn_hidden: Default::default(),
             dark: false,
+            handed: Default::default(),
             settled: false,
         }
     }
@@ -957,6 +959,13 @@ impl<'a> Session<'a> {
     /// file that a drawing links to, named by its place.
     pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
         let Some(provider) = &self.services.ocr else {
+            if self.hands() {
+                self.handed.left.0 += 1;
+                if self.handed.left.1.len() < PLACES {
+                    let place = format!("{} ({reason})", source.place());
+                    self.handed.left.1.push(place);
+                }
+            }
             return;
         };
         if out.doc.readings.len() >= out.limits.max_entries {
@@ -991,51 +1000,25 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Count a decoded picture against the media budget, and keep its data
-    /// when the caller asked for picture data. OCR reads pictures apart.
-    /// False where the budget has no room for it.
-    pub fn keep(
-        &mut self,
-        out: &mut Builder,
-        png: &[u8],
-        dims: (u32, u32),
-        source: Source,
-    ) -> bool {
-        let room = self.room(out, png.len(), &source);
-        if room && self.options.extract_images {
-            out.doc.images.push(Picture {
-                source,
-                media_type: "image/png".into(),
-                data: STANDARD.encode(png),
-                sha256: digest(png),
-                width: dims.0,
-                height: dims.1,
-            });
-        }
-        room
+    /// Whether the caller gets the pictures. The pass that only gathers what OCR is asked for gives none.
+    pub(crate) fn hands(&self) -> bool {
+        self.options.extract_images && self.gathered.is_none()
     }
-    /// A kept picture at one more place, without its file.
-    pub(crate) fn keep_again(&mut self, out: &mut Builder, first: usize, source: Source) -> bool {
-        let data = out.doc.images[first].data.trim_end_matches('=');
-        let size = data.len() * 3 / 4;
-        let room = self.room(out, size, &source);
-        if room {
-            let kept = &out.doc.images[first];
-            let picture = Picture {
-                source,
-                media_type: kept.media_type.clone(),
-                data: kept.data.clone(),
-                sha256: kept.sha256.clone(),
-                width: kept.width,
-                height: kept.height,
-            };
-            out.doc.images.push(picture);
+
+    /// Whether small pictures are asked for too.
+    pub(crate) fn wants_all(&self) -> bool {
+        self.options.force_ocr || self.services.scope == Scope::All
+    }
+
+    /// Counts a picture that nobody reads or asks for.
+    pub(crate) fn count(&mut self) {
+        if self.services.ocr.is_none() {
+            self.stats.images += 1;
         }
-        room
     }
     /// Counts the bytes of one more picture. False where the document goes on
     /// without keeping them.
-    fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
+    pub(crate) fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
         if self.full() {
             return false;
         }
@@ -1058,9 +1041,7 @@ impl<'a> Session<'a> {
             }
             return false;
         }
-        if self.services.ocr.is_none() {
-            self.stats.images += 1;
-        }
+        self.count();
         self.stats.bytes = bytes;
         true
     }
@@ -1070,7 +1051,9 @@ impl<'a> Session<'a> {
         self.stats.output = self.stats.output.saturating_add(output);
     }
 
-    fn report(&self, out: &mut Builder) {
+    fn report(&mut self, out: &mut Builder) {
+        let left = std::mem::take(&mut self.handed.left);
+        self.hand_over(out);
         let s = &self.stats;
         if s.images > 0 {
             out.field("image_count", s.images);
@@ -1107,6 +1090,14 @@ impl<'a> Session<'a> {
             1 => "1 picture".into(),
             _ => format!("{count} pictures"),
         };
+        if left.0 > 0 {
+            let more = match left.0 - left.1.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let (count, places) = (pictures(left.0), left.1.join(", "));
+            out.warn(format!("Left out {count}: {places}{more}."));
+        }
         for ((limit, most), (count, places)) in &self.too_large {
             let more = match count - places.len() {
                 0 => String::new(),

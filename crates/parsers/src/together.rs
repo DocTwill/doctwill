@@ -192,6 +192,13 @@ impl Gathered {
 }
 
 impl Session<'_> {
+    /// A picture that nobody reads, but that the caller can get when the file is read.
+    pub(crate) fn passed(&mut self) {
+        if let Some(gathered) = &mut self.gathered {
+            gathered.seen = true;
+        }
+    }
+
     /// A page of a PDF that need not be drawn: its answer is there.
     pub(crate) fn drawn(&self, page: usize) -> Option<Drawn> {
         let drawn = self.given.drawn.get(&page)?;

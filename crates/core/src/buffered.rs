@@ -67,7 +67,17 @@ impl Document {
             bytes += picture.data.capacity()
                 + picture.sha256.capacity()
                 + picture.media_type.capacity()
-                + source(&picture.source);
+                + picture.id.capacity()
+                + picture.object.capacity()
+                + picture.skip.as_ref().map_or(0, String::capacity)
+                + source(&picture.source)
+                + array(&picture.places);
+            for place in &picture.places {
+                bytes += source(&place.source)
+                    + place.alt.as_ref().map_or(0, String::capacity)
+                    + place.caption.as_ref().map_or(0, String::capacity)
+                    + place.bbox_pt.as_ref().map_or(0, json_bytes);
+            }
         }
         for block in &self.blocks {
             bytes += source(&block.source);

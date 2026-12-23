@@ -26,7 +26,7 @@ struct Part {
 }
 
 pub(crate) fn tell(out: &mut Builder, session: &mut Session, bytes: &[u8]) {
-    if !session.ocr() || session.scope == Scope::Pages {
+    if !session.media() || session.scope == Scope::Pages {
         return;
     }
     let Ok(mut zip) = ZipArchive::new(Cursor::new(bytes)) else {

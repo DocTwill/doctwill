@@ -205,18 +205,26 @@ def test_picture_lookalikes_do_not_take_text_or_archives():
     assert read(bytes(bmp)) == read(save(scan(), "PNG"))
 
 
-def test_extract_preserves_original_depth_alpha_and_dimensions():
+def test_a_picture_is_given_as_ocr_gets_it():
+    # Upright, 8 bits for each colour, and white behind transparent parts
     base = scan()
     for im in [base.convert("RGBA"), base.convert("L").convert("I;16").point(lambda x: x * 257)]:
         if im.mode == "RGBA":
             im.putpixel((0, 0), (9, 2, 18, 0))
         exif = Image.Exif()
         exif[274] = 6
-        doc = doctwill.load_bytes("a.png", save(im, "PNG", exif=exif), extract_images=True)
-        (record,) = doc.images
-        extracted = Image.open(io.BytesIO(base64.b64decode(record["data"])))
-        assert extracted.size == im.size == (record["width"], record["height"])
-        assert extracted.mode == im.mode and extracted.tobytes() == im.tobytes()
+        file = save(im, "PNG", exif=exif)
+        (record,) = doctwill.load_bytes("a.png", file, extract_images=True).images
+        given = base64.b64decode(record["data"])
+        assert (record["width"], record["height"]) == im.size[::-1]
+        reader = Reader()
+        (reading,) = doctwill.load_bytes("a.png", file, ocr=reader).readings
+        (asked,) = reader.pages
+        assert (
+            Image.open(io.BytesIO(given)).convert("RGB").tobytes()
+            == Image.open(io.BytesIO(asked)).convert("RGB").tobytes()
+        )
+        assert record["id"] == "img-" + reading["sha256"][:12]
 
 
 def test_tiff_keeps_the_per_page_limit_separate_from_total_work():
@@ -447,9 +455,10 @@ def test_tiff_alpha_is_applied_once_and_extracted_straight(mode, associated):
     expected = tuple(127 + (c * 128 + 127) // 255 for c in colour)
     assert got.getpixel((1, 0)) == (expected if mode == "RGBA" else expected * 3)
     doc = doctwill.load_bytes("x.tif", data, extract_images=True)
-    raw = Image.open(io.BytesIO(base64.b64decode(doc.images[0]["data"]))).convert("RGBA")
-    assert raw.getpixel((1, 0))[-1] == 128
-    assert raw.getpixel((1, 0))[0] == colour[0]
+    assert (
+        Image.open(io.BytesIO(base64.b64decode(doc.images[0]["data"]))).convert("RGB").tobytes()
+        == got.tobytes()
+    )
 
 
 def test_sixteen_bit_animation_skips_the_poster_and_places_the_first_frame():

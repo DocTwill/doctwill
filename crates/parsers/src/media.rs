@@ -3,8 +3,9 @@ use crate::services::{
     reading::{Look, Place},
 };
 use crate::{
+    handed::Given,
     picture,
-    pictures::{self, Page, png},
+    pictures::{self, Page},
 };
 use doctwill_core::{Builder, Document, Error, Format, Kind, Result, Source, Table};
 use image::{DynamicImage, metadata::Orientation};
@@ -45,14 +46,14 @@ fn process(
     if !standalone && session.scope == Scope::Pages && !session.options.extract_images {
         return Ok(());
     }
-    let key = (!standalone
-        && session.ocr()
-        && !session.options.extract_images
-        && bytes.len() <= out.limits.max_media_bytes)
-        .then(|| doctwill_core::sha256(bytes));
-    if key
-        .as_ref()
-        .is_some_and(|k| session.repeated(out, k, &source))
+    let seen = match session.hands() {
+        // What OCR reads goes its whole way at each place, as nobody else keeps it.
+        true => !session.ocr(),
+        false => session.ocr() && bytes.len() <= out.limits.max_media_bytes,
+    };
+    let key = (!standalone && seen).then(|| doctwill_core::sha256(bytes));
+    if let Some(key) = &key
+        && session.came(out, key, &source)?
     {
         return Ok(());
     }
@@ -63,7 +64,7 @@ fn process(
         pages => pages?,
     };
     let (n, more) = (pages.len(), pages.more);
-    let multiple = session.ocr() && (n > 1 || more);
+    let multiple = session.media() && (n > 1 || more);
     if multiple && standalone {
         out.field("page_count", n);
     }
@@ -98,16 +99,10 @@ fn process(
             Err(err) => return Err(err),
         }
     }
-    if !multiple
-        && let Some(key) = key
-        && let Some(reading) = out.doc.readings.get(index)
-        && !reading.sha256.is_empty()
-    {
-        session
-            .originals
-            .insert(key, reading.same_as.unwrap_or(index));
+    if !multiple || session.hands() {
+        session.remember(out, key, index);
     }
-    if more && session.ocr() {
+    if more && session.media() {
         out.warn(format!(
             "Pages after {n} were not read: a picture file is read up to max_entries pages."
         ));
@@ -141,40 +136,30 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
         session.incomplete = true;
         out.warn(format!("{:?}: {warning}", place.source));
     }
-    // Extraction preserves stored orientation, precision and transparency.
-    // Only OCR flattens the page. A standard 8-bit RGB PNG can serve both.
-    if session.options.extract_images {
-        let same =
-            page.turn == Orientation::NoTransforms && page.image.color() == image::ColorType::Rgb8;
-        let bytes = if same {
-            let rgb = page
-                .image
-                .as_rgb8()
-                .ok_or_else(|| doctwill_core::invalid("invalid RGB buffer"))?;
-            if rgb.as_raw().len() == w as usize * h as usize * 3 {
-                png::fit(rgb, None, out.limits.max_media_bytes)?
-            } else {
-                let mut pixels = rgb.clone().into_raw();
-                pixels.truncate(w as usize * h as usize * 3);
-                let rgb = image::RgbImage::from_raw(w, h, pixels)
-                    .ok_or_else(|| doctwill_core::invalid("short RGB buffer"))?;
-                png::fit(&rgb, None, out.limits.max_media_bytes)?
-            }
-        } else {
-            use image::ImageEncoder;
-            let mut data = Vec::new();
-            let expected = page.image.color().bytes_per_pixel() as usize * w as usize * h as usize;
-            let raw = page
-                .image
-                .as_bytes()
-                .get(..expected)
-                .ok_or_else(|| doctwill_core::invalid("short picture"))?;
-            image::codecs::png::PngEncoder::new(&mut data)
-                .write_image(raw, w, h, page.image.color().into())
-                .map_err(doctwill_core::invalid)?;
-            data
-        };
-        if !session.keep(out, &bytes, (w, h), place.source.clone()) && !session.ocr() {
+    let file = |out: &mut Builder, source| {
+        // The dimensions of a file stand in the text without OCR.
+        out.block(&format!("[Image {w} × {h}]"), Kind::Image, source, None)
+    };
+    let unread = "The file is a picture. OCR may be required to read text in it.";
+    if !session.media() {
+        // Standalone files still count as one picture without an export.
+        session.count();
+        if standalone {
+            file(out, place.source)?;
+            out.warn(unread.into());
+        }
+        return Ok(());
+    }
+    let image = picture::standard(page.image, page.turn);
+    let all = standalone || place.frame.is_some() || session.wants_all();
+    place.skip = small(&image, all);
+    if session.hands() {
+        // The words of a chart are in the text already, so OCR does not get its picture.
+        let said = session.scope != session.services.scope && session.scope == Scope::Pages;
+        let skip = said.then_some("the text has what it shows");
+        let skip = skip.or_else(|| idle(&image, all));
+        let blocks = out.doc.blocks.len();
+        if !session.hand(out, &image, &place, skip)? && !session.ocr() {
             // A document stands without a picture. A file that is one does not.
             let most = out.limits.max_media_bytes;
             return match standalone {
@@ -182,43 +167,16 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
                 false => Ok(()),
             };
         }
-        if same {
-            place.png = Some(bytes);
-        }
-    } else if !session.ocr() {
-        // Standalone files still count as one picture without an export.
-        session.keep(out, &[], (w, h), place.source.clone());
-    }
-    if !session.ocr() {
-        if standalone || session.options.extract_images {
-            // Keep the existing dimensions of a file in the text without OCR.
-            let (w, h) = page.stored;
-            out.block(
-                &format!("[Image {w} × {h}]"),
-                Kind::Image,
-                place.source,
-                None,
-            )?;
-            if standalone {
-                out.warn("The file is a picture. OCR may be required to read text in it.".into());
+        if standalone && !session.ocr() {
+            if out.doc.blocks.len() == blocks {
+                file(out, place.source)?;
             }
+            out.warn(unread.into());
+            return Ok(());
         }
-        return Ok(());
     }
-    let scope = session.scope;
-    if !standalone && scope == Scope::Pages {
+    if !session.ocr() || !standalone && session.scope == Scope::Pages {
         return Ok(());
-    }
-    let image = picture::standard(page.image, page.turn);
-    let (w, h) = image.dimensions();
-    if !standalone
-        && place.frame.is_none()
-        && !session.options.force_ocr
-        && scope != Scope::All
-        && (w < 48 || h < 20 || u64::from(w) * u64::from(h) < 4096)
-    {
-        place.skip =
-            Some("it is narrower than 48 pixels, lower than 20 or smaller than 4,096 in all");
     }
     session.read(out, Look::Pixels(&image), place)?;
     Ok(())
@@ -289,20 +247,53 @@ impl Pictures<'_, '_, '_> {
 
     /// Read a picture written into the document as Base64.
     pub fn inline(&mut self, out: &mut Builder, base64: &str, source: Source) -> Result<()> {
-        use base64::Engine;
-        let text: String = base64
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        match base64::engine::general_purpose::STANDARD.decode(text) {
-            Ok(bytes) => embedded(out, self.session, source, &bytes),
-            Err(_) => {
+        match unpacked(base64) {
+            Some(bytes) => embedded(out, self.session, source, &bytes),
+            None => {
                 self.session
                     .skipped_image(out, &source, "the picture data is not Base64");
                 Ok(())
             }
         }
     }
+}
+
+/// The bytes of a picture that is written into a text as Base64.
+pub(crate) fn unpacked(base64: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let digits = base64.chars().filter(|c| !c.is_ascii_whitespace());
+    let digits: String = digits.collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(digits);
+    bytes.ok()
+}
+
+/// Why OCR is not asked for a small picture inside of a document. `all` asks for these too.
+fn small(image: &image::RgbImage, all: bool) -> Option<&'static str> {
+    let (w, h) = image.dimensions();
+    let small = w < 48 || h < 20 || u64::from(w) * u64::from(h) < 4096;
+    (small && !all)
+        .then_some("it is narrower than 48 pixels, lower than 20 or smaller than 4,096 in all")
+}
+
+/// The same for any picture, also for one in which nothing can be text.
+pub(crate) fn idle(image: &image::RgbImage, all: bool) -> Option<&'static str> {
+    small(image, all).or_else(|| picture::no_text(image))
+}
+
+/// Gives a picture to the caller where nobody reads it. `words` are what somebody wrote about it. Whether
+/// its sign stands in the text now and has these words: else the text goes on as without the pictures.
+pub(crate) fn given(
+    out: &mut Builder,
+    session: &mut Session,
+    source: &Source,
+    words: Option<&str>,
+    bytes: &[u8],
+) -> Result<bool> {
+    let blocks = out.doc.blocks.len();
+    session.handed.words = words.map(str::to_owned);
+    embedded(out, session, source.clone(), bytes)?;
+    session.handed.words = None;
+    Ok(out.doc.blocks.len() > blocks)
 }
 
 pub fn embedded(
@@ -344,23 +335,25 @@ pub(crate) fn refused(
     Ok(())
 }
 
-/// What one picture part gave: its places in `readings` and in `images`.
+/// What one picture part gave: its places in `readings`, and the pictures that the caller gets.
 pub(crate) struct Known {
     readings: Range<usize>,
-    images: Range<usize>,
+    given: Vec<Given>,
 }
 
 impl Known {
     /// Read a part for the first time and keep what it gives.
     pub(crate) fn first(
         out: &mut Builder,
-        read: impl FnOnce(&mut Builder) -> Result<()>,
+        session: &mut Session,
+        read: impl FnOnce(&mut Builder, &mut Session) -> Result<()>,
     ) -> Result<Self> {
-        let (readings, images) = (out.doc.readings.len(), out.doc.images.len());
-        read(out)?;
+        let first = out.doc.readings.len();
+        session.handed.given.clear();
+        read(out, session)?;
         Ok(Self {
-            readings: readings..out.doc.readings.len(),
-            images: images..out.doc.images.len(),
+            readings: first..out.doc.readings.len(),
+            given: session.handed.given.clone(),
         })
     }
     /// The same part at one more place, without its bytes.
@@ -370,15 +363,14 @@ impl Known {
         session: &mut Session,
         source: &Source,
     ) -> Result<()> {
-        for first in self.images.clone() {
-            let (w, h) = (out.doc.images[first].width, out.doc.images[first].height);
-            let kept = session.keep_again(out, first, source.clone());
-            if kept && !session.ocr() {
-                let text = format!("[Image {w} × {h}]");
-                out.block(&text, Kind::Image, source.clone(), None)?;
-            }
+        for &given in &self.given {
+            session.count();
+            session.show(out, given, source)?;
         }
-        if self.readings.is_empty() && out.doc.readings.len() >= out.limits.max_entries {
+        if session.ocr()
+            && self.readings.is_empty()
+            && out.doc.readings.len() >= out.limits.max_entries
+        {
             // Past that limit a picture is only counted.
             session.skipped_image(out, source, "past max_entries");
         }

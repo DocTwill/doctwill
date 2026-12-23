@@ -112,7 +112,7 @@ pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
             continue;
         }
         lines.iter().for_each(|line| maker.saw(line));
-        if shape.is_picture() {
+        if shape.is_picture() && !shape.sign {
             lines[0].insert_str(0, "Picture: ");
         }
         let texts = maker.pack(&head, &lines);

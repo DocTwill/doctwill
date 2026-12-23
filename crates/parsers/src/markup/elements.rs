@@ -74,7 +74,7 @@ fn literal(text: &str) -> String {
 }
 
 /// The same for what stands between the brackets of a link or a picture.
-fn label(text: &str) -> String {
+pub(super) fn label(text: &str) -> String {
     literal(text).replace('[', "\\[").replace(']', "\\]")
 }
 
