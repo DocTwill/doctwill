@@ -45,6 +45,7 @@ impl Graphic {
                 rect,
                 lines: 1,
                 chars: 0,
+                item: false,
             })
             .collect();
         let runs = arrange::order(&units)

@@ -495,7 +495,8 @@ impl PdfDocument {
                     break;
                 }
                 depth += 1;
-                if let Ok(parent_obj) = self.load_object(pref) {
+                // Modified by DocTwill: not copied, for the parent of thousands of buttons names them all.
+                if let Ok(parent_obj) = self.shared_object(pref) {
                     if let Some(parent_dict) = parent_obj.as_dict() {
                         if ft.is_none() {
                             ft = parent_dict

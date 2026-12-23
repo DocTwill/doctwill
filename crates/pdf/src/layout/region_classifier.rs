@@ -34,6 +34,7 @@
 //! misclassification degrades gracefully to the pre-existing geometric behaviour
 //! rather than corrupting output.
 
+use crate::extractors::forms::words_of;
 use crate::layout::TextSpan;
 
 /// Coarse structural class of a contiguous block of text spans.
@@ -98,7 +99,7 @@ pub fn classify_region(spans: &[TextSpan], indices: &[usize]) -> RegionClass {
     let mut x_min = f32::MAX;
     let mut x_max = f32::MIN;
     for &i in indices {
-        x_min = x_min.min(spans[i].bbox.left());
+        x_min = x_min.min(words_of(&spans[i]).0);
         x_max = x_max.max(spans[i].bbox.right());
     }
     let region_width = x_max - x_min;
@@ -208,26 +209,28 @@ fn cluster_lines(spans: &[TextSpan], indices: &[usize], med_h: f32) -> Vec<LineS
     let mut lines: Vec<LineStat> = Vec::new();
     for &i in &order {
         let s = &spans[i];
-        let nonws = s.text.chars().filter(|c| !c.is_whitespace()).count();
+        // Modified by DocTwill: without the box to tick before the words.
+        let (left, text) = words_of(s);
+        let nonws = text.chars().filter(|c| !c.is_whitespace()).count();
         match lines.last_mut() {
             Some(l) if (s.bbox.top() - l.top).abs() <= tol => {
-                l.left = l.left.min(s.bbox.left());
+                l.left = l.left.min(left);
                 l.right = l.right.max(s.bbox.right());
                 l.nonws_chars += nonws;
-                if s.bbox.left() < l.span_lefts[0] {
+                if left < l.span_lefts[0] {
                     // New leftmost span on this line → it owns the lead text.
-                    l.lead_text = s.text.trim_start().to_string();
+                    l.lead_text = text.to_string();
                 }
-                l.span_lefts.push(s.bbox.left());
+                l.span_lefts.push(left);
                 l.span_rights.push(s.bbox.right());
             }
             _ => lines.push(LineStat {
                 top: s.bbox.top(),
-                left: s.bbox.left(),
+                left,
                 right: s.bbox.right(),
                 nonws_chars: nonws,
-                lead_text: s.text.trim_start().to_string(),
-                span_lefts: vec![s.bbox.left()],
+                lead_text: text.to_string(),
+                span_lefts: vec![left],
                 span_rights: vec![s.bbox.right()],
             }),
         }
@@ -382,6 +385,43 @@ mod tests {
             ));
         }
         assert_eq!(classify(&spans), RegionClass::Reference);
+    }
+
+    /// The box before the words of an item counts as none of its letters and moves no line.
+    #[test]
+    fn boxes_before_short_words_change_no_class() {
+        let class = |boxed: bool| {
+            let items = [
+                "ham",
+                "oil",
+                "corn",
+                "figs",
+                "plum",
+                "beef",
+                "watermelon",
+                "rice",
+            ];
+            let page = items.iter().enumerate().map(|(i, word)| {
+                let width = 5.0 * word.len() as f32;
+                if !boxed || i % 3 == 2 {
+                    return span(word, 14.0, i as f32 * 16.0, width, 10.0);
+                }
+                let mut run = span(
+                    &format!("☐ {word}"),
+                    0.0,
+                    i as f32 * 16.0,
+                    14.0 + width,
+                    10.0,
+                );
+                run.char_widths = vec![5.0; word.len() + 2];
+                run.char_widths[0] = 8.0;
+                run.char_widths[1] = 6.0;
+                run
+            });
+            classify(&page.collect::<Vec<_>>())
+        };
+        assert_eq!(class(false), RegionClass::Table);
+        assert_eq!(class(true), RegionClass::Table);
     }
 
     #[test]

@@ -404,6 +404,8 @@ struct UnreadableText {
     count: usize,
     fonts: Vec<String>,
     adjacent: bool,
+    /// Modified by DocTwill: where these signs are painted.
+    places: Vec<crate::geometry::Point>,
 }
 
 #[derive(Default)]
@@ -897,6 +899,9 @@ pub struct PdfDocument {
     pub(crate) hidden_notes: Mutex<HashMap<usize, usize>>,
     /// Modified by DocTwill: whether the file says that it has a form.
     pub(crate) has_form: std::sync::OnceLock<bool>,
+    /// Modified by DocTwill: the paths of the pages whose runs were read last, for the one who asks
+    /// for them next.
+    page_paths: Mutex<crate::cache::PagePaths>,
     /// The first rows of tagged tables that go on over the page, by the number
     /// of the table. A later page can print them again.
     table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
@@ -1703,6 +1708,7 @@ impl PdfDocument {
             hidden_fields: Mutex::default(),
             hidden_notes: Mutex::default(),
             has_form: std::sync::OnceLock::new(),
+            page_paths: Mutex::default(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
@@ -8570,6 +8576,13 @@ impl PdfDocument {
 
             // Skip invisible / hidden / NoView annotations and hidden /OC layers.
             if self.annotation_is_hidden(&dict) {
+                // Modified by DocTwill: typed text is counted, like the value of a hidden field.
+                if let (Some(Object::String(text)), "freetext") =
+                    (dict.get("Contents"), subtype_lc.as_str())
+                {
+                    let text = Self::decode_pdf_text_string(text);
+                    hidden += usize::from(!text.trim().is_empty());
+                }
                 continue;
             }
 
@@ -8696,61 +8709,35 @@ impl PdfDocument {
     }
 
     /// Walk /Parent chain (and AcroForm) to find inherited /DA (Default Appearance) string.
+    ///
+    /// Modified by DocTwill: a parent and the form name all of their fields, thousands at times, so none
+    /// of them is copied.
     pub(crate) fn resolve_inherited_da(
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
-        // First check parent chain
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
+        const PARENTS: usize = 10;
+        let own = |entries: &std::collections::HashMap<String, Object>| match entries.get("DA") {
+            Some(Object::String(da)) => Some(Self::decode_pdf_text_string(da)),
             _ => None,
         };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
+        let mut next = dict.get("Parent").and_then(Object::as_reference);
+        for _ in 0..PARENTS {
+            let Some(parent) = next.and_then(|id| self.shared_object(id).ok()) else {
                 break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(Object::String(da)) = parent_dict.get("DA") {
-                        return Some(Self::decode_pdf_text_string(da));
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
+            };
+            let Some(entries) = parent.as_dict() else {
                 break;
+            };
+            if let Some(da) = own(entries) {
+                return Some(da);
             }
+            next = entries.get("Parent").and_then(Object::as_reference);
         }
-
         // Fall back to AcroForm-level /DA
-        if let Some(trailer_dict) = self.trailer.as_dict() {
-            if let Some(root_ref) = trailer_dict.get("Root").and_then(|o| o.as_reference()) {
-                if let Ok(root_obj) = self.load_object(root_ref) {
-                    if let Some(root_dict) = root_obj.as_dict() {
-                        let acroform = match root_dict.get("AcroForm") {
-                            Some(Object::Reference(r)) => self.load_object(*r).ok(),
-                            Some(obj) => Some(obj.clone()),
-                            None => None,
-                        };
-                        if let Some(acroform_obj) = acroform {
-                            if let Some(af_dict) = acroform_obj.as_dict() {
-                                if let Some(Object::String(da)) = af_dict.get("DA") {
-                                    return Some(Self::decode_pdf_text_string(da));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        None
+        let root = self.held(self.trailer.as_dict()?.get("Root")?).ok()?;
+        let form = self.held(root.as_dict()?.get("AcroForm")?).ok()?;
+        own(form.as_dict()?)
     }
 
     /// Append text from non-widget annotations on a page.
@@ -9058,28 +9045,26 @@ impl PdfDocument {
         dict: &std::collections::HashMap<String, Object>,
         key: &str,
     ) -> Option<Object> {
-        if let Some(obj) = dict.get(key) {
-            return self.deref_object(obj);
-        }
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
+        self.at_field_entry(dict, key, Object::clone)
+    }
+
+    /// Modified by DocTwill: the same for those who only look at the entry. The parent of thousands of
+    /// buttons names them all, so neither it nor the entry is copied.
+    pub(crate) fn at_field_entry<T>(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+        key: &str,
+        look: impl FnOnce(&Object) -> T,
+    ) -> Option<T> {
+        const PARENTS: usize = 10;
+        let mut parent: Option<Arc<Object>> = None;
+        for _ in 0..=PARENTS {
+            let entries = parent.as_ref().map_or(Some(dict), |own| own.as_dict())?;
+            if let Some(entry) = entries.get(key) {
+                return self.held(entry).ok().map(|entry| look(&entry));
             }
-            depth += 1;
-            let parent_obj = self.load_object(pref).ok()?;
-            let parent_dict = parent_obj.as_dict()?;
-            if let Some(obj) = parent_dict.get(key) {
-                return self.deref_object(obj);
-            }
-            parent_ref = match parent_dict.get("Parent") {
-                Some(Object::Reference(r)) => Some(*r),
-                _ => None,
-            };
+            let next = entries.get("Parent").and_then(Object::as_reference)?;
+            parent = Some(self.shared_object(next).ok()?);
         }
         None
     }
@@ -9090,46 +9075,49 @@ impl PdfDocument {
     /// Maps selected `/V` export values through `/Opt` `[export, display]`
     /// pairs so users see the rendered dropdown/listbox labels instead of raw
     /// export codes. Falls back to `/I` selected indices when `/V` is absent.
+    ///
+    /// Modified by DocTwill: the list is looked at where it stands, for thousands of fields can share
+    /// one with thousands of entries. `most` is how many of them may still be compared.
     pub(crate) fn extract_choice_display_text(
         &self,
         dict: &std::collections::HashMap<String, Object>,
+        most: &mut usize,
     ) -> Option<String> {
-        // Parse /Opt into (export_value, display_text) pairs.
-        let options: Vec<(String, String)> = match self.resolve_inherited_field_object(dict, "Opt")
-        {
-            Some(Object::Array(arr)) => arr
-                .iter()
-                .filter_map(|entry| {
-                    let resolved = self.deref_object(entry)?;
-                    match resolved {
-                        Object::Array(pair) if !pair.is_empty() => {
-                            let export = self
-                                .deref_object(&pair[0])
-                                .and_then(|o| Self::parse_string_value_static(Some(&o)))?;
-                            let display = pair
-                                .get(1)
-                                .and_then(|o| self.deref_object(o))
-                                .and_then(|o| Self::parse_string_value_static(Some(&o)))
-                                .unwrap_or_else(|| export.clone());
-                            Some((export, display))
-                        }
-                        other => {
-                            let text = Self::parse_string_value_static(Some(&other))?;
-                            Some((text.clone(), text))
-                        }
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
+        let chosen = |options: &Object| {
+            let options = options.as_array().map_or(&[][..], Vec::as_slice);
+            self.chosen_options(dict, options, most)
+        };
+        let chosen = self.at_field_entry(dict, "Opt", chosen);
+        chosen.unwrap_or_else(|| self.chosen_options(dict, &[], &mut 0))
+    }
+
+    fn chosen_options(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+        options: &[Object],
+        most: &mut usize,
+    ) -> Option<String> {
+        let text = |entry: &Object| {
+            let entry = self.held(entry).ok()?;
+            Self::parse_string_value_static(Some(&*entry))
+        };
+        // An entry is a text, or a pair of the value and the text that a viewer shows for it.
+        let value_and_text = |entry: &Object, shown: bool| {
+            let entry = self.held(entry).ok()?;
+            match entry.as_array().filter(|pair| !pair.is_empty()) {
+                Some(pair) if shown => pair.get(1).and_then(text).or_else(|| text(&pair[0])),
+                Some(pair) => text(&pair[0]),
+                None => text(&entry),
+            }
         };
 
-        let map_value = |raw: String| -> Option<String> {
-            let mapped = options
-                .iter()
-                .find(|(export, _)| export == &raw)
-                .map(|(_, display)| display.as_str())
-                .unwrap_or(raw.as_str());
-            let trimmed = mapped.trim();
+        let mut map_value = |raw: String| -> Option<String> {
+            let known = &options[..options.len().min(*most)];
+            let same = |entry: &Object| value_and_text(entry, false).as_ref() == Some(&raw);
+            let at = known.iter().position(same);
+            *most -= at.map_or(known.len(), |at| at + 1);
+            let mapped = at.and_then(|at| value_and_text(&options[at], true));
+            let trimmed = mapped.as_deref().unwrap_or(&raw).trim();
             if trimmed.is_empty() {
                 let raw_trim = raw.trim();
                 if raw_trim.is_empty() {
@@ -9177,7 +9165,8 @@ impl PdfDocument {
                 .filter_map(|idx_obj| match self.deref_object(idx_obj)? {
                     Object::Integer(i) if i >= 0 => options
                         .get(i as usize)
-                        .map(|(_, display)| display.trim().to_string())
+                        .and_then(|entry| value_and_text(entry, true))
+                        .map(|text| text.trim().to_string())
                         .filter(|s| !s.is_empty()),
                     _ => None,
                 })
@@ -11413,6 +11402,15 @@ impl PdfDocument {
         (count, fonts)
     }
 
+    /// Modified by DocTwill: the middles of the runs of a page whose signs have no letter.
+    pub(crate) fn unread_signs(&self, page_index: usize) -> Vec<crate::geometry::Point> {
+        let pages = self.unmapped_fonts.lock_or_recover();
+        let own = pages
+            .get(&page_index)
+            .and_then(|sources| sources.get(&None));
+        own.map(|source| source.places.clone()).unwrap_or_default()
+    }
+
     /// A missing word warrants reading the page again. An isolated sign
     /// still gets a warning but does not displace a good native reading.
     pub fn has_unreadable_run(&self, page: usize) -> bool {
@@ -11467,6 +11465,7 @@ impl PdfDocument {
         let mut missing = Vec::new();
         let mut count = 0;
         let mut adjacent = false;
+        let mut places = Vec::new();
         let mut end: Option<(f32, f32, f32)> = None;
         spans.retain_mut(|span| {
             let prior = end.take();
@@ -11478,6 +11477,9 @@ impl PdfDocument {
                 return false;
             }
             count += span.text.matches('\u{fffd}').count();
+            if places.len() < 1_000 {
+                places.push(span.bbox.center());
+            }
             adjacent |= span.text.contains("\u{fffd}\u{fffd}");
             // Two show operators may meet at the same pen position.
             // Allow less than a word space, not a column or a new line.
@@ -11532,6 +11534,7 @@ impl PdfDocument {
                         count,
                         fonts: missing,
                         adjacent,
+                        places,
                     },
                 );
         }
@@ -13466,9 +13469,11 @@ impl PdfDocument {
                 }
             }
         }
-        let inside = starts
+        // Modified by DocTwill: without the boxes to tick before them.
+        let words = starts
             .iter()
-            .filter(|start| start.text.trim_start().starts_with(char::is_lowercase));
+            .map(|&run| crate::extractors::forms::words_of(run).1);
+        let inside = words.filter(|words| words.starts_with(char::is_lowercase));
         2 * inside.count() > starts.len()
     }
 
@@ -17062,6 +17067,27 @@ impl PdfDocument {
     ///
     /// A vector of `PathContent` objects representing all paths on the page.
     pub fn extract_paths(&self, page_index: usize) -> Result<Vec<crate::elements::PathContent>> {
+        let kept = self.page_paths.lock_or_recover().take(page_index);
+        match kept {
+            Some(paths) => Ok(paths),
+            None => self.read_paths(page_index),
+        }
+    }
+
+    /// Modified by DocTwill: look at the paths of a page, which are kept for the next one who asks
+    /// for them.
+    pub(crate) fn with_paths<T>(
+        &self,
+        page_index: usize,
+        look: impl FnOnce(&[crate::elements::PathContent]) -> T,
+    ) -> Option<T> {
+        let paths = self.extract_paths(page_index).ok()?;
+        let seen = look(&paths);
+        self.page_paths.lock_or_recover().keep(page_index, paths);
+        Some(seen)
+    }
+
+    fn read_paths(&self, page_index: usize) -> Result<Vec<crate::elements::PathContent>> {
         use crate::content::{parse_content_stream_paths_only, Operator};
         use crate::elements::{LineCap, LineJoin};
         use crate::extractors::paths::{FillRule, PathExtractor, PathGraphicsStateStack};
@@ -17131,16 +17157,49 @@ impl PdfDocument {
                     extractor.set_ctm(state.ctm);
                 }
 
+                // Modified by DocTwill: a colour in a space that the page names.
+                Operator::SetStrokeColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.stroke_space = space;
+                    state.stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.fill_space = space;
+                    state.fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+                Operator::SetStrokeColor { components }
+                | Operator::SetStrokeColorN { components, .. } => {
+                    let color = state_stack.current().stroke_space.color(&components);
+                    state_stack.current_mut().stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColor { components }
+                | Operator::SetFillColorN { components, .. } => {
+                    let color = state_stack.current().fill_space.color(&components);
+                    state_stack.current_mut().fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+
                 // Color operators (stroke)
                 Operator::SetStrokeRgb { r, g, b } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetStrokeGray { gray } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (gray, gray, gray);
                     extractor.set_stroke_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetStrokeCmyk { c, m, y, k } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
@@ -17148,14 +17207,17 @@ impl PdfDocument {
 
                 // Color operators (fill)
                 Operator::SetFillRgb { r, g, b } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
                 }
                 Operator::SetFillGray { gray } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (gray, gray, gray);
                     extractor.set_fill_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetFillCmyk { c, m, y, k } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
@@ -17284,6 +17346,11 @@ impl PdfDocument {
                         None
                     };
                     extractor.push_oc_layer(layer);
+                    if tag == "OC"
+                        && self.is_switched_off(extractor.current_resources(), &properties)
+                    {
+                        extractor.switch_off();
+                    }
                 }
                 Operator::EndMarkedContent => {
                     extractor.pop_oc_layer();
@@ -17295,6 +17362,30 @@ impl PdfDocument {
         }
 
         Ok(extractor.finish())
+    }
+
+    /// Modified by DocTwill: whether the layer that `BDC /OC <properties>` begins is switched off.
+    fn is_switched_off(&self, resources: Option<&Object>, properties: &Object) -> bool {
+        let off = |layer: &Object| {
+            crate::optional_content::annotation_is_excluded(layer, self, self.default_off())
+        };
+        self.at_layer(resources, properties, off).unwrap_or(false)
+    }
+
+    /// Modified by DocTwill: look at the layer that `BDC /OC <properties>` begins. A page can name
+    /// thousands of them, so their list is looked at where it stands.
+    fn at_layer<T>(
+        &self,
+        resources: Option<&Object>,
+        properties: &Object,
+        look: impl FnOnce(&Object) -> T,
+    ) -> Option<T> {
+        if properties.as_dict().is_some() {
+            return Some(look(properties));
+        }
+        let resources = self.held(resources?).ok()?;
+        let layers = self.held(resources.as_dict()?.get("Properties")?).ok()?;
+        layers.as_dict()?.get(properties.as_name()?).map(look)
     }
 
     /// Resolve a `BDC /OC <properties>` property operand to the human-readable
@@ -17331,13 +17422,11 @@ impl PdfDocument {
 
         // Case 2: name reference (e.g. `/MC0`) — resolve through the current
         // resource dict's `/Properties` subdictionary.
-        let prop_name = properties.as_name()?;
-        let resources_obj = self.deref_object(resources?)?;
-        let properties_dict = resources_obj.as_dict()?.get("Properties")?;
-        let properties_obj = self.deref_object(properties_dict)?;
-        let target = properties_obj.as_dict()?.get(prop_name)?;
-        let target_obj = self.deref_object(target)?;
-        self.read_oc_name(target_obj.as_dict()?, OC_NAME_MAX_DEPTH)
+        let name = |target: &Object| {
+            let target = self.held(target).ok()?;
+            self.read_oc_name(target.as_dict()?, OC_NAME_MAX_DEPTH)
+        };
+        self.at_layer(resources, properties, name)?
     }
 
     /// Read the human-readable layer name from an Optional Content dictionary.
@@ -17678,6 +17767,15 @@ impl PdfDocument {
         // Remember the marked-content nesting depth on entry so we can drop
         // anything this XObject leaves unbalanced (see truncate below).
         let oc_base_depth = extractor.oc_layer_depth();
+        // Modified by DocTwill: the whole of it can be in a layer that is switched off.
+        let layer = xobject_dict.get("OC");
+        let off = |layer| {
+            crate::optional_content::annotation_is_excluded(layer, self, self.default_off())
+        };
+        if layer.is_some_and(off) {
+            extractor.push_oc_layer(None);
+            extractor.switch_off();
+        }
 
         // Process operators from the XObject
         for op in operators {
@@ -17698,30 +17796,66 @@ impl PdfDocument {
                     extractor.set_ctm(state.ctm);
                 }
 
+                // Modified by DocTwill: a colour in a space that the page names.
+                Operator::SetStrokeColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.stroke_space = space;
+                    state.stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.fill_space = space;
+                    state.fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+                Operator::SetStrokeColor { components }
+                | Operator::SetStrokeColorN { components, .. } => {
+                    let color = state_stack.current().stroke_space.color(&components);
+                    state_stack.current_mut().stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColor { components }
+                | Operator::SetFillColorN { components, .. } => {
+                    let color = state_stack.current().fill_space.color(&components);
+                    state_stack.current_mut().fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+
                 // Color and line style operators — must update both state_stack
                 // and extractor so q/Q save/restore works correctly.
                 Operator::SetStrokeRgb { r, g, b } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetStrokeGray { gray } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (gray, gray, gray);
                     extractor.set_stroke_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetStrokeCmyk { c, m, y, k } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetFillRgb { r, g, b } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
                 }
                 Operator::SetFillGray { gray } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (gray, gray, gray);
                     extractor.set_fill_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetFillCmyk { c, m, y, k } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
@@ -17820,6 +17954,11 @@ impl PdfDocument {
                         None
                     };
                     extractor.push_oc_layer(layer);
+                    if tag == "OC"
+                        && self.is_switched_off(extractor.current_resources(), &properties)
+                    {
+                        extractor.switch_off();
+                    }
                 }
                 Operator::EndMarkedContent => {
                     extractor.pop_oc_layer();
@@ -19133,11 +19272,13 @@ impl PdfDocument {
         // every real rule. The two paths agreed on nothing before this: the
         // same page yields a table through this filter and none through
         // `extract_tables`.
-        let table_paths = rules.unwrap_or_else(|| {
+        let mut table_paths = rules.unwrap_or_else(|| {
             let mut paths = self.extract_paths(page_index).unwrap_or_default();
             paths.retain(|p| p.is_table_primitive());
             paths
         });
+        // Modified by DocTwill: the frame of a box to tick is no line of a table.
+        crate::extractors::forms::drop_frames(&mut table_paths, spans);
 
         // A page with thousands of line/rect paths is a drawing or chart, not a
         // ruled table; skip the O(E²) collinear-join + intersection sweep. Real
@@ -19269,6 +19410,7 @@ impl PdfDocument {
             .filter(|t| !looks_like_prose_table(t))
             .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
             .collect();
+        crate::structure::table_extractor::forget_wide_marks(&mut tables, spans);
 
         if raw_count != tables.len() {
             log::debug!(

@@ -4,15 +4,28 @@
 //! for the next column. Without parallel columns the position decides, as on
 //! a form: from top to bottom, and from left to right where blocks share a band.
 use super::paint::{Cell, Group, Piece, Row};
-use doctwill_pdf::geometry::Rect;
+use doctwill_pdf::{extractors::forms::begins_with_box, geometry::Rect};
 
 pub(super) struct Unit {
     pub rect: Rect,
     pub lines: usize,
     pub chars: usize,
+    /// It begins with a box to tick: the words of all its lines are one item.
+    pub item: bool,
 }
 
 impl Unit {
+    /// The block of a group that covers a place.
+    pub fn of(g: &Group, rect: Rect) -> Self {
+        let cells = || g.rows.iter().flat_map(|r| &r.cells);
+        let first = cells().next().and_then(|cell| cell.lines.first());
+        Self {
+            rect,
+            lines: g.rows.len(),
+            chars: cells().map(Cell::length).sum(),
+            item: first.is_some_and(|line| begins_with_box(line.bits[0].text)),
+        }
+    }
     fn top(&self) -> f32 {
         self.rect.y + self.rect.height
     }
@@ -20,7 +33,7 @@ impl Unit {
         self.rect.x + self.rect.width
     }
     fn prose(&self) -> bool {
-        self.lines >= 3 && self.chars / 25 >= self.lines
+        self.lines >= 3 && (self.item || self.chars / 25 >= self.lines)
     }
     /// How far two blocks stand beside each other.
     fn beside(&self, other: &Unit) -> f32 {
@@ -73,13 +86,9 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
             continue;
         };
         let (low, top) = (last.low(), first.top() + 0.6 * first.em());
-        let cells = || g.rows.iter().flat_map(|r| &r.cells);
-        units.push(Unit {
-            rect: Rect::new(g.x0, low, g.x1 - g.x0, top - low),
-            lines: g.rows.len(),
-            chars: cells().map(Cell::length).sum(),
-        });
-        let lines = cells().map(|c| c.lines.len()).sum();
+        units.push(Unit::of(g, Rect::new(g.x0, low, g.x1 - g.x0, top - low)));
+        let cells = g.rows.iter().flat_map(|r| &r.cells);
+        let lines = cells.map(|c| c.lines.len()).sum();
         blocks.push(Block {
             low,
             top,
@@ -472,6 +481,7 @@ mod tests {
             },
             lines,
             chars,
+            item: false,
         };
         let units = [
             unit(50., 400., 240., 200., 18, 900),
@@ -483,5 +493,30 @@ mod tests {
         assert!(!units[2].prose());
         // Only the title, painted last, moves to the top.
         assert_eq!(order(&units), [3, 0, 1, 2]);
+    }
+
+    /// Items with a box of three lines or more are running text, however few letters a line of a narrow
+    /// column has. A number that is painted last and stands across both columns puts no line of one
+    /// between those of the other.
+    #[test]
+    fn items_with_a_box_stand_in_columns() {
+        let page = |item| {
+            let unit = |x: f32, right: f32, low: f32, top: f32, lines, chars| Unit {
+                rect: Rect::new(x, low, right - x, top - low),
+                lines,
+                chars,
+                item,
+            };
+            order(&[
+                unit(28., 150., 476., 646., 4, 50),
+                unit(28., 159., 433., 491., 4, 59),
+                unit(28., 147., 371., 448., 5, 73),
+                unit(177., 312., 511., 624., 4, 58),
+                unit(177., 310., 383., 524., 3, 60),
+                unit(28., 462., 360., 575., 1, 2),
+            ])
+        };
+        assert_eq!(page(true), [0, 1, 2, 3, 4, 5]);
+        assert_ne!(page(false), [0, 1, 2, 3, 4, 5]);
     }
 }

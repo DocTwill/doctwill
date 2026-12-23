@@ -1052,6 +1052,26 @@ impl MarkdownOutputConverter {
         out
     }
 
+    /// Modified by DocTwill: append the list marker of an item that has a sign. A sign that is shown, such as
+    /// a box to tick, tells within a line by itself that something new begins.
+    fn begin_item(
+        line: &mut String,
+        mark: marks::Mark,
+        levels: &mut lists::Levels,
+        spans: &[&OrderedTextSpan],
+        idx: usize,
+    ) {
+        if line.ends_with("- ") {
+            return;
+        }
+        if !line.is_empty() && !line.ends_with(' ') {
+            line.push(' ');
+        }
+        if !mark.shown || line.trim().is_empty() {
+            Self::push_list_marker(line, levels, spans, idx);
+        }
+    }
+
     /// Append a `- ` list marker to `line`, after the indentation of the item when it starts a line.
     fn push_list_marker(
         line: &mut String,
@@ -2031,6 +2051,11 @@ impl MarkdownOutputConverter {
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
             let span_starts_list = is_list_item_role && !same_item || is_bullet || span_is_ordered;
+            // Modified by DocTwill: a blank painted behind the last word of a title makes no title of
+            // the item that begins then.
+            if is_bullet && current_line.trim().is_empty() {
+                current_heading_level = None;
+            }
             // Modified by DocTwill: a tag can make the number of a section the label of an item,
             // and its title the body.
             let titled = || {
@@ -2446,12 +2471,7 @@ impl MarkdownOutputConverter {
 
             // Standalone bullet-glyph span → markdown list marker.
             if let Some(mark) = mark.filter(|m| m.skip >= span.span.text.chars().count()) {
-                if !current_line.ends_with("- ") {
-                    if !current_line.is_empty() && !current_line.ends_with(' ') {
-                        current_line.push(' ');
-                    }
-                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
-                }
+                Self::begin_item(&mut current_line, mark, &mut levels, &sorted, idx);
                 if mark.shown {
                     current_line.push_str(span.span.text.trim());
                     current_line.push(' ');
@@ -2537,12 +2557,7 @@ impl MarkdownOutputConverter {
                     Some(sign) => words.trim_start_matches(sign).trim_start(),
                     None => words,
                 };
-                if !current_line.ends_with("- ") {
-                    if !current_line.is_empty() && !current_line.ends_with(' ') {
-                        current_line.push(' ');
-                    }
-                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
-                }
+                Self::begin_item(&mut current_line, mark, &mut levels, &sorted, idx);
                 text = stripped;
             }
 

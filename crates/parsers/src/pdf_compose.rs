@@ -11,7 +11,7 @@ use doctwill_core::Merge;
 use doctwill_core::letters::Letter;
 use doctwill_pdf::{
     emphasis,
-    extractors::forms::{ends_in_box, has_box, is_field, is_labels},
+    extractors::forms::{begins_with_box, ends_in_box, has_box, is_field, is_labels},
     geometry::Rect,
     layout::{TextSpan, had_room, line_runs_on},
     pipeline::{
@@ -1746,11 +1746,17 @@ impl Composer<'_> {
                 t.ends_with(['.', '!', '?', '。', '！', '？'])
             }) && start.is_some_and(char::is_uppercase)
         };
+        let boxed = |c: &Cell| begins_with_box(c.lines[0].bits[0].text);
+        let boxes = rows.iter().flat_map(|r| &r.cells).any(boxed);
         for r in rows {
             for (i, c) in r.cells.iter().enumerate() {
                 let joined = i > 0 && !sentences(&r.cells[i - 1], c);
                 for (j, l) in c.lines.iter().enumerate() {
-                    self.evidence.text.piece(l, joined || j > 0);
+                    if boxes && joined && j == 0 {
+                        self.evidence.text.answer(l);
+                    } else {
+                        self.evidence.text.piece(l, joined || j > 0);
+                    }
                     self.evidence.rows.piece(l, joined || j > 0);
                 }
             }
@@ -2256,11 +2262,7 @@ fn compose<'a>(
                 }
             }
         }
-        units.push(arrange::Unit {
-            rect,
-            lines: g.rows.len(),
-            chars: cells().map(paint::Cell::length).sum(),
-        });
+        units.push(arrange::Unit::of(&g, rect));
         slots.push((None, Some(g)));
     };
     for (region, pieces) in blocks {
@@ -2269,6 +2271,7 @@ fn compose<'a>(
                 rect: ctx.regions[i],
                 lines: usize::MAX,
                 chars: 0,
+                item: false,
             });
             slots.push((region, None));
             first += 1;
@@ -4315,6 +4318,7 @@ pub(super) mod tests {
                 rect: Rect::new(x, 600., width, 110.),
                 lines,
                 chars: 100,
+                item: false,
             };
             let pieces = vec![
                 piece("Not at", 400., 0, gap),
