@@ -10,7 +10,7 @@ TEXT = (
     "Two people share one post in the harbour office and agree on their hours, their work and all that "
     "they have to answer for. To the others they are one and the same person at the desk, and that is what "
     "makes this way of work so good for the ships that come in with the tide."
-).split()
+)
 
 
 def column(page, x, titles):
@@ -26,7 +26,7 @@ def column(page, x, titles):
     def text(y):
         page.setFont("Helvetica", SIZE)
         words, room = [], WIDTH
-        for word in TEXT:
+        for word in TEXT.split():
             need = width(word, SIZE) + 3
             if need > room + 3:
                 line(words, y)
