@@ -40,6 +40,11 @@ use std::ops::{Bound, Range};
 const MAX_WORDS: usize = 200_000;
 /// Letters on one side of a hyphen. A longer run is no word.
 const MAX_LETTERS: usize = 40;
+/// Bytes of a word with all its parts. A longer one is no word either, and keeps its hyphens.
+/// Each of them looks at the whole word.
+const MAX_CHAIN: usize = 256;
+/// Signs on each side of a word that can belong to an address.
+const MAX_ADDRESS: usize = 500;
 /// A gap of this many times the size of a line parts it into pieces, so that
 /// columns side by side stay apart. A space between words is about a quarter,
 /// at most half in a justified line; the space between two columns is often
@@ -302,10 +307,12 @@ fn pieces(row: &Row) -> Vec<Piece> {
 /// Whether these bytes stand in an address: "www.a-b.org", "a.org/b-c". It
 /// ends at a blank, and at the marks of a cell or of a link.
 fn in_address(text: &str, at: Range<usize>) -> bool {
-    let ends = |c: char| c.is_whitespace() || "<>[]".contains(c);
-    let before = text[..at.start].rsplit(ends).next().unwrap_or("");
-    let after = text[at.end..].split(ends).next().unwrap_or("");
-    let part = &text[at.start - before.len()..at.end + after.len()];
+    let within = |c: &char| !c.is_whitespace() && !"<>[]".contains(*c);
+    let before = text[..at.start].chars().rev().take(MAX_ADDRESS);
+    let after = text[at.end..].chars().take(MAX_ADDRESS);
+    let before = before.take_while(within).map(char::len_utf8).sum::<usize>();
+    let after = after.take_while(within).map(char::len_utf8).sum::<usize>();
+    let part = &text[at.start - before..at.end + after];
     ["://", "www.", "@"].iter().any(|sign| part.contains(sign))
         || part
             .split_once('/')
@@ -704,7 +711,7 @@ impl Wrapped {
     fn places<'a>(&self, page: usize, text: &'a str) -> Vec<Place<'a>> {
         let mut out = Vec::new();
         for found in hyphened(text, true) {
-            if in_address(text, found.clone()) {
+            if found.len() > MAX_CHAIN || in_address(text, found.clone()) {
                 continue;
             }
             let word = &text[found.clone()];
@@ -1305,6 +1312,22 @@ mod tests {
             read(&lines, 2, &text),
             text.replace("every school-wide", "every schoolwide")
         );
+    }
+
+    #[test]
+    fn a_row_of_many_parts_is_no_word() {
+        // The whole word is looked at for each of its hyphens.
+        let known = "A decomposition and a decompo-";
+        for (parts, word) in [(2, "decomposition"), (100, "decompo-sition")] {
+            let rest = "sition".to_string() + &"-ab".repeat(parts);
+            let text = format!("{known}{rest}");
+            let right = text.replace("decompo-sition", word);
+            assert_eq!(read(&[known, &rest], 1, &text), right);
+        }
+        // An address has an end too.
+        let text = format!("www.{}decompo-sition", "a,".repeat(MAX_ADDRESS));
+        let out = read(&["decompo-", "sition"], 1, &text);
+        assert!(out.ends_with("a,decomposition"), "{out}");
     }
 
     #[test]
