@@ -31,9 +31,10 @@ const TELLING: usize = 5;
 /// Fewer still tell nothing.
 const LEAST: usize = 2;
 /// Bytes to search for the runs of one page, and what each place counts that is
-/// looked at there.
+/// looked at in the text and on the page.
 const MAX_WORK: usize = 1 << 26;
 const PLACE: usize = 1 << 12;
+const TWIN: usize = 1 << 9;
 /// Bytes on each side in which the edge of a paragraph is looked for, to count
 /// the stars of its Markdown.
 const MAX_LINE: usize = 4096;
@@ -308,10 +309,7 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                                 work += page.text.len() * 2;
                                 one_of_several(content, found, page, all)
                             }
-                            Rule::Count => {
-                                work += page.text.len() * 2;
-                                words(content, found, page, all)
-                            }
+                            Rule::Count => words(content, found, page, all, &mut work),
                         };
                         if counts {
                             here.extend(place(content, found, run, own));
@@ -322,12 +320,17 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                     }
                     // The page shows these letters only with this run at its height.
                     // A run of signs is seen in the text itself.
+                    let mut alike = 0;
                     let clear = run.at.is_empty()
                         || places(&page.text, wanted).all(|at| {
-                            work += PLACE;
+                            work += TWIN;
                             let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
+                            alike += usize::from(counts);
                             !counts || twin(page, run, at + shift)
                         });
+                    // Of lines that are alike one can stand alone in the text and
+                    // the next one beside others.
+                    let some = clear && *rule == Rule::Cell && here.len() < alike;
                     // The end of one line and the beginning of the next can look
                     // alike.
                     let clear = clear
@@ -337,7 +340,7 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                             marks.entry(mark.text.start).or_insert(mark);
                         }
                     }
-                    Some(clear)
+                    (!some).then_some(clear)
                 })
         };
         for group in windows(page, run) {
@@ -400,8 +403,15 @@ fn one_of_several(content: &str, found: &Letters, page: &Scripts, range: Range<u
 }
 
 /// Whether the words at both ends of these letters are whole. A word can also
-/// go on where a line of the page ends or begins.
-fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) -> bool {
+/// go on where a line of the page ends or begins: `work` counts how much of the
+/// page is read for that.
+fn words(
+    content: &str,
+    found: &Letters,
+    page: &Scripts,
+    range: Range<usize>,
+    work: &mut usize,
+) -> bool {
     const LONGEST: usize = 40;
     let edge = |at: usize| at == page.text.len() || page.parts.binary_search(&at).is_ok();
     let first = found.places[range.start];
@@ -416,8 +426,11 @@ fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) ->
         letters(&tail).collect::<String>(),
     );
     let ends = |at: usize| page.text[at..].starts_with('\n') || edge(at);
-    (head.is_empty() || places(&page.text, &head).any(|at| ends(at + head.len())))
-        && (tail.is_empty() || places(&page.text, &tail).any(edge))
+    let mut parted = |letters: &str, fits: &dyn Fn(usize) -> bool| {
+        *work += page.text.len() * usize::from(!letters.is_empty());
+        letters.is_empty() || places(&page.text, letters).any(fits)
+    };
+    parted(&head, &|at| ends(at + head.len())) && parted(&tail, &edge)
 }
 
 /// Whether a run is the first of its line and only signs stand before it: a
@@ -870,6 +883,17 @@ mod tests {
 
     fn text(lines: &[&str], text: &str) -> String {
         marked(lines, &[(Kind::Text, text)]).remove(0)
+    }
+
+    #[test]
+    fn lines_that_are_alike_are_marked_alone_and_beside_others() {
+        let lines = ["x y^2^", "x y^2^|and more"];
+        let blocks = [(Kind::Text, "x y2"), (Kind::Text, "x y2 and more")];
+        let wanted = ["x y<sup>2</sup>", "x y<sup>2</sup> and more"];
+        assert_eq!(marked(&lines, &blocks), wanted);
+        // The page shows one of them on the line: nobody can tell which.
+        let lines = ["x y^2^", "x y2|and more"];
+        assert_eq!(marked(&lines, &blocks), ["x y2", "x y2 and more"]);
     }
 
     #[test]

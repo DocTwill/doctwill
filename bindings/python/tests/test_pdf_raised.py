@@ -112,6 +112,22 @@ def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
     assert wanted in text, text
 
 
+@pytest.mark.parametrize(
+    ("short", "wanted"),
+    [
+        ((body(b"H"), down(b"2"), body(b"O")), "H<sub>2</sub>O"),
+        ((body(b"3"), up(b"1"), body(b"/"), down(b"2", 7, 0)), "3 1/2"),
+    ],
+    ids=["index", "fraction"],
+)
+def test_a_short_line_is_marked_alone_and_beside_other_words(tmp_path, short, wanted):
+    """It is too short to be told by its letters. One that stands alone was found, and then none was looked for that
+    stands beside others: 3 1/2 in one line and 31/2 in the next."""
+    alone, beside = runs(72, 700, *short), runs(72, 640, *short)
+    text = read(tmp_path, alone, beside, runs(112, 640, body(b"4 and 5 for the longer ones")))
+    assert text == f"{wanted} {wanted} 4 and 5 for the longer ones"
+
+
 def test_a_rise_that_the_file_sets_is_marked_at_any_size(tmp_path):
     for size in (7, 12):
         text = read(
