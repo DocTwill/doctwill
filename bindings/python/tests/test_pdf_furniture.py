@@ -1975,7 +1975,8 @@ def test_a_page_that_holds_one_numbered_line_keeps_it(tmp_path, label, size, top
 
 def boat(n, i):
     """Another name for each row of each page: two rows must not differ by their number alone."""
-    names = "Heron Plover Curlew Gannet Osprey Merlin Petrel Dunlin Linnet Siskin Avocet Bittern".split()
+    names = ("Heron", "Plover", "Curlew", "Gannet", "Osprey", "Merlin")
+    names += ("Petrel", "Dunlin", "Linnet", "Siskin", "Avocet", "Bittern")
     return f"{names[(5 * n + i) % 12]} {names[(n + 7 * i) % 12]} {names[(3 * n + 5 * i) % 12]}"
 
 
