@@ -774,16 +774,20 @@ fn lines_of(view: &str, tables: bool) -> String {
         .collect()
 }
 
-/// Whether a view separates several places of all.
-fn lost((lost, all): (usize, usize)) -> bool {
-    lost >= 3 && lost * 50 >= all
+/// How many of all places a view separates, if they are several.
+fn lost((lost, all): (usize, usize)) -> usize {
+    if lost >= 3 && lost * 50 >= all {
+        lost
+    } else {
+        0
+    }
 }
 
 impl Evidence {
-    /// Whether a view of the page separates several of them.
-    pub fn against(&mut self, view: &str) -> bool {
+    /// How many of them a view of the page separates, if they are several.
+    pub fn against(&mut self, view: &str) -> usize {
         lost(self.text.broken(&displayed(view), false))
-            || lost(self.rows.broken(&lines_of(view, true), true))
+            .max(lost(self.rows.broken(&lines_of(view, true), true)))
     }
 
     /// Whether this reading has more entries of contents that stand by themselves than the first one,
@@ -794,7 +798,7 @@ impl Evidence {
             return false;
         }
         let (old, new) = (contents::alone(first), contents::alone(this));
-        new >= old + 3 || new >= old && lost(self.entries.broken(first, true))
+        new >= old + 3 || new >= old && lost(self.entries.broken(first, true)) > 0
     }
 
     /// Whether a view of the page runs most items of the lists on behind other words, as it does
@@ -1829,7 +1833,7 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 /// Replace a view of the page which separates what was painted together.
 pub(super) fn recover(
     spans: &[TextSpan],
-    (view, listed): (&str, &Listed),
+    (view, by_rows, listed): (&str, bool, &Listed),
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
@@ -1851,7 +1855,8 @@ pub(super) fn recover(
     let mut kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     // Blocks that break a printed line are read line by line, so that the
     // rest of the page keeps its repair.
-    if kept.broken() {
+    let cut = kept.broken();
+    if cut {
         (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
         kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     }
@@ -1878,9 +1883,24 @@ pub(super) fn recover(
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = torn > 0 || evidence.unlisted(view) || evidence.glued(view);
     let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
-    if !evidence.against(view) && !(worse && whole()) && !listed(&mut evidence) {
+    let places = evidence.against(view);
+    if places == 0 && !(worse && whole()) && !listed(&mut evidence) {
         let titled = titles_first(view, &parts);
         return tables(parts, titled);
+    }
+    // A column of names that is painted by itself is a paragraph here, and the rows have only values.
+    let rows = view
+        .lines()
+        .filter(|line| line.trim_start().starts_with('|'));
+    let old = names(rows.map(super::merged::cells));
+    let new = names(parts.iter().flat_map(|part| match &part.body {
+        Body::Table(rows, _) => rows.clone(),
+        _ => vec![],
+    }));
+    let nameless = old.0.saturating_sub(new.0).min(new.1.saturating_sub(old.1));
+    // A table that was cut where it broke a line lacks rows that the reading by rows has.
+    if by_rows && cut && old.0 > new.0 + torn || nameless >= 3 && nameless > places.max(torn) {
+        return tables(parts, None);
     }
     let text = text_of(&parts);
     let after = displayed(&text);
@@ -2067,6 +2087,23 @@ fn tables_of(view: &str) -> usize {
         inside && !before || line.starts_with("<table")
     };
     view.lines().filter(begins).count()
+}
+
+/// How many rows of these tables begin with a name before a value, and how many have only values.
+fn names(rows: impl Iterator<Item = Vec<String>>) -> (usize, usize) {
+    rows.fold((0, 0), |(named, bare), row| {
+        let mut fields = row.iter().filter(|field| !field.trim().is_empty());
+        let first = fields.next().map_or("", String::as_str);
+        let name = first.chars().filter(|c| c.is_alphabetic()).count() > 2;
+        let values = fields.clone().filter(|field| grow::value(field)).count();
+        let figures = first.contains(char::is_numeric)
+            || fields.clone().any(|f| f.contains(char::is_numeric));
+        let all = figures && values > 0 && values == fields.count() && grow::value(first);
+        (
+            named + usize::from(name && values > 0),
+            bare + usize::from(all),
+        )
+    })
 }
 
 /// The number of rows in the tables of a view that have two fields or more.

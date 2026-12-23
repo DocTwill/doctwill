@@ -853,7 +853,7 @@ def test_values_painted_apart_from_their_names_go_into_the_rows_beside_a_table(t
     assert tables(doctwill.load(path).content) == [rows]
 
 
-@pytest.mark.parametrize("words", [False])
+@pytest.mark.parametrize("words", [False, True])
 def test_names_painted_before_all_values_stay_in_their_rows(tmp_path, words):
     """Two tables below each other, and a note with a lone mark between its lines. One row can have
     words for its values, which stand beside the columns."""
@@ -899,6 +899,45 @@ def test_names_painted_before_all_values_stay_in_their_rows(tmp_path, words):
     assert [line for line in lines if line.startswith((*names, "OUTLAYS", "RECEIPTS"))] == [
         " ".join(row).strip() for row in rows
     ]
+
+
+def test_a_name_painted_after_the_table_completes_its_row(tmp_path):
+    """Cells with a dash, and names of columns in two lines."""
+    path = tmp_path / "segments.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 9)
+    rows = [
+        ["", "Storage", "Storage", "Division", "Corporate", "Total"],
+        ["Revenue", "56,242,356", "3,416,131", "819,423", "-", "60,477,910"],
+        ["Operating expenses", "17,501,338", "2,387,309", "-", "-", "19,888,647"],
+        ["Net operating income", "38,741,018", "1,028,822", "819,423", "-", "40,589,263"],
+        ["Acquisition", "-", "-", "-", "4,981,732", "4,981,732"],
+        ["Administration", "-", "-", "-", "4,775,056", "4,775,056"],
+        ["Interest", "19,334,182", "-", "-", "-", "19,334,182"],
+        ["Depreciation", "34,938,746", "931,473", "209,358", "70,485", "36,150,062"],
+        ["Share of loss", "-", "-", "-", "-", "-"],
+        ["Tax recovery", "-", "-", "-", "(3,090,592)", "(3,090,592)"],
+        ["Net income", "(15,531,910)", "97,349", "610,065", "(10,330,319)", "(25,154,815)"],
+    ]
+    late = []
+    for half in range(2):
+        top = 700 - 300 * half
+        page.drawString(40, top + 40, f"For the six months ended June 30, 20{19 - half}")
+        for j, name in enumerate(["Self", "Portable", "Management"]):
+            page.drawRightString(230 + 80 * j, top + 14, name)
+        for i, row in enumerate(rows):
+            for j, cell in enumerate(row):
+                if cell == "Depreciation":
+                    late.append(top - 16 * i + 1.5)
+                elif j:
+                    page.drawRightString(150 + 80 * j, top - 16 * i, cell)
+                else:
+                    page.drawString(40, top - 16 * i, cell)
+    for y in late:
+        page.drawString(40, y, "Depreciation")
+    page.save()
+    found = [row for table in tables(doctwill.load(path).content) for row in table]
+    assert [row for row in found if row[0]] == rows[1:] * 2
 
 
 def test_a_column_painted_after_the_others_goes_into_the_rows(tmp_path):

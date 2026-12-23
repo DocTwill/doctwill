@@ -1072,17 +1072,18 @@ impl Finish {
     ) -> Self {
         // Tags which completed the view decide the order themselves. The order of a
         // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1).
-        let better = |view: &str| {
+        let better = |view: &str, by_rows: bool| {
             if tagged || pdf.follows_tags(i) {
                 return None;
             }
             let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
             let links = notes.links(pdf, i);
             let marks = pdf.heading_marks(i);
-            compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
+            let first = (view, by_rows, listed);
+            compose::recover(&spans, first, &marks, &links, values, geometry)
         };
         let second = OnceCell::new();
-        let whole = || second.get_or_init(|| better(md)).as_ref()?.lines();
+        let whole = || second.get_or_init(|| better(md, false)).as_ref()?.lines();
         let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
@@ -1092,7 +1093,8 @@ impl Finish {
         let accented = super::pdf_accents::attach(pdf, i, view);
         // The runs lack the accents which were put back into the view, but they have its
         // signs.
-        let painted = accented.is_none().then(|| better(view)).flatten();
+        let painted = || better(view, ordered.is_some());
+        let painted = accented.is_none().then(painted).flatten();
         // The runs lack the spaces that were put back into the view too.
         let space = |text: &str| super::pdf_spaces::restore(pdf, i, spans, text);
         let painted = painted.map(|page| match parted {
