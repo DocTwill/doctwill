@@ -392,6 +392,9 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       rented machine. On 200 requests of set D the grader gave the same outcome (right, wrong, refused) to 194 replies
       of the two engines; right were 123 with the first and 126 with this one. The weights of the first search in a
       third engine agreed with the first in 193. So the two results differ by the search and, much less, by the engine.
+    - **A control on the budget.** *Entered at 23:40.* Set F is asked once more with 16,000 characters in place of
+      8,000, from the same order of passages, for all rows and both ways. It says how much each reader gains from more
+      text and whether the order of the readers changes. It replaces no number.
     - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
       are not ours alone, those of the others on our own machine only. The answering model runs on rented servers of our
       own set-up, as in the first search.
