@@ -1817,6 +1817,75 @@ End Sub"#,
 }
 
 #[test]
+fn words_for_a_password_count_in_any_language() {
+    let names = "비밀번호 새비밀번호 비번 패스워드 비밀키 API키 토큰 パスワード ﾊﾟｽﾜｰﾄﾞ 暗証番号 暗号キー \
+                 APIキー トークン 密码 密碼 密钥 金鑰 授权码 令牌 sifre yeniSifre SIFRE ŞİFRE şifresi parola haslo \
+                 noweHasło heslo jelszó lozinka wachtwoord lösenord losenord adgangskode kodeord passord \
+                 salasana contrasena contrasenya MatKhau kataSandi passcode accessCode Пароль НовыйПароль \
+                 סיסמה كلمة_المرور รหัสผ่าน";
+    for name in names.split_whitespace() {
+        assert!(values::private(name), "{name}");
+        // Names come in small letters too.
+        assert!(
+            values::private(&name.to_lowercase()) || name.contains('İ'),
+            "{name}"
+        );
+    }
+    let harmless = "설비번호 장비번호 비밀 번호 키 番号 暗号化 パス 品番キー 密度 授权日期 编码 金額 hasLower \
+                    classIfRequested throwsifrequested parole heslogan passengers compass accessCount \
+                    keyFigure Количество";
+    for name in harmless.split_whitespace() {
+        assert!(!values::private(name), "{name}");
+    }
+    for prompt in [
+        "비밀번호를 입력하세요",
+        "비밀 번호?",
+        "暗証番号を入力してください",
+        "请输入授权码",
+        "密 码",
+        "Şifreyi giriniz",
+        "ŞİFRE",
+        "Podaj hasło",
+        "Kérem a jelszót",
+        "Voer het wachtwoord in",
+        "Masukkan kata sandi baru:",
+        "Nhập mật khẩu",
+        "Проверка пароля",
+        "أدخل كلمة المرور",
+        "Enter access code",
+    ] {
+        assert!(values::asks(prompt), "{prompt}");
+    }
+    for prompt in [
+        "설비번호를 입력",
+        "品番を入力",
+        "Closes if ready",
+        "Une parole",
+        "Pass or defer?",
+    ] {
+        assert!(!values::asks(prompt), "{prompt}");
+    }
+    for text in [
+        "비밀번호: 1234",
+        "sifre=1234",
+        "yeni_sifre: 1234",
+        "Hasło 1234",
+        "Closes if ready, sifre 12",
+    ] {
+        assert!(!values::safe(text), "{text}");
+    }
+    for text in [
+        "설비번호: 1234",
+        "Pass or defer",
+        "Closes if ready",
+        "Has location",
+        "ThrowsIfRequested",
+    ] {
+        assert!(values::safe(text), "{text}");
+    }
+}
+
+#[test]
 fn numbers_before_statements_change_nothing_but_the_places_of_jumps() {
     let numbered = r#"Sub Check()
 10

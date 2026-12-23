@@ -818,6 +818,7 @@ impl<'a> Teller<'a> {
             let said = match t.key(2) {
                 "intersect" => self.function("Intersect", &list(inner), depth)?,
                 "inputbox" => {
+                    self.typed += 1;
                     let question = self.all(inner.arg("prompt", 0), depth + 1)?;
                     let question = question.within(Level::Join);
                     let start = inner.arg("default", 2);
@@ -924,6 +925,7 @@ impl<'a> Teller<'a> {
                 return None;
             }
             if declared.is_none() && self.symbols.lookup(self.module, key).is_none() {
+                self.typed += usize::from(key == "inputbox");
                 return Some((self.function(t.raw(0), &args, depth)?, inner));
             }
             let called = declared.map_or_else(|| self.symbols.lookup(self.module, key), |_| None);

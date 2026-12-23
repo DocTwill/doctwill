@@ -19,18 +19,65 @@ const TEXT: usize = 1024;
 /// Names of one project that are kept with their judgement.
 const NAMES: usize = 1 << 14;
 pub(super) const HOME: &str = "[workbook folder]";
+/// What means a password, a key or a token wherever it stands, in languages other than English. The
+/// Korean for a number of equipment ends like the short word for a password, `비번`.
+macro_rules! words {
+    ($gap:literal) => {
+        concat!(
+            r"密", $gap, r"[碼码钥鑰]|秘[钥鑰]|金鑰|口令|通行[碼码]|授[权權][碼码]|令牌|",
+            r"パスワード|ﾊﾟｽﾜｰﾄﾞ|パスコード|暗証|合言葉|暗号(キー|ｷｰ)|(api|アクセス|認証|秘密)", $gap, r"(キー|ｷｰ)|トークン|ﾄｰｸﾝ|",
+            r"비밀", $gap, r"(번호|키)|비번([^호]|$)|패스워드|암호|(api|인증)", $gap, r"키|토큰|",
+            r"kennwort|passwort|wachtwoord|l[öo]senord|adgangskode|kodeord|salasana|mot", $gap, r"de", $gap, r"passe|",
+            r"contrase[ñn][ay]|kata", $gap, r"sandi|jelsz[óo]|lozink|m[aâậ]\x{323}?t", $gap, r"kh[aâẩ]\x{309}?u|",
+            r"парол|סיסמ|كلمة", $gap, r"(ال)?(مرور|سر)|รหัสผ่าน|κωδικ(ός|ό|ού)", $gap, r"πρόσβασης"
+        )
+    };
+}
+/// The same for words that other words can hold: `Closes if ready` has one of them without its blanks,
+/// `hasLocation` another. They stand alone, or in a name such as `yeniSifre`.
+macro_rules! alone {
+    () => {
+        concat!(
+            r"(?:\b|_)(?i:[şs][iİ]fre|passord)|(?:\b|_)(?i:(?:has[łl]|hesl|gesl)(?:o|a|u|em|om)|parol(?:a|ă|ei))(?:\b|[_\d])|",
+            r"(?:\b|_)(?i:parola)\p{Lu}|",
+            r"\p{Ll}(?:[ŞS]ifre|(?:Has[łl]o|Heslo|Geslo|Parola|Passord)(?:\b|[_\d]))"
+        )
+    };
+}
+static ALONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(alone!()).unwrap());
+/// What `SECRET` finds of them.
+static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?i:[şs][iİ]fre|passord|has[łl][oaue]|hesl[oaue]|gesl[oaue]|parol[aăe])$")
+        .unwrap()
+});
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
-).unwrap()
+    Regex::new(concat!(
+        r"(?i)pass(word|wd|phrase|code|key)|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|accesscode|",
+        r"authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|",
+        r"pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|senha|",
+        r"[şs][iİ]fre|passord|has[łl][oaue]|hesl[oaue]|gesl[oaue]|parol[aăe]|",
+        words!("")
+    ))
+    .unwrap()
 });
 
 /// Words for a password in what a macro tells or asks people.
 static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)pass[ _-]?(word|wd|phrase|code)|\b(pwd|pin|clave|log[ -]?[io]n)\b|credential|密[碼码]|口令|パスワード|kennwort|passwort|mot de passe|contraseña|пароль|\bsenha\b|암호"
-).unwrap()
+    Regex::new(concat!(
+        r"(?i:pass[ _-]?(word|wd|phrase|code|key)|access[ _-]?code|\b(pwd|pin|clave|log[ -]?[io]n|senha)\b|credential|",
+        words!(r"\s*"),
+        ")|",
+        alone!()
+    ))
+    .unwrap()
 });
+
+/// Whether a text speaks of a secret. `compact` is the text without blanks and some signs, which a macro
+/// can put between the parts of a word.
+fn speaks(text: &str, compact: &str) -> bool {
+    let mut found = SECRET.find_iter(compact);
+    found.any(|word| !DOUBT.is_match(word.as_str()) || ALONE.is_match(text))
+}
 
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
@@ -104,6 +151,7 @@ pub(super) fn guarded(t: &Words, values: &Values) -> bool {
     let mut quotes = String::new();
     for word in t.iter() {
         if word.key == "string literal" {
+            quotes.push(' ');
             quotes.push_str(&word.raw[1..word.raw.len() - 1]);
         } else if super::lex::identifier(word.raw)
             && (private(word.raw) || values.secret(&word.key))
@@ -112,7 +160,7 @@ pub(super) fn guarded(t: &Words, values: &Values) -> bool {
         }
     }
     let gaps = |c: &char| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'');
-    !quotes.is_empty() && SECRET.is_match(&quotes.chars().filter(gaps).collect::<String>())
+    !quotes.is_empty() && speaks(&quotes, &quotes.chars().filter(gaps).collect::<String>())
 }
 /// Stands in joined texts for what the code puts between two of them.
 pub(super) const GAP: char = '\u{E000}';
@@ -139,7 +187,7 @@ pub(super) fn clean(s: &str) -> bool {
         .collect();
     let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN));
     !s.contains(odd)
-        && !SECRET.is_match(&compact)
+        && !speaks(s, &compact)
         && !words.any(|word| {
             word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit())
         })
@@ -158,8 +206,11 @@ pub(crate) fn private(name: &str) -> bool {
             words.push(String::new());
         }
         small = c.is_lowercase();
-        if c.is_alphabetic() {
-            words.last_mut().unwrap().extend(c.to_lowercase());
+        match c {
+            // Its small form has a dot of its own.
+            'İ' => words.last_mut().unwrap().push('i'),
+            _ if c.is_alphabetic() => words.last_mut().unwrap().extend(c.to_lowercase()),
+            _ => (),
         }
     }
     // Names come here in small letters too, so that `strpin` has to fall apart without them.
@@ -167,7 +218,12 @@ pub(crate) fn private(name: &str) -> bool {
         matches!(
             word,
             "pw" | "pass" | "psw" | "pswd" | "pin" | "kw" | "mdp" | "clave" | "login"
-        )
+        ) || ["sifre", "şifre", "passord", "parola"]
+            .iter()
+            .any(|kind| word.starts_with(kind) || word.ends_with(kind))
+            || ["haslo", "hasło", "heslo", "geslo"]
+                .iter()
+                .any(|kind| word.ends_with(kind))
     };
     let kinds = [
         "str", "txt", "my", "user", "usr", "new", "old", "db", "sql", "admin",
@@ -297,7 +353,7 @@ pub(super) fn safe_formula(s: &str) -> bool {
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
         .collect();
-    if SECRET.is_match(&compact) {
+    if speaks(s, &compact) {
         return false;
     }
     let lower = s.to_ascii_lowercase();

@@ -17,6 +17,8 @@ def record(tag, data=b"", size=None):
 def container(*streams):
     """A compound file with the storage VBA. Every stream takes whole sectors, eight of them at least."""
     table, body, entries = [1, END, FAT], b"", []
+    # Shorter names come first in a compound file.
+    streams = sorted(streams, key=lambda stream: (len(stream[0]), stream[0].upper()))
     for name, data in [("Root Entry", None), ("VBA", None), *streams]:
         start, size = END, 0
         if data is not None:
@@ -134,3 +136,36 @@ def test_a_project_with_large_pictures_is_read(tmp_path):
     )
     told, text = macros(path)
     assert "Cena" in told["Module1.First"] and "Module1.First" in text
+
+
+@pytest.mark.parametrize(
+    ("page", "module", "name", "prompt", "harmless"),
+    [
+        (949, "모듈1", "비밀번호", "비밀번호를 입력하세요", "설비번호"),
+        (932, "標準", "暗証番号", "パスワードを入力してください", "品番"),
+        (936, "模块1", "授权码", "请输入密码", "编码"),
+        (950, "模組1", "密碼", "請輸入密碼", "數量"),
+    ],
+)
+def test_a_password_is_known_by_its_word_in_the_language_of_the_project(
+    tmp_path, page, module, name, prompt, harmless
+):
+    code = f"""Sub Opens()
+{name} = "LEAK1"
+If Range("A1").Value = {name} Then MsgBox "SEEN1"
+If InputBox("{prompt}") = "LEAK2" Then MsgBox "SEEN2"
+MsgBox "{name}: LEAK3"
+{harmless} = "SEEN3"
+MsgBox {harmless}
+Workbooks.Open "C:\\Users\\LEAK4 {module}\\SEEN4 {harmless}.xlsx"
+End Sub
+""".replace("\n", "\r\n")
+    for characters in (False, True):
+        path = tmp_path / f"{characters}.xlsm"
+        path.write_bytes(macro_book(project((module, code), page=page, characters=characters)))
+        loaded = doctwill.load(path, include_workflows=True)
+        (doc,) = doctwill.ingest(path)
+        units = [unit["text"] for _, packet in doc.records() for unit in packet.units]
+        for out in (str(loaded.metadata["workflows"]["procedures"]), str(doc.chunks), str(units)):
+            assert "LEAK" not in out
+            assert all(f"SEEN{i}" in out for i in range(1, 5)), out
