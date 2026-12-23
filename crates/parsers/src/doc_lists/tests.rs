@@ -572,8 +572,9 @@ fn style_visibility_is_resolved_at_the_mark_for_every_story() {
     assert_eq!(lines(&doc), ["甲乙丙", "Fin"]);
     assert!(!doc.metadata.fields.contains_key("hidden_content"));
     assert_eq!(lines(&styled(0, 0x80, 0)), ["甲丙", "Fin"]);
+    // The mark ends the only cell of a table, whose text is read without it.
     let cell = styled(2, 0, 2);
-    assert!(!cell.tables.is_empty(), "{:?}", cell.content);
+    assert!(cell.tables.is_empty(), "{:?}", cell.content);
     assert!(cell.content.contains('乙') && !cell.content.contains(['甲', '丙']));
     let doc = styled(1, 0x80, 1);
     assert!(doc.content.is_empty());

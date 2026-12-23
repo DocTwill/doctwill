@@ -8842,6 +8842,7 @@ impl PdfDocument {
         };
 
         let mut spans: Vec<TextSpan> = Vec::new();
+        let mut looks = crate::extractors::forms::MAX_LOOKS;
         let base_sequence = 2_000_000usize; // sort after widget spans
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
@@ -8875,8 +8876,7 @@ impl PdfDocument {
             // Text (sticky-note) /Contents is reviewer comment text shown in a pop-up
             // window, not rendered on the page — exclude it to avoid injecting popup
             // notes into the body text stream.
-            // For FreeText/Stamp: try /Contents first; fall back to AP stream so that
-            // Stamp annotations with empty /Contents but a rendered AP stream are included.
+            // Modified by DocTwill: what its look paints is what a reader of the page sees.
             let is_visible = matches!(subtype_lc.as_str(), "freetext" | "stamp");
             if !is_visible {
                 continue;
@@ -8893,15 +8893,9 @@ impl PdfDocument {
                 } else {
                     None
                 };
-                if let Some(t) = from_contents {
-                    (t, true)
-                } else {
-                    match self.extract_text_from_ap_stream(page_index, &dict) {
-                        Some(ap_text) if !ap_text.trim().is_empty() => {
-                            (ap_text.trim().to_string(), false)
-                        }
-                        _ => continue,
-                    }
+                match self.text_of_note(page_index, &dict, from_contents, &mut looks) {
+                    Some(said) => said,
+                    None => continue,
                 }
             };
             // A text string of the file is stored in reading order (§7.9.2.2);
