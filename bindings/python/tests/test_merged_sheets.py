@@ -414,7 +414,10 @@ def test_notes_beside_a_table_stay_in_their_rows(tmp_path):
     assert lines([names, rows[1] + [7], *rows[2:]])[1:3] == [f"{first} | 7", " | ".join(map(str, rows[2]))]
     # The names go on in another look, over two columns.
     more = [row + [f"Buyer {n}"] for n, row in enumerate(rows[1:])]
-    assert lines([[*names, "For", "Buyer"], *more])[:2] == [f"{' | '.join(names)} | For | Buyer", f"{first} | Buyer 0"]
+    assert lines([[*names, "For", "Buyer"], *more])[:2] == [
+        f"{' | '.join(names)} | For | Buyer",
+        f"{first} | Buyer 0",
+    ]
     # A list with its own heading above that line stands beside the table, and so do two columns without names.
     apart = "Goods 0 | box | 20 | 100"
     assert apart in lines([["Yard 1", None, None, None, "Paid in May"], *rows])
