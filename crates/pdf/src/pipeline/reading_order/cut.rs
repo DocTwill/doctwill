@@ -208,6 +208,11 @@ impl Line {
     }
 }
 
+/// Whether a character is an accent behind its letter, with no place of its own.
+pub(super) fn over_letter(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{20d0}'..='\u{20ff}')
+}
+
 /// Where the ink of a run ends: without the blanks behind it, which reach into the gutter.
 fn ink(s: &TextSpan) -> f32 {
     let (all, shown) = (s.text.chars().count(), s.text.trim_end().chars().count());
@@ -217,7 +222,9 @@ fn ink(s: &TextSpan) -> f32 {
 /// The same, but no further than its letters can reach. The text layers of scans have widths of their own.
 fn reach(s: &TextSpan) -> f32 {
     let ems = |c: char| {
-        if c >= '\u{1100}' {
+        if over_letter(c) {
+            0.0
+        } else if c >= '\u{1100}' {
             2.0 * LETTER
         } else {
             LETTER
