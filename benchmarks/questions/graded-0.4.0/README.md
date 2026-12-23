@@ -1,25 +1,30 @@
 # Right or wrong, question by question
 
-Every share of right answers on the [results page](../../../docs/results.md) comes from these rows. There is one file for
-each set, and one row for each question, reader and way of asking. This adds them up again:
+Every share of right answers on the [results page](../../../docs/results.md) can be counted again from these files, one
+for each set. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
 
 ```sh
-python benchmarks/questions/graded-0.4.0/shares.py          # every set
-python benchmarks/questions/graded-0.4.0/shares.py f pdf    # set f, PDF files only
+python benchmarks/questions/graded-0.4.0/shares.py            # the main number of every set, for every reader
+python benchmarks/questions/graded-0.4.0/shares.py f          # set f, format by format
+python benchmarks/questions/graded-0.4.0/shares.py f macros   # its questions about formulas and macros
 ```
+
+Only questions that the file answers count. The main number of a set is the mean of the five formats PDF, Word,
+PowerPoint, Excel and Excel with macros, without the questions on macros. In Excel with macros, and wherever one maker
+made more than a fifth of a format's files, each maker counts once.
 
 | Column | What it says |
 |---|---|
-| `question` | the id of the question in [`../a/questions.jsonl`](../a/questions.jsonl) to `../f/` |
-| `part` | `main`; `macros` for the questions about the program of a workbook; `merged cells` for those about merged cells |
-| `format`, `maker` | the format of the file, and a number for whoever published it; the numbers begin anew in each set |
-| `answer_in_file` | 0 where the file does not hold the answer. The right reply is then that it cannot be told |
-| `apart` | 1 for a question that asks for what a drawing does not show. No share counts it |
+| `question` | its id, as in `../a/questions.jsonl` to `../f/questions.jsonl` |
+| `block` | `values`; `macros` for questions about formulas and macros; `merged cells`, a block of its own in set `f` |
+| `format`, `maker`, `file` | the file's format, and a number for its maker and for the file; they begin anew in each set |
+| `answerable` | 0 where the file does not hold the answer. The right reply is then that it cannot be told |
+| `apart` | 1 for a question about something that a drawing does not show. No share counts it |
 | `withheld` | 1 for a question that we do not publish, because it tells something about a private person or the like |
-| `reader`, `given` | who read the file, and whether the reader's passages were searched in the `right file` or in `all files` |
+| `reader`, `files` | who read the files, and whether the passages of the `right` file or of `all` files were searched |
 | `reply`, `right` | what our grader found in the model's reply, and 1 where that is right |
 
-The page shows the plain share, or the mean over makers where one maker made more than a fifth of the files.
-`shares.py` prints both. PyMuPDF4LLM reads PDF files only, so its shares are over the PDF files.
+"Tika, macros on" is Tika with its reading of macros switched on. The page uses it for the questions about macros.
+PyMuPDF4LLM reads PDF files only.
 
 The model's replies are not here yet. They go through the same search for private people as the questions first.
