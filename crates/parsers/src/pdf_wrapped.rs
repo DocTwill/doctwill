@@ -1261,11 +1261,14 @@ impl Wrapped {
         words.sort_by_key(|(rank, word, _)| (*rank, word.between));
         let (mut done, mut edits) = (HashSet::new(), Vec::new());
         for (_, word, forms) in words {
-            // A note at the foot of the column can end inside a word as well.
-            if done.contains(&word.hyphen.start) || done.contains(&word.rest.start) {
+            // A note at the foot of the column can end inside a word as well. And a text of two words
+            // does not give away both: the blank between them goes with one of them.
+            let blank = word.first.as_ref().map_or(word.rest.end, |f| f.start);
+            let own = [word.hyphen.start, word.rest.start, blank];
+            if own.iter().any(|at| done.contains(at)) {
                 continue;
             }
-            done.extend([word.hyphen.start, word.rest.start]);
+            done.extend(own);
             if !word.alike {
                 continue;
             }
