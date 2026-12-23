@@ -238,7 +238,9 @@ def test_the_line_break_of_a_cell_is_not_cut_in_two(name, lines, tmp_path):
     path = tmp_path / name
     path.write_bytes(data)
     texts = [chunk["text"] for chunk in [*chunks, *doctwill.read_agent(path).chunks()]]
-    texts += [part["text"] for size in (150, 151, 152, 153, 2000) for part in doctwill.load(path).passages(size)]
+    texts += [
+        part["text"] for size in (150, 151, 152, 153, 2000) for part in doctwill.load(path).passages(size)
+    ]
     excerpts = [unit["excerpt"] for unit in units]
     assert len(texts) > 5 and excerpts
     for text in (*texts, *excerpts, *(unit["text"] for unit in units)):
