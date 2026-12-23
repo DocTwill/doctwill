@@ -694,7 +694,9 @@ impl<'a> Lines<'a> {
     }
 
     /// Whether a row holds more names below groups of columns alone, as `Rail | Bus | Air` below
-    /// `Travel`. Nothing stands at the left of them, and no values need to follow.
+    /// `Travel`. Nothing stands at the left of them, and no values need to follow. Below
+    /// `1. | The costs are:` the row `a. | the transport` is an item and no name: no row with a label
+    /// goes on below it, or those that do have one text over these columns as well.
     fn parts(&self, row: usize) -> bool {
         let (names, line) = (&self.cells[row - 1], self.own(row));
         let left = names.first().zip(line.first());
@@ -702,11 +704,39 @@ impl<'a> Lines<'a> {
             let name = over(names, cell.column);
             name.is_some_and(|name| name.spans() && name.bottom < row && name.right >= cell.right)
         };
+        let Some(group) = names.iter().find(|name| self.divides(name, row..row + 1)) else {
+            return false;
+        };
+        let goes_on = || {
+            let firsts = (row + 1..self.cells.len()).filter_map(|below| self.first(below));
+            let labels = firsts.clone().filter(|label| label.right < group.column);
+            let (whole, parts) = self.below(group, labels.clone().map(|label| label.top));
+            (firsts.clone().next().is_none() || labels.clone().next().is_some())
+                && whole * 2 <= parts
+        };
         left.is_some_and(|(name, part)| name.right < part.column)
             && line.iter().all(inside)
-            && names.iter().any(|name| self.divides(name, row..row + 1))
             && self.can_name(row)
             && !self.notes(row)
+            && goes_on()
+    }
+
+    /// The first cell that begins in a row.
+    fn first(&self, row: usize) -> Option<&Cell> {
+        self.cells[row].iter().find(|cell| cell.top == row)
+    }
+
+    /// How many of these rows have one value for a whole group of columns beside others, and how many
+    /// begin a value below it.
+    fn below(&self, group: &Cell, rows: impl Iterator<Item = usize>) -> (usize, usize) {
+        rows.fold((0, 0), |(whole, parts), row| {
+            let covers = |cell: &Cell| cell.top == row && cell.right >= group.right;
+            let covered = over(&self.cells[row], group.column).is_some_and(covers);
+            (
+                whole + usize::from(covered && self.own(row).len() > 1),
+                parts + usize::from(self.under(group, row).next().is_some()),
+            )
+        })
     }
 
     /// The cells that begin in a row below another cell.
@@ -767,16 +797,11 @@ impl<'a> Lines<'a> {
             let own = self.cells[row].iter().filter(move |cell| cell.top == row);
             own.map(|cell| (cell.column, cell.right, cell.bottom > cell.top))
         };
-        let (mut whole, mut parts) = (0, 0);
-        for below in last + 1..self.cells.len() {
-            if cut(below).eq(cut(row)) {
-                return None;
-            }
-            let covers = |cell: &Cell| cell.top == below && cell.right >= group.right;
-            let covered = over(&self.cells[below], group.column).is_some_and(covers);
-            whole += usize::from(covered && self.own(below).len() > 1);
-            parts += usize::from(self.under(group, below).next().is_some());
+        let below = last + 1..self.cells.len();
+        if below.clone().any(|below| cut(below).eq(cut(row))) {
+            return None;
         }
+        let (whole, parts) = self.below(group, below);
         let texts = |row: usize| {
             let texts = self.own(row).into_iter().map(|cell| Beside {
                 column: cell.column,

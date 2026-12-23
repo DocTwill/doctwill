@@ -607,6 +607,48 @@ def test_a_row_in_which_a_label_begins_names_no_columns(tmp_path, rows, header):
     assert of_merged(tmp_path, rows)[1] == header
 
 
+COSTS = [
+    ["1.", ("A person may claim the costs that follow, if they are fair.", 2, 1)],
+    ["", "a.", "The transport of one or more bicycles to a place in the country."],
+    ["", "b.", "The rent of a shed for the bicycles while the person waits for a house."],
+    ["", "c.", "The fee of a mechanic, if a bicycle was damaged on the way."],
+]
+POINTS = [
+    ["Up to five points", ("How far the project draws on money of others", 2, 1)],
+    ["", "5 points", "It draws on more than half."],
+    ["", "3 points", "It draws on a third."],
+]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # What stands at the left has the next number of the list below it, or nothing.
+        [*COSTS, ["2.", ("A person may not claim the price of a new bicycle.", 2, 1)]],
+        [*COSTS, ["2.", ("Other costs are:", 2, 1)], ["", "a.", "The paint of the shed."], ["", "b.", "Its roof."]],
+        COSTS,
+        POINTS,
+    ],
+)
+def test_the_items_below_a_text_over_their_columns_are_no_names(tmp_path, rows):
+    assert of_merged(tmp_path, rows)[1] == []
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Below names, the rows have a label at the left and a value for each name, or one for some of them.
+        [["Mode", ("Travel", 2, 1)], ["", "Rail", "Bus"], ["North", "slow", "fast"], ["South", "fast", "late"]],
+        [["Finding", ("Rating", 2, 1)], ["", "Grave", "Small"], ["No quotes", "", "yes"]],
+        [["Day", ("Hours", 2, 1)], ["", "From", "To"], ["Monday", ("closed", 2, 1)], ["Friday", "nine", "ten"]],
+        # Units stand below the names.
+        [["Cable", ("Power", 2, 1)], ["", "Direct", "Star"], ["", "kW", "kW"], ["16 mm", "6 7", "13 18"]],
+    ],
+)
+def test_names_below_a_group_of_columns(tmp_path, rows):
+    assert of_merged(tmp_path, rows)[1][:2] == [1, 2]
+
+
 FORM = [
     [("Family name", 3, 1), ("Lindqvist", 9, 1)],
     [("First name", 3, 1), ("Philippa", 3, 1), ("Date of birth", 3, 1), ("4 May 2003", 3, 1)],
