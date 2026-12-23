@@ -11983,7 +11983,13 @@ impl PdfDocument {
             let mut li = start;
             // The glyphs that the last match went past.
             let mut passed = 0..0;
+            // Added by DocTwill: a vowel sign or tone mark takes no room. It can stand behind the
+            // beginning of the next letter, which is still to come then.
+            let (mut ahead, mut signs) = (Vec::<usize>::new(), false);
             for (k, &g) in glyphs.iter().enumerate() {
+                while ahead.contains(&li) {
+                    li += 1;
+                }
                 // Added by DocTwill: an accent and its letter are drawn at one place, so either of
                 // them can be the first of the two there.
                 let accent = |c: char| crate::extractors::loose_accents::mark(c).is_some();
@@ -12002,10 +12008,17 @@ impl PdfDocument {
                 // scrambles `char_x_offsets` backwards and marks the line unsure.
                 let max_steps = if g == ' ' { 1 } else { 6 };
                 while j < line.len() && steps < max_steps {
-                    if line[j].char == g {
+                    if line[j].char == g && !ahead.contains(&j) {
                         assigned[k] = Some(line[j].origin_x);
-                        passed = li..j;
-                        li = j + 1;
+                        let sign = || unicode_normalization::char::is_combining_mark(g);
+                        if j > li && !accent(g) && sign() {
+                            ahead.retain(|&j| j >= li);
+                            ahead.push(j);
+                            signs = true;
+                        } else {
+                            passed = li..j;
+                            li = j + 1;
+                        }
                         break;
                     }
                     j += 1;
@@ -12067,6 +12080,14 @@ impl PdfDocument {
                         let acc: f32 = (k..fk).map(width_at).sum();
                         offs[k] = fx - acc;
                     }
+                }
+            }
+            // Whoever sorts letters by their places keeps such a sign before the next letter.
+            for k in (1..if signs { n } else { 1 }).rev() {
+                if offs[k - 1] > offs[k]
+                    && unicode_normalization::char::is_combining_mark(glyphs[k - 1])
+                {
+                    offs[k - 1] = offs[k];
                 }
             }
             span.char_x_offsets = offs;
@@ -23152,6 +23173,76 @@ mod header_pass_tests {
             (merged.char_x_offsets[7] - 100.0).abs() < 0.1,
             "expected 't' at ~100.0, got {:?}",
             merged.char_x_offsets
+        );
+    }
+
+    #[test]
+    fn a_letter_behind_a_sign_has_its_own_place() {
+        // Word gives each glyph a show of its own and rounds the moves of the pen: the sign above "ข"
+        // stands 0.4 points behind the beginning of "อ". The next "อ" is not that letter.
+        let text = "ข\u{e49}อ 1 อต";
+        let places = [72., 78.9, 78.5, 84.9, 87.75, 93.1, 95.95, 102.35];
+        let widths = [6.5, 0., 6.3, 2.64, 5.28, 2.64, 6.3, 6.4];
+        let codes = "abc 1 cd";
+        let (mut shows, mut names, mut at) = (String::new(), String::new(), 0.);
+        for ((code, c), x) in codes.chars().zip(text.chars()).zip(places) {
+            shows += &format!("{:.2} 0 Td ({code}) Tj ", x - at);
+            names += &format!("<{:02x}> <{:04x}>\n", code as u32, c as u32);
+            at = x;
+        }
+        let width = |code: u8| {
+            let at = codes.bytes().position(|c| c == code);
+            at.map_or(0., |at| widths[at] * 100.)
+        };
+        let widths: Vec<String> = (32..=100).map(|code| width(code).to_string()).collect();
+        let shows = format!("BT /F1 10 Tf 0 700 Td {shows}ET");
+        let map = format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange\n\
+             <00> <ff>\nendcodespacerange\n{} beginbfchar\n{names}endbfchar\nendcmap end end",
+            codes.len()
+        );
+        let stream = |data: &str| format!("<</Length {}>>\nstream\n{data}\nendstream", data.len());
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>".to_owned(),
+            stream(&shows),
+            format!(
+                "<</Type/Font/Subtype/TrueType/BaseFont/Orchid/FirstChar 32/LastChar 100/Widths[{}]/ToUnicode 6 0 R>>",
+                widths.join(" ")
+            ),
+            stream(&map),
+        ];
+        let (mut out, mut table) = (b"%PDF-1.4\n".to_vec(), String::new());
+        for (i, body) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let (xref, size) = (out.len(), objects.len() + 1);
+        out.extend_from_slice(
+            format!(
+                "xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n<</Size {size}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = PdfDocument::from_bytes(out).unwrap();
+        let (spans, _) = doc.layout_spans(0).unwrap();
+        let span = spans.iter().find(|s| s.text.starts_with('ข')).unwrap();
+        let shown = || format!("{:?} {:?}", span.text, span.char_x_offsets);
+        assert!(
+            text.starts_with(&span.text) && span.text.contains('อ'),
+            "{}",
+            shown()
+        );
+        let near = |k: usize, x: f32| {
+            let place = span.char_x_offsets.get(k);
+            place.is_some_and(|place| (place - x).abs() < 0.1)
+        };
+        // The sign has no width. It stands where the next letter begins at the latest.
+        assert!(
+            near(0, 72.) && near(1, 78.5) && near(2, 78.5),
+            "{}",
+            shown()
         );
     }
 }

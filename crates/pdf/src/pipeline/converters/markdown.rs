@@ -1200,8 +1200,7 @@ impl MarkdownOutputConverter {
             return None;
         }
         let text = words(spans, places, runs);
-        let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
-        let bare = 2 * bare > alphabetic(&text);
+        let bare = paragraphs::mostly_caseless(&text);
         let most = match level {
             1 | 2 if !bare => 40,
             3 | 4 if bare => 0,

@@ -19,7 +19,7 @@ use doctwill_pdf::{
         HeadingMarks,
         converters::{
             Items, Look, Run, Text, Turn, adorned, depth, ends_clause, heads_nothing, list_sign,
-            may_mark, no_title, numbered_title, speaks, tick_box, unmarked,
+            may_mark, mostly_caseless, no_title, numbered_title, speaks, tick_box, unmarked,
         },
     },
 };
@@ -888,17 +888,37 @@ fn go_on(text: &mut String, more: &str) {
     text.push_str(if stressed { rest } else { more });
 }
 
-/// A document's body size, as far as this page shows it.
-fn body_size(pieces: &[Piece]) -> f32 {
-    let mut sizes: BTreeMap<i32, usize> = BTreeMap::new();
+/// How much of a page is in letters of each size, in half points, light and bold.
+fn amounts(pieces: &[Piece]) -> BTreeMap<(i32, bool), usize> {
+    let mut looks = BTreeMap::new();
     for b in pieces.iter().flat_map(|p| &p.bits) {
-        *sizes.entry((b.em * 2.).round() as i32).or_default() += b.text.len();
+        let look = ((b.em * 2.).round() as i32, b.span.font_weight.is_bold());
+        *looks.entry(look).or_default() += b.text.len();
+    }
+    looks
+}
+
+/// A document's body size, as far as this page shows it.
+fn body_size(looks: &BTreeMap<(i32, bool), usize>) -> f32 {
+    let mut sizes: BTreeMap<i32, usize> = BTreeMap::new();
+    for ((size, _), count) in looks {
+        *sizes.entry(*size).or_default() += count;
     }
     let total: usize = sizes.values().sum();
     let large: usize = sizes.range(18..).map(|s| s.1).sum();
     let from = if large * 8 >= total { 18 } else { 0 };
     let mode = sizes.range(from..).max_by_key(|s| s.1).map_or(20, |s| *s.0);
     (mode as f32 * 0.5).min(12.)
+}
+
+/// The size of the letters that more than half of the page has, and whether they are bold. Without such
+/// letters the size is none.
+fn letters_of_text(looks: &BTreeMap<(i32, bool), usize>) -> (f32, bool) {
+    let all: usize = looks.values().sum();
+    let most = looks.iter().find(|(_, count)| 2 * **count > all);
+    most.map_or((f32::NAN, false), |((size, bold), _)| {
+        (*size as f32 * 0.5, *bold)
+    })
 }
 
 fn title(text: &str, large: bool) -> bool {
@@ -1008,6 +1028,8 @@ struct Composer<'c> {
     headings: HashMap<String, u8>,
     listed: &'c Listed,
     body: f32,
+    /// The size of the letters that most of the page has, and whether they are bold.
+    text: (f32, bool),
     height: f32,
     boxes: &'c [crate::pdf_sheet::Area],
     /// What the page draws, for each writing direction with a table.
@@ -1023,8 +1045,9 @@ struct Composer<'c> {
     /// The lines that only their type makes headings, as the paragraphs that they are in a list or in
     /// a table, and whether they begin with a number.
     typed: Vec<(usize, String, bool)>,
-    /// Headings that only their type makes ones, as the paragraphs that they are otherwise.
-    unknown: Vec<(usize, String)>,
+    /// Headings that only their type makes ones, as the paragraphs that they are otherwise, and whether
+    /// they are lines of the text.
+    unknown: Vec<(usize, String, bool)>,
     /// The letters of what the first view shows outside of its programs, if it has some.
     prose: Option<String>,
     evidence: Evidence,
@@ -1591,14 +1614,27 @@ impl Composer<'_> {
                         && (-0.5..1.).contains(&below)
                 })
         };
+        // Words without capitals tell little. Several lines of them in the letters of the text are text,
+        // unless they are set around one middle. They count among the titles of their look until all
+        // of these are known.
+        let own = || {
+            let (size, bold) = self.text;
+            let alike = (0.93..1.08).contains(&(lines[0].em / size)) && lines[0].bold == bold;
+            let set = |two: &[Line]| {
+                let [a, b] = [&two[0], &two[1]];
+                (a.x0 + a.x1 - b.x0 - b.x1).abs() < a.em && (a.x0 - b.x0).abs() > a.em
+            };
+            alike && lines.len() > 1 && mostly_caseless(&plain) && !lines.windows(2).all(set)
+        };
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body).filter(|_| !amid()))
             .filter(|_| !signed && !lines.iter().any(|l| l.entry) && !overlaid(&lines[0]));
+        let own = known.is_none() && level.is_some() && own();
         let look = Look {
             size: lines[0].em,
             bold: lines[0].bold,
             x: lines[0].x0,
-            plain: level.is_none(),
+            plain: level.is_none() || own,
         };
         let start = plain.chars().take(24).collect();
         self.looks.insert(place, (look, start));
@@ -1610,7 +1646,7 @@ impl Composer<'_> {
                     self.typed.push((place, paragraph(), numbered));
                 }
                 if known.is_none() && tagged.is_none() {
-                    self.unknown.push((place, paragraph()));
+                    self.unknown.push((place, paragraph(), own));
                 }
                 // The size of a title shows that it is one, but not what it stands under.
                 Body::Heading(plain, tagged.unwrap_or(n))
@@ -1713,6 +1749,7 @@ impl Composer<'_> {
     /// Headings that nothing but their type makes ones, where type says nothing: on a page whose lines
     /// have a size of their own each, as in the recognised text of a scan, and in a row of four and more
     /// of one look without a text below any of them, as labels in a drawing are and the lines of a card.
+    /// Lines of the text are none either.
     fn crowds(&mut self, uneven: bool) {
         const ROW: usize = 4;
         let look = |at: usize| {
@@ -1727,12 +1764,14 @@ impl Composer<'_> {
             })
             .collect();
         let mut alike: HashMap<_, usize> = HashMap::new();
-        for &(at, _) in &self.unknown {
+        for &(at, ..) in &self.unknown {
             *alike.entry((rows[at], look(at))).or_default() += 1;
         }
         let crowd = |at: usize| uneven || alike[&(rows[at], look(at))] >= ROW;
-        let crowded: Vec<_> = (self.unknown.iter()).map(|(at, _)| crowd(*at)).collect();
-        for ((at, text), crowded) in self.unknown.drain(..).zip(crowded) {
+        let crowded: Vec<_> = (self.unknown.iter())
+            .map(|(at, _, own)| *own || crowd(*at))
+            .collect();
+        for ((at, text, _), crowded) in self.unknown.drain(..).zip(crowded) {
             if crowded && matches!(self.parts[at].body, Body::Heading(..)) {
                 self.parts[at].body = Body::Text(text);
             }
@@ -2213,14 +2252,15 @@ fn compose<'a>(
             headings.insert(clean_key(title), depth as u8);
         }
     }
-    let uneven = uneven(&pieces);
+    let (uneven, looks) = (uneven(&pieces), amounts(&pieces));
     let page = gaps::Page::new(ctx.view.unwrap_or(""), ctx.pages, ctx.boxes);
     let mut composer = Composer {
         links: ctx.links,
         marks: ctx.marks,
         headings,
         listed: ctx.listed,
-        body: body_size(&pieces),
+        body: body_size(&looks),
+        text: letters_of_text(&looks),
         height: ctx.height,
         boxes: ctx.boxes,
         rules: HashMap::new(),
@@ -4044,6 +4084,55 @@ pub(super) mod tests {
         }
         let bold = items.iter().map(|item| format!("- **{item}**"));
         assert_eq!(bodies(&spans).1[1..], bold.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn several_lines_without_capitals_in_the_letters_of_the_text_are_text() {
+        // The letters of the text are as large as those of a title in another file.
+        let long = "ที่ของนายกองค์การบริหารส่วนตำบล".repeat(2);
+        let body = [0., 1., 2., 3., 4., 5.].map(|i| (long.as_str(), 72., 700. - 24. * i, 16.));
+        let short = ["ส่วนที่ 3 พฤติกรรมการออมเงินของกลุ่ม", "เป็นแบบสำรวจรายการ"];
+        let titles = |lines: &[(&str, f32, f32, f32)]| {
+            let lines = body.iter().chain(lines).enumerate();
+            let spans: Vec<TextSpan> = lines
+                .map(|(i, &(text, x, y, size))| TextSpan {
+                    font_size: size,
+                    ..run(text, x, y, 0.5 * size, i)
+                })
+                .collect();
+            let links = Links::default();
+            let ctx = Context {
+                regions: &[],
+                links: &links,
+                view: None,
+                listed: &Listed::default(),
+                marks: None,
+                height: 792.,
+                blanks: &[],
+                boxes: &[],
+                pages: &|| 0,
+                contents: false,
+            };
+            let parts = read(&spans, &ctx).unwrap().0;
+            let title = |part: &&Part| matches!(part.body, Body::Heading(..));
+            parts.iter().filter(title).count()
+        };
+        let two =
+            |x: [f32; 2], size: f32| [(short[0], x[0], 520., size), (short[1], x[1], 496., size)];
+        assert_eq!(titles(&two([108., 72.], 16.)), 0);
+        // Around one middle, or in larger letters, they are a title.
+        assert_eq!(titles(&two([200., 268.], 16.)), 1);
+        assert_eq!(titles(&two([108., 72.], 20.)), 1);
+        // They show with the lines above them that these letters are no sign of a title.
+        let signed = [
+            ("ลงชื่อ", 330., 300., 16.),
+            ("สมประสงค์", 360., 260., 16.),
+            ("ตำแหน่ง", 300., 220., 16.),
+        ];
+        let mut lines = signed.to_vec();
+        assert_eq!(titles(&lines), 3);
+        lines.extend([(short[0], 350., 180., 16.), (short[1], 314., 156., 16.)]);
+        assert_eq!(titles(&lines), 0);
     }
 
     /// The number of blocks of the reading in paint order, where it takes the place of a view.
