@@ -328,6 +328,42 @@ fn beside_code(view: &str, pieces: &[Piece]) -> Option<String> {
     Some(out)
 }
 
+/// Whether the lines of a page have a size of their own each, as in the recognised text of a scan: the
+/// page has eight sizes or more, and at least half of the lines that stand right below another one are a
+/// little larger or smaller than that one. Where few lines tell, no size is that of half of all lines.
+fn uneven(pieces: &[Piece]) -> bool {
+    const TELL: usize = 8;
+    let long = |p: &&Piece| p.bits.iter().map(|b| b.text.chars().count()).sum::<usize>() >= 8;
+    let below = |a: &Piece, b: &Piece| {
+        let edge = |a: f32, b: f32, em: f32| (a - b).abs() < 2. * em;
+        (0.7..2.2).contains(&((a.y - b.y) / a.em))
+            && (edge(a.x0, b.x0, a.em) || edge(a.x1, b.x1, a.em))
+    };
+    let (mut pairs, mut other) = (0, 0);
+    let (mut lines, mut sizes): (usize, HashMap<i32, usize>) = (0, HashMap::new());
+    let mut last: Option<&Piece> = None;
+    for piece in pieces {
+        let own = Some(piece).filter(long);
+        if let (Some(a), Some(b)) = (last, own)
+            && below(a, b)
+        {
+            pairs += 1;
+            other += usize::from((0.01..0.3).contains(&((a.em - b.em).abs() / a.em)));
+        }
+        if let Some(piece) = own {
+            *sizes.entry((4. * piece.em).round() as i32).or_default() += 1;
+            lines += 1;
+        }
+        last = own;
+    }
+    let most = sizes.values().copied().max().unwrap_or(0);
+    sizes.len() >= TELL
+        && match pairs {
+            TELL.. => 2 * other >= pairs,
+            _ => 2 * most < lines,
+        }
+}
+
 /// The lines of a program as they are printed, each with the blanks before it and between its parts.
 fn program(lines: &[Line]) -> String {
     let left = lines.iter().map(|line| line.x0).fold(f32::MAX, f32::min);
@@ -842,6 +878,8 @@ struct Composer<'c> {
     looks: HashMap<usize, (Look, String)>,
     /// Numbered lines that only their type makes headings, as the paragraphs that they are in a list.
     numbered: Vec<(usize, String)>,
+    /// Headings that only their type makes ones, as the paragraphs that they are otherwise.
+    unknown: Vec<(usize, String)>,
     /// The letters of what the first view shows outside of its programs, if it has some.
     prose: Option<String>,
     evidence: Evidence,
@@ -1278,11 +1316,15 @@ impl Composer<'_> {
         self.looks.insert(place, (look, start));
         let body = match level {
             Some(n) => {
+                let tagged = tagged();
                 if known.is_none() && numbered_title(&plain).is_some() {
                     self.numbered.push((place, paragraph()));
                 }
+                if known.is_none() && tagged.is_none() {
+                    self.unknown.push((place, paragraph()));
+                }
                 // The size of a title shows that it is one, but not what it stands under.
-                Body::Heading(plain, tagged().unwrap_or(n))
+                Body::Heading(plain, tagged.unwrap_or(n))
             }
             None => {
                 let mut text = paragraph();
@@ -1332,6 +1374,35 @@ impl Composer<'_> {
             .filter(|(at, _)| items.contains(*at))
         {
             self.parts[at].body = Body::Text(text);
+        }
+    }
+
+    /// Headings that nothing but their type makes ones, where type says nothing: on a page whose lines
+    /// have a size of their own each, as in the recognised text of a scan, and in a row of four and more
+    /// of one look without a text below any of them, as labels in a drawing are and the lines of a card.
+    fn crowds(&mut self, uneven: bool) {
+        const ROW: usize = 4;
+        let look = |at: usize| {
+            let look = self.looks.get(&at).map(|(look, _)| look)?;
+            Some(((4. * look.size).round() as i32, look.bold))
+        };
+        let mut row = 0;
+        let rows: Vec<usize> = (self.parts.iter())
+            .map(|part| {
+                row += usize::from(!matches!(part.body, Body::Heading(..)));
+                row
+            })
+            .collect();
+        let mut alike: HashMap<_, usize> = HashMap::new();
+        for &(at, _) in &self.unknown {
+            *alike.entry((rows[at], look(at))).or_default() += 1;
+        }
+        let crowd = |at: usize| uneven || alike[&(rows[at], look(at))] >= ROW;
+        let crowded: Vec<_> = (self.unknown.iter()).map(|(at, _)| crowd(*at)).collect();
+        for ((at, text), crowded) in self.unknown.drain(..).zip(crowded) {
+            if crowded && matches!(self.parts[at].body, Body::Heading(..)) {
+                self.parts[at].body = Body::Text(text);
+            }
         }
     }
 
@@ -1725,6 +1796,7 @@ fn compose<'a>(
             headings.insert(clean_key(title), depth as u8);
         }
     }
+    let uneven = uneven(&pieces);
     let page = gaps::Page::new(ctx.view.unwrap_or(""), ctx.pages, ctx.boxes);
     let mut composer = Composer {
         links: ctx.links,
@@ -1742,6 +1814,7 @@ fn compose<'a>(
         parts: Vec::new(),
         looks: HashMap::new(),
         numbered: Vec::new(),
+        unknown: Vec::new(),
         prose: ctx.view.and_then(|view| beside_code(view, &pieces)),
         evidence: Evidence::default(),
     };
@@ -1894,6 +1967,7 @@ fn compose<'a>(
         }
     }
     composer.lists();
+    composer.crowds(uneven);
     // Where a page has contents, a few titles with numbers above them are the rest of the last page.
     if composer.page.doubt() && !composer.evidence.gaps.is_empty() {
         let contents = true;
@@ -4153,6 +4227,65 @@ The door stays open until the last boat is in.";
         // Words in that type that the view shows in a sentence are part of it.
         let said = view.replace("```\n", "");
         assert!(!beside(&spans, Some(&said)).concat().contains("```"));
+    }
+
+    #[test]
+    fn a_crowd_of_lines_in_large_type_has_no_headings() {
+        let body = "The boats of the harbour stay in the dock until the ice on the lake is gone.";
+        let read = |labels: &[&str], size: f32| {
+            let mut spans = Vec::new();
+            for i in 0..4 {
+                spans.push(run(body, 72., 300. - 13. * i as f32, 5., i));
+            }
+            for (i, label) in labels.iter().enumerate() {
+                let (x, y) = (72. + 140. * (i % 2) as f32, 700. - 60. * i as f32);
+                let mut span = run(label, x, y, size / 2., spans.len());
+                (span.font_size, span.bbox.height) = (size, size);
+                spans.push(span);
+            }
+            let parts = beside(&spans, None);
+            parts.iter().filter(|part| part.starts_with('#')).count()
+        };
+        // The labels of a drawing, and as many titles as one page can have of one look side by side.
+        assert_eq!(read(&["Mast", "Sail", "Rudder", "Anchor", "Keel"], 16.), 0);
+        assert_eq!(read(&["The old harbour", "The new harbour"], 16.), 2);
+    }
+
+    #[test]
+    fn the_lines_of_a_scan_say_nothing_by_their_size() {
+        // The recognised text of a scan gives each line a size of its own.
+        let read = |sizes: usize| {
+            let mut spans = Vec::new();
+            for i in 0..14 {
+                let title = i == 6;
+                let text = if title {
+                    "Notice of the harbour"
+                } else {
+                    "The boats stay in the dock until the ice is gone"
+                };
+                let size = if title {
+                    15.
+                } else {
+                    9. + 0.25 * (5 * i % sizes) as f32
+                };
+                let y = 700.
+                    - 13. * i as f32
+                    - if i > 5 { 20. } else { 0. }
+                    - if i > 6 { 20. } else { 0. };
+                let mut span = run(text, 72., y, 5., i);
+                (span.font_size, span.bbox.height) = (size, size);
+                spans.push(span);
+            }
+            let parts = beside(&spans, None);
+            parts
+                .into_iter()
+                .filter(|part| part.starts_with('#'))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(13), Vec::<String>::new());
+        // One size, and two that take turns, as names with their numbers below them.
+        assert_eq!(read(1).len(), 1);
+        assert_eq!(read(2).len(), 1);
     }
 
     #[test]
