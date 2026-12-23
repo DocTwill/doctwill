@@ -19,7 +19,7 @@ import re
 import unicodedata
 
 from ._beside import beside, cut, headless, paragraphs, stands, titles
-from ._index import _ADDRESS, heading_text
+from ._index import _ADDRESS, heading_text, path_line
 from ._line_budget import LineBudget
 from ._merged import title_lines
 from ._native import count_tokens
@@ -225,7 +225,7 @@ def _head(lookup, chunk):
         parent = node.parent
     if not path:
         return None
-    whole, text = " › ".join(reversed(path)), heading_text(chunk.text)
+    whole, text = path_line(reversed(path)), heading_text(chunk.text)
     head = next((x for x in (whole, *path) if text.startswith(x + "\n")), None)
     return head and chunk.text[: len(chunk.text) - len(text) + len(head)]
 
