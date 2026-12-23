@@ -2,7 +2,7 @@
 use super::{
     arrange, clean_key, columns, contents, gaps, grow,
     heads::{self, Rules},
-    level,
+    labels, level,
     listed::{Listed, Shown},
     paint, several, weave,
 };
@@ -1064,8 +1064,8 @@ struct Placed {
     cell: usize,
     /// Its field has several lines.
     tall: bool,
-    /// Its field has several lines, and each of them is a label with a colon at its end.
-    labels: bool,
+    /// It is a label of a form, and the field behind it has its value.
+    label: bool,
     /// Where the field begins and ends that holds the piece, and in the head of a table the
     /// narrowest gap between two fields of its row.
     field: (f32, f32),
@@ -1159,9 +1159,9 @@ fn printed(
             // Fields of one row of a table, or a name in the head of a table and a text painted on
             // its own beside it: the page sets them apart by the same gap.
             let fields = if a.unit == b.unit {
-                // The lines of a field of labels go on in the values behind them.
-                let tall = ua.lines >= 2 || !a.labels && a.tall && b.tall;
-                tall && a.row == b.row && a.cell != b.cell
+                // The line of a label goes on in the value behind it.
+                let tall = ua.lines >= 2 || a.tall && b.tall;
+                tall && !a.label && a.row == b.row && a.cell != b.cell
             } else {
                 ua.lines >= 2 && a.apart(b) || ub.lines >= 2 && b.apart(a)
             };
@@ -2280,6 +2280,7 @@ fn compose<'a>(
         else {
             return;
         };
+        let form = labels::form(&g);
         for (r, row) in g.rows.iter().enumerate() {
             let gaps = row.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
             let gap = gaps
@@ -2298,8 +2299,8 @@ fn compose<'a>(
                         && p.bits[0].text.trim() == "o"
                         && text().is_some_and(|text| circle(&p.bits[0], text))
                 };
-                let named = |p: &Piece| p.text().trim_end().ends_with([':', '：']);
-                let labels = cell.lines.len() > 1 && cell.lines.iter().all(named);
+                let label = (cell.lines.len() > 1 || form && c == 0)
+                    && cell.lines.iter().all(labels::named);
                 for p in (cell.lines.iter()).filter(|p| p.level() && !circled(p)) {
                     lines.push(Placed {
                         field: (cell.x0, cell.x1),
@@ -2312,7 +2313,7 @@ fn compose<'a>(
                         row: r,
                         cell: c,
                         tall: cell.lines.len() > 1,
-                        labels,
+                        label,
                         text: displayed(&p.text()),
                     });
                 }
@@ -2345,7 +2346,7 @@ fn compose<'a>(
         }
         composer.evidence.layered |= layered;
         let groups = heads::topped(groups, ctx.boxes);
-        for g in arrange::filled(groups, &heights) {
+        for g in labels::beside(arrange::filled(groups, &heights)) {
             let cells = || g.rows.iter().flat_map(|r| &r.cells);
             if paint::bounds(cells().flat_map(|c| &c.lines).flat_map(|l| l.bits.iter())).is_none() {
                 continue;
@@ -4368,7 +4369,7 @@ pub(super) mod tests {
                     row: 0,
                     cell: 0,
                     tall: false,
-                    labels: false,
+                    label: false,
                     field: (x0, x1),
                     gap,
                     text: text.into(),
@@ -4817,6 +4818,56 @@ pub(super) mod tests {
                 "(iii) the day on which the captains give up the boats."
             ]
         );
+    }
+
+    /// The parts of a page whose lines are painted in this order, above a paragraph.
+    fn above_text(lines: &[(&str, f32, f32)]) -> Vec<String> {
+        let text = [
+            (
+                "The clerk of the harbour writes down every boat that leaves the",
+                72.,
+                500.,
+            ),
+            (
+                "pier in the morning, and he asks the captains for their names and",
+                72.,
+                488.,
+            ),
+            (
+                "for the hour at which they want to be back with the fish.",
+                72.,
+                476.,
+            ),
+        ];
+        let mut parts = bodies(&painted(&[lines, &text].concat(), 5.)).1;
+        assert_eq!(parts.pop(), Some(text.map(|(text, ..)| text).join(" ")));
+        parts
+    }
+
+    #[test]
+    fn values_painted_after_their_labels_stand_beside_them() {
+        let labels = [("Topic:", 72., 700.), ("Number:", 72., 680.)];
+        let values = [("Steam of 193003", 170., 700.), ("P3375", 170., 680.)];
+        let rows = ["Topic: Steam of 193003", "Number: P3375"];
+        assert_eq!(above_text(&[labels, values].concat()), rows);
+        assert_eq!(above_text(&[values, labels].concat()), rows);
+        // A title above the labels in their block stays above them, with values or without.
+        let title = [("Storage of the boats", 72., 720.)];
+        let read = above_text(&[&title[..], &labels, &values].concat());
+        assert_eq!(read, ["Storage of the boats", rows[0], rows[1]]);
+        let read = above_text(&[&title[..], &labels].concat());
+        assert_eq!(read, ["Storage of the boats", "Topic:", "Number:"]);
+        // A column that goes on beside another text has more than the values.
+        let list = [
+            ("The clerk has a list", 72., 660.),
+            ("of all the boats", 72., 648.),
+        ];
+        let more = [
+            ("The pilots have one", 170., 660.),
+            ("of the winds as well", 170., 648.),
+        ];
+        let read = above_text(&[labels, list, values, more].concat());
+        assert_eq!(read[..2], ["Topic:", "Number:"]);
     }
 
     #[test]
