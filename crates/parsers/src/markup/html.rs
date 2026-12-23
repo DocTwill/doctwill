@@ -543,14 +543,15 @@ fn converter(
         .add_handler(vec!["img"], move |handlers: &dyn Handlers, el: &Element| {
             let picture = match &found {
                 Some(found) => slot(found, handlers, el),
-                None => {
-                    let picture = elements::image(handlers, el);
-                    if let (Some(picture), Ok(mut said)) = (&picture, said.lock()) {
-                        said.push(picture.content.trim().to_owned());
-                    }
-                    picture
-                }
+                None => elements::image(handlers, el),
             };
+            // With OCR a slot stands at the place of a picture, and no words.
+            let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+            if !found.as_ref().is_some_and(slots)
+                && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
+            {
+                said.push(picture.content.trim().to_owned());
+            }
             if picture.is_some() {
                 shown.fetch_add(1, Ordering::Relaxed);
             }

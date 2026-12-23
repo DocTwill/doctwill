@@ -108,6 +108,10 @@ These pictures are not read:
 - In DOCX and PPTX files, a picture that fills a shape or a cell of a table, lies behind a page or a slide, or stands on a layout, on a master, in a footnote, an endnote or a comment. Each has a reading with the status `skipped` and the reason, and one warning names them with their slides.
 - In RTF files, the copy for old readers in `\nonshppict`. It is the same picture as `\shppict`.
 - Pictures in XHTML that is read as XML.
+- In PDF files, words whose letters are drawn as shapes, on a page that has other text. Logos, plans and some charts and tables are drawn like this. The file has neither letters nor a picture there, and no warning says so.
+- In PDF files, the pictures of a page with text if together they are as large as 80 % of the page or larger. The reader takes such a page for a scan with its text layer. No warning says so.
+
+For these two kinds in PDF files, `doctwill.OCR(..., scope="all")` reads every page as a whole, at the price of one request or more for each page. For the second kind `scope="pictures"` is enough.
 
 Others are left out on purpose:
 
