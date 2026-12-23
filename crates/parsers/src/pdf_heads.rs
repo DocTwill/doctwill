@@ -11,12 +11,12 @@ use super::{
     columns::{self, Column},
     continuation,
     covers::{self, Edges, Ruled, Text},
-    paint::{Cell, Group, Row},
+    paint::{Cell, Group, Row, cell_text},
     several,
 };
 use crate::pdf_sheet::Area;
 use doctwill_core::Shown;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Lines above one table that are looked at, and those one after the other without a sign.
 const MAX_LINES: usize = 12;
@@ -96,7 +96,7 @@ pub(super) fn topped<'a>(groups: Vec<Group<'a>>, boxes: &[Area]) -> Vec<Group<'a
             if let Some((0, to)) = columns::band(&body) {
                 let rules = rules.entry(g.axis);
                 let rules = rules.or_insert_with(|| Rules::of(boxes, g.axis));
-                let count = columns::head(&rows, &body[..to], limit, rules);
+                let count = columns::head(&rows, &body[..to], limit, rules, false);
                 if count > 0 {
                     let first = rows.len() - count;
                     let mut left: usize = painted[first..].iter().sum();
@@ -123,7 +123,144 @@ pub(super) fn topped<'a>(groups: Vec<Group<'a>>, boxes: &[Area]) -> Vec<Group<'a
         }
         out.push(g);
     }
+    named(out, boxes, &mut rules, checks)
+}
+
+/// The groups of a page, with the names of the columns above each table that begins with values.
+///
+/// The producer can paint them at another time, the years in one block for all tables, or the words
+/// above the years after these. So they are looked for by their place.
+fn named<'a>(
+    mut groups: Vec<Group<'a>>,
+    boxes: &[Area],
+    rules: &mut HashMap<i8, Rules>,
+    mut checks: usize,
+) -> Vec<Group<'a>> {
+    let open = |g: &Group| g.head == 0 && g.rows.len() > 1;
+    if !groups.iter().any(|g| open(g) && columns::unnamed(&g.rows)) {
+        return groups;
+    }
+    // All lines of the page from the lowest one up.
+    let mut places: Vec<(f32, usize, usize)> = Vec::new();
+    for (n, g) in groups.iter().enumerate() {
+        let rows = g.rows.iter().enumerate().skip(g.head);
+        places.extend(rows.map(|(row, r)| (r.low(), n, row)));
+    }
+    places.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The rows that go to another group, the groups that they leave, and those with other rows now.
+    let mut gone: HashSet<(usize, usize)> = HashSet::new();
+    let (mut left, mut new) = (HashSet::new(), HashSet::new());
+    for n in 0..groups.len() {
+        let g = &groups[n];
+        if checks == 0 || left.contains(&n) || !open(g) || !columns::unnamed(&g.rows) {
+            continue;
+        }
+        checks -= 1;
+        let body = columns::settle(g.rows.clone());
+        let Some((from, to)) = columns::band(&body) else {
+            continue;
+        };
+        // The lines above it from the nearest one up, until one stands apart or in another table.
+        let mut above: Vec<(usize, usize)> = Vec::new();
+        let (mut next, mut end) = (&body[0], f32::MAX);
+        for &(low, from, row) in &places[places.partition_point(|p| p.0 <= body[0].top())..] {
+            if from == n || new.contains(&from) || gone.contains(&(from, row)) {
+                continue;
+            }
+            let (other, r) = (&groups[from], &groups[from].rows[row]);
+            let over = r.cells.iter().any(|c| c.x0 < g.x1 && c.x1 > g.x0);
+            if other.axis != g.axis || !over {
+                continue;
+            }
+            if !dated(r) && (values(r) || within(&other.rows, row)) {
+                end = low;
+                break;
+            }
+            above.push((from, row));
+            if low - next.top() > APART * next.em().max(r.em()) || above.len() == MAX_PAINTED {
+                break;
+            }
+            if r.top() > next.top() {
+                next = r;
+            }
+        }
+        let rows = above.iter().map(|p| &groups[p.0].rows[p.1]);
+        let (mut lines, limit) = printed(body[..from].iter().rev().chain(rows));
+        lines.reverse();
+        let (rows, painted): (Vec<Row>, Vec<usize>) = lines.into_iter().unzip();
+        let rules = rules.entry(g.axis);
+        let rules = rules.or_insert_with(|| Rules::of(boxes, g.axis));
+        let count = columns::head(&rows, &body[from..to], limit.min(end), rules, true);
+        let taken: usize = painted[rows.len() - count..].iter().sum();
+        if taken <= from {
+            continue;
+        }
+        gone.extend(&above[..taken - from]);
+        left.extend(above[..taken - from].iter().map(|p| p.0));
+        new.insert(n);
+        let mut head = rows;
+        head.drain(..head.len() - count);
+        head.extend_from_slice(&body[from..]);
+        groups[n] = Group {
+            head: count,
+            ..Group::of(g.axis, head)
+        };
+    }
+    let mut out = Vec::with_capacity(groups.len());
+    for (n, mut g) in groups.into_iter().enumerate() {
+        if left.contains(&n) {
+            let rows = g.rows.into_iter().enumerate();
+            let rows: Vec<Row> = (rows.filter(|(row, _)| !gone.contains(&(n, *row))))
+                .map(|(_, row)| row)
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let head = g.head;
+            g = Group::of(g.axis, rows);
+            g.head = head;
+        }
+        out.push(g);
+    }
     out
+}
+
+/// Whether a row has nothing but periods, two at least, behind a label.
+fn dated(row: &Row) -> bool {
+    let period = |c: &Cell| several::period(&cell_text(c));
+    let first = usize::from(!row.cells.first().is_some_and(period));
+    row.cells.len() > first + 1 && row.cells[first..].iter().all(period)
+}
+
+/// Whether half of the fields behind the first one are amounts, or begin with one on a line of its own.
+fn values(row: &Row) -> bool {
+    let fields = row.cells.iter().skip(1);
+    let amounts = fields
+        .filter(|c| c.lines.first().is_some_and(|l| amount(&l.text())))
+        .count();
+    amounts > 0 && amounts * 2 >= row.cells.len() - 1
+}
+
+/// Whether a field is an amount and no year.
+fn amount(text: &str) -> bool {
+    let year = text.trim().len() == 4 && text.trim().bytes().all(|b| b.is_ascii_digit());
+    !year && Shown::of(text) == Shown::Number
+}
+
+/// Whether a row is one of a table: it stands near below a row with values, or only lines without
+/// values, such as the name of a section, stand between them.
+fn within(rows: &[Row], at: usize) -> bool {
+    let mut next = &rows[at];
+    for row in rows[..at].iter().rev().take(MAX_LINES) {
+        if !above(row, next) {
+            return false;
+        }
+        if values(row) {
+            return true;
+        }
+        next = row;
+    }
+    false
 }
 
 /// The printed lines just above each other from some rows, the last one first, each with the number
@@ -214,9 +351,7 @@ impl Line {
 
     /// Whether it has values of a table: amounts that are no years.
     fn valued(&self) -> bool {
-        let year = |t: &str| t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit());
-        let amount = |t: &&String| !year(t.trim()) && Shown::of(t) == Shown::Number;
-        self.words.iter().filter(amount).nth(1).is_some()
+        self.words.iter().filter(|t| amount(t)).nth(1).is_some()
     }
 }
 
@@ -229,6 +364,8 @@ pub(super) struct Body<'a> {
     pub head: usize,
     /// The baseline of the last row of the table.
     pub low: f32,
+    /// Whether the lines above are painted at another time than the rows.
+    pub apart: bool,
 }
 
 impl Body<'_> {
@@ -238,6 +375,9 @@ impl Body<'_> {
         self.rows.truncate(MAX_ROWS);
         let tops: Vec<f32> = lines.iter().map(Line::low).chain([limit]).collect();
         let mut sure = 0;
+        // Rules that divide the rows of values too do not tell which line names the columns, and a
+        // single text in a box can be the title of the table.
+        let divided = self.apart && self.divided(rules);
         for (n, line) in lines.into_iter().enumerate().take(MAX_LINES) {
             if !self.fits(&line) {
                 break;
@@ -245,15 +385,17 @@ impl Body<'_> {
             let above = tops[n + 1];
             // The first column has the labels. A text that begins there names no other column.
             let names = line.texts.iter().any(|t| t.first > 0);
+            let title = self.titled(&line) || self.apart && line.texts.len() == 1;
             let proved = names
                 && (line.dated()
-                    || self.lined(&line, rules)
-                    || self.crossed(&line, rules)
                     || self.centred(&line, rules)
-                    // The title can stand within the rules or the box of the table, too.
-                    || !self.titled(&line)
-                        && (self.enclosed(&line, above, rules)
-                            || self.shaded(&line, n - sure, rules)));
+                    || !divided
+                        && (self.lined(&line, rules)
+                            || self.crossed(&line, rules)
+                            // The title can stand within the rules or the box of the table, too.
+                            || !title
+                                && (self.enclosed(&line, above, rules)
+                                    || self.shaded(&line, n - sure, rules))));
             self.rows.insert(0, line);
             self.head += 1;
             if proved {
@@ -288,6 +430,17 @@ impl Body<'_> {
                 .words
                 .first()
                 .is_some_and(|w| continuation::label(w).is_some())
+    }
+
+    /// Whether a rule below the labels and the values divides the first two rows of values.
+    fn divided(&self, rules: &Rules) -> bool {
+        let Some([a, b, ..]) = self.rows.get(self.head..) else {
+            return false;
+        };
+        let between = rules.level.iter();
+        let between = between.filter(|r| r.y0 < a.low() && r.y0 > b.top());
+        let below = |c: &Column| between.clone().any(|r| r.x0 < c.x1 && r.x1 > c.x0);
+        below(&self.columns[0]) && self.columns[1..].iter().any(below)
     }
 
     /// Whether a line is one text in the middle of the whole table. The names of the columns stand
@@ -674,6 +827,7 @@ mod tests {
                 rows: vec![row(686.), row(672.), row(658.)],
                 head: 0,
                 low: 658.,
+                apart: false,
             };
             table.takes(vec![line], limit, &Rules::of(&rules, 0))
         };
@@ -700,5 +854,64 @@ mod tests {
         let text =
             "Sales grew in the last three years, as the table shows, by some 8 percent each.";
         assert_eq!(read(&texts, &[]), (vec![head], text.to_string()));
+    }
+
+    /// The table without its first row, and the years of that row.
+    fn halves(top: f32) -> (Vec<(&'static str, f32, f32)>, Vec<(&'static str, f32, f32)>) {
+        let mut years = table(top);
+        let rows = years.split_off(3);
+        (rows, years)
+    }
+
+    #[test]
+    fn the_names_of_the_columns_painted_at_another_time_join_the_table() {
+        let (rows, years) = halves(686.);
+        let below = [
+            (
+                "Sales grew in the last three years, as the table shows, by",
+                72.,
+                560.,
+            ),
+            ("some 8 percent each.", 72., 546.),
+        ];
+        let text =
+            "Sales grew in the last three years, as the table shows, by some 8 percent each.";
+        let ended = [("Year ended May 31", 372., 700.)];
+        let head = ("|Year ended May 31||".to_string(), vec![[1, 2, 1, 3]]);
+        let head = (vec![head], text.to_string());
+        // Behind all other text of the page, and the years before the words above them.
+        let last = [&rows[..], &below, &ended, &years].concat();
+        assert_eq!(read(&last, &[]), head);
+        let first = [&years[..], &ended, &rows, &below].concat();
+        assert_eq!(read(&first, &[]), head);
+        // They stand too far above the table.
+        let (_, far) = halves(720.);
+        let far = [&rows[..], &below, &far].concat();
+        assert_eq!(read(&far, &[]).0[0].0, "Net sales|15,191|13,981|12,988");
+    }
+
+    #[test]
+    fn a_row_of_another_table_names_no_columns() {
+        // A row without values stands above a table without names, and a rule below each of its fields.
+        let row = |label, y| [(label, 72., y), ("open", 305., y), ("open", 405., y)];
+        let under = |y: f32| [(72., 100.), (300., 330.), (400., 430.)].map(|(a, b)| rule(a, b, y));
+        let (rows, _) = halves(686.);
+        let first = |texts: &[(&str, f32, f32)], boxes: &[Area]| {
+            let (tables, _) = read(texts, boxes);
+            tables.iter().map(|t| t.0.clone()).collect::<Vec<_>>()
+        };
+        let names = [&rows[..], &row("Shops", 686.)].concat();
+        assert_eq!(first(&names, &under(683.)), ["Shops|open|open|"]);
+        // There are values above it, which are painted together with it.
+        let values = [
+            ("Old shops", 72., 700.),
+            ("1,250", 305., 700.),
+            ("1,375", 405., 700.),
+        ];
+        let more = [&rows[..], &values, &row("Shops", 686.)].concat();
+        assert_eq!(first(&more, &under(683.))[0], "Old shops|1,250|1,375");
+        // The rows of values have such rules too.
+        let all = [under(683.), under(669.), under(655.), under(641.)].concat();
+        assert_eq!(first(&names, &all)[0], "Net sales|15,191|13,981|12,988");
     }
 }

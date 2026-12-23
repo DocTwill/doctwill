@@ -1,5 +1,7 @@
 """Tables of values that a page shows without lines, and what stands close to them."""
 
+import re
+
 import doctwill
 import pytest
 from test_pdf_paint import canvas, lines, rows, width
@@ -500,3 +502,28 @@ def test_a_caption_within_the_lines_of_a_table_stands_above_it(tmp_path):
             at = next(i for i, line in enumerate(lines_of) if field in line)
             above = [line for line in lines_of[:at] if line.startswith("Table ")]
             assert above[-1].startswith(caption), (caption, other, t)
+
+
+def test_the_years_painted_after_the_page_stand_above_their_columns(tmp_path):
+    path = tmp_path / "years.pdf"
+    page = canvas(path)
+    # A producer can paint the rows of all tables first, and the names of their columns last.
+    tops = [700, 480]
+    for top in tops:
+        values(page, top)
+        for i, line in enumerate(PROSE):
+            page.drawString(72, top - 100 - 14 * i, line)
+    for i, top in enumerate(tops):
+        right(page, 430, top + 15, str(2019 - i))
+        right(page, 500, top + 15, str(2018 - i))
+        page.drawString(418, top + 29, "Year ended")
+    page.save()
+    text = doctwill.load(path).content
+    # The words over the two years are a merged cell, which only HTML can show.
+    tables = [part for part in text.split("\n\n") if part.startswith("<table>")]
+    assert len(tables) == 2
+    for i, table in enumerate(tables):
+        found = [re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row) for row in table.split("<tr>")[1:]]
+        assert found[0] == ["", "Year ended"]
+        assert found[1] == ["", str(2019 - i), str(2018 - i)]
+        assert [tuple(row) for row in found[2:]] == ACCOUNT
