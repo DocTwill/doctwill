@@ -258,6 +258,19 @@ def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
 
 
+
+def test_the_number_of_a_note_can_stand_as_high_as_its_word(tmp_path):
+    """Word processors raise it by six points or by a third of a line: "1970" with note 1 is no year 19701."""
+    lines = [
+        [body(b"Recommande que le Groupe d'experts continue de remplir")],
+        [body(b"son mandat selon les fonctions de mars 1970"), up(b"1", 7.6, 7.6), body(b"; le")],
+        [body(b"cours a eu lieu en juin 1982"), up(b"10", 7.6, 7.6), body(b", et le Groupe en prend note")],
+    ]
+    text = read(tmp_path, *(runs(72, 700 - 13.8 * n, *line) for n, line in enumerate(lines)))
+    assert "de mars 1970<sup>1</sup>; le cours" in text, text
+    assert "en juin 1982<sup>10</sup>, et le Groupe" in text, text
+
+
 @pytest.mark.parametrize(
     ("words", "mark", "behind", "wanted"),
     [

@@ -27,6 +27,11 @@ use std::ops::Range;
 /// A raised run stands at least and at most this share of the em of its word
 /// above the base line. A line of text above another is farther off.
 const RAISED: [f32; 2] = [0.1, 0.62];
+/// A number that nothing else explains can stand this high: 1970¹ in files that lift
+/// their notes by a third of a line. It has this much room on its own height at both
+/// sides, in em of its word, for it is no piece of another line.
+const HIGH: f32 = 0.8;
+const ROOM: f32 = 2.0;
 /// The same for a lowered run, below the line.
 const LOWERED: [f32; 2] = [0.06, 0.5];
 /// Its size as a share of that of its word: larger than the words beside an
@@ -88,9 +93,9 @@ const DIGITS: usize = 4;
 /// neighbours within reach; a page that puts more there is no text.
 const TRIES: usize = 48;
 /// Two rows farther apart than this share of the em of their largest letters
-/// have no word and script of each other: [`RAISED`] and [`LOWERED`], and
+/// have no word and script of each other: [`HIGH`] and [`LOWERED`], and
 /// [`LEVEL`] for each of the two runs.
-const CLOSE: f32 = 0.7;
+const CLOSE: f32 = 0.85;
 /// Larger pages are drawings.
 const MAX_RUNS: usize = 60_000;
 
@@ -601,10 +606,10 @@ fn between(value: f32, [least, most]: [f32; 2]) -> bool {
 }
 
 /// Where a group of this size and height can begin behind a word, if it can
-/// belong to one like this.
-fn fits(group: &Group, first: &Run, word: &Run) -> Option<[f32; 2]> {
+/// belong to one like this. Raised it stands at most `high` em above the line.
+fn fits(group: &Group, first: &Run, word: &Run, high: f32) -> Option<[f32; 2]> {
     let (off, share) = ((first.y - word.y) / word.size, group.size / word.size);
-    let height = between(off, RAISED) || between(-off, LOWERED);
+    let height = between(off, [RAISED[0], high]) || between(-off, LOWERED);
     if !height || share < SIZE[0] {
         return None;
     }
@@ -675,11 +680,52 @@ fn phrase(runs: &[Run]) -> bool {
 }
 
 /// The word that a group belongs to: the one that it touches behind, or else
-/// the one that it stands before.
+/// the one that it stands before. A number that has none can stand higher above the
+/// word before it.
 fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
+    // A height of a plan and a price have more digits, or a fraction.
+    let number = || {
+        let mut long = 0;
+        let sign = |c: char| {
+            long = if c.is_ascii_digit() { long + 1 } else { 0 };
+            long <= 3 && (long > 0 || ",-−–+()[]".contains(c))
+        };
+        signs(runs, group).any(|c| c.is_ascii_digit()) && signs(runs, group).all(sign)
+    };
+    // The letters of an ordinal behind its number: XVIᵉ.
+    let ordinal = |word: &Run| {
+        let letters: String = signs(runs, group).take(3).collect();
+        let last = word.text.split_whitespace().next_back().unwrap_or_default();
+        matches!(
+            &*letters,
+            "e" | "er" | "re" | "o" | "a" | "st" | "nd" | "rd" | "th"
+        ) && !last.is_empty()
+            && (last.bytes().all(|c| c.is_ascii_digit())
+                || last.bytes().all(|c| b"IVXLC".contains(&c)))
+    };
+    let high = || {
+        seek(runs, rows, group, HIGH).filter(|(word, before)| {
+            let own = &rows.rows[runs[group.runs.start].row].1;
+            let (word, room) = (&runs[*word], runs[*word].size * ROOM);
+            let left = runs[own.start..group.runs.start].last();
+            let right = runs[group.runs.end..own.end].first();
+            !before
+                && (number() || ordinal(word))
+                && group.left - word.right <= word.size * BEHIND[1]
+                && left.is_none_or(|run| group.left - run.right > room)
+                && right.is_none_or(|run| run.left - group.right > room)
+        })
+    };
+    let short = || signs(runs, group).take(4).count() < 4;
+    let usual = seek(runs, rows, group, RAISED[1]);
+    usual.or_else(|| (number() || short()).then(high).flatten())
+}
+
+/// The same, for a group that stands at most `high` em above the line of its word.
+fn seek(runs: &[Run], rows: &Rows, group: &Group, high: f32) -> Option<(usize, bool)> {
     let first = &runs[group.runs.start];
     let em = group.size / SIZE[0];
-    let near = || rows.near(first.row, em * LOWERED[1], em * RAISED[1]);
+    let near = || rows.near(first.row, em * LOWERED[1], em * high);
     // An index and an exponent can follow each other: the second one touches
     // the first, and that one the word.
     let link = near().find_map(|row| {
@@ -722,7 +768,7 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
             .filter(|next| next.text.starts_with(char::is_alphanumeric));
         for (i, before) in sides.into_iter().flatten() {
             let word = &line[i];
-            let Some(behind) = fits(group, first, word) else {
+            let Some(behind) = fits(group, first, word, high) else {
                 continue;
             };
             let (gap, reach) = match before {
@@ -1427,7 +1473,7 @@ mod tests {
                 let text = ["word", "2", "−", "a", "(3)", "H", "and so on", "*"][next(8)];
                 let size = [5., 7., 7., 8., 10., 10., 10., 24.][next(8)];
                 let line = [0., 0., 0., 9., 12., 14., 30., 60.][next(8)];
-                let rise = [0., 0., 0.1, 3.6, -1.5, 5., 6.2, 6.8, -5.][next(9)];
+                let rise = [0., 0., 0.1, 3.6, -1.5, 5., 6.2, 6.8, 7.9, -5.][next(10)];
                 let gap = [0., 0., 0.1, 1., 4., -60.][next(6)];
                 parts.push((text, size, rise - line, gap));
             }
@@ -1568,6 +1614,43 @@ mod tests {
         assert_eq!(line(10.8, 2.0), []);
     }
 
+    #[test]
+    fn a_number_that_nothing_else_explains_can_stand_higher() {
+        let line = |mark, rise, gap| {
+            shown(&page(&[
+                ("mars 1970", 12., 0., 0.),
+                (mark, 7.6, rise, gap),
+                ("; et", 12., 0., 0.),
+            ]))
+        };
+        let wanted = [(true, "1".to_owned(), "mars1970[1]et".to_owned())];
+        assert_eq!(line("1", 7.6, 0.), wanted);
+        let century = page(&[
+            ("aux XVI", 11., 0., 0.),
+            ("e", 9., 7., 0.),
+            ("et", 11., 0., 3.),
+        ]);
+        assert_eq!(shown(&century)[0].2, "auxXVI[e]et");
+        // A letter, a height, a number of the line above and one apart from the word.
+        assert_eq!(line("k", 7.6, 0.), []);
+        assert_eq!(line("62.6", 7.6, 0.), []);
+        assert_eq!(line("1", 10.5, 0.), []);
+        assert_eq!(line("1", 7.6, 4.), []);
+        // Text goes on beside it on its own height.
+        let beside = page(&[
+            ("mars 1970", 12., 0., 0.),
+            ("1", 7.6, 7.6, 0.),
+            ("of 2019", 7.6, 7.6, 10.),
+        ]);
+        assert_eq!(shown(&beside), []);
+        // The index of a letter of the line above.
+        let above = page(&[
+            ("x", 12., 10.6, 0.),
+            ("0", 7., 8.2, 0.),
+            ("or", 12., 0., -15.5),
+        ]);
+        assert_eq!(shown(&above), [(false, "0".into(), "x[0]".into())]);
+    }
     #[test]
     fn the_signs_before_a_run_and_the_parts_of_its_line() {
         let cells = page(&[
