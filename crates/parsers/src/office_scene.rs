@@ -25,6 +25,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
+    ops::Range,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -170,6 +171,9 @@ impl Spot {
         self.space.spot(place)
     }
 }
+
+/// The size of letters that nothing is said of, in hundredths of a point.
+const USUAL: f64 = 1800.0;
 
 /// How much room the words of a shape need at least.
 #[derive(Default)]
@@ -860,7 +864,7 @@ impl<'a> Scene<'a> {
             use Family::{Date, Foot, Head, Number};
             let shape = &shapes[at];
             let foot = matches!(shape.holder, Some((Head | Foot | Date | Number, _)));
-            let usual = if foot { 1200.0 } else { 1800.0 };
+            let usual = if foot { 1200.0 } else { USUAL };
             spot.reach(&Words::count(&xml[shape.span.clone()], usual))
         };
         let mut gone = vec![false; shapes.len()];
@@ -923,34 +927,7 @@ impl<'a> Scene<'a> {
     }
 
     fn spots(&mut self, package: &mut Package<'_>, shapes: &[Shape]) -> Vec<Option<Spot>> {
-        let mut spots = Vec::with_capacity(shapes.len());
-        let mut spaces: Vec<Space> = Vec::with_capacity(shapes.len());
-        for shape in shapes {
-            let around = shape.owner.and_then(|owner| spaces.get(owner));
-            let around = around.copied().unwrap_or(Space::SLIDE);
-            let (place, turn) = match (shape.place, shape.holder) {
-                (None, Some(own)) => {
-                    let holder = self.holder(package, own);
-                    let turn = holder.as_ref().map_or(shape.turn, |holder| holder.turn);
-                    (holder.and_then(|holder| holder.place), turn)
-                }
-                (place, _) => (place, shape.turn),
-            };
-            // Words hang out of a frame that has no height, and nobody knows how far.
-            let roomy = |[_, _, width, height]: &[i64; 4]| *width > 0 && *height > 0;
-            let place = place.filter(|place| shape.kind != Kind::Text || roomy(place));
-            let place = place.map(|place| place.map(|side| side as f64));
-            let own = place.map(|place| around.after(Space::turned(turn, place)));
-            spots.push(place.zip(own).map(|(place, own)| own.spot(place)));
-            spaces.push(match (shape.kind, place, own) {
-                (Kind::Group, Some(place), Some(own)) => {
-                    let inner = shape.inner.map(|inner| inner.map(|side| side as f64));
-                    own.after(Space::group(place, inner.unwrap_or(place)))
-                }
-                _ => around,
-            });
-        }
-        spots
+        spots(shapes, |own| self.holder(package, own))
     }
 
     /// Whether the outline of a shape is a rectangle. A placeholder can take it from its layout. A
@@ -1098,6 +1075,11 @@ fn deck(package: &mut Package<'_>) -> (Option<[f64; 2]>, Style) {
     (slide_size(&xml), styles(&xml, "defaultTextStyle"))
 }
 
+/// The width and the height of the slides of a deck.
+pub(super) fn size(package: &mut Package<'_>) -> Option<[f64; 2]> {
+    slide_size(&crate::tree::text(&mut package.zip, "ppt/presentation.xml").ok()?)
+}
+
 fn slide_size(xml: &str) -> Option<[f64; 2]> {
     let mut tags = Tags::new(xml, false);
     loop {
@@ -1113,6 +1095,75 @@ fn slide_size(xml: &str) -> Option<[f64; 2]> {
             _ => {}
         }
     }
+}
+
+/// Where each shape shows. `holder` gives what a placeholder takes from the one that it stands for.
+fn spots(
+    shapes: &[Shape],
+    mut holder: impl FnMut((Family, Option<u32>)) -> Option<Holder>,
+) -> Vec<Option<Spot>> {
+    let mut spots = Vec::with_capacity(shapes.len());
+    let mut spaces: Vec<Space> = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        let around = shape.owner.and_then(|owner| spaces.get(owner));
+        let around = around.copied().unwrap_or(Space::SLIDE);
+        let (place, turn) = match (shape.place, shape.holder) {
+            (None, Some(own)) => {
+                let holder = holder(own);
+                let turn = holder.as_ref().map_or(shape.turn, |holder| holder.turn);
+                (holder.and_then(|holder| holder.place), turn)
+            }
+            (place, _) => (place, shape.turn),
+        };
+        // Words hang out of a frame that has no height, and nobody knows how far.
+        let roomy = |[_, _, width, height]: &[i64; 4]| *width > 0 && *height > 0;
+        let place = place.filter(|place| shape.kind != Kind::Text || roomy(place));
+        let place = place.map(|place| place.map(|side| side as f64));
+        let own = place.map(|place| around.after(Space::turned(turn, place)));
+        spots.push(place.zip(own).map(|(place, own)| own.spot(place)));
+        spaces.push(match (shape.kind, place, own) {
+            (Kind::Group, Some(place), Some(own)) => {
+                let inner = shape.inner.map(|inner| inner.map(|side| side as f64));
+                own.after(Space::group(place, inner.unwrap_or(place)))
+            }
+            _ => around,
+        });
+    }
+    spots
+}
+
+/// Whether a frame in this markup reaches out of slides of this size. If none does, nothing stands beside
+/// them.
+pub(super) fn reaches_out(xml: &str, [width, height]: [f64; 2]) -> bool {
+    let side = |tag: &str, name: &str| -> Option<f64> {
+        let value = &tag[tag.find(name)? + name.len()..];
+        value.split(['"', '\'']).nth(1)?.trim().parse().ok()
+    };
+    memchr::memmem::find_iter(xml.as_bytes(), "off ").any(|at| {
+        let mut tags = xml[at..].splitn(3, '>');
+        let (place, size) = (tags.next().unwrap_or(""), tags.next().unwrap_or(""));
+        let Some((x, y)) = side(place, " x=").zip(side(place, " y=")) else {
+            return false;
+        };
+        let end = |from: f64, name: &str| from + side(size, name).unwrap_or(f64::INFINITY);
+        x < 0.0 || y < 0.0 || end(x, " cx=") > width || end(y, " cy=") > height
+    })
+}
+
+/// Where the shapes of a layout or a master stand whose words are wholly beside the slides. People keep
+/// there what they tell the next author. A placeholder has none, and what an animation names can come to
+/// show.
+pub(super) fn aside(xml: &str, shapes: &[Shape], size: [f64; 2]) -> Vec<Range<usize>> {
+    let moving = moving(xml, shapes).unwrap_or_else(|| vec![true; shapes.len()]);
+    let spots = spots(shapes, |_| None);
+    let aside = |((shape, spot), moves): ((&Shape, Option<Spot>), bool)| {
+        let says = shape.kind == Kind::Text && shape.filled && shape.holder.is_none();
+        let spot = spot.filter(|spot| says && !moves && spot.beside(size))?;
+        let words = Words::count(&xml[shape.span.clone()], USUAL);
+        (spot.reach(&words).beside(size)).then(|| shape.span.clone())
+    };
+    let shapes = shapes.iter().zip(spots).zip(moving);
+    shapes.filter_map(aside).collect()
 }
 
 /// Which shapes an animation names, by themselves or by a group around them. `None` when it names one
