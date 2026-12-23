@@ -224,3 +224,32 @@ def test_marks_around_a_title_do_not_double(line, shown):
     doc = doctwill.load_bytes("report.odt", report(), ocr=Reader(f"{line}\n\nEnd of the figure"))
     texts = [doc.content[b["start"] : b["end"]] for b in doc.to_dict()["blocks"] if b.get("reading") == 0]
     assert texts == [*([shown] if shown else []), "End of the figure"]
+
+
+@pytest.mark.parametrize("size", [12, 16, 24])
+def test_words_printed_over_a_picture_make_no_heading_of_the_title_in_it(size):
+    data = zlib.compress(picture((600, 240)).tobytes())
+    lines = [(18, 740, "Waterworks"), *((11, 700 - 14 * k, line) for k, line in enumerate(WORDS))]
+    lines += [(size, 405, "Harbour"), *((11, 340 - 14 * k, line) for k, line in enumerate(WORDS))]
+    content = "q 300 0 0 120 72 400 cm /I Do Q\n" + "".join(
+        f"BT /{'R' if points == 11 else 'B'} {points} Tf 90 {y} Td ({line}) Tj ET\n"
+        for points, y, line in lines
+    )
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources"
+        b"<</Font<</B 5 0 R/R 6 0 R>>/XObject<</I 7 0 R>>>>>>",
+        b"<</Length %d>>stream\n%s\nendstream" % (len(content), content.encode()),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        b"<</Type/XObject/Subtype/Image/Width 600/Height 240/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter"
+        b"/FlateDecode/Length %d>>stream\n%s\nendstream" % (len(data), data),
+    ]
+    file = bytearray(b"%PDF-1.7\n")
+    for n, body in enumerate(objects, 1):
+        file += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    file += b"trailer\n<</Size 8/Root 1 0 R>>\n%%EOF\n"
+    doc = doctwill.load_bytes("page.pdf", bytes(file), ocr=Reader("# Water use\n\nTwo pumps"))
+    plain = doctwill.load_bytes("page.pdf", bytes(file))
+    assert "**Water use**" in doc.content and headings(doc) == headings(plain)
