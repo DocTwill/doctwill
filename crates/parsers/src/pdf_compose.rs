@@ -2944,7 +2944,7 @@ pub(super) mod tests {
         let (marks, links) = (HeadingMarks::default(), Links::default());
         let values = super::super::pdf_numbers::Values::in_text("");
         let listed = Listed::of(view);
-        let view = (view, &listed);
+        let view = (view, false, &listed);
         match recover(spans, view, &marks, &links, &values, (792., None))? {
             Better::Page(parts) => Some(parts.len()),
             Better::View(..) => None,

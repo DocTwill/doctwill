@@ -1885,10 +1885,11 @@ fn write<'p>(
                 // The reading by rows leaves the names above the columns lines of text.
                 let grown = if painted.is_some() {
                     None
-                } else if ordered {
-                    entire::place(view, &md, tables.iter().chain(&more))
                 } else {
-                    grow::place(view, &tables)
+                    ordered
+                        .then(|| entire::place(view, &md, tables.iter().chain(&more)))
+                        .flatten()
+                        .or_else(|| grow::place(view, &tables))
                 };
                 let (grown, shapes) = grown.unzip();
                 let better = painted.is_some() || led.is_some() || grown.is_some();
