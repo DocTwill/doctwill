@@ -4896,7 +4896,7 @@ pub(super) mod tests {
             ];
             let spans = painted(&lines, 5.);
             let parts = ruled(&spans, &ctx, &first).expect("a reading");
-            let texts: Vec<_> = parts.iter().filter_map(Part::text).collect();
+            let texts: Vec<_> = parts.parts.iter().filter_map(Part::text).collect();
             first.iter().all(|line| texts.contains(&line.as_str()))
         };
         let values = ["Duty Officer", "Central Flood Control Room"];
