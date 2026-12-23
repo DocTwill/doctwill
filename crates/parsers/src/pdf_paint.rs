@@ -934,6 +934,12 @@ impl Row<'_> {
     pub fn em(&self) -> f32 {
         self.cells.iter().map(Cell::em).fold(0., f32::max)
     }
+    pub fn x0(&self) -> f32 {
+        self.cells.iter().map(|c| c.x0).fold(f32::MAX, f32::min)
+    }
+    pub fn x1(&self) -> f32 {
+        self.cells.iter().map(|c| c.x1).fold(f32::MIN, f32::max)
+    }
 }
 
 impl<'a> Group<'a> {
