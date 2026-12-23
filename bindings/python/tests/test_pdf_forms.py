@@ -329,6 +329,7 @@ def test_a_value_that_the_look_does_not_paint_stays_out(tmp_path, need):
         "tagged": "/Tx BMC EMC",
         "framed": "1 g 0 0 120 16 re f 0 G 0.5 0.5 119 15 re S",
         "blank": "BT /F 10 Tf 2 4 Td (  ) Tj ET",
+        "cells": "0 G 0 0 m 120 0 l S 120 0 m 120 16 l S 120 16 m 0 16 l S 0 16 m 0 0 l S 60 0 m 60 16 l S",
     }
     words, fields, more = [HEAD, (72, 600, 10, "SEEN_town"), (72, 580, 10, "SEEN_street")], [], {}
     for n, (name, draw) in enumerate(looks.items()):

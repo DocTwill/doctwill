@@ -97,7 +97,7 @@ impl PdfDocument {
             || (self.appearance_runs(page, widget, most))
                 .is_some_and(|(runs, _)| !runs.is_empty() && runs.iter().all(blank));
         let area = [place.x, place.y, place.right(), place.y + place.height];
-        blank && !self.draws_words(widget, area, most)
+        blank && !self.draws_value(widget, area, most)
     }
 
     /// The runs of these lines.
