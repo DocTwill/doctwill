@@ -574,7 +574,6 @@ impl<'a> Node<'a> {
             "mfenced" => ("(", ")"),
             "label" => ("", " "),
             _ => match self {
-                Self::Html(node) if tag == "button" => elements::apart(node),
                 Self::Html(node) => match lifted::script(node) {
                     Some(script) => script.marks().into(),
                     None => elements::signs(tag),
