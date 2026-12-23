@@ -167,6 +167,7 @@ def _yard(path, rows, line=None, size=600):
         for n, row in enumerate(rows):
             for cell, text in zip(table.rows[n].cells, row, strict=True):
                 cell.text = text
+                cell.paragraphs[0].runs[0].bold = not n
         file.save(path)
     (item,) = doctwill.ingest(path, chunk_size=size)
     return [packet["text"] for packet in item.chunks]

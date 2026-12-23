@@ -230,6 +230,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
             return [(primary, 0, len(text), ids, "")]
     # Each Markdown table of the passage, by its rule line, and the table that each of its rows belongs to.
     table_of, headers = _tables(lettering, lines, borders)
+    # They have no text, whether the row above them names columns or not.
+    rules = set(headers)
     if _unnamed(packet):
         # Markdown puts a row above every rule line. Here it is one like all others, and names nothing.
         rows = (top <= i < below and text.startswith("|", *line) for i, line in enumerate(lines))
@@ -397,8 +399,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
     def flush(part=None):
         nonlocal current, used
         # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
-        # below names that end the unit before it.
-        bare = all(s[5] in headers for s in current)
+        # below a row that ends the unit before it.
+        bare = all(s[5] in rules for s in current)
         if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
@@ -553,8 +555,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # Titles alone can fill a unit too.
             if 2 * used >= size or used + n + 1 > room:
                 flush()
-        elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
-            # The rule below names that are longer than a unit has no text.
+        elif (
+            current
+            and (n > room or apart or not headers)
+            and is_row(i)
+            and all(s[5] in rules for s in current)
+        ):
+            # The rule below a row that is longer than a unit has no text.
             current, used = [], 0
         elif current and apart:
             flush()

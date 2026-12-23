@@ -258,6 +258,17 @@ def test_a_column_that_says_its_name_in_its_rows_leaves_the_names_alone(tmp_path
     assert read(tmp_path, rows) == (rows[0].split("|"), [1])
 
 
+def test_a_first_row_that_comes_again_as_all_others_do_is_no_row_of_names(tmp_path):
+    people = [f"{name.title()} one|Town {place}|Choir" for name, place in zip(WORDS, WORDS[3:8])]
+    assert read(tmp_path, people * 8)[1] == []
+    # The names stand on each page of a report, and only they come again.
+    names, place = "Area|State|Owner|More info", lambda n: ("Net", "Disk", "Door", "Lamp")[n % 4]
+    states, owners = ("open", "shut", "late"), ("Ann", "Bertil", "Cem", "Dora", "Emilie")
+    rows = [f"{place(n)}|{states[n % 3]}|{owners[n % 5]}|More info" for n in range(40)]
+    pages = [line for n in range(0, 40, 10) for line in (names, *rows[n : n + 10])]
+    assert read(tmp_path, pages)[1] == [1]
+
+
 @pytest.mark.parametrize(
     "rows",
     [

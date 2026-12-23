@@ -302,8 +302,8 @@ fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
 
 /// Whether a text differs from all texts below it in its column more than one of them would. It is
 /// shorter or longer than each, as one of `n` values is in two of `n` columns, or most of the others
-/// come again and it does not.
-fn stands_out_from(text: &str, below: &[&str]) -> bool {
+/// come again and it does not. That says nothing where all of its row comes again as they do.
+fn stands_out_from(text: &str, below: &[&str], again: bool) -> bool {
     let long = |text: &str| text.chars().count();
     let (own, n) = (long(text), below.len() + 1);
     if below.is_empty() || below.iter().any(|other| alike(text, other)) {
@@ -311,8 +311,9 @@ fn stands_out_from(text: &str, below: &[&str]) -> bool {
     }
     let ends =
         below.iter().all(|other| long(other) > own) || below.iter().all(|other| long(other) < own);
-    if ends && 2 * CHANCE <= n {
-        return true;
+    let ends = ends && 2 * CHANCE <= n;
+    if ends || again {
+        return ends;
     }
     let mut times: HashMap<String, usize> = HashMap::new();
     for other in below {
@@ -926,17 +927,24 @@ impl<'a> Lines<'a> {
         };
         let same = |cell: &Cell| name(cell).is_some_and(|at| self.text(own[at]) == self.text(cell));
         let mut below = vec![Vec::new(); own.len()];
-        for line in (row + 1..self.cells.len()).map(|row| self.own(row)) {
-            // The whole header comes again, as on each page of a report.
-            if line.len() > 1 && line.iter().all(|cell| same(cell)) {
-                continue;
-            }
-            for cell in line {
-                if let Some(at) = name(cell) {
-                    below[at].push(self.text(cell));
-                }
+        let lines = (row + 1..self.cells.len()).map(|row| self.own(row));
+        // The whole header comes again, as on each page of a report.
+        let (again, lines): (Vec<_>, Vec<_>) =
+            lines.partition(|line| line.len() > 1 && line.iter().all(|cell| same(cell)));
+        for cell in lines.iter().flatten() {
+            if let Some(at) = name(cell) {
+                below[at].push(self.text(cell));
             }
         }
+        // So do most rows of some lists.
+        let again = !again.is_empty() && {
+            let mut times: HashMap<Vec<_>, usize> = HashMap::new();
+            for line in &lines {
+                let texts = line.iter().map(|cell| (cell.column, self.text(cell)));
+                *times.entry(texts.collect()).or_default() += 1;
+            }
+            times.values().filter(|&&times| times > 1).sum::<usize>() * 2 > lines.len()
+        };
         let value = |(name, below): (&&Cell, &Vec<&str>)| {
             let text = self.text(name);
             let same = below.iter().filter(|other| alike(text, other)).count();
@@ -959,7 +967,7 @@ impl<'a> Lines<'a> {
             let text = self.text(name);
             // One that comes again is a value, also above numbers.
             !below.iter().any(|other| alike(text, other))
-                && (names.contains(&name.column) || stands_out_from(text, below))
+                && (names.contains(&name.column) || stands_out_from(text, below, again))
         };
         own.iter().zip(&below).filter(stands_out).count() * 2 <= own.len()
     }
