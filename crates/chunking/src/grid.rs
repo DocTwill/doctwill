@@ -19,7 +19,7 @@ pub(super) struct Cell<'a> {
     pub column: usize,
     pub row: usize,
     pub text: Cow<'a, str>,
-    /// Whether the text is too long to be repeated.
+    /// Whether the text is too long to be repeated, or none that reaches down is repeated in its table.
     pub long: bool,
 }
 
@@ -57,6 +57,8 @@ pub(super) struct Rows<'a> {
     row: usize,
     /// The cells from above that reach down into the next row.
     tall: Vec<Cell<'a>>,
+    /// Whether their texts stand only in the first of their rows.
+    once: bool,
 }
 
 impl<'a> Rows<'a> {
@@ -67,7 +69,13 @@ impl<'a> Rows<'a> {
             lines: matches!(table.source, Source::Lines { .. }),
             row: 0,
             tall: Vec::new(),
+            once: false,
         }
+    }
+
+    /// The same rows, where no text that reaches down stands again if `once` is true.
+    pub fn once(self, once: bool) -> Self {
+        Self { once, ..self }
     }
 
     /// The cells of the next row from left to right, with those that reach down into it.
@@ -136,7 +144,11 @@ impl<'a> Rows<'a> {
         }
         cells.extend(above);
         let tall = cells.iter().filter(|cell| cell.bottom > row);
-        self.tall = tall.map(Cell::down).collect();
+        let down = |cell: &Cell<'a>| Cell {
+            long: cell.long || self.once,
+            ..cell.down()
+        };
+        self.tall = tall.map(down).collect();
         cells
     }
 }
