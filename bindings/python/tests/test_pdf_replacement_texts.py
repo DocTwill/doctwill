@@ -175,13 +175,20 @@ def test_the_rest_of_a_ligature_hangs_on_a_blank(tmp_path):
 
 
 def test_many_marks_around_one_text_take_no_time(tmp_path):
-    many = 20_000
-    opened = f"/Span<</ActualText({SENTENCE * 40})>>BDC " * many
-    content = f"{BODY}{opened}BT /F1 12 Tf 72 600 Td ({'SEEN_x ' * 2000}) Tj ET {'EMC ' * many}\n"
-    start = time.monotonic()
-    texts, _ = read(tmp_path, content)
-    assert time.monotonic() - start < 10
-    assert not any("LEAK" in text for text in texts)
+    def spent(many):
+        opened = f"/Span<</ActualText({SENTENCE * 40})>>BDC " * many
+        shown = f"BT /F1 12 Tf 72 600 Td ({'SEEN_x ' * (many // 10)}) Tj ET"
+        content = f"{BODY}{opened}{shown} {'EMC ' * many}\n"
+        seconds = []
+        for _ in range(2):
+            start = time.process_time()
+            texts, _ = read(tmp_path, content)
+            seconds.append(time.process_time() - start)
+            assert not any("LEAK" in text for text in texts)
+        return min(seconds)
+
+    # Four times as many take about four times as long, and not sixteen times.
+    assert spent(20_000) < 10 * spent(5_000) + 0.01
 
 
 def test_the_tags_mend_the_glyphs(tmp_path):

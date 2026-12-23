@@ -214,10 +214,17 @@ def test_an_operand_without_an_end_is_told(tmp_path, opening):
     ],
 )
 def test_odd_syntax_takes_no_longer_than_its_length(tmp_path, piece):
-    path = _page(tmp_path / "page.pdf", BODY + piece * 100_000, "/ExtGState<</G1<</Font[5 0 R 12]>>>>")
-    start = time.process_time()
-    assert "SEEN_first" in doctwill.load(path).content
-    assert time.process_time() - start < 10
+    def spent(count):
+        path = _page(tmp_path / f"{count}.pdf", BODY + piece * count, "/ExtGState<</G1<</Font[5 0 R 12]>>>>")
+        seconds = []
+        for _ in range(3):
+            start = time.process_time()
+            assert "SEEN_first" in doctwill.load(path).content
+            seconds.append(time.process_time() - start)
+        return min(seconds)
+
+    # Four times as many take about four times as long, and not sixteen times.
+    assert spent(100_000) < 10 * spent(25_000) + 0.01
 
 
 @pytest.mark.parametrize(

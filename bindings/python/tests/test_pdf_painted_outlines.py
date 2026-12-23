@@ -4,6 +4,7 @@ A headline can have letters in the colour of the paper with a rim around each of
 shape of a letter over the letter. Whatever else is drawn at the place of a hidden text says something else.
 """
 
+import time
 from struct import pack
 
 import pytest
@@ -149,11 +150,16 @@ def test_only_the_letters_whose_rims_are_drawn_are_read(tmp_path):
 
 
 def test_many_hidden_letters_under_many_lines_take_no_longer(tmp_path):
-    import time
+    def spent(count):
+        lines = "".join(draw(HIDDEN, "S", y=600 - n / 50, size=11) for n in range(4 * count))
+        content = RED + "".join(_white(HIDDEN) for _ in range(3 * count)) + lines + LAST
+        seconds = []
+        for _ in range(2):
+            start = time.process_time()
+            texts, *_ = read(tmp_path, content, FONTS["TrueType"])
+            seconds.append(time.process_time() - start)
+            assert ["SEEN_last" in text for text in texts] == [True, True]
+        return min(seconds)
 
-    lines = "".join(draw(HIDDEN, "S", y=600 - n / 50, size=11) for n in range(400))
-    content = RED + "".join(_white(HIDDEN) for _ in range(300)) + lines + LAST
-    start = time.perf_counter()
-    texts, *_ = read(tmp_path, content, FONTS["TrueType"])
-    assert time.perf_counter() - start < 20
-    assert ["SEEN_last" in text for text in texts] == [True, True]
+    # Four times as many of both take about four times as long, and not sixteen times.
+    assert spent(20) < 10 * spent(5) + 0.01

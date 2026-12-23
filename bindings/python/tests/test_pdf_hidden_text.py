@@ -1542,21 +1542,32 @@ def test_a_large_drawing_is_followed_to_its_end(tmp_path):
 
 def test_a_drawing_with_a_state_and_a_colour_for_each_line_is_quick(tmp_path):
     """A plan of a building took 19 seconds, because each name was looked up in a copy of all of them."""
-    count = 16_000
-    lines = "".join(f"q /G{i} gs /C{i} cs 0 scn 9 9 m 9 {9 + i % 700} l S Q\n" for i in range(count))
-    path = _page(
-        tmp_path / "names.pdf",
-        _t(72, 600, "SEEN_before") + lines + _t(72, 580, "SEEN_after") + "1 g " + _t(72, 560, "LEAK_white"),
-        "/ExtGState 6 0 R/ColorSpace 7 0 R",
-        more={
-            6: f"<<{''.join(f'/G{i}<</CA 1>>' for i in range(count))}>>",
-            7: f"<<{''.join(f'/C{i}/DeviceGray' for i in range(count))}>>",
-        },
-    )
-    start = time.process_time()
-    text = doctwill.load(path).content
-    assert time.process_time() - start < 3
-    assert "SEEN_before" in text and "SEEN_after" in text and "LEAK" not in text
+
+    def spent(count):
+        lines = "".join(f"q /G{i} gs /C{i} cs 0 scn 9 9 m 9 {9 + i % 700} l S Q\n" for i in range(count))
+        path = _page(
+            tmp_path / f"{count}.pdf",
+            _t(72, 600, "SEEN_before")
+            + lines
+            + _t(72, 580, "SEEN_after")
+            + "1 g "
+            + _t(72, 560, "LEAK_white"),
+            "/ExtGState 6 0 R/ColorSpace 7 0 R",
+            more={
+                6: f"<<{''.join(f'/G{i}<</CA 1>>' for i in range(count))}>>",
+                7: f"<<{''.join(f'/C{i}/DeviceGray' for i in range(count))}>>",
+            },
+        )
+        seconds = []
+        for _ in range(3):
+            start = time.process_time()
+            text = doctwill.load(path).content
+            seconds.append(time.process_time() - start)
+            assert "SEEN_before" in text and "SEEN_after" in text and "LEAK" not in text
+        return min(seconds)
+
+    # Four times as many take about four times as long, and not sixteen times.
+    assert spent(16_000) < 10 * spent(4_000) + 0.01
 
 
 def test_a_drawing_too_large_to_follow_gives_only_text_that_shows(tmp_path):
