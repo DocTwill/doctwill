@@ -283,7 +283,7 @@ fn jbig2_limits(width: u32, height: u32) -> Result<jbig2_decoder::Limits> {
 pub struct Jbig2File(jbig2_decoder::DecodedDocument);
 
 impl Jbig2File {
-    /// Reads all pages, if they have no more than `pixels` together.
+    /// Reads all pages, if none has more than `pixels` and all together no more than a large scan.
     pub fn open(bytes: &[u8], pixels: u64) -> Result<Self> {
         // jbig2enc, which most programs use, names a page in the segment that ends the file.
         let mended;
@@ -304,7 +304,10 @@ impl Jbig2File {
         let pages = said.pages();
         let wide = pages.iter().map(|page| page.width()).max().unwrap_or(0);
         let high: u64 = pages.iter().map(|page| u64::from(page.height())).sum();
-        if pages.is_empty() || u64::from(wide) * high > pixels {
+        let large = |page: &jbig2_decoder::PageInfo| {
+            u64::from(page.width()) * u64::from(page.height()) > pixels
+        };
+        if pages.is_empty() || pages.iter().any(large) {
             return Err(unsafe_header());
         }
         let mut limits = jbig2_limits(wide, u32::try_from(high).map_err(|_| unsafe_header())?)?;

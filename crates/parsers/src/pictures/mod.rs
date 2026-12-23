@@ -54,6 +54,8 @@ pub(crate) struct Pages<'a> {
     kind: Format,
     limits: Limits,
     directories: std::vec::IntoIter<u64>,
+    /// Where the pages of a DCX file begin
+    starts: Vec<u64>,
     /// The pages of a JBIG2 file
     dots: Option<Jbig2File>,
     work: tiff::Work,
@@ -123,6 +125,11 @@ pub(crate) fn decode_at<'a>(
         dpi,
         kind,
         limits: *limits,
+        starts: if kind == Format::Pcx {
+            offsets.clone()
+        } else {
+            Vec::new()
+        },
         directories: offsets.into_iter(),
         dots,
         work: tiff::Work::new(limits),
@@ -244,9 +251,9 @@ impl Iterator for Pages<'_> {
                     let image = workstation::from_bytes(w, h, 1, dots)?;
                     return Ok(Page::new(image, Orientation::NoTransforms));
                 }
-                // Only the pages of a DCX file begin behind its start. Each ends where the next begins.
-                let next = self.directories.as_slice().first();
-                let end = next.map_or(self.data.len(), |&next| next.max(dir) as usize);
+                // Only the pages of a DCX file begin behind its start. Each ends where another begins.
+                let next = self.starts.iter().filter(|&&start| start > dir).min();
+                let end = next.map_or(self.data.len(), |&next| next as usize);
                 let data = &self.data[dir as usize..end];
                 page(self.kind, data, &self.limits, self.dpi)
             })

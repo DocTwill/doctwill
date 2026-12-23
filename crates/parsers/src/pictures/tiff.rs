@@ -139,6 +139,8 @@ pub(super) struct Work {
     reused: u64,
     bytes: u64,
     offsets: HashSet<u64>,
+    /// The strips that the reader for rare kinds has seen
+    rare: HashSet<u64>,
 }
 
 impl Work {
@@ -148,6 +150,7 @@ impl Work {
             reused: limits.max_pixels.saturating_mul(2),
             bytes: (limits.max_media_bytes as u64).saturating_mul(4),
             offsets: HashSet::new(),
+            rare: HashSet::new(),
         }
     }
 }

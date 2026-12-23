@@ -193,6 +193,12 @@ pub(super) fn page(bytes: &[u8], directory: u64, limits: &Limits, work: &mut Wor
     let mut values = Values::new(&layout);
     for i in 0..each * planes {
         doctwill_core::cancel::check()?;
+        // A page of its own data costs its pixels, one that repeats another a share of a small budget.
+        if !work.rare.insert(offsets[i]) {
+            let cost = (layout.chunk.0 as u64 * layout.chunk.1 as u64).max(4096);
+            work.reused = (work.reused.checked_sub(cost))
+                .ok_or_else(|| invalid("TIFF exceeds the repeated strip or tile budget"))?;
+        }
         let start = usize::try_from(offsets[i]).map_err(invalid)?;
         let data = bytes.get(start..).ok_or_else(|| bad("strip"))?;
         let data = &data[..data.len().min(usize::try_from(sizes[i]).map_err(invalid)?)];

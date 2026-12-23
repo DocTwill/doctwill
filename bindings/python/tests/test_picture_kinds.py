@@ -117,9 +117,12 @@ def test_documents_hold_pictures_of_every_kind(name):
 
 
 def test_the_pages_of_a_fax_program_and_of_a_jbig2_file_are_all_read():
-    runs = bytearray(b"\x0a\x05\x01\x08" + struct.pack("<6H", 0, 0, 7, 3, 72, 72) + bytes(48))
-    runs += b"\0\x03" + struct.pack("<H", 8) + bytes(60)
-    page = [bytes(runs) + bytes([192 + 8, shade]) * 3 * 4 for shade in (10, 200)]
+    def fax(planes, shade):
+        head = b"\x0a\x05\x01\x08" + struct.pack("<6H", 0, 0, 7, 3, 72, 72) + bytes(49)
+        head += bytes([planes]) + struct.pack("<H", 8) + bytes(60)
+        return head + bytes([192 + 8, shade]) * planes * 4
+
+    page = [fax(1, 10), fax(3, 200)]
     # The first page has colors of its own at its end, where the second one begins.
     page[0] += b"\x0c" + bytes(range(100, 133)) + bytes(735)
     head = b"\xb1\x68\xde\x3a" + struct.pack("<3I", 16, 16 + len(page[0]), 0)
@@ -127,6 +130,28 @@ def test_the_pages_of_a_fax_program_and_of_a_jbig2_file_are_all_read():
     assert found == [((8, 4), bytes([130, 131, 132]) * 32), ((8, 4), bytes([200]) * 96)]
     doc = doctwill.load_bytes("fax.dcx", head + b"".join(page), ocr=Reader())
     assert doc.metadata["page_count"] == 2
+
+
+def test_a_small_file_cannot_ask_for_the_same_pixels_again_and_again():
+    """Pages that share a strip have a small budget together. A fax page that is named twice comes once."""
+    strip = bytes(100 * 150)
+    file = b"II*\0" + struct.pack("<I", 8 + len(strip)) + strip
+    for number in range(50):
+        fields = [(256, 100), (257, 100), (258, 12), (259, 1), (262, 1), (273, 8), (277, 1), (278, 100)]
+        fields.append((279, len(strip)))
+        after = len(file) + 6 + 12 * len(fields)
+        file += struct.pack("<H", len(fields))
+        file += b"".join(struct.pack("<HHII", tag, 4, 1, value) for tag, value in fields)
+        file += struct.pack("<I", 0 if number == 49 else after)
+    with pytest.raises(doctwill.DocumentError, match="repeated strip"):
+        doctwill.Loader(max_pixels=10_000).to_png(file)
+    assert len(doctwill.to_png(file)) == 50
+    page = (
+        b"\x0a\x05\x01\x08" + struct.pack("<6H", 0, 0, 7, 3, 72, 72) + bytes(49) + b"\x01\x08\0" + bytes(60)
+    )
+    assert (
+        len(doctwill.to_png(b"\xb1\x68\xde\x3a" + struct.pack("<4I", 20, 20, 20, 0) + page + bytes(32))) == 1
+    )
 
 
 def test_a_picture_brighter_than_white_keeps_its_steps():
@@ -154,8 +179,16 @@ def test_what_is_not_read_is_named_with_its_place():
         (b"AT&TFORM\0\0\0\x20DJVUINFO" + bytes(40), "a DjVu document"),
         (b"gimp xcf file\0" + bytes(60), "an XCF picture of GIMP"),
         (b"II\x1a\0\0\0HEAPCCDR" + bytes(60), "the raw data of a camera"),
-        (FILES["zstd.tif"].replace(struct.pack("<HHIH", 259, 3, 1, 50000), struct.pack("<HHIH", 259, 3, 1, 34887)), "a TIFF picture with LERC compression"),
-        (b"\xff\xd8\xff\xc5\0\x0b\x08\0\x08\0\x08\x01\x01\x11\0" + bytes(40), "a JPEG picture of the hierarchical kind"),
+        (
+            FILES["zstd.tif"].replace(
+                struct.pack("<HHIH", 259, 3, 1, 50000), struct.pack("<HHIH", 259, 3, 1, 34887)
+            ),
+            "a TIFF picture with LERC compression",
+        ),
+        (
+            b"\xff\xd8\xff\xc5\0\x0b\x08\0\x08\0\x08\x01\x01\x11\0" + bytes(40),
+            "a JPEG picture of the hierarchical kind",
+        ),
     ]:
         with pytest.raises(doctwill.UnsupportedFormatError, match=name):
             doctwill.to_png(data)
@@ -170,7 +203,13 @@ def test_a_program_that_holds_an_icon_stays_a_text():
     assert "static" in doctwill.load_bytes("icon.txt", source).content
     assert doctwill.load_bytes("icon.xbm", source).metadata["format"] == "xbm"
     # Words that only begin like a picture are words.
-    for text in [b"PF 3 open faults\n", b"SIMPLE  =  yes\n", b"PG MLK 1968\n", b"qoif 12\n", b"FORM 7 ILBM\n"]:
+    for text in [
+        b"PF 3 open faults\n",
+        b"SIMPLE  =  yes\n",
+        b"PG MLK 1968\n",
+        b"qoif 12\n",
+        b"FORM 7 ILBM\n",
+    ]:
         assert text.decode().strip() in doctwill.load_bytes("note.txt", text).content
 
 
@@ -179,7 +218,9 @@ def test_a_medical_picture_tells_nothing_about_the_patient():
     named = data[:132] + data[132:].replace(b"PN\0\0", b"PN\x0c\0Muster^Maria", 1)
     assert b"Muster" in named
     doc = doctwill.load_bytes("scan.dcm", named, ocr=Reader())
-    assert "Muster" not in str(doc.to_dict()) and distance(pixels(doctwill.to_png(named)[0]), drawing("")) < 0.6
+    assert (
+        "Muster" not in str(doc.to_dict()) and distance(pixels(doctwill.to_png(named)[0]), drawing("")) < 0.6
+    )
 
 
 @pytest.mark.parametrize("name", KINDS)

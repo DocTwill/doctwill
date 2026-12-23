@@ -495,13 +495,17 @@ pub(super) fn first_of_network(bytes: &[u8]) -> Result<(Format, Vec<u8>)> {
     Ok((if jpeg { Format::Jpeg } else { Format::Png }, out))
 }
 
-/// Where the pages of a DCX file begin, each a PCX picture: how fax programs kept their pages.
+/// Where the pages of a DCX file begin, each a PCX picture: how fax programs kept their pages. No
+/// place counts twice, so that a small file cannot ask for the same page a thousand times.
 pub(super) fn dcx(bytes: &[u8], most: usize) -> Option<(Vec<u64>, bool)> {
     let list = bytes.strip_prefix(b"\xb1\x68\xde\x3a")?;
+    let mut seen = std::collections::HashSet::new();
     let places = list.as_chunks::<4>().0.iter().take(1024);
     let places = places.map(|b| u64::from(u32::from_le_bytes(*b)));
     let places = places.take_while(|&at| at != 0);
-    let mut places: Vec<u64> = places.filter(|&at| at < bytes.len() as u64).collect();
+    let mut places: Vec<u64> = places
+        .filter(|&at| at < bytes.len() as u64 && seen.insert(at))
+        .collect();
     let more = places.len() > most;
     places.truncate(most);
     (!places.is_empty()).then_some((places, more))
