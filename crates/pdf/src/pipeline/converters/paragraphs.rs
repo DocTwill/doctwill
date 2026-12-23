@@ -75,6 +75,8 @@ pub(super) struct Place {
     pub(super) running: bool,
     /// Whether the line above had no room for the first letter of this one.
     pub(super) full: bool,
+    /// It begins with a number that belongs to a sentence, as that of a day does: "on the | 14. May".
+    pub(super) in_sentence: bool,
     /// The line above ends with a comma, so this one is part of its sentence. A title in larger
     /// letters can stand below the end of a column.
     pub(super) amid: bool,
@@ -134,6 +136,8 @@ struct Line {
     signed: bool,
     /// The number that it begins with as the entries of a list do.
     number: Option<(char, u32)>,
+    /// Whether that number has a stop, as the one of a day has, and a word behind it.
+    day: bool,
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -295,6 +299,14 @@ fn numbered(text: &str) -> Option<(char, u32)> {
     (whole && digits > 0).then(|| Some((sign, rest[..digits].parse().ok()?)))?
 }
 
+/// Whether a text begins with a number, a stop and a word: "14. May", "2. (second)".
+fn day(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let words = rest.strip_prefix('.').map(str::trim_start);
+    rest.len() < text.len()
+        && words.is_some_and(|words| words.starts_with(|c: char| c == '(' || c.is_alphabetic()))
+}
+
 /// How many rows of leaders stand between the words of a text, and the letters before the first one.
 fn rows(text: &str) -> (usize, Option<usize>) {
     match text.find("....") {
@@ -401,6 +413,7 @@ impl Line {
             ring: text.starts_with(ring),
             signed: signed(text),
             number: numbered(text),
+            day: day(text),
         }
     }
 
@@ -637,6 +650,22 @@ impl<'a> Column<'a> {
         last.is_some_and(|last| last.1 + 1 == number)
     }
 
+    /// Whether the number of a line counts nothing: no other number stands at its place in the lines
+    /// around it, and the next one below is not one more.
+    fn alone(&self, i: usize) -> bool {
+        let line = &self.lines[i];
+        let Some((sign, number)) = line.number else {
+            return false;
+        };
+        let same = |l: &&Line| {
+            l.number.is_some_and(|other| other.0 == sign) && (l.x0 - line.x0).abs() < 1.2 * line.em
+        };
+        let (above, below) = (&self.lines[i.saturating_sub(NEAR)..i], &self.lines[i + 1..]);
+        let next = below.iter().take(REACH).position(|l| same(&l));
+        let counts = |at: usize| at < NEAR || below[at].number == Some((sign, number + 1));
+        !above.iter().any(|l| same(&l)) && !next.is_some_and(counts)
+    }
+
     /// Whether a line is part of the same entry as the one above it: the number of its page stands at
     /// the end of the last line.
     fn entry(&self, i: usize) -> bool {
@@ -808,6 +837,11 @@ impl<'a> Column<'a> {
             let on = turn == Turn::Sure
                 || alike && matches!(turn, Turn::On | Turn::Open) && above.is_some_and(same);
             let second = i > 0 && from + 1 == i;
+            let in_sentence = on
+                && turn == Turn::On
+                && line.day
+                && above.is_some_and(|above| !above.ended && above.count > SHORT as usize)
+                && self.alone(i);
             if !on {
                 (from, letters) = (i, 0);
             }
@@ -820,6 +854,7 @@ impl<'a> Column<'a> {
                 second,
                 running,
                 full: turn == Turn::Sure || self.full(i),
+                in_sentence,
                 amid: turn != Turn::Far && alike && above.is_some_and(|above| above.comma),
             });
             if running && letters - line.count <= TITLE {
@@ -859,6 +894,7 @@ pub(super) fn places(
                     second: false,
                     running: false,
                     full: true,
+                    in_sentence: false,
                     amid: false,
                 });
                 apart = true;

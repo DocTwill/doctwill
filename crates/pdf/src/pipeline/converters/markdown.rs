@@ -1967,8 +1967,9 @@ impl MarkdownOutputConverter {
             // Tagged <Lbl> spans often contain only the marker (`"1."`) without
             // trailing space, so accept standalone markers inside list roles.
             // Modified by DocTwill: a number behind other words of its line, as in a date, begins
-            // no item.
-            let span_is_ordered = (is_list_item_role || marks.begins(idx))
+            // no item, and neither does one that a sentence has at the begin of a line.
+            let in_sentence = places[idx].is_some_and(|place| place.in_sentence);
+            let span_is_ordered = (is_list_item_role || marks.begins(idx) && !in_sentence)
                 && Self::is_ordered_list_marker(span.span.text.trim_start()).is_some()
                 || (is_list_item_role
                     && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
@@ -2254,7 +2255,7 @@ impl MarkdownOutputConverter {
                 let block_changed = block_changed && turn != Turn::Sure;
                 let parted = group_flush && !matches!(turn, Turn::Sure | Turn::On)
                     || begins
-                    || self.is_paragraph_break(span, prev, turn)
+                    || !in_sentence && self.is_paragraph_break(span, prev, turn)
                     || is_bullet && !same_line && !is_md_list_item_line(&current_line);
                 let soft_break = ends_item
                     || parted && !(goes_on && lists::wraps(&sorted, idx))

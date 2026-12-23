@@ -626,6 +626,19 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     return [first, *rest[:-2]]
 
 
+def columns(path, left, right, *, size=10, other=None, down=0, others=()):
+    """The blocks of a page with two columns, each of them given by its lines. The right one can begin
+    further down, and others can stand at places and in sizes of their own."""
+    canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    texts = (60, 740, left, size), (320, 740 - down, right, other or size)
+    for x, y, lines, em in (*texts, *others):
+        canvas.setFont(FONT, em)
+        for i, line in enumerate(lines):
+            canvas.drawString(x, y - 1.2 * size * i, line)
+    canvas.save()
+    return blocks(path)
+
+
 def broken(words, room=230, size=10):
     canvas = Canvas("unused.pdf")
     lines, line = [], ""
@@ -636,6 +649,26 @@ def broken(words, room=230, size=10):
             longer = word
         line = longer
     return [*lines, line]
+
+
+def test_the_number_of_a_day_begins_no_item(tmp_path):
+    """It has a stop in many languages, and a line can begin with it."""
+    text = (
+        "Die beiden kauften das Haus am Fluss am 14. Mai des Jahres nach der Flut und bauten dort im "
+        "Sommer ein Rad aus Eisen, das erst im Herbst fertig war."
+    )
+    rooms = [room for room in range(230, 170, -1) if any(l.startswith("14.") for l in broken(text, room))]
+    lines = [*broken(WORDS, rooms[0]), *broken(text, rooms[0]), *broken(LAST, rooms[0])]
+    assert columns(tmp_path, lines, []) == [WORDS, text, LAST]
+
+
+def test_the_numbers_of_a_list_below_an_open_line_begin_items(tmp_path):
+    text = "The council of the lower harbour met in the hall above the market and asked the county for"
+    items = [f"{i}. {words}" for i, words in enumerate(("a new wheel", "nine boats", "a bridge"), 1)]
+    canvas = Canvas("unused.pdf")
+    room = next(r for r in range(230, 170, -1) if canvas.stringWidth(broken(text, r)[-1], FONT, 10) > r - 5)
+    found = columns(tmp_path, [*broken(WORDS, room), *broken(text, room), *items], [])
+    assert "\n".join(found).split("\n") == [WORDS, text, *items]
 
 
 @pytest.mark.parametrize("kind", [(14, FONT), (11, "Times-Bold")], ids=["large", "bold"])
