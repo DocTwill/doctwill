@@ -547,6 +547,8 @@ pub(super) enum Grid {
     /// share. Nothing on the page divides such fields but the space between
     /// them: each row is a line of its own.
     Lines,
+    /// The lines of a text in a narrow column, see [`spread`].
+    Text,
 }
 
 /// A table, lines, or nothing. The first rows are a `head` whose columns the others show, `text`
@@ -560,7 +562,9 @@ pub(super) fn grid(
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) && !ruled(body, walls) || sums(body) || spread(body) {
+    let is_text = spread(body);
+    let several = body.iter().all(|r| r.cells.len() > 1);
+    if listing(body) && !ruled(body, walls) || sums(body) || is_text && several {
         return None;
     }
     let cols = layout(body, walls);
@@ -574,31 +578,47 @@ pub(super) fn grid(
         if paragraphs(body) {
             return None;
         }
-        return Some(Grid::Table(Body::Table(fields, merges)));
+        return Some(match is_text {
+            true => Grid::Text,
+            false => Grid::Table(Body::Table(fields, merges)),
+        });
     }
-    (wide(body) && !justified(body)).then_some(Grid::Lines)
+    let lines = if is_text { Grid::Text } else { Grid::Lines };
+    (wide(body) && !justified(body)).then_some(lines)
 }
 
 /// Whether rows are the justified lines of a text: each of them fills the space between the same two
 /// edges. A first line can be set in. The gaps in the rows of a list stand below each other, those in
 /// a text do not.
 fn justified(rows: &[Row]) -> bool {
+    parted_anew(rows.iter()) && filled(rows).all(|fills| fills)
+}
+
+/// For each row whether it fills the space between the outer edges of those with several fields, or
+/// of all if there are none.
+fn filled(rows: &[Row]) -> impl Iterator<Item = bool> {
     let ends = |r: &Row| (r.cells[0].x0, r.cells[r.cells.len() - 1].x1);
     let left = rows.iter().map(|r| ends(r).0).fold(f32::MAX, f32::min);
-    let right = rows.iter().map(|r| ends(r).1).fold(f32::MIN, f32::max);
-    let fills = |r: &Row| {
+    let several = rows.iter().any(|r| r.cells.len() > 1);
+    let wide = rows.iter().filter(move |r| !several || r.cells.len() > 1);
+    let right = wide.map(|r| ends(r).1).fold(f32::MIN, f32::max);
+    rows.iter().map(move |r| {
         let (x0, x1) = ends(r);
-        x0 - left < 3. * r.em() && right - x1 < 0.5 * r.em()
-    };
+        x0 - left < 3. * r.em() && (right - x1).abs() < 0.5 * r.em()
+    })
+}
+
+/// Whether most gaps of the rows stand elsewhere than those of the row above.
+fn parted_anew<'a>(rows: impl Iterator<Item = &'a Row<'a>> + Clone) -> bool {
     let (mut all, mut below) = (0, 0);
-    for pair in rows.windows(2) {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * pair[1].em();
-        for (x0, x1) in gaps(&pair[1]) {
+    for (above, row) in rows.clone().zip(rows.skip(1)) {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * row.em();
+        for (x0, x1) in gaps(row) {
             all += 1;
-            below += usize::from(gaps(&pair[0]).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
+            below += usize::from(gaps(above).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
         }
     }
-    2 * below <= all && rows.iter().all(fills)
+    2 * below <= all
 }
 
 /// Where the gaps between the first fields of a row begin and end.
@@ -607,8 +627,23 @@ fn gaps(row: &Row) -> impl Iterator<Item = (f32, f32)> {
     gaps.take(heads::MAX_ROWS)
 }
 
+/// Whether a word begins with a small letter, or with two behind an opening sign: "(b)" and "(n=12)"
+/// stand in tables.
+fn is_small(word: &str) -> bool {
+    let bare = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let letters = if bare.len() < word.len() { 2 } else { 1 };
+    bare.chars()
+        .take_while(|c| c.is_lowercase())
+        .take(letters)
+        .count()
+        == letters
+}
+
 /// Whether rows are justified lines of a few words, each of which stands as a field. The space between
 /// the words of such a line is the same, and most of them begin with a small letter.
+///
+/// A line of more words between them is in one piece. One that fills the column, or a short one that
+/// ends a sentence, shows that all are lines of its text. One justified line alone shows nothing.
 fn spread(rows: &[Row]) -> bool {
     let even = |r: &Row| {
         let gaps = r.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
@@ -617,19 +652,33 @@ fn spread(rows: &[Row]) -> bool {
         });
         most < 1.3 * least
     };
-    if !justified(rows) || !rows.iter().all(even) {
-        return false;
-    }
-    let words = rows.iter().flat_map(|r| &r.cells).map(cell_text);
+    let (mut lines, mut whole, mut shown) = (0, 0, 0);
     let (mut all, mut small) = (0, 0);
-    for word in words {
-        if word.trim().contains(char::is_whitespace) {
+    for (row, fills) in rows.iter().zip(filled(rows)) {
+        if let [one] = &row.cells[..] {
+            let words = cell_text(one);
+            let full = fills && words.trim().contains(char::is_whitespace);
+            whole += 1;
+            shown += usize::from(full || words.trim().ends_with(['.', '!', '?', '…']));
+            continue;
+        }
+        if !fills || !even(row) {
             return false;
         }
-        all += 1;
-        small += usize::from(word.trim().starts_with(char::is_lowercase));
+        lines += 1;
+        for word in row.cells.iter().map(cell_text) {
+            if word.trim().contains(char::is_whitespace) {
+                return false;
+            }
+            all += 1;
+            small += usize::from(is_small(word.trim()));
+        }
     }
-    2 * small > all
+    let is_text = whole == 0 && lines > 0 || shown > 0 && lines > 1;
+    let mut stretched: Vec<&Row> = rows.iter().filter(|r| r.cells.len() > 1).collect();
+    // The same words again have their gaps at the same places.
+    stretched.dedup_by_key(|r| r.cells.iter().map(cell_text).collect::<Vec<_>>());
+    is_text && 2 * small > all && parted_anew(stretched.iter().copied())
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the

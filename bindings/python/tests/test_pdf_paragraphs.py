@@ -1022,6 +1022,43 @@ def test_the_words_of_a_justified_line_stay_together(tmp_path, last):
     assert " ".join(blocks(tmp_path)) == " ".join([*(line for text in texts for line in text), LAST])
 
 
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [
+            "Electric cooling",
+            "fans afterwards",
+            "depend on the tem-",
+            "perature, how-",
+            "ever slowly it rises",
+        ],
+        ["opens afterwards from", 'inside with the "OFF" position', "key.", "Driver Door : every other one"]
+        + ["opens afterwards from", "outside."],
+        [
+            "Every slippery road needs a low",
+            "speed, wherever snow",
+            "lies.",
+            "ABS (or ESC-",
+            "units) stop a little later.",
+        ],
+    ],
+    ids=["two words", "three words", "end of a sentence"],
+)
+def test_a_narrow_justified_column_is_no_table(tmp_path, lines):
+    """Some of its lines have two or three words, far from each other, and others fill it by themselves. The last line of
+    a paragraph is short."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 10)
+    full = max(canvas.stringWidth(line, FONT, 10) for line in lines)
+    for i, line in enumerate(lines):
+        room = 0 if line.endswith(".") else full - canvas.stringWidth(line, FONT, 10)
+        canvas.drawString(60, 740 - 12 * i, line, wordSpace=room / max(line.count(" "), 1))
+    canvas.save()
+    text = " ".join(blocks(tmp_path))
+    assert "|" not in text and "<t" not in text, text
+    assert text.replace("-", "").split() == " ".join(lines).replace("- ", "").replace("-", "").split(), text
+
+
 def test_the_first_line_below_a_title_can_be_justified(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont("Times-Bold", 14)
