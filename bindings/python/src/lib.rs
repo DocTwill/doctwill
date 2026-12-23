@@ -1212,26 +1212,29 @@ fn _plain_marks<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStrin
     project(text, doctwill::plain_marks)
 }
 
-/// The same as people type them, `10^3` and `m2`: the form of the text for a search.
+/// The same as people type them, `10^3` and `m2`, also for the characters `³` and `²`: the form of the
+/// text for a search.
 #[pyfunction]
 fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
     project(text, doctwill::typed_scripts)
 }
 
-/// The same for a title, where the figures are `³` and `²` already. With `brackets` also for `x^(a)`, to
-/// compare it with a text that may show it.
+/// The same for the characters alone, where a tag is what the file says.
 #[pyfunction]
-fn _typed_title<'py>(
-    text: &Bound<'py, PyString>,
-    brackets: bool,
-) -> PyResult<Bound<'py, PyString>> {
-    project(
-        text,
-        match brackets {
-            true => |text| doctwill::typed_title(text, true),
-            false => |text| doctwill::typed_title(text, false),
-        },
-    )
+fn _typed_signs<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_signs)
+}
+
+/// The typed form of a text where there is no room for the sign in `10^2`.
+#[pyfunction]
+fn _brief_scripts(typed: &str, text: &str) -> String {
+    doctwill::brief_scripts(typed, text).into_owned()
+}
+
+/// The same for a title, also for `x^(a)` in it, to compare it with a text that may show it.
+#[pyfunction]
+fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_title)
 }
 
 /// Use the Office reader's alternative text rule on worksheet drawings.
@@ -1386,6 +1389,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_brief_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;

@@ -233,9 +233,30 @@ fn raised_and_lowered_text_stands_as_people_type_it() {
             "2011`/12^p, ``a<sup>b</sup>`` and 10^3```",
         ),
         ("x<sup>2 and 5<sub>", "x<sup>2 and 5<sub>"),
+        (
+            "x<sup>2</sup> ≠ x<sup>3</sup> in ``x<sub>2</sub>",
+            "x2 ≠ x3 in ``x2",
+        ),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
+        // The characters of Unicode say the same, but in code they are text like the tags.
+        let mut typed = text.to_owned();
+        for (tag, character) in [
+            ("<sup>2</sup>", "²"),
+            ("<sup>3</sup>", "³"),
+            ("<sup>4</sup>", "⁴"),
+            ("<sup>9</sup>", "⁹"),
+            ("<sup>-6</sup>", "⁻⁶"),
+            ("<sub>2</sub>", "₂"),
+        ] {
+            typed = typed.replace(tag, character);
+        }
+        assert_eq!(index_text(&typed), expected, "{typed}");
     }
+    assert_eq!(
+        index_text("`x²` is x²\n\n```\ny = x²\n```\nCO₂"),
+        "`x²` is x2\n\n```\ny = x²\n```\nCO2"
+    );
 }
 
 #[test]
@@ -320,7 +341,6 @@ fn values_that_differ_stay_different() {
         ("$5", "€5"),
         ("10^3", "10^-3"),
         ("1e6", "1e-6"),
-        ("x²", "x³"),
         ("< 5", "> 5"),
         ("≤5", "<5"),
         ("=5", "≠5"),
@@ -406,7 +426,6 @@ fn exact_identifiers_survive_in_every_shape() {
         "https://example.org/a?b=1&c=2#d",
         "§ 12(3)",
         "2024-01-02T03:04:05+08:00",
-        "H₂O",
         "ＡＢＣ－１２３",
         "第12條",
         "=SUM(A1:A3)",

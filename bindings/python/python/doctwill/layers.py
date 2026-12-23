@@ -9,7 +9,7 @@ from itertools import accumulate
 from typing import Literal, TypedDict
 
 from ._index import passage, projections, shared, signs, table, unlinked
-from ._native import count_tokens
+from ._native import _typed_scripts, _typed_signs, count_tokens
 from ._units import UNIT, counter, heads, units, widen
 
 LayerKind = Literal["content", "scope", "detail", "relation"]
@@ -252,12 +252,12 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         cells = data.get("cells", [])
         identity = data.get("identity") or next(iter(cells), None)
         if identity:
-            anchor = identity["value"]
+            anchor = _typed_signs(identity["value"])
     elif packet.get("kind") == "record":
         data = packet.get("data")
         if isinstance(data, dict):
             keys = [k for k in data if isinstance(k, str) and len(k) < 80]
-            anchor = " | ".join(keys[:16])
+            anchor = _typed_signs(" | ".join(keys[:16]))
     elif header:
         anchor = header
     named = "\n".join(_unique([scope, anchor]))
@@ -280,6 +280,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     line = ""
     src = []
     for value, identifier in _relations(refs):
+        value = _typed_scripts(value)
         if not _fits(value, budget):
             continue
         if line and not _fits(line + "\n" + value, budget):

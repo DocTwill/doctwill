@@ -1,5 +1,5 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
-use doctwill_core::{Document, Error, Format, Kind, Result, Source};
+use doctwill_core::{Document, Error, Format, Kind, Result, Source, scripts};
 use serde::Serialize;
 use std::collections::HashSet;
 mod grid;
@@ -261,7 +261,9 @@ pub fn passages(
         // Prose is read later, together with its neighbours.
         let read = |piece: &str| match block.kind {
             Kind::Table | Kind::TableHeader | Kind::TableRow => Some(index::plain_rows(piece)),
-            Kind::Code | Kind::Record => Some(piece.into()),
+            Kind::Code => Some(piece.into()),
+            // A tag in a record is what the file says, but `²` is a raised 2 there as anywhere else.
+            Kind::Record => Some(scripts::typed_signs(piece).into()),
             Kind::Heading if piece.len() == size => {
                 Some(index::prose(piece.trim_start_matches('#').trim(), written).into())
             }
