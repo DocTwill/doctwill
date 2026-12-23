@@ -2079,10 +2079,17 @@ impl Furniture {
             let (named, whole) = (leaves == Leaves::Named, leaves == Leaves::Whole);
             let some = named || whole || leaves == Leaves::Said;
             let mut parts = some.then(|| row.parts(page, whole))?;
-            // Beside a name, a number or a letter makes no other line.
+            // Beside a name, a number or a letter makes no other line. A date or a year says more.
             let name = |part: &String| letters(part) >= MIN_LETTERS;
+            let date = |part: &String| {
+                let numbers = || {
+                    part.split(|c: char| !c.is_ascii_digit())
+                        .filter(|n| !n.is_empty())
+                };
+                numbers().count() > 2 || numbers().any(|n| n.len() > 3)
+            };
             if (named || counts) && parts.iter().any(name) {
-                parts.retain(name);
+                parts.retain(|part| name(part) || !named && date(part));
             }
             parts.retain(|part| !rest(part));
             let number = folios::Printed::of(row, page, header, counts);
