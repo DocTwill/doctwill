@@ -32,6 +32,10 @@ pub(crate) struct Thing {
     pub frame: [f64; 4],
     /// The same of what one sees of it. The frame of a text can be much larger than the text.
     pub seen: [f64; 4],
+    /// The same of its letters, whether one sees the frame around them or not.
+    pub letters: [f64; 4],
+    /// Whether one sees its frame.
+    pub framed: bool,
     pub words: bool,
     /// Whether it is a picture or a chart, of which a slide shows several in rows.
     pub picture: bool,
@@ -47,10 +51,18 @@ impl Thing {
         Self {
             frame: around(self.frame, other.frame),
             seen: around(self.seen, other.seen),
+            letters: around(self.letters, other.letters),
+            framed: self.framed || other.framed,
             words: self.words || other.words,
             picture: self.picture && other.picture,
             title: self.title || other.title,
         }
+    }
+
+    /// Whether at least half of it lies on a larger one.
+    fn upon(&self, other: &Self) -> bool {
+        let own = area(self.seen);
+        area(other.seen) > own && 2.0 * shared(self.seen, other.seen) >= own.max(1.0)
     }
 }
 
@@ -124,13 +136,13 @@ pub(crate) fn beside([left, top, right, bottom]: [f64; 4], [width, height]: [f64
 
 /// The order of reading of the shapes of a slide of this `size`, if their places contradict the one in
 /// which they are listed, a group before its members. `single` tells what a shape is that is no group, by
-/// its frame, and `seen` where one sees something of it, if that is not its whole frame.
+/// its frame, and `letters` where its letters stand, if that is not its whole frame.
 pub(crate) fn order(
     nodes: &[Node],
     size: [f64; 2],
     side: Side,
     mut single: impl FnMut(usize) -> Option<Thing>,
-    mut seen: impl FnMut(usize) -> Option<[f64; 4]>,
+    mut letters: impl FnMut(usize) -> Option<[f64; 4]>,
 ) -> Option<Order> {
     // Who reads from the right to the left finds everything as in a mirror.
     let mirrored = match side {
@@ -146,6 +158,7 @@ pub(crate) fn order(
         single(at).map(|thing| Thing {
             frame: way(thing.frame),
             seen: way(thing.seen),
+            letters: way(thing.letters),
             ..thing
         })
     });
@@ -169,8 +182,13 @@ pub(crate) fn order(
     }
     things = together(nodes, |at| {
         let thing = things[at]?;
-        let seen = seen(at).map_or(thing.seen, way);
-        Some(Thing { seen, ..thing })
+        let letters = letters(at).map_or(thing.letters, way);
+        let seen = if thing.framed { thing.seen } else { letters };
+        Some(Thing {
+            seen,
+            letters,
+            ..thing
+        })
     });
     listed.retain(|(key, frames)| {
         *frames == Frames::Contradict || wrong(&on(&things, &order[key]), size, &mut work)
@@ -270,10 +288,26 @@ fn frames(things: &[Thing], size: [f64; 2], work: &mut usize) -> Frames {
     if touch { Frames::Touch } else { Frames::Agree }
 }
 
-/// Whether what one sees of the things contradicts the order in which these are listed.
+/// Whether what one sees of the things contradicts the order in which these are listed. Of two texts that
+/// lie on one another the letters are asked.
 fn wrong(things: &[Thing], size: [f64; 2], work: &mut usize) -> bool {
-    spend(work, things.len().saturating_mul(things.len())).is_ok()
-        && pairs(things).any(|(one, other)| contradicts(one.seen, other.seen, size))
+    if spend(work, things.len().saturating_mul(things.len())).is_err() {
+        return false;
+    }
+    pairs(things).any(|(one, other)| {
+        contradicts(one.seen, other.seen, size)
+            || one.words
+                && other.words
+                && shared(one.seen, other.seen) > 0.0
+                && contradicts(one.letters, other.letters, size)
+                && (!other.upon(one)
+                    || spend(work, things.len()).is_ok()
+                        && things
+                            .iter()
+                            .filter(|own| own.words && own.upon(one))
+                            .count()
+                            == 1)
+    })
 }
 
 /// The places in `things` in the order of reading, or `None` if that is too much work.
@@ -331,6 +365,11 @@ fn area([left, top, right, bottom]: [f64; 4]) -> f64 {
     (right - left).max(0.0) * (bottom - top).max(0.0)
 }
 
+/// The area that two frames have in common.
+fn shared([a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4]) -> f64 {
+    area([a.max(p), b.max(q), c.min(r), d.min(s)])
+}
+
 /// Things in the parts between free lanes.
 struct Lanes {
     parts: Vec<Vec<usize>>,
@@ -359,12 +398,7 @@ impl Slide<'_> {
         let mut top = Vec::new();
         let mut below = vec![None; things.len()];
         for (place, &node) in nodes.iter().enumerate() {
-            let [a, b, c, d] = things[node].seen;
-            let holds = |&&other: &&usize| {
-                let [p, q, r, s] = things[other].seen;
-                let shared = (c.min(r) - a.max(p)).max(0.0) * (d.min(s) - b.max(q)).max(0.0);
-                other < node && area(other) > area(node) && 2.0 * shared >= area(node).max(1.0)
-            };
+            let holds = |&&other: &&usize| other < node && things[node].upon(&things[other]);
             below[node] = nodes[..place].iter().rev().find(holds).copied();
             match below[node] {
                 Some(under) => self.on[under].push(node),
@@ -380,6 +414,15 @@ impl Slide<'_> {
         top
     }
 
+    /// The text on another one that is read before it, because its letters stand above or left of the
+    /// letters there: a head or a number. Several texts are what a box holds, and its letters name it.
+    fn head(&self, under: usize, on: &[usize]) -> Option<usize> {
+        let mut texts = on.iter().filter(|&&at| self.things[at].words);
+        let own = *texts.next().filter(|_| texts.next().is_none())?;
+        let [below, head] = [under, own].map(|at| &self.things[at]);
+        (below.words && contradicts(below.letters, head.letters, self.size)).then_some(own)
+    }
+
     /// The order of all things, each followed by what lies on it.
     fn flat(&mut self) -> Read<Vec<usize>> {
         let mut order = Vec::with_capacity(self.things.len());
@@ -392,8 +435,14 @@ impl Slide<'_> {
             let Some(node) = todo.pop() else {
                 return Ok(order);
             };
-            order.push(node);
             on = std::mem::take(&mut self.on[node]);
+            if let Some(head) = self.head(node, &on) {
+                on.retain(|&at| at != head);
+                self.on[node] = std::mem::take(&mut on);
+                todo.extend([node, head]);
+            } else {
+                order.push(node);
+            }
         }
     }
 
@@ -614,6 +663,8 @@ mod tests {
         Thing {
             frame,
             seen: frame,
+            letters: frame,
+            framed: false,
             words: true,
             picture: false,
             title: false,
@@ -667,6 +718,29 @@ mod tests {
         assert_eq!(ask(&[head, below]), Frames::Agree);
         assert_eq!(ask(&[body, head]), Frames::Touch);
         assert_eq!(ask(&[below, head]), Frames::Contradict);
+    }
+
+    #[test]
+    fn a_text_on_another_one_is_read_by_the_letters_of_both() {
+        // A box whose letters stand in its lower right part.
+        let mut held = text([50.0, 200.0, 900.0, 300.0]);
+        (held.framed, held.letters) = (true, [250.0, 330.0, 950.0, 500.0]);
+        let head = text([80.0, 180.0, 400.0, 60.0]);
+        let number = text([60.0, 340.0, 100.0, 60.0]);
+        for first in [head, number] {
+            assert_eq!(order(&[held, first]), Some(vec![1, 0]));
+            assert_eq!(order(&[first, held]), None);
+        }
+        // Several texts are what the box holds, and its letters are their head.
+        let beside = text([500.0, 220.0, 400.0, 60.0]);
+        assert_eq!(order(&[held, head, beside]), None);
+        assert_eq!(order(&[head, beside, held]), None);
+        // Letters below those of the box.
+        held.letters = [50.0, 200.0, 950.0, 260.0];
+        assert_eq!(order(&[held, number]), None);
+        // What lies apart is as the frames say.
+        let above = text([50.0, 20.0, 900.0, 60.0]);
+        assert_eq!(order(&[held, number, above]), Some(vec![2, 0, 1]));
     }
 
     #[test]

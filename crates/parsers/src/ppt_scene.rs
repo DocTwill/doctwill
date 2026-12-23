@@ -581,6 +581,8 @@ impl Stage<'_> {
         Some(Thing {
             frame,
             seen: frame,
+            letters: frame,
+            framed: false,
             words,
             picture: object || !words,
             title: texts.iter().any(|text| text.title() && text.says()),
