@@ -5,7 +5,7 @@ use crate::tree::Node;
 use crate::visibility::{flagged, truth};
 use crate::{
     services::Session,
-    without_text::{Shows, WithoutText, silent},
+    without_text::{Shows, WithoutText, described, only_pictures, silent},
 };
 use doctwill_core::{Builder, Result, Source};
 use office_oxide::ir::{Element, HeaderFooter, Section};
@@ -93,14 +93,16 @@ impl Silent {
             return Ok(());
         }
         // The headers and footers of a Word document are read with its sections.
-        let content = &out.doc.content;
-        let body = out
-            .doc
-            .blocks
-            .iter()
-            .filter(|b| !matches!(b.source, Source::Header { .. } | Source::Footer { .. }))
-            .all(|b| silent(content.get(b.start..b.end).unwrap_or_default()));
-        if !body {
+        let doc = &out.doc;
+        let text = |b| doc.block_text(b).unwrap_or_default();
+        let body = (doc.blocks.iter())
+            .filter(|b| !matches!(b.source, Source::Header { .. } | Source::Footer { .. }));
+        if !body.clone().all(|b| silent(text(b))) {
+            // What somebody wrote about a picture shows on no page.
+            if self.pictures && described(body.map(text), &writer.said) {
+                let whole = described(doc.blocks.iter().map(text), &writer.said);
+                only_pictures(out, !whole, ocr);
+            }
             return Ok(());
         }
         // A letterhead or a form can keep all of its text in the margins.
@@ -109,11 +111,11 @@ impl Silent {
                 render(out, session, writer, element, Source::Document)?;
             }
         }
-        if !silent(&out.doc.content) {
+        let whole = silent(&out.doc.content);
+        if self.pictures {
+            only_pictures(out, !whole, ocr);
+        } else if !whole {
             out.warn("The body of the document has no text, only its headers and footers.".into());
-        } else if self.pictures {
-            let hint = if ocr { " OCR may be required." } else { "" };
-            out.warn(format!("No text in the document: only pictures.{hint}"));
         }
         Ok(())
     }
