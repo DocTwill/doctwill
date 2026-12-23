@@ -7,12 +7,15 @@ use super::{
     spreadsheet::area,
 };
 use calamine::Dimensions;
-use doctwill_core::marks;
+use doctwill_core::{is_amount, marks};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, hash_map::Entry},
+};
 
 /// A link can cover whole columns. One over more cells than that stands at the first of them alone.
 const CELLS: u64 = 10_000;
@@ -23,6 +26,8 @@ const ALL: u64 = 1_000_000;
 #[derive(Default)]
 pub(super) struct Links {
     cells: HashMap<(u32, u32), usize>,
+    /// Some can be [`local`](folders::local). To find out takes long, and most links of a table of
+    /// statistics stand on amounts, which show no address.
     addresses: Vec<String>,
 }
 
@@ -36,18 +41,18 @@ impl Links {
         }
         let mut addresses = HashMap::new();
         elements(relations, "Relationship", |tag| {
-            let outside = value(tag, "TargetMode").is_some_and(|mode| mode == "External");
-            if let (true, Some(id), Some(address)) =
-                (outside, value(tag, "Id"), value(tag, "Target"))
-            {
+            let [mode, id, address] = values(tag, ["TargetMode", "Id", "Target"]);
+            let outside = mode.is_some_and(|mode| mode == "External");
+            if let (true, Some(id), Some(address)) = (outside, id, address) {
                 addresses.insert(id, address);
             }
         });
         elements(rest, "hyperlink", |tag| {
-            let address = value(tag, "id").and_then(|id| addresses.get(&id));
-            let area = value(tag, "ref").and_then(|place| area(&place));
+            let [id, place, location] = values(tag, ["id", "ref", "location"]);
+            let address = id.and_then(|id| addresses.get(&id));
+            let area = place.and_then(|place| area(&place));
             if let (Some(area), Some(address)) = (area, address) {
-                match value(tag, "location").filter(|place| !place.is_empty()) {
+                match location.filter(|place| !place.is_empty()) {
                     Some(place) if !address.contains('#') => {
                         links.add(area, &format!("{address}#{place}"));
                     }
@@ -61,7 +66,7 @@ impl Links {
     /// Adds a link on an area of cells. A place in the workbook itself leads nowhere from its text, and so
     /// does a file on the computer of its author, whose folders often name a person.
     pub fn add(&mut self, area: Dimensions, address: &str) {
-        let Some(address) = target(address).filter(|address| !folders::local(address)) else {
+        let Some(address) = target(address) else {
             return;
         };
         let ((top, left), (bottom, right)) = (area.start, area.end);
@@ -72,11 +77,22 @@ impl Links {
             false => (bottom, right),
         };
         let link = self.addresses.len();
-        self.addresses.push(address);
+        let own = std::cell::LazyCell::new(|| folders::local(&address));
         for row in top..=bottom {
-            self.cells
-                .extend((left..=right).map(|column| ((row, column), link)));
+            for column in left..=right {
+                match self.cells.entry((row, column)) {
+                    Entry::Vacant(cell) => {
+                        cell.insert(link);
+                    }
+                    // A link that shows stays under one that does not.
+                    Entry::Occupied(mut cell) if !*own => {
+                        cell.insert(link);
+                    }
+                    Entry::Occupied(_) => {}
+                }
+            }
         }
+        self.addresses.push(address);
     }
 
     /// Adds the link that a formula makes, `HYPERLINK("https://example.org", "words")`, where it names the
@@ -93,7 +109,9 @@ impl Links {
 
     /// Gives the link of a cell to the one that shows its value.
     pub fn follow(&mut self, from: (u32, u32), to: (u32, u32)) {
-        if let Some(&link) = self.cells.get(&from) {
+        if let Some(&link) = self.cells.get(&from)
+            && !folders::local(&self.addresses[link])
+        {
             self.cells.insert(to, link);
         }
     }
@@ -104,10 +122,15 @@ impl Links {
         let Some(address) = self.cells.get(&cell).map(|&link| &self.addresses[link]) else {
             return text;
         };
+        // The writer of a table takes the address off an amount.
+        if is_amount(&marks::words(&text), false) {
+            return text;
+        }
         let start = text.len() - text.trim_start().len();
         let words = text[start..].lines().next().unwrap_or_default().trim_end();
         let end = start + words.len();
-        if words.is_empty() || evident(words, 0..words.len(), address) || holds(&text, address) {
+        let shown = || evident(words, 0..words.len(), address) || holds(&text, address);
+        if words.is_empty() || shown() || folders::local(address) {
             return text;
         }
         let mut out = String::with_capacity(text.len() + address.len() + 16);
@@ -131,7 +154,10 @@ fn holds(text: &str, address: &str) -> bool {
             .next()
             .is_none_or(|sign| sign.is_whitespace() || ",;)>\"'".contains(sign))
     };
-    address.contains("://") && !bare.is_empty() && text.match_indices(bare).any(|(at, _)| ends(at))
+    // Most cells are shorter than their address, and to get ready for a search takes longer than that.
+    (1..=text.len()).contains(&bare.len())
+        && address.contains("://")
+        && text.match_indices(bare).any(|(at, _)| ends(at))
 }
 
 /// Whether the part of a worksheet behind its cells has links
@@ -155,12 +181,19 @@ fn elements(xml: &str, name: &str, mut give: impl FnMut(&BytesStart<'_>)) {
     }
 }
 
-/// The value of an attribute by its name without a prefix
-fn value(tag: &BytesStart<'_>, name: &str) -> Option<String> {
-    let mut attributes = tag.attributes().flatten();
-    let found = attributes.find(|attribute| attribute.key.local_name().as_ref() == name)?;
-    let text = quick_xml::escape::unescape(&found.value).ok()?;
-    Some(text.into_owned())
+/// The values of attributes by their names without a prefix, the first one of each name. A sheet can have
+/// tens of thousands of links, so the attributes of a tag are read once for all names.
+fn values<const N: usize>(tag: &BytesStart<'_>, names: [&str; N]) -> [Option<String>; N] {
+    let mut found = [const { None::<Option<String>> }; N];
+    for attribute in tag.attributes().flatten() {
+        let own = attribute.key.local_name();
+        let at = names.iter().position(|name| own.as_ref() == *name);
+        if let Some(value @ None) = at.map(|at| &mut found[at]) {
+            let text = quick_xml::escape::unescape(&attribute.value).ok();
+            *value = Some(text.map(Cow::into_owned));
+        }
+    }
+    found.map(Option::flatten)
 }
 
 /// The address in a formula that begins with it as a text of its own
@@ -217,6 +250,38 @@ mod tests {
             ("ÄÖÜÄÖÜ(1)", None),
         ] {
             assert_eq!(stated(formula).as_deref(), address, "{formula}");
+        }
+    }
+
+    #[test]
+    fn a_local_link_never_shows_and_an_amount_has_none() {
+        let area = |row| Dimensions {
+            start: (row, 1),
+            end: (row, 1),
+        };
+        let shown = |links: &Links, row, text: &str| links.on((row, 1), text.into());
+        let has = |links: &Links, row| shown(links, row, "Bolt").contains("](https://a.org/x)");
+        let mut links = Links::default();
+        links.add(area(1), "https://a.org/x");
+        for local in [
+            r"C:\Users\jane\list.xls",
+            "https://firm-my.sharepoint.com/personal/jane_doe/list.xls",
+        ] {
+            // Neither over a link that shows nor alone, nor from a cell that is covered
+            links.add(area(1), local);
+            links.add(area(2), local);
+            links.follow((2, 1), (1, 1));
+            links.follow((2, 1), (3, 1));
+            assert!(has(&links, 1), "{local}");
+            assert_eq!([2, 3].map(|row| shown(&links, row, "Bolt")), ["Bolt"; 2]);
+        }
+        links.add(area(2), "https://a.org/x");
+        assert!(has(&links, 2));
+        for amount in ["1,234", " -5 % ", "–", "12.5"] {
+            assert_eq!(shown(&links, 1, amount), amount);
+        }
+        for text in ["2024", "007", "12 bolts"] {
+            assert_ne!(shown(&links, 1, text), text);
         }
     }
 

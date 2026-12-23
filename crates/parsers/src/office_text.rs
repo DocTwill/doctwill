@@ -1093,7 +1093,13 @@ fn write(pieces: &[Piece]) -> String {
 /// slide jumps lead nowhere in extracted text, and a scheme which runs code is
 /// never repeated.
 pub(crate) fn target(url: &str) -> Option<String> {
-    let url: String = url.trim().chars().filter(|c| !c.is_control()).collect();
+    let url = url.trim();
+    // The control characters beyond ASCII begin with the last one of these bytes.
+    let controls = url.bytes().any(|b| b < b' ' || matches!(b, 0x7f | 0xc2));
+    let url: String = match controls {
+        true => url.chars().filter(|c| !c.is_control()).collect(),
+        false => url.into(),
+    };
     if url.is_empty() || url.starts_with('#') {
         return None;
     }
