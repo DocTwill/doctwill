@@ -1,0 +1,185 @@
+"""The first page of a paper with a side column.
+
+The title and the authors stand over the full width, the text at the right, and a
+narrow column at the left tells how to cite the paper and when it came in. The page
+is read from the title over the authors to the end of the text, and the side column
+comes last. What stands left of the text above it is no side column.
+"""
+
+import re
+
+import pytest
+from test_pdf_raised import BODY, body, read, runs, up
+from test_pdf_scripts import w
+
+SIDE = [
+    b"Citation: One, A.; Two, B.",
+    b"Received: 1 May 2020",
+    b"Accepted: 2 June 2020",
+    b"Published: 3 July 2020",
+    b"Copyright: the authors",
+    b"Licensee: a publisher",
+]
+TITLE = b"A paper about the water of small rivers and the lakes"
+
+
+def words(k):
+    return b"line %d says what the water did there on one more day of the year" % k
+
+
+def column(x, y, lines, size=9, step=13):
+    return [runs(x, y - step * k, (line, size, 0)) for k, line in enumerate(lines)]
+
+
+def paper(*head, space=45):
+    """`head` stands above the text, which begins `space` points right of the side column."""
+    edge = 36 + max(w(line, 8) for line in SIDE) + space
+    text = [runs(edge, 640 - 17 * k, body(words(k))) for k in range(26)]
+    return [*head, *text, *column(36, 560, SIDE, size=8, step=40)]
+
+
+def in_order(text, parts):
+    places = [text.find(part) for part in parts]
+    return -1 not in places and places == sorted(places)
+
+
+@pytest.mark.parametrize("space", [45, 12, 7])
+def test_the_numbers_of_authors_stay_at_their_names(tmp_path, space):
+    names = [body(b"Anna One"), up(b"1"), body(b", Berta Two"), up(b"2"), body(b", Clara Three"), up(b"1,2")]
+    head = [
+        runs(36, 740, (TITLE, 16, 0)),
+        runs(36, 700, *names, body(b" and Dora Four"), up(b"2")),
+    ]
+    text = read(tmp_path, *paper(*head, space=space))
+    names = "Anna One<sup>1</sup>, Berta Two<sup>2</sup>, Clara Three<sup>1,2</sup> and Dora Four<sup>2</sup>"
+    assert names in text, text
+    order = ["A paper", "Anna", "line 0 says", "line 25 says", *(line.decode() for line in SIDE)]
+    assert in_order(text, order), text
+
+
+def test_short_lines_above_the_text_belong_to_the_title(tmp_path):
+    head = [
+        runs(36, 770, (b"Research Article", 10, 0)),
+        runs(36, 740, (TITLE, 18, 0)),
+        runs(36, 718, (b"in the hills", 18, 0)),
+        runs(
+            36,
+            690,
+            body(b"Anna One of the Institute for the Water of the Hills and the Rivers and Berta Two"),
+        ),
+        runs(36, 675, body(b"of the Lakes")),
+    ]
+    text = read(tmp_path, *paper(*head)).replace("#", "").replace("*", "")
+    order = [
+        "Research Article",
+        "the lakes in the hills",
+        "Berta Two of the Lakes",
+        "line 0 says",
+        "line 25",
+        "Citation",
+    ]
+    assert in_order(text, order), text
+
+
+def test_a_label_beside_the_title_is_no_part_of_it(tmp_path):
+    """It has letters of its own size, and a blank between words is no wider than a
+    third of their size."""
+    head = [
+        runs(122, 740, (b"OPEN", 16, 0)),
+        runs(180, 740, (b"A paper about the water of", 24, 0)),
+        runs(180, 712, (b"small rivers and lakes", 24, 0)),
+        runs(180, 690, body(b"Anna One and Berta Two")),
+    ]
+    text = read(tmp_path, *paper(*head)).replace("#", "").replace("*", "")
+    assert in_order(
+        text, ["A paper about the water of small rivers and lakes", "Anna One", "line 25", "OPEN"]
+    ), text
+
+
+FIRST = [
+    b"The study was received well and",
+    b"it was published in the spring.",
+    b"More about it stands in the book",
+    b"that came out in the year after.",
+    b"Its first part tells of the lakes",
+    b"and its second one of the rivers.",
+]
+
+
+def numbered(*lines):
+    return [b"number %d of the lines that fill" % k for k in range(*lines)]
+
+
+def test_columns_of_text_are_no_side_column(tmp_path):
+    """The first of them has words that a side column has too, and the last one is
+    short, so most lines begin at the second one."""
+    left, middle, right = FIRST + numbered(34), numbered(34, 79), numbered(79, 107)
+    page = [*column(36, 734, left), *column(216, 734, middle), *column(396, 734, right)]
+    text = read(tmp_path, *page)
+    order = [
+        "The study",
+        "one of the rivers.",
+        "number 0 of",
+        "number 33 of",
+        "number 34 of",
+        "number 78 of",
+        "number 79 of",
+    ]
+    assert in_order(text, order), text
+
+
+def test_a_side_column_beside_a_text_in_columns(tmp_path):
+    """The text is read in its columns, and what stands above them line by line: the
+    spaces behind the names, one below the other, are no space between columns."""
+    names = [b"Anna Catharina de One", b"Bertram William Two", b"Cora Elisabeth Six", b"Dorothea von der Ten"]
+    authors = [[body(name), up(b"1"), (names[k - 1], BODY, 0, 12), up(b"2")] for k, name in enumerate(names)]
+    head = [
+        *column(170, 740, [TITLE[:32], TITLE[33:]], size=18, step=22),
+        *[runs(170, 690 - 15 * k, *line) for k, line in enumerate(authors)],
+    ]
+    page = [*head, *column(36, 734, SIDE, size=7, step=30)]
+    page += [*column(170, 600, numbered(40)), *column(380, 600, numbered(40, 60))]
+    text = read(tmp_path, *page).replace("#", "").replace("*", "")
+    order = [
+        TITLE.decode(),
+        *(f"{a.decode()}<sup>1</sup>" for a in names),
+        "number 0 of",
+        "number 39 of",
+        "number 40 of",
+    ]
+    assert in_order(text, [*order, "number 59 of", *(line.decode() for line in SIDE)]), text
+    for k, name in enumerate(names):
+        assert f"{name.decode()}<sup>1</sup> {names[k - 1].decode()}<sup>2</sup>" in text, text
+
+
+@pytest.mark.parametrize(
+    ("size", "step", "lines"),
+    [
+        (9, 12, "Dahl MK, Motalleb J, / Nyberg L, Sand M, Sand M, / Nyberg J, Kuhn MK, One M,"),
+        (7, 10, "One J, Motalleb R, Nyberg MK, / Two R, Hansen M, Isgaard L, / Walser M, and Three MK,"),
+        (9, 12, "Kuhn L, Three M, Kuhn J, / Kuhn L, Three R, Hansen R, / Motalleb M, Three R, Hansen R,"),
+    ],
+    ids=["ends", "begins", "same"],
+)
+def test_boxes_behind_the_names_of_a_citation_draw_no_table(tmp_path, size, step, lines):
+    page = []
+    for k, line in enumerate(lines.encode().split(b" / ")):
+        # The lines end at one place, and the boxes of two lines touch each other.
+        x, y = 300 - w(line, size), 600 - step * k
+        for part in re.findall(rb"and|\w+ \w+,", line):
+            if part != b"and":
+                page.append(b"1 g %.2f %.2f %.2f %d re f 0 g" % (x, y - 3, w(part, size), step))
+            page.append(runs(x, y, (part, size, 0)))
+            x += w(part + b" ", size)
+    page += column(100, 700, numbered(6)) + column(100, 500, numbered(6, 12))
+    text = read(tmp_path, *page)
+    assert "|" not in text and "<table" not in text and lines.replace(" /", "") in text, text
+
+
+def test_a_turned_strip_at_the_edge_says_nothing_about_the_columns(tmp_path):
+    strip = b"BT /F1 9 Tf 0 1 -1 0 604 300 Tm (Journal of the Water of the Hills) Tj ET"
+    left, right = FIRST + numbered(40), numbered(40, 92)
+    text = read(tmp_path, strip, *column(36, 740, left), *column(292, 734, right))
+    assert in_order(
+        text, ["The study", "one of the rivers.", "number 39 of", "number 40 of", "number 91 of"]
+    ), text
