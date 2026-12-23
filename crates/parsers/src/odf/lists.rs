@@ -271,6 +271,11 @@ impl<'a> Lists<'a> {
         }
     }
 
+    /// Count the lists of the document from the first one again.
+    pub fn restart(&self) {
+        self.counted.take();
+    }
+
     fn style(&self, name: &'a str) -> Option<Rc<Style>> {
         let mut recent = self.recent.borrow_mut();
         if recent.0 == name {

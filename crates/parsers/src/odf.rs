@@ -18,7 +18,9 @@ use std::ops::Range;
 mod level;
 mod lists;
 mod split;
+mod unstyled;
 use lists::{Lists, Place};
+use unstyled::Is;
 
 pub(super) type Element<'a> = Node<'a, 'a>;
 
@@ -45,6 +47,12 @@ pub(super) fn count(node: Element<'_>, key: &str) -> Result<usize> {
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| invalid("invalid OpenDocument repetition"))
+}
+
+/// The level of a heading, from 1.
+fn level_of(node: Element<'_>) -> u8 {
+    let level = attr(node, "outline-level").and_then(|level| level.parse().ok());
+    level.unwrap_or(1).clamp(1, 6)
 }
 
 /// Sections, fields and paragraphs can be hidden in the file itself, also by a condition.
@@ -1555,6 +1563,7 @@ pub(super) fn parse(
         above: None,
         later: Vec::new(),
         note: None,
+        known: HashMap::new(),
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
@@ -1620,6 +1629,10 @@ pub(super) fn parse(
     let mut seen_margins: HashSet<String> = HashSet::new();
     if let Some(ms) = margin_styles.as_mut() {
         reader.emit_odt_margins(out, ms, &odt_masters, true, &mut seen_margins)?;
+    }
+    if format == Format::Odt {
+        let shared = (!same).then_some(common);
+        reader.known = unstyled::find(body, &reader.styles, tree.root_element(), shared);
     }
     for node in body.children() {
         reader.block(out, node, 0)?;
@@ -1746,6 +1759,8 @@ struct Reader<'a, 's, 'v, 'p> {
     later: Vec<Element<'a>>,
     /// The label of a note whose first paragraph comes next
     note: Option<String>,
+    /// The paragraphs of the body that are something else than the file says
+    known: HashMap<NodeId, Is<'a>>,
 }
 
 /// The labels of notes. The file holds the mark that it shows for each of them.
@@ -2096,13 +2111,35 @@ impl<'a> Reader<'a, '_, '_, '_> {
         if self.margin.is_some() && is_page_number_line(node) {
             return Ok(());
         }
+        // A head or a foot can stand in another file, with the same numbers for its paragraphs.
+        let known = match self.margin {
+            None => self.known.remove(&node.id()),
+            Some(_) => None,
+        };
+        if matches!(known, Some(Is::GoesOn)) {
+            // It was written with the heading above it. Its list still counts it.
+            self.styles.label(node, place);
+            return Ok(());
+        }
         let mut aside = Vec::new();
-        let line = self.styles.paragraph(node, &mut aside, depth, true)?;
+        let mut line = self.styles.paragraph(node, &mut aside, depth, true)?;
         let label = (!line.hidden)
             .then(|| self.styles.label(node, place))
             .flatten();
+        let mut level = (tag(node) == "h" && self.margin.is_none()).then(|| level_of(node));
+        match known {
+            Some(Is::Heading(own, next)) => {
+                level = Some(own);
+                for node in next {
+                    let next = self.styles.paragraph(node, &mut aside, depth, true)?;
+                    line.text.push('\n');
+                    line.text.push_str(&next.text);
+                }
+            }
+            Some(_) => level = None,
+            None => {}
+        }
         let text = line.text.trim();
-        let heading = tag(node) == "h" && self.margin.is_none();
         match place {
             _ if text.is_empty() => (),
             _ if self.note.is_some() => {
@@ -2112,28 +2149,24 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 let source = self.source(out);
                 out.prose(&text, Kind::Text, source, None)?;
             }
-            Some(place) if !heading => self.entry(out, place, label.as_deref(), text)?,
-            _ if heading => {
-                let source = self.source(out);
-                let level = attr(node, "outline-level")
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(1)
-                    .clamp(1, 6);
-                let text = text.replace('\n', " ");
-                let label = label.filter(|label| label != "-");
-                let label = label.map_or(String::new(), |label| format!("{label} "));
-                let hashes = "#".repeat(level as usize) + " ";
-                let text = marks::own(&hashes) + &marks::own(&label) + &text;
-                out.prose(&text, Kind::Heading, source, Some(level))?;
-            }
+            Some(place) if level.is_none() => self.entry(out, place, label.as_deref(), text)?,
             _ => {
                 let source = self.source(out);
-                let kind = if self.margin.is_none() && line.is_caption() {
-                    Kind::Caption
+                let body = self.margin.is_none();
+                let shown = label.filter(|label| level.map_or(body, |_| label != "-"));
+                let label = shown.map_or(String::new(), |label| marks::own(&format!("{label} ")));
+                if let Some(level) = level {
+                    let hashes = "#".repeat(level as usize) + " ";
+                    let text = marks::own(&hashes) + &label + &text.replace('\n', " ");
+                    out.prose(&text, Kind::Heading, source, Some(level))?;
                 } else {
-                    Kind::Text
-                };
-                out.prose(&breaks(text), kind, source, None)?;
+                    let kind = if self.margin.is_none() && line.is_caption() {
+                        Kind::Caption
+                    } else {
+                        Kind::Text
+                    };
+                    out.prose(&(label + &breaks(text)), kind, source, None)?;
+                }
             }
         }
         for node in aside {

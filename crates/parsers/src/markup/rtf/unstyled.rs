@@ -191,15 +191,8 @@ impl Lines {
             }
         }
         let mut texts = looks::texts(&lines);
-        let title = |own: &Option<&Kept>| own.is_some_and(|kept| kept.place.title);
-        let mut first = 0;
-        for row in places.chunk_by(|(_, one), (_, two)| title(one) && title(two)) {
-            let end = first + row.len();
-            if row.len() > looks::TITLES {
-                texts.extend(first..end);
-            }
-            first = end;
-        }
+        let title = |at: usize| places[at].1.is_some_and(|kept| kept.place.title);
+        texts.extend(looks::forms(places.len(), title));
         for line in texts {
             let (at, Some(kept)) = places[line] else {
                 continue;

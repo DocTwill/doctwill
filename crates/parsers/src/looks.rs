@@ -773,6 +773,14 @@ struct Page<'a> {
 /// large type, such as a form.
 pub(crate) const TITLES: usize = 4;
 
+/// Which lines in that style are text, by how many of them stand in a row.
+pub(crate) fn forms(lines: usize, title: impl Fn(usize) -> bool) -> Vec<usize> {
+    let titles: Vec<usize> = (0..lines).filter(|at| title(*at)).collect();
+    let rows = titles.chunk_by(|above, below| above + 1 == *below);
+    let long = rows.filter(|row| row.len() > TITLES);
+    long.flatten().copied().collect()
+}
+
 /// A stated heading with more words than this is text. Titles of laws, of data and of questions in
 /// a survey reach 40 words, and beyond that nothing but text was found.
 const STATED: usize = 40;
