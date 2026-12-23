@@ -207,6 +207,8 @@ struct Block {
     title: bool,
     /// Its level as a heading of the view, 1 for the largest one, or 0.
     level: usize,
+    /// It can be one: a title, or a text all in bold letters, that ends without a stop.
+    names: bool,
     /// Its text ends within a sentence.
     open: bool,
     /// Its text begins with a small letter.
@@ -231,10 +233,20 @@ impl Block {
             heads.get(&letters(text)).copied().unwrap_or_default()
         };
         let last = text.trim_end().chars().next_back();
+        let title = title || level > 0;
+        let bold = text
+            .trim_end()
+            .strip_prefix("**")
+            .and_then(|text| text.strip_suffix("**"));
+        let name = bold
+            .filter(|text| !text.contains("**"))
+            .or(title.then_some(text));
         Self {
             rect: part.rect,
-            title: title || level > 0,
+            title,
             level,
+            names: name
+                .is_some_and(|name| !name.trim_end().ends_with(['.', ',', ';', ':', '?', '!'])),
             open: last.is_some_and(|c| c.is_letter_or_digit() || ",-‐‑–—".contains(c)),
             small: (text.chars().find(|c| c.is_letter_or_digit())).is_some_and(char::is_lowercase),
             known: true,
@@ -507,7 +519,8 @@ fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
 /// texts beside each other, as on two pages of a book, if nothing goes across both of them. Columns of
 /// running text above a border are one text, which goes on from the foot of one column at the head of the
 /// next: two texts beside each other, as of a law in two languages, only have their paragraphs at the same
-/// heights. And no border parts a line from the next one if the sentence goes on there.
+/// heights. And no border parts a line from the next one if the sentence goes on there. A title at the foot
+/// of a column goes below the border, to its text.
 fn floors(blocks: &[Block], page: &Page) -> Vec<usize> {
     let all: Vec<&Block> = blocks.iter().collect();
     let Some(middle) = middle(blocks, page) else {
@@ -686,7 +699,41 @@ fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
     }
     let borders: Vec<f32> = borders.iter().map(|n| top(&tops[*n])).collect();
     let floor = |b: &&Block| borders.partition_point(|border| *border >= b.top());
-    blocks.iter().map(floor).collect()
+    let mut floors: Vec<usize> = blocks.iter().map(floor).collect();
+    if !borders.is_empty() {
+        headed(blocks, &mut floors, body);
+    }
+    floors
+}
+
+/// Puts a title that is the last line of its column above a border below that border, where its column goes
+/// on: no column ends with a title, but a picture can stand between it and its text. It has running text
+/// above it and below it, and another column beside it. The name of an author has none above it.
+fn headed(blocks: &[&Block], floors: &mut [usize], body: f32) {
+    let running = |b: &Block| b.rect.height >= SHORT * body;
+    let last = |&i: &usize| {
+        let title = blocks[i];
+        let on = |floor: usize| {
+            let others = blocks.iter().zip(&*floors).enumerate();
+            others
+                .filter(move |(j, (_, at))| *j != i && **at == floor)
+                .map(|(_, (b, _))| *b)
+        };
+        let own = |b: &&Block| b.rect.x + body < title.right() && title.rect.x + body < b.right();
+        let floor = floors[i];
+        on(floor).any(|b| !own(&b))
+            && on(floor).filter(own).any(running)
+            && on(floor)
+                .filter(own)
+                .all(|b| b.rect.y + body / 2. >= title.top())
+            && on(floor + 1).any(|b| running(b) && (b.rect.x - title.rect.x).abs() < body)
+    };
+    let titles = (0..blocks.len()).filter(|i| {
+        let b = blocks[*i];
+        b.names && b.rect.height <= 1.6 * body
+    });
+    let titles: Vec<usize> = titles.take(LOWEST).filter(last).collect();
+    titles.into_iter().for_each(|i| floors[i] += 1);
 }
 
 /// Whether each part is a single line at the head or the foot of the page, above or below all of its text.
@@ -886,6 +933,7 @@ mod tests {
             rect,
             title: false,
             level: 0,
+            names: false,
             open: false,
             small: false,
             known: true,
@@ -1026,6 +1074,22 @@ mod tests {
             };
             assert_eq!(floors(&page, &ruled), line);
         }
+        // A title at the foot of the left column, and a picture between it and its text.
+        let mut sheet = of(&[
+            (92., 673., 414., 22.),
+            (63., 547., 218., 100.),
+            (63., 408., 218., 125.),
+            (317., 421., 218., 226.),
+            (63., 383., 45., 11.),
+            (63., 117., 218., 125.),
+            (317., 92., 218., 150.),
+        ]);
+        assert_eq!(floors(&sheet, &at(11., 792.)), [0, 0, 0, 0, 0, 1, 1]);
+        sheet[4].names = true;
+        assert_eq!(floors(&sheet, &at(11., 792.)), [0, 0, 0, 0, 1, 1, 1]);
+        // The last line of a head with two authors is the name of one of them.
+        sheet.drain(1..3);
+        assert_eq!(floors(&sheet, &at(11., 792.)), [0, 0, 0, 1, 1]);
         // The lines of a caption beside the running head of the page.
         let mut caption = of(&[
             (521., 800., 23., 8.),
