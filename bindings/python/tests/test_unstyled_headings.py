@@ -99,7 +99,7 @@ def test_numbers_below_the_same_number_have_one_level():
 
 
 def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
-    styles = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    styles = style("H", 0, BOLD + '<w:sz w:val="40"/>')
     rows = [
         ("Quay", "", '<w:pStyle w:val="H"/>'),
         ("Cranes", ITALIC + BOLD),
@@ -115,6 +115,9 @@ def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
         "## Piles",
         "### Wood",
     ]
+    # A style that looks like the text says nothing about what stands above what.
+    found = depths(*rows, styles=style("H", 0, ""))
+    assert found == {"Quay": 1, "Cranes": 1, "Piles": 1, "Wood": 2}
 
 
 def style(name, level, look, place=""):
@@ -134,6 +137,55 @@ BLACK = '<w:color w:val="000000"/>'
 STYLES = style("Large", 0, BOLD + LARGE) + style("Blue", 1, BOLD + BLUE) + style("Plain", 2, ITALIC + BOLD)
 
 
+LARGER, MIDDLE, GREEN = '<w:sz w:val="40"/>', '<w:sz w:val="28"/>', '<w:color w:val="00AA00"/>'
+
+
+def test_a_chapter_that_is_set_by_hand_stands_above_the_sections_of_the_last_one():
+    rows = [
+        ("Quay", "", '<w:pStyle w:val="Large"/>'),
+        ("Piles", "", '<w:pStyle w:val="Blue"/>'),
+        ("Wood", "", '<w:pStyle w:val="Plain"/>'),
+        # As loud as those of level 2, louder than they are, and louder than all
+        ("Hooks", BOLD + GREEN),
+        ("Cranes", BOLD + MIDDLE),
+        ("Ropes", "", '<w:pStyle w:val="Plain"/>'),
+        ("Roads", BOLD + LARGER),
+        # Quieter than all that stand above it
+        ("Gates", "", '<w:pStyle w:val="Blue"/>'),
+        ("Lamps", UNDERLINED),
+    ]
+    found = depths(*[part for row in rows for part in (row, TEXT)], styles=STYLES)
+    assert found == {
+        "Quay": 1,
+        "Piles": 2,
+        "Wood": 3,
+        "Hooks": 2,
+        "Cranes": 2,
+        "Ropes": 3,
+        "Roads": 1,
+        "Gates": 2,
+        "Lamps": 3,
+    }
+
+
+def test_the_sections_of_a_chapter_that_is_set_by_hand_stand_below_it():
+    """A style for headings that serves for a letterhead says little about the chapters."""
+    office = ("Harbour office", "", '<w:pStyle w:val="Note"/>')
+    rows = [("RESULTS", BOLD + LARGE), ("Piles", BOLD), ("Cranes", BOLD), ("SOURCES", BOLD + LARGE)]
+    found = depths(office, *[part for row in rows for part in (row, TEXT)], styles=style("Note", 0, ""))
+    assert found == {"Harbour office": 1, "RESULTS": 1, "Piles": 2, "Cranes": 2, "SOURCES": 1}
+
+
+def test_what_stands_between_two_numbers_belongs_to_the_first():
+    names = ["1. Quay", "Questions", "2. Piles", "Answers", "Stage 3: Cranes", "3. Roads", "Sources"]
+    found = depths(*[part for name in names for part in ((name, BOLD), TEXT)])
+    # The last one has no number behind it, and `Stage 3` counts by itself.
+    assert found == dict.fromkeys(names, 1) | {"Questions": 2, "Answers": 2}
+    deep = ["1. Quay", "1.1 Wood", "Questions", "1.2 Iron", "Answers"]
+    found = depths(*[part for name in deep for part in ((name, BOLD), TEXT)])
+    assert (found["1.1 Wood"], found["Questions"], found["1.2 Iron"]) == (2, 3, 2)
+
+
 def test_a_line_that_looks_like_the_headings_of_a_style_has_their_level():
     """An author who does not know the style copies its look."""
     rows = [
@@ -146,8 +198,8 @@ def test_a_line_that_looks_like_the_headings_of_a_style_has_their_level():
         ("Gates", BOLD),
     ]
     found = depths(*[part for row in rows for part in (row, TEXT)], styles=STYLES)
-    # What looks like none of them stands below the last one that the file states.
-    assert found == {"Quay": 1, "Piles": 2, "Wood": 3, "Iron": 3, "Cranes": 2, "Roads": 1, "Gates": 4}
+    # What looks like none of them stands beside the last one that is as loud.
+    assert found == {"Quay": 1, "Piles": 2, "Wood": 3, "Iron": 3, "Cranes": 2, "Roads": 1, "Gates": 2}
 
 
 @pytest.mark.parametrize("last", [("Harbour board", "", '<w:pStyle w:val="Large"/>'), None])
@@ -265,9 +317,9 @@ def test_a_heading_right_above_a_row_of_numbers_names_the_row():
     rows = ["1. Piles", TEXT, "2. Cranes", "A. Ropes", TEXT, "B. Hooks", TEXT, "3. Roads", "C. Gates", TEXT]
     numbers, letters = ("1. Piles", "2. Cranes", "3. Roads"), ("A. Ropes", "B. Hooks", "C. Gates")
     assert found(*rows) == dict.fromkeys(numbers, 1) | dict.fromkeys(letters, 2)
-    # Nobody can say whether `Roads` stands beside `Harbour` or below `1. Piles`.
+    # `Roads` stands below `1. Piles`, since the row goes on behind it.
     rows = ["Harbour", "1. Piles", TEXT, "Roads", TEXT, "2. Cranes", MORE]
-    assert set(found(*rows).values()) == {1}
+    assert found(*rows) == {"Harbour": 1, "1. Piles": 1, "Roads": 2, "2. Cranes": 1}
     # A row that begins elsewhere, and one below a text
     assert set(found("None", "4. Piles", TEXT, "5. Cranes", MORE).values()) == {1}
     assert set(found("Survey", TEXT, "1. Piles", TEXT, "2. Cranes", MORE).values()) == {1}
