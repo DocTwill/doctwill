@@ -2528,6 +2528,41 @@ fn is_citation_context(
     prev_is_superscript || next_is_superscript
 }
 
+/// Whether glyphs show by a thin line along their edges: they are not filled, or in white.
+///
+/// Added by DocTwill.
+fn is_outlined(state: &GraphicsState, size: f32) -> bool {
+    let is_white = |(red, green, blue): (f32, f32, f32)| red.min(green).min(blue) > 0.95;
+    let is_open = match state.render_mode {
+        1 | 5 => true,
+        2 | 6 => is_white(state.fill_color_rgb) && !is_white(state.stroke_color_rgb),
+        _ => false,
+    };
+    let scale = (state.ctm.a * state.ctm.d - state.ctm.b * state.ctm.c)
+        .abs()
+        .sqrt();
+    is_open && state.line_width * scale < size / 10.0
+}
+
+/// The sign that a filled one becomes when only its edges show.
+///
+/// Added by DocTwill.
+fn without_fill(sign: char) -> char {
+    match sign {
+        '■' => '□',
+        '▪' => '▫',
+        '◼' => '◻',
+        '●' => '○',
+        '◆' => '◇',
+        '▲' => '△',
+        '▶' => '▷',
+        '▼' => '▽',
+        '◀' => '◁',
+        '★' => '☆',
+        _ => sign,
+    }
+}
+
 /// Buffer for accumulating text from TJ array elements into a single span.
 ///
 /// Per PDF Spec ISO 32000-1:2008, Section 9.4.4 NOTE 6:
@@ -2581,6 +2616,8 @@ struct TjBuffer {
     /// Cached font reference — avoids per-Tj HashMap lookup in append.
     /// Set once at buffer creation, never changes (font change flushes buffer).
     cached_font: Option<PageFont>,
+    /// Whether only the edges of the glyphs show, so that a filled box is an empty one.
+    outlined: bool,
     /// Pre-computed effective font size (CTM × text_matrix scaling × font_size).
     /// Computed once at buffer creation to avoid matrix multiply + sqrt per flush.
     effective_font_size: f32,
@@ -3068,6 +3105,7 @@ impl TjBuffer {
             mcid,
             accumulated_width: 0.0,
             cached_font,
+            outlined: is_outlined(state, effective_font_size),
             effective_font_size,
             font_weight,
             is_italic,
@@ -3194,7 +3232,10 @@ impl TjBuffer {
             attach_marks, logical_run, lone_word, presentation, rtl_letter, stands_still,
             visual_order,
         };
-        let text = std::mem::take(&mut self.unicode);
+        let mut text = std::mem::take(&mut self.unicode);
+        if self.outlined {
+            text = text.chars().map(without_fill).collect();
+        }
         if self.leftward {
             return (text, true, false);
         }
@@ -9348,6 +9389,10 @@ impl<'doc> TextExtractor<'doc> {
                     self.flush_tj_span_buffer()?;
                 }
                 self.state_stack.current_mut().text_rise = rise;
+            }
+            // Modified by DocTwill: the edges of a glyph can be so thick that they fill it.
+            Operator::SetLineWidth { width } => {
+                self.state_stack.current_mut().line_width = width;
             }
             Operator::Tr { render } => {
                 if self.state_stack.current().render_mode != render {

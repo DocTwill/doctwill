@@ -92,8 +92,9 @@ def test_a_sign_between_words_is_the_one_that_the_page_shows(tmp_path: Path, fon
     assert f"the first shelf {sign} the second shelf" in text
 
 
-def by_place(path, font, places, place, told):
-    """A sign between words, by the place of its glyph in a program with so many. `told` is the table of letters."""
+def by_place(path, font, places, place, told, look=b"", shown=None, widths=b""):
+    """A sign between words, or in what else is `shown`, by the place of its glyph in a program with so many. `told` is the
+    table of letters, and `look` how the sign is drawn."""
     name = b"/BaseFont/" + font.encode()
     glyphs = {place: (500, [[(0, 0), (0, 700), (400, 700), (400, 0)]]), places - 1: (500, [])}
     sign = composite(extra=b"/ToUnicode 7 0 R" if told else b"", descriptor=b"/FontDescriptor 8 0 R")
@@ -103,11 +104,12 @@ def by_place(path, font, places, place, told):
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
         b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>",
         4: stream(
-            b"BT 72 700 Td /F 11 Tf (the first shelf ) Tj /S 11 Tf <%04x> Tj /F 11 Tf ( the second) Tj ET"
-            % place
+            shown
+            or b"BT 72 700 Td /F 11 Tf (the first shelf ) Tj /S 11 Tf %s <%04x> Tj 0 Tr 0 g /F 11 Tf ( the second) Tj ET"
+            % (look, place)
         ),
         5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
-        6: b"<</Type/Font" + sign.replace(b"/BaseFont/Orchid", name) + b">>",
+        6: b"<</Type/Font" + sign.replace(b"/BaseFont/Orchid", name).replace(b"/DW", widths + b"/DW") + b">>",
         7: stream(to_unicode(told or b"", width=2)),
         8: b"<</Type/FontDescriptor/FontName/%s/Flags 4/FontFile2 9 0 R>>" % font.encode(),
         9: stream(truetype(glyphs)),
@@ -150,6 +152,22 @@ def test_the_place_of_a_glyph_in_another_font_tells_nothing(tmp_path: Path, font
     doc = by_place(tmp_path, font, places, place, None)
     assert doc.content.split() == ["the", "first", "shelf", "the", "second"]
     assert any("glyph" in warning for warning in doc.warnings)
+
+
+@pytest.mark.parametrize(
+    ("look", "sign"),
+    [
+        (b"", "■"),
+        (b"0.2 w 1 1 1 rg 0 0 0 RG 2 Tr", "□"),
+        (b"0.2 w 1 Tr", "□"),
+        # Filled in a colour, or with edges that fill it.
+        (b"0.2 w 0 0 1 rg 0 0 0 RG 2 Tr", "■"),
+        (b"6 w 1 Tr", "■"),
+    ],
+)
+def test_a_filled_box_that_shows_its_edges_only_is_an_empty_one(tmp_path: Path, look, sign):
+    doc = by_place(tmp_path, "ABCDEF+Wingdings-Regular", 226, 132, None, look)
+    assert doc.content.strip() == f"the first shelf {sign} the second"
 
 
 def test_a_table_of_signs_wins_over_the_place(tmp_path: Path):
