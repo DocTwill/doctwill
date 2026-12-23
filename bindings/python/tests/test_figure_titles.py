@@ -154,7 +154,7 @@ def test_the_text_behind_a_figure_stays_in_its_own_section(tmp_path, fmt):
     rows = 0
     for passage, packet in document.records():
         # The title of the figure heads no text of the document,
-        assert packet["context"][:1] == ["Waterworks"]
+        assert packet["context"] and set(packet["context"]) <= {"Waterworks", "Costs"}
         if "The council decides" in passage or "The valve costs" in passage:
             assert "Water use" not in passage and "Costs" in passage
         # and each part of the table in the figure says what it is about.

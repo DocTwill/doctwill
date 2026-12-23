@@ -809,6 +809,126 @@ def test_the_names_of_one_table_of_a_form_name_no_columns_of_the_next(tmp_path):
     assert of_merged(tmp_path, [*costs, *costs[2:]])[1] == [3]
 
 
+def test_a_long_text_above_figures_is_their_name(tmp_path):
+    parts = "Density (J), heat of the plate (J), width (nm), roughness of the edge (mm), loss (W), depth (m); " * 3
+    names = bold("Pressure (GPa)", parts)
+    assert of_merged(tmp_path, [names, ["61", "3.54 2.68 85.4 1,898 9.9 10/15 200"]])[1] == [1]
+    # Such a text above a few others explains them.
+    assert of_merged(tmp_path, [names, ["61", "The plate was cold."]])[1] == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        ([["Kind", "Ending", "Description"], [("No kinds were registered this year.", 3, 1)]], [1]),
+        # Two texts above one line are a layout, a sum with its source is no name, and neither is a long text.
+        ([["Copyright 2021", "Rewards"], [("Leave the list", 2, 1)]], []),
+        ([["Total", "8", "18"], [("Source: the harbour office", 3, 1)]], []),
+        ([["Home", "News", "Contact"], [("The ferry leaves at noon. " * 12, 3, 1)]], []),
+    ],
+)
+def test_a_table_without_entries_keeps_its_names(tmp_path, rows, header):
+    assert of_merged(tmp_path, [bold(*rows[0]), rows[1]])[1] == header
+
+
+@pytest.mark.parametrize("place", ["", "______________"])
+def test_captions_in_brackets_below_the_places_of_a_form_make_no_names(tmp_path, place):
+    def of(*rows):
+        return of_merged(tmp_path, [bold(*rows[0]), *rows[1:]])[1]
+
+    signed = [("Head of the harbour office", 2, 1), place, "A. Berg"]
+    captions = [("", 2, 1), "(signature)", "(full name)"]
+    assert of(signed, captions, [("Board of the port", 2, 1), "", ""]) == []
+    assert of(captions) == of(captions, [("Agreed:", 4, 1)]) == []
+    codes = [["3.", "0112010", "0731", "Nursing"], ["", "(code of the plan)", "(code (of the kind))", "(name)"]]
+    assert of(*codes, ["4.", "Sum", "813,200", "crowns"]) == []
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [["Item", "Price", "Weight"], ["", "(crowns)", "(tons)"]],
+        [["", "2025", "2024"], ["", "(audited)", "(not audited)"]],
+        [["", "2025.", "2024."], ["", "(audited)", "(not audited)"]],
+        [["(old) Item", "(new) Price", "(new) Weight (net)"]],
+        [["(Item)", "(Price new)", "(Weight net)"]],
+        [["", "(Group one)", "(Group two)"]],
+    ],
+)
+def test_words_in_brackets_below_a_name_belong_to_it(tmp_path, names):
+    rows = [[f"Rope {n}", f"{n}7", f"{n}2"] for n in range(1, 5)]
+    assert of_merged(tmp_path, [*(bold(*row) for row in names), *rows])[1] == [*range(1, len(names) + 1)]
+
+
+def test_names_can_be_said_again_in_a_second_row(tmp_path):
+    names = [["", "Najviša", "Najniža", "Volumen"], ["", "High", "Low", "Volume"]]
+    empty = [["", "-", "-", "-"], ["Total", "", "", ""], ["Bonds", "-", "-", "-"]]
+    assert of_merged(tmp_path, [*(bold(*row) for row in names), *empty])[1] == [1, 2]
+    days = [["No.", "Name", *"12345"], ["", "", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]]
+    people = [[str(n), name, *[""] * 5] for n, name in enumerate(MEMBERS, 1)]
+    assert of_merged(tmp_path, [*(bold(*row) for row in days), *people])[1] == [1, 2]
+    # One record without its first field, above a note
+    record = [["Path", "Page", "Level", "Sheet"], ["", "Base", "L", "QR"], ["No other codes are read.", "", "", ""]]
+    assert of_merged(tmp_path, [bold(*record[0]), *record[1:]])[1] == [1]
+    # Other words stand below: the row can be one of them.
+    words = [["Monday", "calm", "rough", "none"], ["Tuesday", "rough", "calm", "some"]]
+    assert of_merged(tmp_path, [bold(*names[0]), names[1], *words])[1] == [1]
+
+
+def test_fields_of_a_form_above_the_names_are_no_groups_of_them(tmp_path):
+    def rows(first, *numbers):
+        return [[f"{first} {n}", *(f"{n}{k}" for k in numbers)] for n in range(1, 6)]
+
+    names = ["Assets", "Line", "Opening", "Closing"]
+    dated = [["", "as of", "2025-12-31", "(day)"], names, *rows("Ship", 1, 134, 569)]
+    assert of_merged(tmp_path, dated)[1] == [2]
+    between = [["For", "2025-01-01", "to", "2025-12-31"], names, *rows("Ship", 1, 134, 569)]
+    assert of_merged(tmp_path, between)[1] == [2]
+    plan = [["Version", ("23", 3, 1)], ["Published", ("30.12.2024", 3, 1)], names, *rows("Ship", 1, 134, 569)]
+    assert of_merged(tmp_path, plan)[1] == [3]
+    groups = [["", "Period from", "2025-01-01", "to", "2025-03-31", ""]]
+    groups += [[("Way", 1, 2), ("Letters", 5, 1)], [str(n) for n in range(1, 6)]]
+    assert of_merged(tmp_path, [*groups, *rows("Post", 1, 3, 5, 6, 8)])[1] == [2, 3]
+    # Dates over the names of their columns are groups.
+    years = [["Assets", ("31.12.2025", 2, 1), ("31.12.2024", 2, 1)], ["", "EUR", "%", "EUR", "%"]]
+    assert of_merged(tmp_path, [*years, *rows("Ship", 134, 5, 569, 6)])[1] == [1, 2]
+    whole = [[("District", 1, 2), ("2023-04-30", 3, 1)], ["New", "Longer", "Total"], *rows("Hook", 1, 2, 3)]
+    assert of_merged(tmp_path, whole)[1] == [1, 2]
+
+
+def test_a_date_among_the_names_makes_no_field_of_them(tmp_path):
+    rows = [["Ship", "sold", "in May"], ["Boat", "kept", "in June"], ["Raft", "sold", "in July"]]
+    assert of_merged(tmp_path, [bold("Name", "31.12.2025", "Note"), *rows])[1] == [1]
+
+
+def test_a_text_over_all_that_a_table_holds_is_its_title(tmp_path):
+    names = ["", "Bank", "Code", "Kind"]
+    banks = [["", f"Bank of {name}", f"HR-{n}", "savings"] for n, name in enumerate(MEMBERS, 1)]
+    assert of_merged(tmp_path, [["", ("Register of banks", 3, 1)], bold(*names), *banks])[1] == [2]
+    # Labels stand at the left of the values that a group names.
+    years = [["", ("Price in crowns", 3, 1)], ["", "2020", "2021", "2022"]]
+    assert of_merged(tmp_path, [*years, *([name, "7.1", "7.4", "8.2"] for name in MEMBERS)])[1] == [1, 2]
+
+
+def test_values_that_reach_down_many_rows_make_no_names_of_these(tmp_path):
+    bands = [bold("Band", "Use", "Band abroad", "Use abroad", "Service")]
+    bands += [["110-112 kHz", ("110-130 kHz", 1, 6), "112 kHz", ("112-130 kHz", 1, 6), ("Maritime", 1, 7)]]
+    bands += [[f"{n}-{n + 3} kHz", f"{n}-{n + 2} kHz"] for n in range(112, 127, 3)]
+    bands += [["129-130 kHz", "5.61", "129 kHz", "5.64"], ["130-148 kHz", "Fixed", "130 kHz", "Fixed", "Radio"]]
+    assert of_merged(tmp_path, bands)[1] == [1]
+    # Without names of its own such a table has none in its first rows.
+    assert len(of_merged(tmp_path, [bold(*bands[1]), *bands[2:]])[1]) < 2
+
+
+def test_lines_of_a_form_above_an_empty_row_are_no_groups(tmp_path):
+    names = [["Month", ("Pay", 2, 1), "Extra"] * 2]
+    values = [[f"{n}", ("", 2, 1), "", f"{n + 12}", ("", 2, 1), ""] for n in range(1, 13)]
+    groups = [[("First year", 4, 1), ("Second year", 4, 1)], [("", 8, 1)]]
+    assert of_merged(tmp_path, [*groups, *names, *values])[1] == [1, 3]
+    form = [[("Name (last, first)", 5, 1), ("Number", 3, 1)], *groups]
+    assert of_merged(tmp_path, [*form, *names, *values])[1] == [4]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 

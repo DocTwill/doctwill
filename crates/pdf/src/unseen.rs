@@ -107,6 +107,9 @@ const DEPTH: usize = 32;
 /// a second. Text that is not told from its ground by then is taken out. The
 /// largest page seen, of a printed magazine, needs 240 million of them.
 const PATIENCE: usize = 400_000_000;
+/// How many comparisons a form costs each time that it is drawn. The forms of a page are counted
+/// before it is read. Those of a note are not, and forms that draw each other have no end.
+const DRAWN: usize = 1 << 10;
 /// So many paths of a page are kept, to look for letters among them. A page with
 /// more is followed for a second time without this look.
 const PATHS: usize = 1 << 17;
@@ -2966,7 +2969,12 @@ impl<'d> Walk<'d> {
         let (Some(dict), Some(content)) = (form.as_dict(), form_content(doc, form, id)) else {
             return;
         };
-        if self.strokes.is_some() && !self.may(content.len()) {
+        let work = if self.strokes.is_some() {
+            content.len()
+        } else {
+            0
+        };
+        if !self.may(DRAWN + work) {
             return;
         }
         if let Some(own) = matrix(doc, form) {

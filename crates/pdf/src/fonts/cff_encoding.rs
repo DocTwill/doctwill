@@ -34,6 +34,7 @@
 //! for that legacy lookup.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Standard CFF string IDs (SIDs) 0-390 per CFF specification Table A-2.
 /// Only the subset needed for encoding (common glyph names).
@@ -441,8 +442,16 @@ fn sid_to_name(sid: u16) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a list was read to its end.
+    static LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Parse a CFF INDEX structure, returning byte slices for each entry.
 fn parse_index(data: &[u8], offset: usize) -> Option<(Vec<&[u8]>, usize)> {
+    #[cfg(test)]
+    LISTS.with(|lists| lists.set(lists.get() + 1));
     if offset + 2 > data.len() {
         return None;
     }
@@ -492,7 +501,8 @@ fn parse_index(data: &[u8], offset: usize) -> Option<(Vec<&[u8]>, usize)> {
 }
 
 /// An INDEX of a CFF program whose entries are looked up one by one.
-struct Index<'a> {
+#[derive(Clone, Copy)]
+pub(crate) struct Index<'a> {
     data: &'a [u8],
     /// Where the list of places begins, how many bytes a place has, and how many entries there are.
     list: usize,
@@ -529,7 +539,11 @@ impl<'a> Index<'a> {
         (self.list + (self.count + 1) * self.size - 1).checked_add(place)
     }
 
-    fn get(&self, entry: usize) -> Option<&'a [u8]> {
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn get(&self, entry: usize) -> Option<&'a [u8]> {
         (entry < self.count).then_some(())?;
         self.data.get(self.place(entry)?..self.place(entry + 1)?)
     }
@@ -905,83 +919,136 @@ pub(crate) fn glyphs_without_subroutines(cff: &[u8]) -> Option<Vec<&[u8]>> {
     glyphs
 }
 
-/// The charstrings of a CFF program, and the subroutines that they call.
+/// The entries of a DICT by their operators.
+type Entries = Vec<(u16, Vec<i32>)>;
+
+/// The numbers before an operator of a DICT.
+fn numbers(entries: &Entries, wanted: u16) -> Option<&[i32]> {
+    let entry = entries.iter().find(|(operator, _)| *operator == wanted)?;
+    Some(&entry.1)
+}
+
+/// The first of these numbers as a place.
+fn place(entries: &Entries, wanted: u16) -> Option<usize> {
+    usize::try_from(*numbers(entries, wanted)?.first()?).ok()
+}
+
+/// Which part of a font each glyph belongs to (Technical Note 5176, chapter 19).
+enum Select<'a> {
+    /// The part of each glyph.
+    Each(&'a [u8]),
+    /// The first glyph of each range, and its part.
+    Ranges(&'a [[u8; 3]]),
+}
+
+/// What is known of a CFF program that was opened: nothing if its lists do not end within it, and else
+/// for each part of the font whether its subroutines do.
+pub(crate) type Sound = OnceLock<Option<Vec<bool>>>;
+
+/// The charstrings of a CFF program, and the subroutines that they call. What is asked for is looked up
+/// in the program, so that it can be opened again for each glyph.
 pub(crate) struct CffOutlines<'a> {
-    pub glyphs: Vec<&'a [u8]>,
-    pub global: Vec<&'a [u8]>,
-    /// The subroutines of each part of the font.
-    parts: Vec<Vec<&'a [u8]>>,
-    /// Where the glyphs of a part begin, and which part it is. A font without
-    /// parts has none.
-    selected: Vec<(u16, u8)>,
+    cff: &'a [u8],
+    pub glyphs: Index<'a>,
+    pub global: Index<'a>,
+    top: Entries,
+    /// The parts of a font that has some.
+    parts: Option<(Index<'a>, Select<'a>)>,
+    sound: &'a [bool],
 }
 
 impl<'a> CffOutlines<'a> {
-    /// The subroutines of the part that a glyph belongs to.
-    pub fn local(&self, glyph: u16) -> &[&'a [u8]] {
-        let after = self.selected.partition_point(|(first, _)| *first <= glyph);
-        let part = after.checked_sub(1).map_or(0, |at| self.selected[at].1);
-        self.parts.get(usize::from(part)).map_or(&[], Vec::as_slice)
+    /// The outlines of a bare CFF program or of the one in an OpenType font. All of its lists are read
+    /// when it is opened for the first time.
+    pub fn new(font_data: &'a [u8], sound: &'a Sound) -> Option<Self> {
+        let mut outlines = Self::open(cff_table(font_data)?)?;
+        outlines.sound = sound.get_or_init(|| outlines.sound()).as_deref()?;
+        Some(outlines)
     }
-}
 
-/// The outlines of a bare CFF program or of the one in an OpenType font.
-pub(crate) fn cff_outlines(font_data: &[u8]) -> Option<CffOutlines<'_>> {
-    let cff = cff_table(font_data)?;
-    let at = |offset: i32| usize::try_from(offset).ok();
-    let index = |offset: i32| Some(parse_index(cff, at(offset)?)?.0);
-    let (_, after_name) = parse_index(cff, cff[2] as usize)?;
-    let (top_dicts, after_top) = parse_index(cff, after_name)?;
-    let (_, after_strings) = parse_index(cff, after_top)?;
-    let (global, _) = parse_index(cff, after_strings)?;
-    let top = dict_entries(top_dicts.first()?)?;
-    let find = |entries: &[(u16, Vec<i32>)], wanted: u16| {
-        let entry = entries.iter().find(|(operator, _)| *operator == wanted);
-        entry.map(|(_, numbers)| numbers.clone())
-    };
-    let first = |entries: &[_], wanted| find(entries, wanted)?.first().copied();
-    // The Private DICT of a part tells its subroutines, counted from itself.
-    let subroutines = |entries: &[(u16, Vec<i32>)]| {
-        let &[size, start] = find(entries, 18)?.as_slice() else {
+    fn open(cff: &'a [u8]) -> Option<Self> {
+        let names = Index::new(cff, usize::from(*cff.get(2)?))?;
+        let top_dicts = Index::new(cff, names.end()?)?;
+        let strings = Index::new(cff, top_dicts.end()?)?;
+        let global = Index::new(cff, strings.end()?)?;
+        let top = dict_entries(top_dicts.get(0)?)?;
+        let glyphs = Index::new(cff, place(&top, 17)?)?;
+        let parts = match place(&top, 0x0c24) {
+            None if numbers(&top, 0x0c24).is_some_and(|numbers| !numbers.is_empty()) => {
+                return None;
+            }
+            None => None,
+            Some(fonts) => {
+                let (format, select) = cff.get(place(&top, 0x0c25)?..)?.split_first()?;
+                let select = match format {
+                    0 => Select::Each(select.get(..glyphs.count)?),
+                    3 => {
+                        let (count, ranges) = select.split_first_chunk()?;
+                        let ranges = ranges.as_chunks::<3>().0;
+                        Select::Ranges(ranges.get(..usize::from(u16::from_be_bytes(*count)))?)
+                    }
+                    _ => return None,
+                };
+                Some((Index::new(cff, fonts)?, select))
+            }
+        };
+        Some(Self {
+            cff,
+            glyphs,
+            global,
+            top,
+            parts,
+            sound: &[],
+        })
+    }
+
+    /// Whether each list of the program can be read to its end, and for each part whether that of its
+    /// subroutines can.
+    fn sound(&self) -> Option<Vec<bool>> {
+        let whole = |offset: usize| Some(parse_index(self.cff, offset)?.1);
+        let names = usize::from(*self.cff.get(2)?);
+        // The names, the Top DICTs, the strings and the global subroutines follow each other.
+        (0..4).try_fold(names, |offset, _| whole(offset))?;
+        whole(place(&self.top, 17)?)?;
+        let calls = |entries: &Entries| self.subroutines(entries).and_then(whole).is_some();
+        let Some((fonts, _)) = &self.parts else {
+            return Some(vec![calls(&self.top)]);
+        };
+        whole(place(&self.top, 0x0c24)?)?;
+        let parts = 0..fonts.count;
+        let sound = parts.map(|part| Some(calls(&dict_entries(fonts.get(part)?)?)));
+        sound.collect()
+    }
+
+    /// Where the subroutines of a part begin. Its Private DICT tells it, counted from itself.
+    fn subroutines(&self, entries: &Entries) -> Option<usize> {
+        let &[size, start] = numbers(entries, 18)? else {
             return None;
         };
-        let start = at(start)?;
-        let private = dict_entries(cff.get(start..start.checked_add(at(size)?)?)?)?;
-        let place = start.checked_add(at(first(&private, 19)?)?)?;
-        Some(parse_index(cff, place)?.0)
-    };
-    let glyphs = index(first(&top, 17)?)?;
-    let (mut parts, mut selected) = (Vec::new(), Vec::new());
-    match first(&top, 0x0c24) {
-        None => parts.push(subroutines(&top).unwrap_or_default()),
-        Some(fonts) => {
-            for dict in index(fonts)? {
-                parts.push(subroutines(&dict_entries(dict)?).unwrap_or_default());
-            }
-            let select = cff.get(at(first(&top, 0x0c25)?)?..)?;
-            let (format, select) = select.split_first()?;
-            match format {
-                0 => {
-                    let part = select.get(..glyphs.len())?.iter();
-                    selected.extend((0u16..).zip(part.copied()));
-                }
-                3 => {
-                    let (count, ranges) = select.split_first_chunk()?;
-                    let ranges = ranges.as_chunks::<3>().0;
-                    let ranges = ranges.get(..usize::from(u16::from_be_bytes(*count)))?;
-                    let ranges = ranges.iter();
-                    selected.extend(ranges.map(|&[a, b, part]| (u16::from_be_bytes([a, b]), part)));
-                }
-                _ => return None,
-            }
-        }
+        let (size, start) = (usize::try_from(size).ok()?, usize::try_from(start).ok()?);
+        let private = dict_entries(self.cff.get(start..start.checked_add(size)?)?)?;
+        start.checked_add(place(&private, 19)?)
     }
-    Some(CffOutlines {
-        glyphs,
-        global,
-        parts,
-        selected,
-    })
+
+    /// The subroutines of the part that a glyph belongs to, if it has some.
+    pub fn local(&self, glyph: u16) -> Option<Index<'a>> {
+        let part = match &self.parts {
+            None => None,
+            Some((_, Select::Each(parts))) => parts.get(usize::from(glyph)).or(parts.last()),
+            Some((_, Select::Ranges(ranges))) => {
+                let first = |[a, b, _]: &[u8; 3]| u16::from_be_bytes([*a, *b]);
+                let after = ranges.partition_point(|range| first(range) <= glyph);
+                after.checked_sub(1).map(|at| &ranges[at][2])
+            }
+        };
+        let part = usize::from(part.copied().unwrap_or(0));
+        self.sound.get(part).filter(|sound| **sound)?;
+        let start = match &self.parts {
+            None => self.subroutines(&self.top),
+            Some((fonts, _)) => self.subroutines(&dict_entries(fonts.get(part)?)?),
+        };
+        Index::new(self.cff, start?)
+    }
 }
 
 /// Whether a DICT holds the one-byte operator `op` (operands skipped).
@@ -1974,5 +2041,130 @@ fn standard_encoding_byte_to_name(byte: u8) -> Option<&'static str> {
         0xFA => Some("oe"),
         0xFB => Some("germandbls"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+
+    fn index(entries: &[&[u8]]) -> Vec<u8> {
+        let count = u16::try_from(entries.len()).unwrap();
+        let mut all = count.to_be_bytes().to_vec();
+        if count > 0 {
+            all.push(4);
+        }
+        let mut place = 1_u32;
+        let ends = entries.iter().map(|entry| {
+            place += entry.len() as u32;
+            place
+        });
+        let places: Vec<u32> = [1].into_iter().chain(ends).collect();
+        if count > 0 {
+            all.extend(places.iter().flat_map(|place| place.to_be_bytes()));
+        }
+        all.extend(entries.concat());
+        all
+    }
+
+    fn dict(entries: &[(&[usize], &[u8])]) -> Vec<u8> {
+        let number = |n: &usize| [&[29][..], &(*n as u32).to_be_bytes()].concat();
+        let entry = |(numbers, operator): &(&[usize], &[u8])| {
+            [numbers.iter().flat_map(number).collect(), operator.to_vec()].concat()
+        };
+        entries.iter().flat_map(entry).collect()
+    }
+
+    /// A Private DICT with its subroutines behind it.
+    fn private(subroutines: &[&[u8]]) -> (usize, Vec<u8>) {
+        let own = dict(&[(&[6], &[19])]);
+        (own.len(), [own, index(subroutines)].concat())
+    }
+
+    /// A program with these glyphs. The rest comes behind them, and `top` tells where.
+    fn program(glyphs: &[&[u8]], rest: &[u8], top: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+        let start = [&[1, 0, 4, 4][..], &index(&[b"Made"])].concat();
+        let lists = [index(&[]), index(&[b"global"])].concat();
+        let glyphs = index(glyphs);
+        let whole = |at: usize| {
+            let own = dict(&[(&[at], &[17])]);
+            index(&[&[own, top(at + glyphs.len())].concat()])
+        };
+        let at = start.len() + whole(0).len() + lists.len();
+        [start, whole(at), lists, glyphs.clone(), rest.to_vec()].concat()
+    }
+
+    #[test]
+    fn the_lists_of_a_program_are_read_once() {
+        let glyphs: Vec<[u8; 2]> = (0..2000_u16).map(u16::to_be_bytes).collect();
+        let glyphs: Vec<&[u8]> = glyphs.iter().map(<[u8; 2]>::as_slice).collect();
+        let (size, rest) = private(&[b"one", b"two"]);
+        let program = program(&glyphs, &rest, |at| dict(&[(&[size, at], &[18])]));
+        let sound = Sound::new();
+        LISTS.set(0);
+        for glyph in 0..2000_u16 {
+            let outlines = CffOutlines::new(&program, &sound).unwrap();
+            assert_eq!(outlines.glyphs.len(), 2000);
+            assert_eq!(
+                outlines.glyphs.get(glyph.into()),
+                Some(&glyph.to_be_bytes()[..])
+            );
+            assert_eq!(outlines.global.get(0), Some(&b"global"[..]));
+            assert_eq!(outlines.local(glyph).unwrap().get(1), Some(&b"two"[..]));
+        }
+        // The names, the Top DICTs, the strings, two lists of subroutines and the glyphs.
+        assert_eq!(LISTS.get(), 6);
+    }
+
+    #[test]
+    fn a_list_that_leaves_the_program_is_none() {
+        let (size, rest) = private(&[b"one", b"two"]);
+        let program = program(&[b"a", b"b", b"c"], &rest, |at| {
+            dict(&[(&[size, at], &[18])])
+        });
+        // The last glyph ends behind the file.
+        let list = index(&[b"a", b"b", b"c"]);
+        let at = program.windows(list.len()).position(|part| part == list);
+        let mut torn = program.clone();
+        torn[at.unwrap() + 3 + 4 * 3 + 2] = 1;
+        assert!(CffOutlines::new(&torn, &Sound::new()).is_none());
+        // Without the end of its own subroutines a font has none, but its glyphs.
+        let (sound, short) = (Sound::new(), &program[..program.len() - 1]);
+        let outlines = CffOutlines::new(short, &sound).unwrap();
+        assert!(outlines.local(0).is_none());
+        assert_eq!(outlines.glyphs.get(2), Some(&b"c"[..]));
+        assert_eq!(outlines.glyphs.get(3), None);
+    }
+
+    #[test]
+    fn each_glyph_calls_the_subroutines_of_its_part() {
+        // Two parts, of which the third glyph and those behind it have the second one.
+        for select in [vec![0, 0, 0, 1, 1], vec![3, 0, 2, 0, 0, 0, 0, 2, 1, 0, 4]] {
+            let (size, first) = private(&[b"one"]);
+            let (_, second) = private(&[b"two"]);
+            let fonts = |at: usize| {
+                let of = |at: usize| dict(&[(&[size, at], &[18])]);
+                index(&[&of(at), &of(at + first.len())])
+            };
+            let rest = |at: usize| [&first[..], &second, &select, &fonts(at)].concat();
+            let top = |at: usize| {
+                let select_at = at + first.len() + second.len();
+                dict(&[
+                    (&[select_at], &[12, 37]),
+                    (&[select_at + select.len()], &[12, 36]),
+                ])
+            };
+            let glyphs: [&[u8]; 4] = [b"a", b"b", b"c", b"d"];
+            // The place of the rest stands in the rest too.
+            let empty = program(&glyphs, &rest(0), top);
+            let at = empty.len() - rest(0).len();
+            let (program, sound) = (program(&glyphs, &rest(at), top), Sound::new());
+            let outlines = CffOutlines::new(&program, &sound).unwrap();
+            let own = |glyph| outlines.local(glyph).unwrap().get(0).unwrap();
+            assert_eq!(
+                [0, 1, 2, 3, 9].map(own),
+                [&b"one"[..], b"one", b"two", b"two", b"two"]
+            );
+        }
     }
 }

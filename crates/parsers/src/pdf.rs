@@ -6,7 +6,10 @@ use super::{
     pdf_numbers,
     pdf_sheet::Sheet,
     picture, ruled,
-    services::{Scope, Session, reading::Place},
+    services::{
+        Scope, Session,
+        reading::{Look, Place},
+    },
     without_text::{Shows, WithoutText},
 };
 use bytes::Bytes;
@@ -2000,7 +2003,9 @@ fn write<'p>(
         let mut read = false;
         let mut rendered = false;
         let mut raster = None;
-        if whole {
+        // A page whose answer is there already is not drawn again.
+        let drawn = whole.then(|| session.drawn(i)).flatten();
+        if whole && drawn.is_none() {
             if out.limits.max_pixels == 0 {
                 return Err(Error::Limit("max_pixels", 0));
             }
@@ -2019,6 +2024,11 @@ fn write<'p>(
                 }
             }
         }
+        let raster = match (&raster, &drawn) {
+            (Some((image, failed, omitted)), _) => Some((Look::Pixels(image), *failed, *omitted)),
+            (None, Some(drawn)) => Some((Look::Drawn(drawn), 0, 0)),
+            (None, None) => None,
+        };
         if let Some((image, failed, omitted)) = raster {
             if omitted > 0 {
                 session.incomplete = true;
@@ -2036,7 +2046,7 @@ fn write<'p>(
             let mut context = Vec::new();
             let mut bytes = 0usize;
             for j in i.saturating_sub(n)..(i + 1 + n).min(pages) {
-                if i == j {
+                if i == j || matches!(image, Look::Drawn(_)) {
                     continue;
                 }
                 let pixels = out.limits.max_pixels.min(2_000_000);
@@ -2062,10 +2072,17 @@ fn write<'p>(
                 skip: None,
             };
             let first = out.doc.blocks.len();
-            if failed > 0 && picture::no_text(&image).is_some() {
+            let blank = match image {
+                Look::Pixels(image) => failed > 0 && picture::no_text(image).is_some(),
+                Look::Drawn(_) => false,
+            };
+            if blank {
                 session.skipped_image(out, &source, "page image decode failed");
                 unread.push(page);
-            } else if let Some(text) = session.read(out, &image, place)? {
+            } else if let Some(text) = session.read(out, image, place)? {
+                if failed == 0 && omitted == 0 {
+                    session.drew(i, out);
+                }
                 // Every block of the page's text stands on the whole page.
                 for index in first..out.doc.blocks.len() {
                     bbox(
@@ -2444,7 +2461,7 @@ fn write<'p>(
                     pictures,
                     coverage,
                     (pdf, i, upright.get(&i)),
-                    &mut mask_work,
+                    (&mut mask_work, &mut boxes, height),
                 )?;
             }
         }
@@ -2622,7 +2639,7 @@ fn extract_pictures(
     mut pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
     coverage: f32,
     (pdf, page, turn): (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
-    mask_work: &mut pictures::Work,
+    (mask_work, boxes, height): (&mut pictures::Work, &mut Map<String, Value>, f32),
 ) -> Result<()> {
     // A scan filling a page with its own text was already considered with
     // the page. The same rule applies however the scanner divided it.
@@ -2663,11 +2680,23 @@ fn extract_pictures(
     };
     let mut single = (0..pictures.len()).map(|i| (i..i + 1, None));
     let mut short_drawings = HashSet::new();
+    // What is read from a picture stands where the picture does.
+    let mut read_from: Option<(usize, Rect)> = None;
+    let mut stand = |out: &Builder, next: Option<Rect>| {
+        let end = out.doc.blocks.len();
+        if let Some((first, rect)) = read_from.take() {
+            (first..end).for_each(|block| bbox(boxes, block, rect, height));
+        }
+        read_from = next.map(|rect| (end, rect));
+    };
     while let Some((range, split)) = match groups.as_mut() {
         Some(q) => q.pop_front(),
         None => single.next(),
     } {
         let group = &pictures[range.clone()];
+        if session.ocr() {
+            stand(out, group.iter().map(|h| h.bbox).reduce(|a, b| a.union(&b)));
+        }
         let pic = &group[0];
         let window = paint.window(pic);
         if window == pictures::Window::Hidden
@@ -2912,6 +2941,7 @@ fn extract_pictures(
             _ => session.skipped_image(out, &source, "page image decode failed"),
         }
     }
+    stand(out, None);
     bands.sort_by(|a, b| {
         a.width
             .cmp(&b.width)
