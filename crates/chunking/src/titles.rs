@@ -12,7 +12,7 @@ use crate::{
 };
 use doctwill_core::{
     Document, Kind, Source, Table, is_amount,
-    titles::{Named, caption, is_line, title},
+    titles::{Named, caption, caption_number, is_line, is_sentence, title},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -55,6 +55,8 @@ enum Part {
     Title(Named),
     /// A short text. Below a title it can be the second line of it, or the unit of the values.
     Line,
+    /// One that reads like a sentence of the running text.
+    Sentence,
     Other,
 }
 
@@ -68,6 +70,11 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
+    /// Whether it can stand between a title and what that names.
+    fn short(&self) -> bool {
+        matches!(self.part, Part::Line | Part::Sentence)
+    }
+
     fn holds(&self, named: Named) -> bool {
         match self.part {
             Part::Table(_) => named != Named::Picture,
@@ -134,7 +141,7 @@ impl Titles {
         // The next text of a slide can be any other text box.
         let slide = matches!(place.source, Source::Slide { .. });
         let between = places.get(from + 1).filter(|_| from + 2 == at && !slide);
-        let line = between.filter(|between| between.part == Part::Line);
+        let line = between.filter(|between| between.short());
         let line = line.and_then(|line| line.block);
         match place.part {
             Part::Table(table) | Part::Frame(table) => self.add(doc, table, title, line),
@@ -311,7 +318,7 @@ impl Row<'_> {
     /// The table or picture right below or above a title. A short line can stand below the title.
     fn beside(&self, at: usize, named: Named, up: bool) -> Option<usize> {
         let mut next = self.next(at, up)?;
-        if !up && self.places[next].part == Part::Line {
+        if !up && self.places[next].short() {
             next = self.next(next, up)?;
         }
         self.places[next].holds(named).then_some(next)
@@ -361,6 +368,8 @@ impl Row<'_> {
     fn habit(&self, named: Named, taken: &HashSet<usize>) -> (bool, bool) {
         let mut above = 0;
         let mut below = 0;
+        // Titles that touch a table above them, with a sentence between them and the one below.
+        let mut near = 0;
         for at in self.titles(named) {
             // A picture can be made as a table.
             let has = |up: bool| {
@@ -370,8 +379,15 @@ impl Row<'_> {
             match (has(true), has(false)) {
                 (true, false) => above += 1,
                 (false, true) => below += 1,
+                (true, true) => {
+                    let next = self.next(at, false).map(|next| self.places[next].part);
+                    near += usize::from(next == Some(Part::Sentence));
+                }
                 _ => {}
             }
+        }
+        if above == below {
+            above += near;
         }
         // Where nothing tells, the title of a table stands above it and that of a picture below.
         let up = above > below || above == below && named == Named::Picture;
@@ -553,10 +569,13 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
     let mut tables = doc.tables.iter().enumerate().peekable();
     let mut pictures = doc.pictures.iter().flatten().copied().peekable();
     let mut pictured = None;
+    // Whether the block before was the number of a title alone.
+    let mut number = false;
     let mut next = 0;
     while let Some(block) = doc.blocks.get(next) {
         let at = next;
         next += 1;
+        let bare = std::mem::take(&mut number);
         let element = match block.source {
             Source::Element { element } => Some(element),
             _ => None,
@@ -603,6 +622,7 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
                 _ if lines.contains(&at) => continue,
                 Kind::Image => Part::Picture(None),
                 Kind::Caption => {
+                    number = caption_number(text);
                     match title(text) {
                         _ if charts.tells(text) => Part::Chart,
                         Some((named, _)) => Part::Title(named),
@@ -620,7 +640,12 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
                 }
                 Kind::Text if is_line(text) => {
                     let says = text.contains(char::is_alphanumeric);
-                    place(Part::Line, says.then_some(at), element, &block.source);
+                    // Below "Table 3" alone stand the words of the title, whatever they are.
+                    let part = match is_sentence(text) && !bare {
+                        true => Part::Sentence,
+                        false => Part::Line,
+                    };
+                    place(part, says.then_some(at), element, &block.source);
                     continue;
                 }
                 _ => Part::Other,
