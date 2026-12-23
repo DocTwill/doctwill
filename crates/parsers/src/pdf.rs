@@ -1223,8 +1223,9 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         corners,
         steady,
         unverified,
-        unseen,
+        mut unseen,
     } = prepare(pdf, pages, (actual, content), &out.limits);
+    let hidden = std::mem::take(&mut unseen.pages);
     unseen.tell(out, session, &mut skipped);
     if unverified > 0 {
         out.warn(format!(
@@ -1272,7 +1273,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             session,
             &document,
             pages,
-            (&corners, &notes),
+            (&corners, &notes, &hidden),
             (&skipped, &plain, rebuilt, &partial),
             (view, &secondary),
         )
@@ -1288,7 +1289,7 @@ fn write<'p>(
     session: &mut Session,
     document: &'p super::pdf_upright::Upright,
     pages: usize,
-    (corners, notes): (&[(f32, f32)], &links::Annotations),
+    (corners, notes, unseen): (&[(f32, f32)], &links::Annotations, &[usize]),
     bounded: super::pdf_budget::Reduced<'_>,
     (view, secondary): (&mut dyn FnMut(usize) -> Result<View<'p>>, &Mutex<Secondary>),
 ) -> Result<()> {
@@ -1396,6 +1397,7 @@ fn write<'p>(
             session.incomplete = true;
             out.warn(format!("Page {page}: {omitted}."));
         }
+        let hidden = hidden > 0 || unseen.binary_search(&i).is_ok();
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
         let substitutes = pdf.substitute_fonts(i);
@@ -1810,7 +1812,10 @@ fn write<'p>(
             && !unmapped
             && let Some(shows) = shows
         {
-            silent.add(page, shows);
+            match hidden {
+                true => silent.add_unseen(page, shows),
+                false => silent.add(page, shows),
+            }
         }
         if !read {
             for (rect, line) in slanted {

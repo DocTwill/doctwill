@@ -31,8 +31,9 @@ const DATA: [&str; 7] = [
 /// What the pages of a document hold but do not show.
 #[derive(Default)]
 pub(super) struct Unseen {
-    /// How many strings were left out.
+    /// How many strings were left out, and the pages that hold them.
     withheld: usize,
+    pub pages: Vec<usize>,
     /// Pages too large to tell which of their text shows.
     unclear: Vec<usize>,
     /// Pages that still hold their hidden text, because the file does not let
@@ -76,8 +77,10 @@ pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocumen
     }
     let numbers = found.iter().map(|(index, _)| *index).collect();
     let unclear = found.iter().filter(|(_, page)| page.unclear);
+    let holds = found.iter().filter(|(_, page)| page.withheld > 0);
     let mut unseen = Unseen {
         withheld: found.iter().map(|(_, page)| page.withheld).sum(),
+        pages: holds.map(|(index, _)| *index).collect(),
         unclear: unclear.map(|(index, _)| *index).collect(),
         closed: Vec::new(),
     };

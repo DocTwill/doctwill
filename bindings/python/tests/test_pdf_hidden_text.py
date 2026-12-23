@@ -1412,6 +1412,49 @@ def test_pages_of_unusual_files_hide_their_text_too(tmp_path, tree, trailer):
     _assert_no_leak(path, ["SEEN_first", "SEEN_last"])
 
 
+HIDDEN = "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_in_a_layer) Tj ET\n"
+SHEET = "1 g 0 0 612 792 re f 0 g\n"
+
+
+@pytest.mark.parametrize(
+    "pages, warnings",
+    [
+        # A person who gets nothing from a page learns that something was there.
+        (
+            [BODY, HIDDEN],
+            ["No visible text on page 2: the text layer there does not show and was left out."],
+        ),
+        (
+            [SCAN, SCAN + HIDDEN + SHEET, BODY, SCAN + HIDDEN + SHEET],
+            [
+                "No visible text on pages 2, 4: the text layer there does not show and was left out. "
+                "OCR may be required.",
+                "No text layer on page 1: only pictures. OCR may be required.",
+            ],
+        ),
+        ([BODY + HIDDEN, BODY], []),
+    ],
+)
+def test_a_page_whose_whole_text_is_left_out_says_so(tmp_path, pages, warnings):
+    kids = " ".join(f"{10 + 2 * n} 0 R" for n in range(len(pages)))
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: f"<</Type/Pages/Count {len(pages)}/Kids[{kids}]>>".encode(),
+        5: FONT,
+        6: _scan(),
+    }
+    for n, content in enumerate(pages):
+        page = (PAGE % (11 + 2 * n)).replace("/Resources<<", "/Resources<</XObject<</X1 6 0 R>>")
+        objects |= {10 + 2 * n: page.encode(), 11 + 2 * n: _stream(content.encode())}
+    path = tmp_path / "layers.pdf"
+    _write_pdf(path, objects)
+    loaded, (packet,) = doctwill.load(path), doctwill.ingest(path)
+    assert loaded.warnings == warnings
+    assert [said for said in packet.warnings if "text layer" in said] == warnings
+    assert loaded.metadata["hidden_content"]["text"] == packet.hidden_content["text"] > 0
+    assert "LEAK" not in loaded.content + str(packet.chunks)
+
+
 def test_a_large_drawing_is_followed_to_its_end(tmp_path):
     """Triangles over half of the words, as many as in a printed magazine, and one over the rest."""
     words = "".join(_t(10 + i % 58 * 10, 10 + i // 58 * 5, "LEAK", 4) for i in range(8700))
