@@ -148,7 +148,8 @@ def test_a_single_byte_can_stand_for_a_whole_rtl_word(tmp_path):
     shape = stream(b"2400 0 d0 0 0 2300 700 re f")
     table = stream(to_unicode(b"1 beginbfchar\n<41> <05e905dc05d505dd>\nendbfchar"))
     doc = doctwill.load(page(tmp_path / "word.pdf", font, b"(A) Tj", {7: shape, 8: table}))
-    assert doc.content.strip() == "שלום"
+    # Its letters are large enough for a title.
+    assert doc.content.strip("# \n") == "שלום"
 
 
 def positioned(tmp_path, lines, rotate=0):

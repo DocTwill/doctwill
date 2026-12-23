@@ -41,13 +41,13 @@ use crate::replacement::Glyphs;
 use image::RgbImage;
 use memchr::memmem;
 use notes::{drawings, Note};
-use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
+use scan::{all_numbers, name, numbers, one, pieces, plain, Piece, Scan};
 use shape::{
     bands, cells, corners, count_cells, on, outline, straight, Area, Clip, Grid, Point, Shape,
 };
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1193,8 +1193,9 @@ struct Letter {
 /// What one text-showing operator shows.
 struct Run {
     frame: usize,
-    /// The operands and the operator.
+    /// The operands and the operator, and where the string or the array begins.
     bytes: Range<usize>,
+    text: usize,
     show: Show,
     kind: Type,
     /// From text space to the page.
@@ -1439,6 +1440,8 @@ struct Walk<'d> {
     replaced: Vec<Replaced>,
     /// Where the reading of a frame stopped. What follows is left out.
     ends: Vec<(usize, usize)>,
+    /// What viewers skip in a frame, so that the next reader must not see it.
+    skipped: Vec<(usize, Range<usize>)>,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1496,6 +1499,7 @@ impl<'d> Walk<'d> {
             said: ([0.0; 2], None),
             replaced: Vec::new(),
             ends: Vec::new(),
+            skipped: Vec::new(),
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
@@ -1528,6 +1532,10 @@ impl<'d> Walk<'d> {
 
     fn read(&mut self, frame: usize, mut state: State, depth: usize) {
         let doc = self.doc;
+        if let Some(plain) = plain(&self.frames[frame].content) {
+            self.frames[frame].content = Arc::new(plain);
+            self.skipped.push((frame, 0..0));
+        }
         let content = Arc::clone(&self.frames[frame].content);
         let scope = Rc::clone(&self.frames[frame].scope);
         let data = &content[..];
@@ -1639,20 +1647,20 @@ impl<'d> Walk<'d> {
                     state.next_line(0.0, -state.leading);
                     self.last = None;
                 }
-                b"Tj" | b"TJ" => self.show(frame, &mut state, Show::Here, bytes),
+                b"Tj" | b"TJ" => self.show(frame, &mut state, Show::Here, bytes, scan.shown),
                 b"'" => {
                     state.next_line(0.0, -state.leading);
                     self.last = None;
-                    self.show(frame, &mut state, Show::NextLine, bytes);
+                    self.show(frame, &mut state, Show::NextLine, bytes, scan.shown);
                 }
                 b"\"" => {
-                    if let Some([word, after]) = numbers(before_string(args)) {
+                    if let Some([word, after]) = numbers(&data[operands.start..scan.shown]) {
                         (state.kind.word, state.kind.after) = (word, after);
                     }
                     state.next_line(0.0, -state.leading);
                     self.last = None;
                     let show = Show::Spaced(state.kind.word, state.kind.after);
-                    self.show(frame, &mut state, show, bytes);
+                    self.show(frame, &mut state, show, bytes, scan.shown);
                 }
                 b"Do" => self.draw(frame, &state, operands, depth),
                 b"BI" => self.picture(&state, Source::Inline(frame, scan.at)),
@@ -1987,8 +1995,9 @@ impl<'d> Walk<'d> {
         spots
     }
 
+    /// What a run shows, up to the end of its operator.
     fn operands(&self, run: &Run) -> &[u8] {
-        &self.frames[run.frame].content[run.bytes.clone()]
+        &self.frames[run.frame].content[run.text..run.bytes.end]
     }
 
     /// Bring the runs since the last call into the grid.
@@ -2086,13 +2095,21 @@ impl<'d> Walk<'d> {
         Ground(paints.map(|paint| (paint, paint.near(area))).collect())
     }
 
-    fn show(&mut self, frame: usize, state: &mut State, show: Show, bytes: Range<usize>) {
+    /// `text` is where the string or the array begins in the content.
+    fn show(
+        &mut self,
+        frame: usize,
+        state: &mut State,
+        show: Show,
+        bytes: Range<usize>,
+        text: usize,
+    ) {
         // What is taken away before this text must leave its room.
         if let Some(last) = self.last {
             self.runs[last].continued = true;
         }
         let content = Arc::clone(&self.frames[frame].content);
-        let operands = &content[bytes.clone()];
+        let operands = &content[text..bytes.end];
         let kind = &state.kind;
         let vertical = kind.vertical();
         let extent = kind.extent(operands);
@@ -2166,6 +2183,7 @@ impl<'d> Walk<'d> {
         let run = Run {
             frame,
             bytes,
+            text,
             show,
             kind: kind.clone(),
             matrix,
@@ -3051,7 +3069,8 @@ impl<'d> Walk<'d> {
         let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);
         let apart = self.notes.iter().filter(|note| note.apart && !gone(note));
         let apart = apart.count();
-        let whole = missing.iter().flatten().count() == 0 && self.ends.is_empty();
+        let whole = self.ends.is_empty() && self.skipped.is_empty();
+        let whole = whole && missing.iter().flatten().count() == 0;
         if marks.is_empty() && apart == 0 && whole {
             return None;
         }
@@ -3070,6 +3089,9 @@ impl<'d> Walk<'d> {
         for (frame, end) in &self.ends {
             cuts[*frame].push((*end..self.frames[*frame].content.len(), Vec::new()));
         }
+        for (frame, bytes) in &self.skipped {
+            cuts[*frame].push((bytes.clone(), Vec::new()));
+        }
         for (mark, _) in marks {
             let content = &self.frames[mark.frame].content;
             let mut text = tag(&content[mark.bytes.clone()]).to_vec();
@@ -3079,7 +3101,10 @@ impl<'d> Walk<'d> {
             });
             cuts[mark.frame].push((mark.bytes.clone(), text));
         }
-        let cut = |note: &Note| self.ends.iter().any(|end| note.frame == Some(end.0));
+        let ends = self.ends.iter().map(|end| end.0);
+        let changed = ends.chain(self.skipped.iter().map(|skipped| skipped.0));
+        let changed: HashSet<_> = changed.collect();
+        let cut = |note: &Note| note.frame.is_some_and(|frame| changed.contains(&frame));
         let notes = self.notes.iter();
         let notes = notes.filter(|note| note.apart || gone(note) || cut(note));
         let notes = Vec::from_iter(notes);

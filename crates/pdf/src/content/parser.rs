@@ -2155,6 +2155,7 @@ fn parse_operator_name(input: &[u8]) -> IResult<&[u8], &str> {
 /// (most PDF operators have 0-6 operands). The operands are consumed and dropped
 /// after extraction.
 fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
+    let last = operands.len().saturating_sub(1);
     match name {
         // Text positioning
         "Td" => {
@@ -2179,12 +2180,14 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
         "T*" => Operator::TStar,
 
         // Text showing
+        // Modified by DocTwill: viewers show the operand right before the
+        // operator, and nobody sees others before it.
         "Tj" => {
-            let text = get_string(&operands, 0).unwrap_or_default();
+            let text = get_string(&operands, last).unwrap_or_default();
             Operator::Tj { text }
         }
         "TJ" => {
-            let elements = if let Some(array) = get_array(&operands, 0) {
+            let elements = if let Some(array) = get_array(&operands, last) {
                 array
                     .iter()
                     .filter_map(|obj| match obj {
@@ -2200,13 +2203,13 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
             Operator::TJ { array: elements }
         }
         "'" => {
-            let text = get_string(&operands, 0).unwrap_or_default();
+            let text = get_string(&operands, last).unwrap_or_default();
             Operator::Quote { text }
         }
         "\"" => {
             let word_space = get_number(&operands, 0).unwrap_or(0.0);
             let char_space = get_number(&operands, 1).unwrap_or(0.0);
-            let text = get_string(&operands, 2).unwrap_or_default();
+            let text = get_string(&operands, last).unwrap_or_default();
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -2232,8 +2235,9 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
             Operator::TL { leading }
         }
         "Tf" => {
-            let font = get_name(&operands, 0).unwrap_or("").to_string();
-            let size = get_number(&operands, 1).unwrap_or(12.0);
+            let first = operands.len().saturating_sub(2);
+            let font = get_name(&operands, first).unwrap_or("").to_string();
+            let size = get_number(&operands, first + 1).unwrap_or(12.0);
             Operator::Tf { font, size }
         }
         "Tr" => {
@@ -3642,6 +3646,11 @@ fn parse_tj_array_fast<const CHECK: bool>(
                     return None;
                 }
             }
+            // Modified by DocTwill: a comment shows nothing.
+            b'%' => {
+                let line = memchr::memchr2(b'\n', b'\r', &data[i..]);
+                i = line.map_or(data.len(), |length| i + length);
+            }
             _ => {
                 // Skip unknown token
                 i += 1;
@@ -3659,6 +3668,17 @@ fn parse_name_fast(data: &[u8], start: usize) -> (String, usize) {
         i += 1;
     }
     (name_text(&data[name_start..i]), i)
+}
+
+/// Modified by DocTwill: keep an operand. No text operator has eight, so a string
+/// or a name that is too many takes the place of the last one.
+fn push_operand(operands: &mut [Option<FastOperand>; 8], count: &mut usize, operand: FastOperand) {
+    if *count < operands.len() {
+        operands[*count] = Some(operand);
+        *count += 1;
+    } else if !matches!(operand, FastOperand::Number(_)) {
+        operands[*count - 1] = Some(operand);
+    }
 }
 
 /// Fast parser for a single operator inside a BT/ET text block.
@@ -3695,10 +3715,7 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None; // fallback
                 }
                 if let Some((num, consumed)) = parse_float_fast(&input[pos..]) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::Number(num));
-                        op_count += 1;
-                    }
+                    push_operand(&mut operands, &mut op_count, FastOperand::Number(num));
                     pos += consumed;
                 } else {
                     return None;
@@ -3710,10 +3727,11 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((bytes, end)) = parse_literal_string_fast(input, pos) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::StringBytes(bytes));
-                        op_count += 1;
-                    }
+                    push_operand(
+                        &mut operands,
+                        &mut op_count,
+                        FastOperand::StringBytes(bytes),
+                    );
                     pos = end;
                 } else {
                     return None;
@@ -3729,10 +3747,11 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((bytes, end)) = parse_hex_string_fast(input, pos) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::StringBytes(bytes));
-                        op_count += 1;
-                    }
+                    push_operand(
+                        &mut operands,
+                        &mut op_count,
+                        FastOperand::StringBytes(bytes),
+                    );
                     pos = end;
                 } else {
                     return None;
@@ -3741,10 +3760,7 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
             // Name
             b'/' => {
                 let (name, end) = parse_name_fast(input, pos);
-                if op_count < 8 {
-                    operands[op_count] = Some(FastOperand::Name(name));
-                    op_count += 1;
-                }
+                push_operand(&mut operands, &mut op_count, FastOperand::Name(name));
                 pos = end;
             }
             // Array (for TJ)
@@ -3753,10 +3769,11 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((elements, end)) = parse_tj_array_fast::<CHECK>(input, pos, recovery) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::TextArray(elements));
-                        op_count += 1;
-                    }
+                    push_operand(
+                        &mut operands,
+                        &mut op_count,
+                        FastOperand::TextArray(elements),
+                    );
                     pos = end;
                 } else {
                     return None;
@@ -3782,16 +3799,18 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     continue;
                 }
 
+                let last = op_count.saturating_sub(1);
                 // Match operator and build typed variant
                 let operator = match op_bytes {
                     b"ET" => Operator::EndText,
                     b"BT" => Operator::BeginText,
                     b"Tf" => {
-                        let font = match &operands[0] {
+                        let first = op_count.saturating_sub(2);
+                        let font = match &operands[first] {
                             Some(FastOperand::Name(n)) => n.clone(),
                             _ => String::new(),
                         };
-                        let size = match &operands[1] {
+                        let size = match &operands[first + 1] {
                             Some(FastOperand::Number(n)) => *n,
                             // Font name might be in slot 0 and size in slot 1,
                             // but if only one operand, try it as the font name
@@ -3836,22 +3855,24 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                         }
                     }
                     b"T*" => Operator::TStar,
+                    // Modified by DocTwill: viewers show the operand right
+                    // before the operator, and nobody sees others before it.
                     b"Tj" => {
-                        let text = match operands[0].take() {
+                        let text = match operands[last].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
                         Operator::Tj { text }
                     }
                     b"TJ" => {
-                        let array = match operands[0].take() {
+                        let array = match operands[last].take() {
                             Some(FastOperand::TextArray(a)) => a,
                             _ => Vec::new(),
                         };
                         Operator::TJ { array }
                     }
                     b"'" => {
-                        let text = match operands[0].take() {
+                        let text = match operands[last].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
@@ -3866,7 +3887,7 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                             Some(FastOperand::Number(n)) => *n,
                             _ => 0.0,
                         };
-                        let text = match operands[2].take() {
+                        let text = match operands[last].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
@@ -4135,7 +4156,7 @@ pub(crate) const SCAN_SKIP: u8 = 0;
 pub(crate) const SCAN_ALPHA: u8 = 1;
 pub(crate) const SCAN_PAREN: u8 = 2;
 pub(crate) const SCAN_ANGLE: u8 = 3;
-const SCAN_BRACKET: u8 = 4;
+pub(crate) const SCAN_BRACKET: u8 = 4;
 pub(crate) const SCAN_SLASH: u8 = 5;
 pub(crate) const SCAN_PERCENT: u8 = 6;
 const SCAN_OTHER: u8 = 7;
