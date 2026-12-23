@@ -548,7 +548,9 @@ fn table(rows: &[Row], walls: &[f32], rules: &Rules) -> Option<(Fields, Vec<Merg
     };
     let more = (from.max(1)..rows.len().min(from + 4)).filter(|&more| known(more));
     let mut tables = std::iter::once(0).chain(more).filter_map(|head| {
-        let grid = columns::grid(rows, head, &rules.edges, walls, |c: &Cell| cell_text(c));
+        let grid = columns::grid(rows, head, &rules.edges, (walls, true), |c: &Cell| {
+            cell_text(c)
+        });
         match grid? {
             Grid::Table(Body::Table(fields, merges)) => Some((fields, merges)),
             _ => None,

@@ -18,8 +18,9 @@ use doctwill_pdf::{
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, Run, Text, Turn, adorned, depth, ends_clause, heads_nothing, list_sign,
-            may_mark, mostly_caseless, no_title, numbered_title, speaks, tick_box, unmarked,
+            Items, Look, Run, Text, Turn, adorned, clause, clauses, depth, ends_clause,
+            heads_nothing, list_sign, may_mark, mostly_caseless, no_title, numbered_title, speaks,
+            tick_box, unmarked,
         },
     },
 };
@@ -129,6 +130,8 @@ pub(super) struct Context<'a> {
     pub contents: bool,
     /// Whether columns that are painted by themselves go behind the names of their rows.
     pub paired: bool,
+    /// Whether the tags of the page part the numbers of clauses from their texts: a table keeps them together.
+    pub parted: bool,
 }
 
 struct Line<'a, 'b> {
@@ -622,7 +625,8 @@ fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
     // "b)" stands in no sentence, "v." can.
     let named = !lower(first) || first.ends_with(')');
     let begins = ends_sentence(a.last()) && named || item.is_some() && !lower(first) || next;
-    b.bullet() || b.item || alike || marker(first) && begins
+    let clause = clauses(top.first(), first);
+    b.bullet() || b.item || alike || marker(first) && begins || clause
 }
 
 // Where the lines around it say nothing: a wrapped line ends because the next word does not fit. If
@@ -1234,6 +1238,8 @@ struct Composer<'c> {
     unknown: Vec<(usize, String, bool)>,
     /// Whether the text of the page is in the letters of a typewriter.
     typewriter: bool,
+    /// Whether the tags of the page part the numbers of clauses from their texts.
+    parted: bool,
     /// The letters of what the first view shows outside of its programs, if it has some.
     prose: Option<String>,
     evidence: Evidence,
@@ -2166,9 +2172,10 @@ impl Composer<'_> {
     fn table(&mut self, above: &[Row], rows: &[Row], head: usize, axis: i8) -> Option<bool> {
         let divided = columns::divided(rows);
         let rows = divided.as_deref().unwrap_or(rows);
+        let clauses = !self.parted;
         let edges = &self.rules(axis).edges;
         // Fields are plain text, as in the tables of the first view.
-        let Some(grid) = columns::grid(rows, head, edges, &[], paint::cell_text) else {
+        let Some(grid) = columns::grid(rows, head, edges, (&[], clauses), paint::cell_text) else {
             self.evidence.listed += columns::items(rows);
             return None;
         };
@@ -2378,7 +2385,11 @@ impl Composer<'_> {
             return written;
         }
         // A row of headings has fields too, which are wider than the columns. A list has none.
-        let most = if columns::marked(&body[head..]) { 0 } else { 4 };
+        let most = if columns::marked(&body[head..], !self.parted) {
+            0
+        } else {
+            4
+        };
         for more in head + 1..body.len().min(head + most) {
             let (top, rest) = body.split_at(more);
             if columns::head(top, rest, limit, self.rules(axis), false) == more
@@ -2583,6 +2594,7 @@ fn compose<'a>(
         typed: Vec::new(),
         unknown: Vec::new(),
         typewriter: typed_text(&pieces, body),
+        parted: ctx.parted,
         prose: ctx.view.and_then(|view| beside_code(view, &pieces)),
         evidence: Evidence::default(),
     };
@@ -3153,6 +3165,7 @@ pub(super) fn recover(
         pages,
         contents: false,
         paired: !tagged,
+        parted: tagged && parts_clauses(view),
     };
     let mut paired = false;
     let seen = (view, tagged, by_rows);
@@ -3263,8 +3276,9 @@ fn weigh(
             && tables.flatten().filter(filled).count() * 2 >= table_rows_of(view)
     };
     let whole = || {
+        let text = text_of(&parts);
         keeps_tables()
-            && (items_of(&text_of(&parts)) + behind) * 10 >= items_of(view) * 9
+            && (items_of(&text) + numbers_of(&text) + behind) * 10 >= items_of(view) * 9
             && turned::in_order(&turned::places_of(&parts))
     };
     if *paired {
@@ -3615,6 +3629,7 @@ pub(super) fn keeps_lines(
         pages: &|| 0,
         contents: false,
         paired: false,
+        parted: false,
     };
     let rows = |text: &str| rows_of_view(&displayed(text));
     let (before, after) = (rows(view), rows(reading));
@@ -3717,6 +3732,29 @@ fn worded_items(view: &str) -> usize {
     view.lines().filter(item).count()
 }
 
+/// Whether a view has more numbers of clauses alone on a line than before their texts.
+fn parts_clauses(view: &str) -> bool {
+    let (mut alone, mut before) = (0, 0);
+    for line in view.lines() {
+        let line = line.trim_matches(['#', '*', '-', ' ']);
+        let (number, text) = line.split_once(' ').unwrap_or((line, ""));
+        if clause(number.trim_matches('*')).is_some_and(|parts| parts.len() > 1) {
+            match text.trim().is_empty() {
+                true => alone += 1,
+                false => before += 1,
+            }
+        }
+    }
+    alone > before
+}
+
+/// The numbers of clauses that stand alone on a line, before texts that have values beside them. One of
+/// two parts can be a value itself, as "1.5" at the side of a chart.
+fn numbers_of(text: &str) -> usize {
+    let several = |line: &&str| clause(line.trim()).is_some_and(|parts| parts.len() > 2);
+    text.lines().filter(several).count()
+}
+
 /// Whether a line begins with a sign or a number and goes on behind it.
 fn begins_with_sign(line: &str) -> bool {
     let line = line.trim_start_matches([' ', '#']);
@@ -3727,7 +3765,7 @@ fn begins_with_sign(line: &str) -> bool {
     !text.trim().is_empty()
         && !line.starts_with(['|', '<', '`'])
         && !sign.starts_with(char::is_alphabetic)
-        && (columns::enumerator(sign) || label(sign))
+        && (columns::enumerator(sign) || label(sign) || clause(sign).is_some())
 }
 
 /// The number of tables in a view: runs of lines that begin with a bar, and tags.
@@ -3870,6 +3908,21 @@ pub(super) mod tests {
     use crate::pdf_sheet::Area;
     use doctwill_pdf::layout::{FontWeight, TextChar};
     use paint::tests::run;
+
+    #[test]
+    fn the_numbers_of_clauses_can_stand_apart_from_their_texts() {
+        let apart = "### 1.15\n\n### Papers\n\n- 1.15.1\n\nThe buyer keeps the papers.\n\n**1.16**";
+        assert!(parts_clauses(apart));
+        assert!(!parts_clauses(
+            "### 1.15 Papers\n\n1.15.1 The buyer keeps the papers.\n\n1.6"
+        ));
+        assert!(!parts_clauses("12\n\nThe buyer pays 1.5 per cent."));
+        // Those of three parts and more are no values, wherever they stand.
+        assert_eq!(
+            numbers_of("15.4.1\nMinimum width\n5 m\n1.5\n15.4.2 All other rules"),
+            1
+        );
+    }
 
     #[test]
     fn a_reading_disturbs_a_view_if_it_tears_its_paragraphs_or_changes_their_order() {
@@ -4075,6 +4128,7 @@ pub(super) mod tests {
             pages: &|| 0,
             contents: false,
             paired: true,
+            parted: false,
         };
         let read = |plain: &Plain| {
             let took = || {
@@ -4215,6 +4269,7 @@ pub(super) mod tests {
             pages: &|| 0,
             contents: false,
             paired: true,
+            parted: false,
         };
         let spans = texts.iter().enumerate();
         let spans: Vec<_> = spans.map(|(i, (t, x, y))| run(t, *x, *y, 5., i)).collect();
@@ -4235,6 +4290,7 @@ pub(super) mod tests {
             pages: &|| 0,
             contents: false,
             paired: true,
+            parted: false,
         };
         let (mut tables, mut text) = (Vec::new(), Vec::new());
         for part in read(spans, &ctx).unwrap().0 {
@@ -4278,6 +4334,7 @@ pub(super) mod tests {
             pages: &|| 0,
             contents: false,
             paired: true,
+            parted: false,
         };
         let line = |part: Part| match part.body {
             Body::Heading(text, level) => format!("{} {text}", "#".repeat(level.into())),
@@ -4892,6 +4949,7 @@ pub(super) mod tests {
                 pages: &|| 0,
                 contents: false,
                 paired: true,
+                parted: false,
             };
             let parts = read(&spans, &ctx).unwrap().0;
             let title = |part: &&Part| matches!(part.body, Body::Heading(..));
@@ -5891,6 +5949,7 @@ pub(super) mod tests {
             pages: &|| 0,
             contents: false,
             paired: true,
+            parted: false,
         };
         let page = ruled(&painted(lines, 5.), &ctx, first);
         page.expect("a reading").parts

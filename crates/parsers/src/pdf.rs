@@ -2180,6 +2180,7 @@ fn write<'p>(
                         pages: &|| pages,
                         contents: false,
                         paired: true,
+                        parted: false,
                     };
                     // The first view of the text around the tables, if somebody asks for it.
                     let outside = OnceCell::new();

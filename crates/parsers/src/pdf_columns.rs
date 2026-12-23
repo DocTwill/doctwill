@@ -11,6 +11,7 @@ use super::paint::{Bit, Cell, Group, Joint, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
 use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::pipeline::converters::{clause, counts_on};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
@@ -551,16 +552,16 @@ pub(super) enum Grid {
 
 /// A table, lines, or nothing. The first rows are a `head` whose columns the others show, `text`
 /// writes a field, and `edges` are the lines around the rows. The columns stand between the upright
-/// rules `walls` of a grid, if there is one.
+/// rules `walls` of a grid, if there is one. `clauses`: those of a contract are a list, as in `marked`.
 pub(super) fn grid(
     rows: &[Row],
     head: usize,
     edges: &Edges,
-    walls: &[f32],
+    (walls, clauses): (&[f32], bool),
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) && !ruled(body, walls) || sums(body) || spread(body) {
+    if listing(body, clauses) && !ruled(body, walls) || sums(body) || spread(body) {
         return None;
     }
     let chart = if head == 0 && walls.is_empty() {
@@ -986,12 +987,12 @@ pub(super) fn holds(rows: &[Row]) -> bool {
         let edges = Edges::of(&[], 0);
         assign(rows, 0, &cols, &edges, |_| String::new()).is_some()
     };
-    !listing(rows) && corridors(rows).is_some_and(table)
+    !listing(rows, true) && corridors(rows).is_some_and(table)
 }
 
 /// How many columns some rows have, if they are a table.
 pub(super) fn count(rows: &[Row]) -> Option<usize> {
-    match grid(rows, 0, &Edges::of(&[], 0), &[], |_| String::new()) {
+    match grid(rows, 0, &Edges::of(&[], 0), (&[], true), |_| String::new()) {
         Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
         _ => None,
     }
@@ -1030,18 +1031,55 @@ fn pairs<'a, 'b>(rows: &'b [Row<'a>]) -> Option<Vec<&'b Row<'a>>> {
     (two * 10 >= multi.len() * 8).then_some(multi)
 }
 
-/// Whether rows are items with a sign or a number before each. A year with an amount is none.
-pub(super) fn marked(rows: &[Row]) -> bool {
+/// Whether rows are items with a sign or a number before each. A year with an amount is none. The clauses of
+/// a contract are items as well, if `counts` says so.
+pub(super) fn marked(rows: &[Row], counts: bool) -> bool {
     let text = |r: &Row, k: usize| cell_text(&r.cells[k]);
     let year = |r: &Row| Shown::of(&text(r, 0)) == Shown::Year && amount(&text(r, 1));
     let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r);
-    pairs(rows).is_some_and(|rows| rows.iter().filter(item).count() * 10 >= rows.len() * 8)
+    // The clauses of a contract say something: at least half of them are sentences. Numbers and names alone
+    // are contents or a list of papers, and a row with more fields is one of a table.
+    let clauses = |rows: &[&Row]| {
+        let said = |r: &&&Row| {
+            let text = text(r, 1);
+            let end = text.trim_end_matches(['"', '”', '’', ')', '*', ' ']);
+            end.ends_with(['.', ';', ':', ',', '?', '!'])
+        };
+        let two = rows.iter().all(|r| r.cells.len() == 2);
+        if !counts || !two || rows.iter().filter(said).count() * 2 < rows.len() {
+            return 0;
+        }
+        let words = |r: &&&Row| !amount(&text(r, 1));
+        let numbers = rows
+            .iter()
+            .filter(words)
+            .filter_map(|r| clause(&text(r, 0)));
+        counted(&numbers.collect::<Vec<_>>())
+    };
+    pairs(rows).is_some_and(|rows| {
+        let items = rows.iter().filter(item).count() + clauses(&rows);
+        items * 10 >= rows.len() * 8
+    })
+}
+
+/// How many numbers of several parts count on from the one before or to the one behind, as those of
+/// clauses do. Decimals in a column do not.
+fn counted(numbers: &[Vec<u16>]) -> usize {
+    let next: Vec<bool> = numbers
+        .windows(2)
+        .map(|n| counts_on(&n[0], &n[1]))
+        .collect();
+    let beside = |n: usize| next.get(n) == Some(&true) || n > 0 && next[n - 1];
+    (0..numbers.len())
+        .filter(|&n| numbers[n].len() > 1 && beside(n))
+        .count()
 }
 
 // Numbered or bulleted items, and labels beside paragraphs, are prose.
-fn listing(rows: &[Row]) -> bool {
+fn listing(rows: &[Row], clauses: bool) -> bool {
     let long = |r: &&&Row| r.cells.iter().any(|c| c.length() > 240);
-    marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
+    marked(rows, clauses)
+        || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
 /// Whether an upright rule stands between the first two texts of most rows. Numbers and words are
@@ -1169,10 +1207,11 @@ fn paragraphs(rows: &[Row]) -> bool {
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
 /// its own, or stands below a sentence in the field of the sentence.
 pub(super) fn items(rows: &[Row]) -> usize {
-    if !listing(rows) {
+    if !listing(rows, true) {
         return 0;
     }
-    let own = |r: &&Row| r.cells.len() >= 2 && enumerator(&cell_text(&r.cells[0]));
+    let named = |text: String| enumerator(&text) || clause(&text).is_some();
+    let own = |r: &&Row| r.cells.len() >= 2 && named(cell_text(&r.cells[0]));
     let below = |l: &&Piece| match &l.bits[..] {
         [sign, text, ..] => text.x0 - sign.x1 > 0.4 * l.em && enumerator(sign.text.trim()),
         _ => false,
@@ -1206,7 +1245,7 @@ fn unnumbered(rows: &[Row], start: usize, end: usize) -> (usize, usize) {
     };
     let last = (first..=end).rfind(own).unwrap_or(first);
     let less = (first, last) != (start, end) && first < last;
-    if less && !listing(&rows[start..=end]) {
+    if less && !listing(&rows[start..=end], true) {
         (first, last + 1)
     } else {
         all
@@ -2193,6 +2232,65 @@ mod tests {
         assert_eq!(page(["2003", "2004", "2005", "2006"])[1], "2004|11,785");
         assert_eq!(page(["•"; 4]), [""; 0]);
         assert_eq!(page(["1.", "2.", "3.", "4."]), [""; 0]);
+    }
+
+    #[test]
+    fn the_numbers_of_clauses_are_no_column_of_a_table() {
+        let page = |numbers: [&'static str; 5]| {
+            let texts = [
+                "The buyer pays within a month.",
+                "The seller sends the goods.",
+                "Both parties keep the terms secret.",
+                "Duties of the buyer",
+                "The buyer names a person.",
+            ];
+            let rows: Vec<_> = (0..5)
+                .map(|n| [(numbers[n], 72.), (texts[n], 120.)])
+                .collect();
+            table(&rows.iter().map(|row| &row[..]).collect::<Vec<_>>()).len()
+        };
+        assert_eq!(page(["3.5", "3.6", "3.7", "4.", "4.1"]), 0);
+        assert_eq!(page(["2.b.1", "2.b.2", "2.b.3", "2.c", "2.c.1"]), 0);
+        // Decimals do not count on.
+        assert_eq!(page(["3.5", "2.8", "3.1", "4.7", "1.9"]), 5);
+        // Names alone are contents or a list of papers.
+        let papers = [
+            ("3.1", "Certificate of the company"),
+            ("3.2", "Change of the certificate"),
+            ("3.3", "Rules of the company"),
+            ("4.1", "Plan for the shares"),
+        ];
+        let rows: Vec<_> = papers
+            .iter()
+            .map(|(n, name)| [(*n, 72.), (*name, 120.)])
+            .collect();
+        assert_eq!(
+            table(&rows.iter().map(|row| &row[..]).collect::<Vec<_>>()).len(),
+            4
+        );
+        // And so are the steps of a plan, where some rows name the aim before them.
+        let step = |n, text| vec![(n, 300.), (text, 340.)];
+        let aim = |n, text, row: Vec<_>| [vec![(n, 72.), (text, 112.)], row].concat();
+        let plan = [
+            aim(
+                "2.3",
+                "Better paths",
+                step("2.3.1", "Build a path to the mill."),
+            ),
+            step("2.3.2", "Mend the path at the river."),
+            step("2.3.3", "Put up signs at each gate."),
+            step("2.3.4", "Cut the trees beside it."),
+            step("2.3.5", "Count those who come."),
+            aim(
+                "2.4",
+                "Old houses",
+                step("2.4.1", "Make a list of the houses."),
+            ),
+        ];
+        assert_eq!(
+            table(&plan.iter().map(|row| &row[..]).collect::<Vec<_>>()).len(),
+            6
+        );
     }
 
     #[test]

@@ -25,7 +25,9 @@ pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
 pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
 pub use paragraphs::{mostly_caseless, Run, Text, Turn};
-pub use sections::{depth, heads_nothing, no_title, numbered_title, Items, Look};
+pub use sections::{
+    clause, clauses, counts_on, depth, heads_nothing, no_title, numbered_title, Items, Look,
+};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
