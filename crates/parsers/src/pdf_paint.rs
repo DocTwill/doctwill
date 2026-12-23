@@ -1991,7 +1991,7 @@ pub(crate) fn beginnings(texts: &[String], view: &str) -> Vec<Option<usize>> {
     };
     let firsts: Vec<Option<u64>> = texts.iter().map(first).collect();
     // How often the view has each of them, and where. A second text with the same ones counts as well.
-    let mut found: HashMap<u64, (usize, usize)> = HashMap::new();
+    let mut found: QuickMap<u64, (usize, usize)> = QuickMap::default();
     let mut keys = vec![false; 1 << 16];
     for key in firsts.iter().flatten() {
         keys[(key >> 48) as usize] = true;
