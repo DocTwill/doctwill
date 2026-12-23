@@ -74,6 +74,16 @@ nothing of 0.4.0 is scored before that.
    If all are equal to the byte, so are the requests, and the answers are taken over. If one differs, the requests are
    built again, and only the equal ones keep their answer. *Added on 23 December 2026, 15:55, before any question of set F
    was asked and before anything of 0.4.0 was scored.*
+   *Entered on 23 December 2026, 21:00, after the run.* The questions of the sets A to E were asked first from a build made
+   before the last repairs of the code: 14,045 of its 16,268 requests were the same as the released program's, letter for
+   letter, and kept their answer; the others were asked again. Set F was asked from 20:00 on, 15 minutes after the tag,
+   with our own build of the reader's last commit (the tag differs from it in three files of tests and two documents).
+   When the released wheel had read every file, all its texts and packets for all ten panels were the same as that build's,
+   to the byte. PyPI listed the two wheels that had read the files, by SHA-256, at 20:39, when the last request was
+   answered; the grading began then. Set F was graded for the first time at 20:46.
+   A limit that these rules did not name: a reader's text of one file may have 128 MiB, for every reader alike, as in the
+   runs before. One old Excel file gives more. Both `ingest()` and Tika count there as stopped, in the table of files that
+   could not be read.
 6. **The corrected pipeline.**
    - **The grader** knows the refusals of the languages of set F. A program read the names of these 34 languages from the
      questions. A check with 238 made-up sentences showed that the grader knew no refusal in Romansh and missed one or more
