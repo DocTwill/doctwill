@@ -550,9 +550,18 @@ struct Lines<'a> {
     counts: Vec<bool>,
 }
 
+/// A whole number without the brackets around it.
+fn unbracketed(text: &str) -> &str {
+    let inner = text
+        .strip_prefix('(')
+        .and_then(|text| text.strip_suffix(')'));
+    inner.filter(|inner| whole(inner).is_some()).unwrap_or(text)
+}
+
 /// The cells of a row that count up from one column to the next with the same step, five or more, or
-/// three codes such as `01`, which hardly ever do so by chance.
-fn counts_up<'a>(line: &[Cell], text: impl Fn(&Cell) -> &'a str) -> Vec<Range<usize>> {
+/// three codes such as `01` or numbers in brackets from `(1)` on, which hardly ever do so by chance.
+fn counts_up<'a>(line: &[Cell], said: impl Fn(&Cell) -> &'a str) -> Vec<Range<usize>> {
+    let text = |cell: &Cell| unbracketed(said(cell));
     let (mut runs, mut from, mut step) = (Vec::new(), 0, None);
     for at in 1..=line.len() {
         let before = &line[at - 1];
@@ -563,7 +572,7 @@ fn counts_up<'a>(line: &[Cell], text: impl Fn(&Cell) -> &'a str) -> Vec<Range<us
             _ => counts_on(text(before), text(cell)),
         });
         if next.is_none() || at - from > 1 && next != step {
-            let code = matches!(text(&line[from]).as_bytes(), [b'0', _, ..]);
+            let code = matches!(said(&line[from]).as_bytes(), [b'0', _, ..] | b"(1)");
             let least = if code { 3 } else { 5 };
             if at - from >= least {
                 runs.push(from..at);
@@ -736,6 +745,7 @@ impl<'a> Lines<'a> {
         }
         let text = |cell: &Cell| rows[cell.top][cell.column].trim();
         let runs: Vec<_> = cells.iter().map(|line| counts_up(line, text)).collect();
+        let text = |cell: &Cell| unbracketed(text(cell));
         let names = |row: usize| {
             let run = runs[row].first();
             run.is_some_and(|run| !counts_again(&cells[row], run, &cells[row + 1..], text))

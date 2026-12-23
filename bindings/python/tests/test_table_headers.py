@@ -628,6 +628,16 @@ def test_names_end_where_their_merged_cells_end(tmp_path, rows, names, header, m
     assert of_merged(tmp_path, rows, marked) == (names, header)
 
 
+def test_numbers_in_brackets_name_columns_only_if_they_count_them(tmp_path):
+    def of(*numbers):
+        rows = [["Harbours", *numbers], *([f"Berths {n}", f"{n}7", f"{n}2", f"{n}9"] for n in range(3, 9))]
+        return of_merged(tmp_path, rows)[1]
+
+    assert of("(1)", "(2)", "(3)") == [1]
+    # Losses, and the numbers of notes
+    assert not of("(4)", "(5)", "(6)") and not of("(1)", "(3)", "(5)") and not of("1", "2", "3")
+
+
 def balance(fields, *counts):
     """A balance sheet as offices print it: fields of the form above it, and a row that counts its columns."""
 
