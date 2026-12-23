@@ -258,7 +258,7 @@ def test_hidden_lines_are_not_there():
 
 
 def test_a_style_for_headings_that_serves_for_text():
-    long = " ".join([TEXT, MORE])
+    long = f"{TEXT} {MORE}"
     doc = read(h("Quay"), h(long), h("Roads", level=2), MORE)
     assert doc.content.split("\n\n") == ["# Quay", long, "## Roads", MORE]
     outline = (
