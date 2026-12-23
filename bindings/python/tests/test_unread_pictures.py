@@ -86,7 +86,7 @@ def picture(link, space="pic"):
     )
 
 
-def letter(body="", background="", note="", comment=""):
+def letter(body="", background="", note="", comment="", link=""):
     """A DOCX with a picture of its own, `s`, and the given places for the picture `f`."""
 
     def drawing(inner, hidden=""):
@@ -106,6 +106,8 @@ def letter(body="", background="", note="", comment=""):
         "old": '<w:p><w:r><w:pict><v:rect style="width:300pt;height:90pt"><v:fill r:id="f" type="frame"/></v:rect>'
         "</w:pict></w:r></w:p>",
         "same": drawing(shape.replace('"f"', '"s"')),
+        "link": drawing(picture("f").replace("r:embed", "r:link")),
+        "copy": drawing(picture("s").replace('r:embed="s"', 'r:embed="s" r:link="f"')),
     }
     if background:
         background = '<w:background w:color="FFFFFF"><v:background><v:fill r:id="f" type="frame"/></v:background></w:background>'
@@ -115,6 +117,8 @@ def letter(body="", background="", note="", comment=""):
     )
     links = {"d": ("officeDocument", "word/document.xml")}
     own = {"s": ("image", "media/s.png"), "f": ("image", "media/f.png")}
+    if link:
+        own["f"] = ("image", 'file:///C:/plans/pump.png" TargetMode="External')
     parts, kinds, notes = {}, {"word/document.xml": "wordprocessingml.document.main"}, {}
     for name, inner, wanted in (
         ("footnotes", f'<w:footnote w:id="2">{drawing(picture("f"))}</w:footnote>', note),
@@ -137,7 +141,7 @@ def letter(body="", background="", note="", comment=""):
     )
 
 
-def deck(slide="", background="", layout="", master="", show="", names=""):
+def deck(slide="", background="", layout="", master="", show="", names="", notes=""):
     """A PPTX with one slide that has a picture of its own, `s`, and the given places for the picture `f`."""
     tree = "<p:nvGrpSpPr><p:cNvPr id='1' name=''/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
     box = "<a:xfrm><a:off x='0' y='0'/><a:ext cx='4000000' cy='1500000'/></a:xfrm>"
@@ -169,6 +173,7 @@ def deck(slide="", background="", layout="", master="", show="", names=""):
             "ppt/slides/slide1.xml": form.format("slide"),
             "ppt/slideLayouts/slideLayout1.xml": form.format("slideLayout"),
             "ppt/slideMasters/slideMaster1.xml": form.format("slideMaster"),
+            **({"ppt/notesSlides/notesSlide1.xml": form.format("notesSlide")} if notes else {}),
         },
         {
             "": {"d": ("officeDocument", "ppt/presentation.xml")},
@@ -176,7 +181,12 @@ def deck(slide="", background="", layout="", master="", show="", names=""):
                 "m": ("slideMaster", "slideMasters/slideMaster1.xml"),
                 "one": ("slide", "slides/slide1.xml"),
             },
-            "ppt/slides/slide1.xml": {"l": ("slideLayout", "../slideLayouts/slideLayout1.xml"), **pictures},
+            "ppt/slides/slide1.xml": {
+                "l": ("slideLayout", "../slideLayouts/slideLayout1.xml"),
+                **({"n": ("notesSlide", "../notesSlides/notesSlide1.xml")} if notes else {}),
+                **pictures,
+            },
+            **({"ppt/notesSlides/notesSlide1.xml": pictures} if notes else {}),
             "ppt/slideLayouts/slideLayout1.xml": {
                 "m": ("slideMaster", "../slideMasters/slideMaster1.xml"),
                 **pictures,
@@ -193,6 +203,7 @@ def deck(slide="", background="", layout="", master="", show="", names=""):
             "ppt/slides/slide1.xml": part("sld", title + picture("s", "p") + places[slide], ground, show),
             "ppt/slideLayouts/slideLayout1.xml": part("sldLayout", places[layout]),
             "ppt/slideMasters/slideMaster1.xml": part("sldMaster", places[master]),
+            **({"ppt/notesSlides/notesSlide1.xml": part("notes", places[notes])} if notes else {}),
             "ppt/media/s.png": scan("SHOWN"),
             "ppt/media/f.png": scan("FILL"),
         },
@@ -260,3 +271,222 @@ def test_a_deck_names_the_picture_that_nobody_read_and_its_slide(places, why):
 )
 def test_nothing_is_said_of_a_picture_that_is_hidden_or_was_read(name, data):
     assert read(name, data()) == ([], [])
+
+
+def test_a_link_to_a_picture_outside_is_named_and_never_opened():
+    skipped, told = read("letter.docx", letter(body="link", link="yes"))
+    why = "it is the separate file file:///C:/plans/pump.png, which is not opened"
+    assert [r["reason"] for r in skipped] == [why] and told == [f"OCR did not read a picture ({why})."]
+    # Word can keep the address beside the picture itself.
+    assert read("letter.docx", letter(body="copy", link="yes")) == ([], [])
+
+
+def test_the_page_of_the_notes_is_named():
+    data = deck(notes="picture")
+    skipped, told = read("deck.pptx", data)
+    assert [(r["reason"], r["source"]["slide"]) for r in skipped] == [
+        ("it stands on the page of the notes", 1)
+    ]
+    assert told == ["OCR did not read a picture on slide 1 (it stands on the page of the notes)."]
+
+
+OFFICE = "urn:schemas-microsoft-com:office"
+
+
+def book(backdrop="", header="", note="", state=""):
+    """An XLSX whose second sheet has a picture of its own, `s`, and the given places for the picture `f`."""
+    sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    place = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+    edge = "<x:{0}><x:col>{1}</x:col><x:colOff>0</x:colOff><x:row>{1}</x:row><x:rowOff>0</x:rowOff></x:{0}>"
+    anchor = (
+        f'<x:wsDr xmlns:x="{place}" {SPACES}><x:twoCellAnchor>{edge.format("from", 1)}{edge.format("to", 9)}'
+        f"{picture('s', 'x')}<x:clientData/></x:twoCellAnchor></x:wsDr>"
+    )
+
+    def old(inner):
+        return (
+            f'<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="{OFFICE}:office"><v:shape id="LH" '
+            f'style="width:300pt;height:90pt">{inner}</v:shape></xml>'
+        )
+
+    links = {"w": ("drawing", "../drawings/drawing1.xml")}
+    tail, parts, near = '<drawing r:id="w"/>', {}, {}
+    if header:
+        links["h"] = ("vmlDrawing", "../drawings/head.vml")
+        tail += '<legacyDrawingHF r:id="h"/>'
+        parts["xl/drawings/head.vml"] = old('<v:imagedata o:relid="f" o:title="plan"/>')
+        near["xl/drawings/head.vml"] = {"f": ("image", "../media/f.png")}
+    if note:
+        links["n"] = ("vmlDrawing", "../drawings/notes.vml")
+        tail = tail.replace('"w"/>', '"w"/><legacyDrawing r:id="n"/>')
+        parts["xl/drawings/notes.vml"] = old('<v:fill o:relid="f" type="frame"/>')
+        near["xl/drawings/notes.vml"] = {"f": ("image", "../media/f.png")}
+    if backdrop:
+        links["b"] = ("image", "../media/f.png")
+        tail += '<picture r:id="b"/>'
+    text = '<row r="1"><c r="A1" t="inlineStr"><is><t>Rent</t></is></c></row>'
+    form = "spreadsheetml.{}"
+    return package(
+        {
+            "xl/workbook.xml": form.format("sheet.main"),
+            "xl/worksheets/sheet1.xml": form.format("worksheet"),
+            "xl/worksheets/sheet2.xml": form.format("worksheet"),
+            "xl/worksheets/sheet3.xml": form.format("worksheet"),
+            "xl/drawings/drawing1.xml": "drawing",
+        },
+        {
+            "": {"d": ("officeDocument", "xl/workbook.xml")},
+            "xl/workbook.xml": {n: ("worksheet", f"worksheets/sheet{i}.xml") for i, n in enumerate("abc", 1)},
+            "xl/worksheets/sheet2.xml": links,
+            "xl/worksheets/sheet3.xml": {"b": ("image", "../media/f.png")} if state else {},
+            "xl/drawings/drawing1.xml": {"s": ("image", "../media/s.png")},
+            **near,
+        },
+        {
+            "xl/workbook.xml": f'<workbook xmlns="{sheet}" {SPACES}><sheets><sheet name="One" sheetId="1" r:id="a"/>'
+            f'<sheet name="Plans" sheetId="2" r:id="b"/><sheet name="Old" sheetId="3" state="hidden" r:id="c"/>'
+            "</sheets></workbook>",
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{sheet}"><sheetData>{text}</sheetData></worksheet>',
+            "xl/worksheets/sheet2.xml": f'<worksheet xmlns="{sheet}" {SPACES}><sheetData>{text}</sheetData>{tail}</worksheet>',
+            "xl/worksheets/sheet3.xml": f'<worksheet xmlns="{sheet}" {SPACES}><sheetData>{text}</sheetData>'
+            f"{'<picture r:id=chr/>'.replace('chr', chr(34) + 'b' + chr(34)) if state else ''}</worksheet>",
+            "xl/drawings/drawing1.xml": anchor,
+            "xl/media/s.png": scan("SHOWN"),
+            "xl/media/f.png": scan("FILL"),
+            **parts,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("places", "why"),
+    [
+        ({"backdrop": "yes"}, "it is the backdrop of the sheet"),
+        ({"header": "yes"}, "it stands in the header or footer of the printed page"),
+        ({"note": "yes"}, "it fills the box of a comment"),
+    ],
+)
+def test_a_workbook_names_the_picture_that_nobody_read_and_its_sheet(places, why):
+    skipped, told = read("book.xlsx", book(**places))
+    assert [(r["reason"], r["source"]) for r in skipped] == [
+        (why, {"type": "sheet", "sheet": "Plans", "row": None})
+    ]
+    assert told == [f"OCR did not read a picture on sheet Plans ({why})."]
+
+
+def test_nothing_is_said_of_a_hidden_sheet():
+    assert read("book.xlsx", book()) == ([], []) and read("book.xlsx", book(state="hidden")) == ([], [])
+
+
+NAMES = " ".join(
+    f'xmlns:{k}="urn:oasis:names:tc:opendocument:xmlns:{v}:1.0"'
+    for k, v in {
+        "draw": "drawing",
+        "fo": "xsl-fo-compatible",
+        **{k: k for k in ("office", "presentation", "style", "table", "text")},
+    }.items()
+)
+FRAME = '<draw:frame><draw:image xlink:href="Pictures/{}.png"/></draw:frame>'
+
+
+def opendocument(kind, body, automatic="", styles="", masters="", named=""):
+    def part(name, inner):
+        return f'<office:document-{name} {NAMES} xmlns:xlink="http://www.w3.org/1999/xlink">{inner}</office:document-{name}>'
+
+    fill = '<draw:fill-image draw:name="Plan" xlink:href="Pictures/f.png"/>'
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        text = f"<office:automatic-styles>{automatic}</office:automatic-styles>"
+        archive.writestr(
+            "content.xml",
+            part("content", f"{text}<office:body><office:{kind}>{body}</office:{kind}></office:body>"),
+        )
+        archive.writestr(
+            "styles.xml",
+            part(
+                "styles",
+                f"<office:styles>{fill}{named}</office:styles><office:automatic-styles>{styles}</office:automatic-styles>"
+                f"<office:master-styles>{masters}</office:master-styles>",
+            ),
+        )
+        archive.writestr("Pictures/s.png", scan("SHOWN"))
+        archive.writestr("Pictures/f.png", scan("FILL"))
+    return data.getvalue()
+
+
+def style(family, properties):
+    return f'<style:style style:name="a" style:family="{family}"><style:{properties} /></style:style>'
+
+
+BITMAP = 'draw:fill="bitmap" draw:fill-image-name="Plan"'
+SLIDE = f'<draw:page draw:master-page-name="M"><draw:frame><draw:text-box><text:p>Words</text:p></draw:text-box></draw:frame>{FRAME.format("s")}{{}}</draw:page>'
+MASTER = '<style:master-page style:name="{}">' + FRAME.format("f") + "</style:master-page>"
+COPY = (
+    "<draw:frame><table:table><table:table-row><table:table-cell><text:p>Cell</text:p></table:table-cell></table:table-row>"
+    '</table:table><draw:image xlink:href="Pictures/f.png"/></draw:frame>'
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "why"),
+    [
+        (
+            "letter.odt",
+            lambda: opendocument(
+                "text",
+                f"<text:p>A {FRAME.format('s')}</text:p>",
+                style("graphic", f"graphic-properties {BITMAP}"),
+            ),
+            "it fills a shape",
+        ),
+        (
+            "letter.odt",
+            lambda: opendocument(
+                "text",
+                f"<text:p>A {FRAME.format('s')}</text:p>",
+                styles='<style:page-layout><style:page-layout-properties><style:background-image xlink:href="Pictures/f.png"/>'
+                "</style:page-layout-properties></style:page-layout>",
+            ),
+            "it is the background",
+        ),
+        (
+            "deck.odp",
+            lambda: opendocument(
+                "presentation", SLIDE.format(""), style("drawing-page", f"drawing-page-properties {BITMAP}")
+            ),
+            "it is the background",
+        ),
+        (
+            "deck.odp",
+            lambda: opendocument("presentation", SLIDE.format(""), masters=MASTER.format("M")),
+            "it stands on the master of the slides",
+        ),
+        (
+            "deck.odp",
+            lambda: opendocument(
+                "presentation", SLIDE.format(f"<presentation:notes>{FRAME.format('f')}</presentation:notes>")
+            ),
+            "it stands on the page of the notes",
+        ),
+    ],
+)
+def test_an_opendocument_file_names_the_picture_that_nobody_read(name, data, why):
+    skipped, told = read(name, data())
+    assert [(r["reason"], r["source"]) for r in skipped] == [(why, {"type": "document"})]
+    assert told == [f"OCR did not read a picture ({why})."]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        # A fill that no style uses, one of a named style, a master of no slide, and the copy of a table.
+        lambda: opendocument("presentation", SLIDE.format("")),
+        lambda: opendocument(
+            "presentation", SLIDE.format(""), named=style("graphic", f"graphic-properties {BITMAP}")
+        ),
+        lambda: opendocument("presentation", SLIDE.format(""), masters=MASTER.format("Other")),
+        lambda: opendocument("presentation", SLIDE.format(COPY)),
+    ],
+)
+def test_an_opendocument_file_says_nothing_of_what_does_not_show(data):
+    assert read("deck.odp", data()) == ([], [])
