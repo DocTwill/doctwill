@@ -1830,25 +1830,29 @@ pub(super) fn recover(
 }
 
 /// A reading of a page with ruled tables, checked against the first view of
-/// the text around them: the blocks that break a printed line are read line
-/// by line, and if a line stays broken there is no reading. The page is then
-/// read from the top, which runs columns of text into each other and leaves
-/// every run a paragraph of its own. So the first reading stays if it breaks
-/// no more lines than stand in such columns, or fewer than it joins runs.
+/// the text around them. If it breaks a printed line, the blocks there are
+/// read line by line, which can run columns of text into each other: of the
+/// two readings the one that tears more places is dropped. If a line stays
+/// broken, the page is read from the top, each run as a paragraph of its own,
+/// unless the first reading breaks no more lines than stand in columns, or
+/// fewer than it joins runs.
 pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Vec<Part>> {
     let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
-    let (parts, evidence) = read(spans, ctx)?;
+    let (parts, mut evidence) = read(spans, ctx)?;
     let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     if !kept.broken() {
         return Some(parts);
     }
+    let torn = kept.lost + kept.merged;
     let whole = compose(spans, ctx, &regions(&kept.breaks, &first)).filter(|(parts, evidence)| {
         !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
     });
-    let torn = kept.lost + kept.merged;
+    if let Some((whole, _)) = whole {
+        let (parted, _) = evidence.text.broken(&rows_of(&whole).join("\n"), false);
+        return Some(if parted > torn { parts } else { whole });
+    }
     let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
-    let better = torn <= evidence.beside || torn < joined;
-    whole.map(|(parts, _)| parts).or(better.then_some(parts))
+    (torn <= evidence.beside || torn < joined).then_some(parts)
 }
 
 /// Whether a reading of a page keeps each place of its printed lines that a

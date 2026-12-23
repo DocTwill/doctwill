@@ -63,7 +63,7 @@ EAST_2 = [
 ]
 
 
-@pytest.mark.parametrize("line", range(7))
+@pytest.mark.parametrize("line", range(8))
 def test_a_word_painted_apart_leaves_the_columns_above_a_grid(tmp_path, line):
     """Its sentence is torn. The page was then read across both columns, each run a paragraph."""
     west, east = WEST + WEST_2, EAST + EAST_2
