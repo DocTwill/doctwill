@@ -474,6 +474,69 @@ def test_a_long_text_over_many_rows_stands_once_and_its_start_in_each_passage(tm
     assert found == lines[1:]
 
 
+SIDES = ["North shore ferry and barge service", "South shore ferry", "Island night boats"]
+
+
+def ferries(path, rows, names=True, more=""):
+    """Landings of three services with two labels over the rows of each, one at the left and one behind the landing."""
+    lines = ["!Service | !Landing | !Days"] * names
+    for side, days in zip(SIDES, ["daily but Sunday", "on market days", "every second night"]):
+        lines += [f"{rows}^{side} | {side[:5]} landing 1{more} | {rows}^{days}"]
+        lines += [f"{side[:5]} landing {n}{more}" for n in range(2, rows + 1)]
+    return html(path, *lines)
+
+
+def told(text):
+    """For each landing in a text what a reader takes for its service and its days, going up from a sign. The last
+    row of an excerpt can be cut."""
+    found, above = {}, []
+    for line in text.split("\n"):
+        if line.startswith("| ") and line.endswith(" |") and not line.startswith("| ---"):
+            cells = [cell.strip() for cell in line[1:].rstrip("|").split(" |")]
+            above = [above[k] if cell == "↑" and k < len(above) else cell for k, cell in enumerate(cells)]
+            found |= {above[1]: (above[0], *above[2:])} if len(cells) == 3 and " landing " in cells[1] else {}
+    return found
+
+
+@pytest.mark.parametrize("names", [True, False])
+@pytest.mark.parametrize("size", [4096, 1000, 300, 200])
+def test_labels_over_many_rows_stand_once_in_each_passage(tmp_path, size, names):
+    """Where they would take more room in all of their rows than the table does."""
+    packets = passages(ferries(tmp_path / "a.html", 40, names), size)
+    truth = {
+        f"{side[:5]} landing {n}": (side, days)
+        for side, days in zip(SIDES, ["daily but Sunday", "on market days", "every second night"])
+        for n in range(1, 41)
+    }
+    found = {}
+    for packet in packets:
+        rows = [line for line in packet["text"].split("\n") if " landing " in line]
+        # The first row of a passage has the labels, and each other one a sign unless its group begins there.
+        assert "↑" not in rows[0]
+        assert all("↑" in row or " landing 1 " in row for row in rows[1:])
+        found |= told(packet["text"])
+        for unit in packet.units:
+            assert not re.search("[←↑]", unit["text"])
+            read = told(unit["excerpt"])
+            assert read and all(truth[landing] == label for landing, label in read.items()), unit["excerpt"]
+            sides = {truth[landing][0] for landing in truth if f"{landing} " in unit["text"] + " "}
+            assert sides and all(side in unit["text"] for side in sides)
+    assert found == truth
+    assert sum(len(packet["text"]) for packet in packets) < 40 * 3 * 40
+
+
+def test_labels_over_some_rows_stand_in_each_of_them(tmp_path):
+    # Where the rows have more text of their own, or the table is small.
+    for high, more in [(3, ", a wooden pier with a roof and two benches"), (6, "")]:
+        (packet,) = passages(ferries(tmp_path / "a.html", high, more=more))
+        assert "↑" not in packet["text"]
+        assert all(packet["text"].count(side) == high for side in SIDES)
+    # The signs that stand in the file are texts, also below words.
+    rows = "2^Quay| good", "↑"
+    (packet,) = passages(html(tmp_path / "b.html", "!Place | !Trend", *rows))
+    assert shown(packet["text"])[1] == ["| Quay | good |", "| Quay | ↑ |"]
+
+
 def test_a_unit_below_a_long_label_begins_with_its_start(tmp_path):
     lines = [["Yard", "Item", "Width"], [LONG, "Slab", "1"], *[["", f"Rod {n}", f"{n}.5"] for n in range(90)]]
     lines += [["Harbour", "Pipe", "7"], ["", "8", "9"]]

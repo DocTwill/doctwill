@@ -11,7 +11,7 @@ use super::{
     paint::{Cell, Piece, Row, cell_text},
 };
 use doctwill_core::{Merge, Shown, is_currency};
-use doctwill_pdf::{geometry::Rect, structure::TableShape};
+use doctwill_pdf::{geometry::Rect, pipeline::converters::written, structure::TableShape};
 use std::{collections::HashMap, ops::Range};
 
 /// Dots, points or strokes in a row from here on are a leader.
@@ -521,7 +521,15 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
     });
     let reading = Reading::of(lines.collect());
     let rows: Vec<_> = tables.iter().map(Vec::as_slice).collect();
-    let mut found = reading.take(&rows).into_iter().peekable();
+    // A view can have contents as a table. Here they are lines, one for each entry.
+    let entry = |p: &&Part| matches!(&p.body, Body::Text(text) if written(text));
+    let contents = |own: &Range<usize>| {
+        let own = &parts[own.clone()];
+        own.iter().filter(entry).count() * 2 > own.len()
+    };
+    let mut found = reading.take(&rows);
+    found.retain(|(range, _)| !contents(range));
+    let mut found = found.into_iter().peekable();
     let mut out: Vec<Part> = Vec::with_capacity(parts.len());
     for (n, part) in parts.into_iter().enumerate() {
         let Some((range, _)) = found.peek().filter(|(range, _)| range.contains(&n)) else {

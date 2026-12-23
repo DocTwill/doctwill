@@ -13,6 +13,7 @@ mod unseen;
 pub mod workbooks;
 mod xhtml;
 pub(crate) mod xml;
+use crate::small_lists::Inner;
 pub(super) use charset::declared;
 use doctwill_core::{
     Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, marks, scripts,
@@ -21,7 +22,7 @@ use doctwill_renderers::{Grid, Header, Look, shows};
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
 pub(super) use rtf::rtf;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 pub(super) use xml::xml;
 
 /// Elements that hold one paragraph in common vocabularies.
@@ -278,13 +279,17 @@ impl Words<'_> {
 
     /// The text with the marks of [`scripts`] around what is raised and lowered in it.
     fn lines(self) -> String {
-        self.text
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        tidy(&self.text)
     }
+}
+
+/// The filled lines of a text, with one blank between their words.
+fn tidy(text: &str) -> String {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Clone)]
@@ -672,13 +677,19 @@ impl<'a> Node<'a> {
     /// The text of a cell or a caption, with the marks of [`scripts`] and [`marks`]. Tables inside go to
     /// `children`.
     fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
+        let mut words = self.words()?;
+        children.append(&mut words.tables);
+        Ok(words.lines())
+    }
+
+    /// The same as it was found, with the tables inside and their places in it.
+    fn words(&self) -> Result<Words<'a>> {
         let mut words = Words {
             marks: true,
             ..Words::default()
         };
         self.text(&mut words, 0)?;
-        children.append(&mut words.tables);
-        Ok(words.lines())
+        Ok(words)
     }
 
     /// The same as it is written, for a text that no writer escapes.
@@ -732,6 +743,8 @@ struct Plan<T = Option<Look>> {
     /// What else its reader asked of each cell in the rows, in their order
     more: Vec<T>,
     columns: usize,
+    /// Where each of them ends, in a file that says it
+    ends: Vec<f64>,
     spans: Vec<Merge>,
     nested: Vec<(usize, usize, Plan<T>)>,
     repaired: bool,
@@ -813,7 +826,24 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
     head
 }
 
-impl<T: Default> Plan<T> {
+/// What a reader asks of each cell beside its text.
+trait More: Default {
+    /// Whether a small list in a cell is a part of its text. A cell of a sheet has a single value.
+    const LISTS: bool;
+
+    /// How the cell and the first text in it look, where that was asked.
+    fn look(&self) -> Option<Look>;
+}
+
+impl More for Option<Look> {
+    const LISTS: bool = true;
+
+    fn look(&self) -> Option<Look> {
+        *self
+    }
+}
+
+impl<T: More> Plan<T> {
     /// Places the cells of a table. `more` gets each cell that holds something, its text, and the number
     /// of its row with the look of that, once it was read.
     fn lay(
@@ -964,15 +994,9 @@ impl<T: Default> Plan<T> {
                                 colspan: w,
                             });
                         }
-                        let mut nested = vec![];
-                        let value = cell.cell(&mut nested)?;
-                        for child in nested {
-                            plan.nested.push((
-                                r + 1,
-                                c + 1,
-                                Self::lay(&child, left, limits, depth + 1, more)?,
-                            ));
-                        }
+                        let (value, nested) = Self::fill(&cell, left, limits, depth, more)?;
+                        let place = |child| (r + 1, c + 1, child);
+                        plan.nested.extend(nested.into_iter().map(place));
                         if !value.is_empty() {
                             plan.more.push(more(&cell, &value, &mut at));
                             values.push((c, value))
@@ -990,15 +1014,9 @@ impl<T: Default> Plan<T> {
                                     colspan: vis_w,
                                 });
                             }
-                            let mut nested = vec![];
-                            let value = cell.cell(&mut nested)?;
-                            for child in nested {
-                                plan.nested.push((
-                                    r + 1,
-                                    new_c + 1,
-                                    Self::lay(&child, left, limits, depth + 1, more)?,
-                                ));
-                            }
+                            let (value, nested) = Self::fill(&cell, left, limits, depth, more)?;
+                            let place = |child| (r + 1, new_c + 1, child);
+                            plan.nested.extend(nested.into_iter().map(place));
                             if !value.is_empty() {
                                 plan.more.push(more(&cell, &value, &mut at));
                                 values.push((new_c, value));
@@ -1028,6 +1046,70 @@ impl<T: Default> Plan<T> {
             .ok_or(Error::Limit("max_cells", limits.max_cells))?;
         Ok(plan)
     }
+
+    /// The text of a cell and the tables in it. A small list among these gives lines of the text, at its
+    /// place: behind the end of the table around it nobody could tell which row it belongs to.
+    fn fill(
+        cell: &Node,
+        left: &mut usize,
+        limits: Limits,
+        depth: usize,
+        more: &mut impl FnMut(&Node, &str, &mut (usize, Around)) -> T,
+    ) -> Result<(String, Vec<Self>)> {
+        let words = cell.words()?;
+        if words.tables.is_empty() {
+            return Ok((words.lines(), vec![]));
+        }
+        let (mut parts, mut nested, mut from) = (vec![], vec![], 0);
+        for (table, &place) in words.tables.iter().zip(&words.places) {
+            let child = Self::lay(table, left, limits, depth + 1, more)?;
+            match T::LISTS.then(|| child.list()).flatten() {
+                Some(list) => {
+                    parts.extend([tidy(&words.text[from..place]), list]);
+                    from = place;
+                }
+                None => nested.push(child),
+            }
+        }
+        parts.push(tidy(&words.text[from..]));
+        parts.retain(|part| !part.is_empty());
+        Ok((parts.join("\n"), nested))
+    }
+
+    /// The lines of a small list in a cell. A table with a caption or with tables inside is none.
+    fn list(&self) -> Option<String> {
+        if !self.caption.is_empty() || !self.nested.is_empty() || self.hidden_cols > 0 {
+            return None;
+        }
+        self.inner().lines(&mut |row| self.looks(row))
+    }
+
+    /// Whether a row at the top names the columns by its look.
+    fn is_named(&self) -> bool {
+        self.inner().named(&mut |row| self.looks(row))
+    }
+
+    /// How the cells of a row look.
+    fn looks(&self, row: usize) -> Vec<(usize, Look)> {
+        let before: usize = self.rows[..row].iter().map(Vec::len).sum();
+        let cells = self.rows[row].iter().zip(&self.more[before..]);
+        let looks = cells.map(|(cell, more)| Some((cell.0, more.look()?)));
+        looks.flatten().collect()
+    }
+
+    /// Whether the places of the values say what they are.
+    fn places(&self) -> bool {
+        self.inner().places()
+    }
+
+    fn inner(&self) -> Inner<'_> {
+        Inner {
+            rows: &self.rows,
+            columns: self.columns,
+            spans: &self.spans,
+            headers: self.headers,
+        }
+    }
 }
 
 impl Plan {
@@ -1035,25 +1117,6 @@ impl Plan {
         Self::lay(node, left, limits, depth, &mut |cell, _, (row, around)| {
             (*row < Header::LOOKS).then(|| cell.look(around))?
         })
-    }
-
-    /// Whether the places of the values say what they are: rows of several values below headings,
-    /// or a label beside several rows. A name and its value in each row need no table.
-    fn places(&self) -> bool {
-        let (mut rows, mut columns) = (0, HashSet::new());
-        for row in &self.rows {
-            let filled = row.iter().filter(|(_, text)| !text.trim().is_empty());
-            let filled: Vec<usize> = filled.map(|(column, _)| *column).collect();
-            if filled.len() > 1 {
-                rows += 1;
-                columns.extend(filled);
-            }
-        }
-        let label = |merge: &Merge| {
-            let mut row = self.rows[merge.row - 1].iter();
-            merge.rowspan > 1 && row.any(|(c, text)| c + 1 == merge.column && !text.is_empty())
-        };
-        rows > 1 && (columns.len() > 2 || self.spans.iter().any(label))
     }
 
     /// Gives every text in the table and in those inside.

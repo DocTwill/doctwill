@@ -1,5 +1,7 @@
 """Passages of worksheets with merged cells: each value stands below all of its names and beside its labels."""
 
+import re
+
 import doctwill
 import pytest
 
@@ -61,7 +63,7 @@ def test_a_label_over_several_columns_leaves_no_empty_cells(tmp_path):
     path = book(tmp_path / "a.xlsx", rows, ["A8:C8", "B9:E9"])
     ((_, _, *lines),) = blocks(path)
     # The label of a row and a text alone in its row are not repeated.
-    assert lines[6:] == ["All yards | ← | ← | 81 | 141", "Goods: no more yards | ← | ← | ←"]
+    assert lines[6:] == ["All yards | ← | ← | 81 | 141", " | no more yards | ← | ← | ←"]
 
 
 def test_a_value_is_repeated_only_where_it_says_more(tmp_path):
@@ -213,6 +215,38 @@ def test_a_block_without_names_repeats_only_headings_and_keeps_places_below_them
     assert "Quay | Hall\nRopes | 31 | Buoys | 41\nNets | 42" in text
 
 
+@pytest.mark.parametrize("long", [False, True])
+def test_each_unit_says_the_texts_that_reach_down_to_its_first_row(tmp_path, long):
+    """Its labels, also where long names of the columns leave the titles no room, and what stands behind them."""
+    names = ["Shore", "Yard", "Buoy", "Weight", "Keeper of the yard", "Price"]
+    if long:
+        names = [
+            f"{name}, as the harbour office wrote it down in the book of the year before the flood"
+            for name in names
+        ]
+        names += [f"Reading number {n} of the gauge at the old bridge below the weir" for n in range(12)]
+    shores, yards = ["North shore", "South shore"], ["Rope yard", "Weigh yard", "Lantern yard"]
+    rows, merges = [names], []
+    for n in range(360):
+        shore, yard = shores[n // 180], yards[n // 60 % 3]
+        keeper = f"{shore[:5]} {yard.split()[0]} keeper {n // 60}"
+        rows.append([shore, yard, f"Buoy {n}", n + 0.5, keeper, n + 0.25] + [n + k for k in range(12)] * long)
+        if n % 180 == 0:
+            merges.append(f"A{n + 2}:A{n + 181}")
+        if n % 60 == 0:
+            merges += [f"B{n + 2}:B{n + 61}", f"E{n + 2}:E{n + 61}"]
+    (item,) = doctwill.ingest(book(tmp_path / "a.xlsx", rows, merges, heads=1))
+    seen = set()
+    for packet in item.chunks:
+        for unit in packet.units:
+            found = [int(n) for n in re.findall(r"Buoy (\d+)\b", unit["text"])]
+            for n in found[:1]:
+                for text in (rows[n + 1][0], rows[n + 1][1], rows[n + 1][4]):
+                    assert text in unit["text"].partition(f"Buoy {n + 1}")[0], unit["text"][:300]
+            seen.update(found)
+    assert seen == set(range(360))
+
+
 def test_labels_that_reach_down_fill_the_places_of_a_block_without_names(tmp_path):
     rows = [
         ["Coast", None, "Harbour", None, "West", "open"],
@@ -263,9 +297,94 @@ def test_a_heading_inside_a_table_says_how_far_it_reaches(tmp_path):
     assert [lines[i] for i in (1, 3, 4, 5)] == [
         "Yards of the north",
         "Moved | ← | ←",
-        "Mon: Fair | ← | ←",
+        " | Fair | ← | ←",
         long,
     ]
+
+
+def test_a_heading_over_most_columns_is_no_value_of_the_first_one(tmp_path):
+    rows = [["Rank", "Country", "Rate", "Share"], [None, "High income", None, None]]
+    rows += [
+        [1, "Norway", 97.1, 3.5],
+        [2, "Japan", 95.2, 4.5],
+        [None, "Low income", None, None],
+        [3, "Chad", 40.9, 1.2],
+    ]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, ["B2:D2", "B5:D5"], heads=1))
+    assert names == "Rank | Country | Rate | Share"
+    assert [line for line in lines if "income" in line] == [" | High income | ← | ←", " | Low income | ← | ←"]
+    # Over fewer columns it is a value like others. Where rows keep no places, an arrow says nothing.
+    names = ["No", "Goods", "Goods", "Unit", "Shed", "Quay", "Yard", "Date", "Note"]
+    rows = [names, *([n, f"Goods {n}", f"Brand {n}", "box", n + 1, n + 2, n + 3] for n in range(6))]
+    rows.insert(3, [None, "Syrups"])
+    ((_, _, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, ["B1:C1", "B4:C4"], heads=1))
+    assert "Goods: Syrups" in lines
+    # Nor does a wide table name such a heading.
+    rows = [
+        ["Yard", *(f"Day {n}" for n in range(1, 31))],
+        *([f"Yard {n}", *range(n, n + 30)] for n in range(5)),
+    ]
+    rows.insert(3, [None, "Closed from here on"])
+    ((_, _, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, ["B4:AE4"], heads=1))
+    assert "Closed from here on" in lines
+
+
+@pytest.mark.parametrize(
+    "heads, merges, words",
+    [
+        ([["No", "Goods", None, "Unit", "Shed"]], ["B1:C1"], "BCD"),
+        ([["Goods", None, "Unit", "Shed", "Quay"]], ["A1:B1"], "ABC"),
+        ([["Yard", "Stock", None, "Note"], [None, "Shed", "Quay"]], ["A1:A2", "B1:C1", "D1:D2"], "AD"),
+        (
+            [["Yard", "Stock", None, "Buyer", None, "Paid"], [None, "Shed", "Quay"]],
+            ["A1:A2", "B1:C1", "D1:E2", "F1:F2"],
+            "ADE",
+        ),
+        (
+            [
+                ["Yard", "Stock", None, None, None, "Note"],
+                [None, "Now", None, "Then"],
+                [None, *["In", "Out"] * 2],
+            ],
+            ["A1:A3", "B1:E1", "B2:C2", "D2:E2", "F1:F3"],
+            "AF",
+        ),
+    ],
+)
+def test_a_merged_name_leaves_no_gap_before_the_next_one(tmp_path, heads, merges, words):
+    """The columns that a name covers belong to it, so that no other table begins behind them."""
+    columns = "ABCDEF"[: len(heads[0])]
+    rows = [
+        [f"{c.lower()}{n}" if c in words else 100 * k + n for k, c in enumerate(columns)] for n in range(6)
+    ]
+    path = book(tmp_path / "a.xlsx", heads + rows, merges, heads=len(heads))
+    for size in (4096, 60):
+        lines = [line for _, _, *lines in blocks(path, size) for line in lines]
+        assert lines == [" | ".join(map(str, row)) for row in rows]
+
+
+def test_a_table_begins_behind_a_column_without_a_name(tmp_path):
+    rows = [["Yard", "Tons", None, None, "Buyer", "Paid"]]
+    rows += [[f"Yard {n}", n, n + 20, None, f"Buyer {n}", n + 40] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, ["B1:C1"], heads=1))
+    assert (names, lines[0], lines[-7]) == ("Yard | Tons | Tons", "Yard 0 | 0 | 20", "Buyer | Paid")
+
+
+def test_a_label_keeps_a_row_of_a_form_with_merged_names(tmp_path):
+    """Names above a number open a table of their own, but not beside a label that reaches down to them."""
+    rows = [
+        ["Group", "Choice", "Answers", "Place", None, "Now"],
+        ["Font", "Type", "Arial, Courier"],
+        [None, "Style", "Bold, Italic"],
+        [None, "Underline", "Single, Double"],
+        [None, "Colour", "any", "Column", None, "M"],
+        [None, "Effects", "none", "Row", None, 22],
+        [None, "Weight", "any", "First", None, "Cell A"],
+        [None, "Slant", "any", "Last", None, "Cell B"],
+    ]
+    merges = ["A2:A8", *(f"D{row}:E{row}" for row in (1, 5, 6, 7, 8))]
+    ((_, _, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=5))
+    assert len(lines) == 7 and all("Font" in line for line in lines)
 
 
 def test_words_below_merged_headings_are_names(tmp_path):
@@ -285,6 +404,39 @@ def test_words_below_merged_headings_are_names(tmp_path):
     found = blocks(book(tmp_path / "b.xlsx", rows, ["B1:C1", "D1:E1"], heads=0), 96)
     names = "Hour | Monday Room | Monday Teacher | Tuesday Room | Tuesday Teacher"
     assert len(found) > 1 and all(block[1] == names for block in found)
+
+
+def test_amounts_that_are_stored_as_texts_are_no_names(tmp_path):
+    """A program that writes its report into a workbook often stores all of it as texts. Merged cells tie its
+    first sums to the names above them."""
+    rows = [["Code and name", None, "Paid in 2024", None, "Plan 2025", None, "Share"]]
+    rows += [["1", None, "2", None, "3", None, "3/2"]]
+    for code, name in [("6", "Income"), ("61", "Taxes"), ("611", "Tax on boats"), ("612", "Tax on yards")]:
+        n = len(rows)
+        rows.append([code, name, f"1.{n}57.507,79", None, f"2.{n}22.390,39", None, f"10{n},76%"])
+    rows += [
+        [f"62{n}", f"Fee {n}", f"3{n}.458,80", None, f"3{n}.732,06", None, f"9{n},83%"] for n in range(6)
+    ]
+    merges = ["A1:B1", "A2:B2", *(f"{a}{r}:{b}{r}" for r in range(1, len(rows) + 1) for a, b in ("CD", "EF"))]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=5))
+    assert "Paid in 2024" in names and not any(word in names for word in ("Income", "507,79", "61"))
+    assert any(line.startswith("6 | Income | 1.257.507,79") for line in lines)
+    assert any(line.startswith("611 | Tax on boats | 1.457.507,79") for line in lines)
+    # A share above all columns and a dash in place of a unit belong to the names.
+    rows = [
+        ["Blend", None, None, None],
+        ["0,5 %", None, None, None],
+        ["Food", "Share", "Rate", "Price"],
+        ["", "kg", "-", "-"],
+    ]
+    rows += [[f"Food {n}", n + 0.5, n + 0.25, n + 0.75] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, ["A1:D1", "A2:D2", "A3:A4"], heads=4))
+    assert "Share kg" in names and "Price -" in names and lines[0].startswith("Food 0 | 0.5")
+    # Numbers that go up one by one count the columns.
+    rows = [["Yard", "Tons in month", None, None, None], [None, "202411", "202412", "202501", "202502"]]
+    rows += [[f"Yard {n}", *(n + k + 0.5 for k in range(4))] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, ["A1:A2", "B1:E1"]))
+    assert "Tons in month 202412" in names and lines[0].startswith("Yard 0 | 0.5")
 
 
 def test_people_below_merged_headings_are_no_names(tmp_path):
