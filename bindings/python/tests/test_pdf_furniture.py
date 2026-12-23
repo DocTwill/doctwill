@@ -1918,6 +1918,30 @@ def test_a_title_under_the_text_of_every_page_leaves(tmp_path, size):
     assert all(line in doc.content for line in lines)
 
 
+def test_a_word_printed_over_a_title_stays(tmp_path):
+    # The title has all the letters of the word, and the word is no part of it.
+    path = tmp_path / "course.pdf"
+    page = canvas(path, (420, 298))
+    title = ("Evolution For Teachers", "Trees And Kinds")
+    words = ("trade", "roads", "cases", "tides", "sails", "hands", "notes", "stars")
+    for n, word in enumerate(words):
+        page.setFillGray(0.78)
+        page.setFont("Helvetica-Bold", 16)
+        for i, line in enumerate(title):
+            page.drawString(42, 256 - 20 * i, line)
+        page.setFillGray(0)
+        page.setFont("Courier", 10)
+        page.drawString(44, 240, word)
+        for i in range(8):
+            page.drawString(44, 200 - 12 * i, f"boat {n}.{i} lay beside")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [len(re.findall(rf"\b{word}\b", doc.content)) for word in words] == [1] * 8
+    kept = {n: " ".join(t for p, _, t in furniture(doc) if p == n) for n in range(1, 9)}
+    assert kept == {n: " ".join(title) if n > 1 else "" for n in range(1, 9)}
+
+
 def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     # The labels of a card, and the column heads of a table.
     path = tmp_path / "cards.pdf"

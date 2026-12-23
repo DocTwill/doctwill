@@ -564,8 +564,12 @@ fn paragraphs(
         if let Some((_, at)) = &stuck {
             location = at.or(location);
         }
+        // What a cut leaves is the text's own, though the line can have all of its letters.
+        let rest = match stuck {
+            Some(_) => None,
+            None => desk.take(paragraph, location),
+        };
         let paragraph = stuck.as_ref().map_or(paragraph, |(rest, _)| rest);
-        let rest = desk.take(paragraph, location);
         let paragraph = match rest.as_deref().map(str::trim) {
             None => paragraph,
             Some("") => continue,
