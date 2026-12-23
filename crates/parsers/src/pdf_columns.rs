@@ -10,13 +10,19 @@ use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
 const NEAR: f32 = 0.55;
 /// How far the signs of one column can stand from each other, in ems.
 const EVEN: f32 = 0.3;
+
+/// The number of a formula at the end of its line: "(12)", "(2.8a)" or "(A.3)".
+static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\((?:[A-Z]{1,2}[.-]?)?[0-9]{1,3}(?:[.–-][0-9]{1,3}){0,2}[a-z]?\)[.,;]?$")
+        .unwrap()
+});
 
 /// The area of some rows.
 pub(super) struct Band {
@@ -449,13 +455,17 @@ pub(super) fn grid(
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) || equation(body) {
+    if listing(body) || sums(body) {
         return None;
     }
     let cols = layout(body);
     // The names above the first values can each stand over a group of columns.
     let names = head + several::values(body).unwrap_or(0);
     if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
+        // The page is still read by its rows, each of them a line of the formula.
+        if equation(body) {
+            return Some(Grid::Lines);
+        }
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
     wide(body).then_some(Grid::Lines)
@@ -714,9 +724,31 @@ fn listing(rows: &[Row]) -> bool {
     marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
+fn relation(c: char) -> bool {
+    "=≠≤≥≪≫≡≈∼≃≅∝∈⊂⊆→↦⇒⇔".contains(c)
+}
+
+/// Whether a row is a line of a formula: its number stands at the end, "x = y (2.1)", or an accent has
+/// a field of its own. A row with another amount is none: "x ≥ 5 | 1.2 | (0.3)".
+fn formula(row: &Row) -> bool {
+    let texts: Vec<String> = row.cells.iter().map(cell_text).collect();
+    let Some((last, others)) = texts.split_last().filter(|(_, others)| !others.is_empty()) else {
+        return false;
+    };
+    let numbered = NUMBER.find(last).is_some_and(|m| {
+        let before = last[..m.start()].trim_end();
+        let amount = |t: &String| matches!(Shown::of(t), Shown::Number | Shown::Year);
+        (before.contains(relation) || others.iter().any(|t| t.contains(relation)))
+            && !before.ends_with(|c: char| c.is_numeric() || c == '%')
+            && !others.iter().any(amount)
+    });
+    let accent = |t: &String| !t.is_empty() && t.chars().all(|c| "ˆ˜¯ˇ˙¨".contains(c));
+    numbered || texts.iter().any(accent)
+}
+
 /// Whether the rows are the lines of an equation, whose signs stand below each other as columns do: a
 /// sum, a product or an integral follows an "=". The sign alone can name a column of sums.
-fn equation(rows: &[Row]) -> bool {
+fn sums(rows: &[Row]) -> bool {
     rows.iter().any(|r| {
         let bits = r.cells.iter().flat_map(|c| &c.lines).flat_map(|l| &l.bits);
         let mut equals = false;
@@ -725,6 +757,13 @@ fn equation(rows: &[Row]) -> bool {
             equals && matches!(c, '∑' | '∏' | '∫')
         })
     })
+}
+
+/// Whether every row has a sign of relation and one the number of a formula.
+fn equation(rows: &[Row]) -> bool {
+    let related = |r: &Row| r.cells.iter().any(|c| cell_text(c).contains(relation));
+    let mut lines = rows.iter().filter(|r| r.cells.len() >= 2);
+    lines.all(related) && rows.iter().any(formula)
 }
 
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
@@ -778,7 +817,9 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
         let (mut end, mut count) = (start, 1);
         for (j, row) in rows.iter().enumerate().skip(start + 1) {
             let solid = solid(row);
-            if j - end > 4 || !solid && (row.cells[0].length() > 90 || caption(j)) || apart(j) {
+            // A line below a formula with its number is the text that goes on.
+            let text = || row.cells[0].length() > 90 || caption(j) || formula(&rows[end]);
+            if j - end > 4 || !solid && text() || apart(j) {
                 break;
             }
             if solid {
