@@ -2053,6 +2053,23 @@ fn worded(piece: &str, placeholders: bool) -> bool {
     }
 }
 
+/// The prefix of the break within a paragraph with which this markup begins, and its length.
+fn soft_break(xml: &str) -> Option<(&str, usize)> {
+    let tag = &xml[..xml.find('>')?];
+    let name = tag.strip_prefix('<')?;
+    let name = name
+        .split(|c: char| c.is_ascii_whitespace() || c == '/')
+        .next()?;
+    let prefix = name
+        .strip_suffix("br")
+        .filter(|prefix| prefix.is_empty() || prefix.ends_with(':'))?;
+    let end = match tag.ends_with('/') {
+        true => tag.len(),
+        false => tag.len() + xml[tag.len()..].find(&format!("</{name}>"))? + name.len() + 2,
+    };
+    Some((prefix, end + 1))
+}
+
 /// The slide with its shapes in order, or `None` when nothing changes. The
 /// shapes that it hides are added to `hidden` if the slide itself shows.
 fn slide(
@@ -2128,7 +2145,15 @@ fn slide(
             let end = xml[..body.end].rfind("</").unwrap_or(body.end);
             let mut next = xml[end..shape.span.end].to_owned();
             package::piece(xml, &own, shape.span.start..from, &mut next);
-            edits.push((below..below, next));
+            let mut place = below..below;
+            if let Some((prefix, length)) = soft_break(&xml[below..body.end]) {
+                // What stands behind a break has no mark of a list.
+                next = format!(
+                    "</{prefix}p>{next}<{prefix}p><{prefix}pPr><{prefix}buNone/></{prefix}pPr>"
+                );
+                place.end += length;
+            }
+            edits.push((place, next));
             count += 1;
         }
         if !titled {
