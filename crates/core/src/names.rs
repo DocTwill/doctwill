@@ -1,6 +1,9 @@
 //! Shorter lines of column names, for search units that repeat them above their rows.
 use crate::scripts;
-use std::collections::HashSet;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 /// Characters that a name keeps where long names are cut. With fewer it names nothing.
 const SHORTEST: usize = 6;
@@ -9,6 +12,8 @@ const GAIN: usize = 4;
 /// What stands between two levels of a name, as in `2024 / Net`, and how many of them count.
 const LEVEL: &str = " / ";
 const LEVELS: usize = 8;
+/// What stands between two names of a line.
+const SIDE: &str = " | ";
 
 /// The names, with `…` for the words that each has in common with the one before it: those at its
 /// start and, with `ends`, also those that both end with.
@@ -63,51 +68,118 @@ pub fn shorter_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option
             return Some(short);
         }
     }
-    let short: Vec<_> = short.iter().map(|name| scripts::untagged(name)).collect();
-    let cut = |most: usize| -> Vec<String> {
-        let end = |name: &str, most: usize| match name.char_indices().nth(most) {
-            Some((end, _)) => {
-                let start = scripts::uncut(&name[..end]);
-                format!("{}…", start.trim_end_matches([' ', '…']))
-            }
-            None => name.to_owned(),
-        };
-        let end = |name| scripts::tagged(&end_name(name, most, end)).into_owned();
-        short.iter().map(|name| end(name)).collect()
-    };
+    let short = short.iter().map(|name| scripts::untagged(name));
+    let short: Vec<_> = short.map(Cow::into_owned).collect();
     // The most characters of a name with which all of them have room.
     let longest = short.iter().map(|name| name.chars().count()).max()?;
     let (mut low, mut high) = (SHORTEST - 1, longest);
     while low + 1 < high {
         let middle = (low + high) / 2;
-        if fits(&cut(middle)) {
+        if fits(&cut_names(&short, middle)) {
             low = middle;
         } else {
             high = middle;
         }
     }
-    (low >= SHORTEST).then(|| cut(low))
+    (low >= SHORTEST).then(|| cut_names(&short, low))
 }
 
-/// The same for names that nobody reads and a search looks through. Where they need more room than
-/// there is, a word that several of them hold stands once, and a name without a word of its own goes.
-pub fn sought_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option<Vec<String>> {
-    let own: Vec<_> = names.iter().map(|&name| name.to_owned()).collect();
-    if fits(&own) {
-        return Some(own);
+/// The names, each with at most so many characters.
+fn cut_names(names: &[String], most: usize) -> Vec<String> {
+    let end = |name: &str, most: usize| match name.char_indices().nth(most) {
+        Some((end, _)) => {
+            let start = scripts::uncut(&name[..end]);
+            format!("{}…", start.trim_end_matches([' ', '…']))
+        }
+        None => name.to_owned(),
+    };
+    let names = names.iter().map(|name| end_name(name, most, end));
+    names
+        .map(|name| scripts::tagged(&name).into_owned())
+        .collect()
+}
+
+/// A line of names that nobody reads and a search looks through, and the shorter ones that stand for it.
+/// Where the names need more room than there is, a word that several of them hold stands once, and a name
+/// without a word of its own goes. Then they get shorter as those of [`shorter_names`] do. The units of a
+/// table ask for the same names with other rooms, so each line is made and measured only once.
+#[derive(Default)]
+pub struct Sought {
+    /// The line itself and the first shorter ones, each with what it takes.
+    lines: Vec<(String, usize)>,
+    /// The names of the second line, and those of the last one without tags.
+    once: Vec<String>,
+    names: Vec<String>,
+    /// The lines with cut names, by the most characters of a name.
+    cut: BTreeMap<usize, (String, usize)>,
+}
+
+impl Sought {
+    /// `size` is what the line takes.
+    pub fn new(names: &str, size: usize) -> Self {
+        let lines = vec![(names.to_owned(), size)];
+        Self {
+            lines,
+            ..Default::default()
+        }
     }
+
+    /// Whether this is the line of these names.
+    pub fn is(&self, names: &str) -> bool {
+        self.lines[0].0 == names
+    }
+
+    /// The longest line that takes no more than `room` by `size`. It is empty where the names would name
+    /// nothing.
+    pub fn within(&mut self, room: usize, size: impl Fn(&str) -> usize) -> &str {
+        for step in 0..4 {
+            if step == self.lines.len() {
+                let line = if step == 1 {
+                    self.once = once(&self.lines[0].0);
+                    self.once.join(SIDE)
+                } else {
+                    let once: Vec<_> = self.once.iter().map(String::as_str).collect();
+                    let names = brief_names(&once, step == 3);
+                    let plain = names.iter().map(|name| scripts::untagged(name));
+                    self.names = plain.map(Cow::into_owned).collect();
+                    names.join(SIDE)
+                };
+                let size = size(&line);
+                self.lines.push((line, size));
+            }
+            if self.lines[step].1 <= room {
+                return &self.lines[step].0;
+            }
+        }
+        let sizes = self.names.iter().map(|name| name.chars().count());
+        let (mut low, mut high) = (SHORTEST - 1, sizes.max().unwrap_or(0));
+        while low + 1 < high {
+            let middle = (low + high) / 2;
+            let (_, size) = self.cut.entry(middle).or_insert_with(|| {
+                let line = cut_names(&self.names, middle).join(SIDE);
+                let size = size(&line);
+                (line, size)
+            });
+            if *size <= room {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        self.cut.get(&low).map_or("", |(line, _)| line)
+    }
+}
+
+/// The names without the words that one before them holds. A name without a word of its own goes.
+fn once(names: &str) -> Vec<String> {
     let mut said = HashSet::new();
-    let mut rest = Vec::new();
-    for name in names {
+    let own = names.split(SIDE).map(|name| {
         let name = scripts::untagged(name);
         let words = scripts::words(&name).filter(|word| said.insert((*word).to_owned()));
         let words = words.collect::<Vec<_>>().join(" ");
-        if !words.is_empty() {
-            rest.push(scripts::tagged(&words).into_owned());
-        }
-    }
-    let rest: Vec<_> = rest.iter().map(String::as_str).collect();
-    shorter_names(&rest, fits)
+        scripts::tagged(&words).into_owned()
+    });
+    own.filter(|name| !name.is_empty()).collect()
 }
 
 /// A name without the words that it starts with as the name before it does, and with `ends` without
@@ -182,11 +254,7 @@ mod tests {
 
     #[test]
     fn names_that_are_sought_say_each_word_once_where_there_is_little_room() {
-        let size = |names: &[String]| names.join(" | ").chars().count();
-        let sought = |names: &[&str], room: usize| {
-            let found = sought_names(names, |names| size(names) <= room);
-            found.map(|names| names.join(" | "))
-        };
+        let size = |line: &str| line.chars().count();
         let names = [
             "Number of riders at Birch Lane",
             "Number of riders at Cedar Lane",
@@ -194,13 +262,27 @@ mod tests {
             "Number of riders at Maple Road",
         ];
         let all = names.join(" | ");
-        assert_eq!(sought(&names, 200), Some(all));
+        let mut sought = Sought::new(&all, size(&all));
+        assert_eq!(sought.within(200, size), all);
         let once = "Number of riders at Birch Lane | Cedar | Maple Road";
-        assert_eq!(sought(&names, 60).as_deref(), Some(once));
+        assert_eq!(sought.within(60, size), once);
         // Then the longest ones end early, and with less room than that there are none.
         let cut = "Number of riders a… | Cedar | Maple Road";
-        assert_eq!(sought(&names, 40).as_deref(), Some(cut));
-        assert_eq!(sought(&names, 12), None);
+        assert_eq!(sought.within(40, size), cut);
+        assert_eq!(sought.within(12, size), "");
+        // What one unit asked for changes nothing for the next one, and no line is measured again.
+        let asked = std::cell::Cell::new(0);
+        let counted = |line: &str| {
+            asked.set(asked.get() + 1);
+            size(line)
+        };
+        for n in 0..500 {
+            let room = n * 37 % 130;
+            let alone = Sought::new(&all, size(&all)).within(room, size).to_owned();
+            assert!(size(&alone) <= room);
+            assert_eq!(sought.within(room, counted), alone, "{room}");
+        }
+        assert!(asked.get() < 40, "{}", asked.get());
     }
 
     #[test]

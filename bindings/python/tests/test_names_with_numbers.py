@@ -119,3 +119,41 @@ def test_a_table_of_very_many_columns_is_read_in_time(tmp_path):
     rows = [*names, *[[n * 1.5 + k * k % 7 + 0.25 for k in range(4000)] for n in range(6)]]
     found, _ = tables(tmp_path / "a.xlsx", rows)
     assert all(rows == [1, 2] for rows in found.values()), found
+
+
+NUMBER = [("A1:C2", "Account"), ("D1:K1", "Number"), ("L1:O1", "Branch"), ("L2:O2", "Mill Lane")]
+
+
+@pytest.mark.parametrize("gap", [0, 1])
+@pytest.mark.parametrize("answers", [["3,735", "2 May"], ["Ada Kent", "2 May"], ["Ada Kent"]])
+def test_the_digits_of_a_number_in_cells_of_their_own_name_nothing(tmp_path, answers, gap):
+    """A form has a cell for each digit, and its rows further down are cut in other places."""
+    digits = [5, 0, 2, "-", 7, 1, 9, 4]
+    merged = list(NUMBER)
+    for at, answer in enumerate(answers, 3 + gap):
+        merged += [(f"A{at}:I{at}", f"Question {at}"), (f"J{at}:O{at}", answer)]
+    path = tmp_path / "a.xlsx"
+    _, chunks = tables(path, [[], [None] * 3 + digits], merged=merged)
+    text = "\n".join(chunk["text"] for chunk in chunks)
+    assert "Number 5" not in text and "5 | 0 | 2 | - | 7 | 1 | 9 | 4" in text, text
+    assert not any("Number / 5" in table["headers"] for table in doctwill.load(path).tables)
+
+
+@pytest.mark.parametrize("last", [[], [("A7:I7", "Mean of all"), ("J7:O7", "12.5")]])
+def test_numbers_below_a_name_over_all_of_them_stay_names(tmp_path, last):
+    """The same lines stand above a table, whose last row can be cut in another way."""
+    rows = [[], [None] * 3 + [1, 2, 4, 8, 16, 32, 64, 128]]
+    rows += [[f"mill {n}", None, None, *[n + k + 0.5 for k in range(12)]] for n in range(4)]
+    merged = [
+        ("A1:C2", "Mill"),
+        ("D1:K1", "Loss at a distance of"),
+        ("L1:O1", "Gain"),
+        ("L2:O2", "in June"),
+        *last,
+    ]
+    path = tmp_path / "a.xlsx"
+    _, chunks = tables(path, rows, merged=merged)
+    names = chunks[0]["text"].split("\n")[1]
+    assert all(f"distance of {k}" in names or f" {k} |" in names for k in (2, 4, 16)), names
+    (table, *_) = doctwill.load(path).tables
+    assert "Loss at a distance of / 16" in table["headers"], table["headers"]
