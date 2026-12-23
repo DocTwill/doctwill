@@ -216,7 +216,20 @@ pub(super) fn each(data: &[u8], mut f: impl FnMut(u16, Range<usize>)) -> Option<
     Some(())
 }
 
+/// How a list of properties is read.
+pub(super) type Read = fn(&[u8]) -> Option<Props>;
+
+/// What a list of properties says about numbers and visibility.
 pub(super) fn properties(data: &[u8]) -> Option<Props> {
+    list(data, |_, _, _| ())
+}
+
+/// The same, with all that counts for white letters.
+pub(super) fn looks(data: &[u8]) -> Option<Props> {
+    list(data, pale::look)
+}
+
+fn list(data: &[u8], other: impl Fn(&mut Props, u16, &[u8])) -> Option<Props> {
     let mut props = Props::default();
     each(data, |code, place| {
         let value = &data[place];
@@ -239,31 +252,7 @@ pub(super) fn properties(data: &[u8]) -> Option<Props> {
             0x4a4f => props.font = word(value, 0),
             0x2a3e => props.underlined = value[0] != 0,
             0x300a => props.title_page = value[0] != 0,
-            0x2a42 => props.pale = Some(value[0] == pale::WHITE),
-            0x6870 => props.pale = Some(pale::white(value)),
-            // Letters with an outline, a shadow or a movement, and those that stand out or are cut in.
-            0x0838 | 0x0839 | 0x0854 | 0x0858 | 0x2859 => props.ground |= value[0] != 0,
-            0x2a0c => props.ground |= !matches!(value[0], 0 | pale::WHITE),
-            0x442d | 0x4866 => props.ground |= word(value, 0).is_some_and(pale::shaded_80),
-            0xc64d | 0xca71 => props.ground |= pale::shaded(value),
-            0xd609
-            | 0xd60c
-            | 0xd612
-            | 0xd616
-            | 0xd62d
-            | 0xd62e
-            | 0xd660
-            | 0xd670..=0xd672
-            | 0x7627
-            | 0x7628 => props.ground |= pale::cells(code, value),
-            // Raised or lowered letters, frames, and tables that float.
-            0x4845 | 0x2423 | 0x261b | 0x442b | 0x8418..=0x841a | 0x360d | 0x940e | 0x940f => {
-                props.moved |= value.iter().any(|&byte| byte != 0);
-            }
-            0x6412 => props.moved |= pale::tight(value),
-            // Below zero, the text of a page can begin on its head.
-            0x9023 | 0x9024 => props.moved |= value[1] & 0x80 != 0,
-            _ => {}
+            code => other(&mut props, code, value),
         }
     })?;
     Some(props)
@@ -295,7 +284,7 @@ pub(super) fn sections(doc: &[u8], table: &[u8]) -> Vec<Props> {
         let at = usize::try_from(place as i32).ok()?;
         let size = usize::from(word(doc, at)?);
         room = room.checked_sub(size)?;
-        properties(doc.get(at + 2..at.checked_add(2 + size)?)?)
+        looks(doc.get(at + 2..at.checked_add(2 + size)?)?)
     };
     let mut known = HashMap::new();
     let places = (0..count).map(|i| long(sed, 4 * (count + 1) + 12 * i + 2).unwrap_or(u32::MAX));
@@ -601,7 +590,13 @@ pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
 
 impl Runs {
     /// A PlcfBte indexes 512-byte formatting pages by file offset.
-    pub fn read(doc: &[u8], index: &[u8], data: &[u8], para: bool) -> Option<Self> {
+    pub fn read(
+        doc: &[u8],
+        index: &[u8],
+        data: &[u8],
+        para: bool,
+        properties: Read,
+    ) -> Option<Self> {
         let mut runs = Vec::new();
         if index.is_empty() {
             return Some(Self(runs));
@@ -886,9 +881,14 @@ pub(super) fn paragraphs(
     if text_len > doc.len().saturating_mul(2) {
         return None;
     }
-    let para = Runs::read(doc, part(doc, table, 0x102)?, data, true)?;
-    let chars = Runs::read(doc, part(doc, table, 0xfa)?, data, false)?;
-    let styles = styles(part(doc, table, 0xa2)?, true, properties)?;
+    // Most files have no white letters.
+    let read = match pale::may_hold(doc, table) {
+        true => looks,
+        false => properties,
+    };
+    let para = Runs::read(doc, part(doc, table, 0x102)?, data, true, read)?;
+    let chars = Runs::read(doc, part(doc, table, 0xfa)?, data, false, read)?;
+    let styles = styles(part(doc, table, 0xa2)?, true, read)?;
     let sed = part(doc, table, 0xca)?;
     let sections = sed.len().saturating_sub(4) / 16;
     let mut section = 1;
@@ -896,7 +896,7 @@ pub(super) fn paragraphs(
     let mut groups = Vec::new();
     while clx.first() == Some(&1) {
         let size = word(take(&mut clx, 3)?, 1)?;
-        groups.push(properties(take(&mut clx, size as usize)?)?);
+        groups.push(read(take(&mut clx, size as usize)?)?);
     }
     if take(&mut clx, 1)?[0] != 2 {
         return None;
