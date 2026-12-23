@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import doctwill
 import pytest
 from test_pdf_mapping import composite, page, to_unicode
@@ -147,7 +149,7 @@ def test_a_line_whose_words_are_set_one_by_one(tmp_path):
     the others are measured by."""
     words = ["aute", "u", "stea", "tease", "seat", "u", "suite"]
     runs = [(0, [*"aute", " "]), (28.2, [*"sta", "ti"]), (21.5, [" ", *"st", " "]), (18.7, [*words[0], " "])]
-    runs += [(6 * len(before) + 4.2, [*word, " "]) for before, word in zip(words, words[1:], strict=False)]
+    runs += [(6 * len(before) + 4.2, [*word, " "]) for before, word in itertools.pairwise(words)]
     assert joined(tmp_path / "words.pdf", runs) == " ".join(["aute", "statist", *words])
 
 
