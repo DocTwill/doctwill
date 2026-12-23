@@ -85,6 +85,8 @@ pub(super) struct Shapes {
 
 /// Such a picture at a place of the page.
 pub(super) struct Told {
+    /// A picture whose tag tells nothing. It may be none that can show letters.
+    other: Option<ObjectRef>,
     /// Behind the operator that draws it.
     at: usize,
     /// From its unit square to the page.
@@ -105,9 +107,6 @@ pub(super) struct Told {
 impl Stencil {
     /// None for a picture whose own pixels show something.
     fn new(doc: &PdfDocument, id: ObjectRef) -> Option<Self> {
-        if !doc.is_small_masked_picture(id) {
-            return None;
-        }
         let picture = doc.load_object(id).ok()?;
         // A stencil has no colour of its own.
         let space = entry(doc, &picture, "ColorSpace").filter(|space| is_plain(doc, space));
@@ -119,11 +118,12 @@ impl Stencil {
         let count = Some(count).filter(|count| count.iter().all(|count| *count >= 1.0))?;
         let shown = colours(doc, id, [u32::MAX; 2], MEMORY).ok()?;
         let shown = shown.whole(doc)?.into_rgb8();
-        let mut colours = shown
-            .pixels()
-            .map(|pixel| pixel.0.map(|part| f32::from(part) / 255.0));
-        let colour = colours.next()?;
-        colours.all(|other| near(colour, other)).then_some(Self {
+        let exact = |pixel: [u8; 3]| pixel.map(|part| f32::from(part) / 255.0);
+        let (pixels, _) = shown.as_raw().as_chunks::<3>();
+        let first = *pixels.first()?;
+        let colour = exact(first);
+        let is_like = |pixel: &[u8; 3]| *pixel == first || near(colour, exact(*pixel));
+        pixels.iter().all(is_like).then_some(Self {
             colour,
             mask,
             count,
@@ -384,14 +384,11 @@ impl Walk<'_> {
         let content = Arc::clone(&self.frames[0].content);
         let scope = Rc::clone(&self.frames[0].scope);
         let id = name(&content[operands]).and_then(|name| scope.drawn(doc, &name));
-        let Some(id) = id else {
-            return;
-        };
-        let stencil = self.stencils.entry(id);
-        let Some(stencil) = *stencil.or_insert_with(|| Stencil::new(doc, id)) else {
+        let Some(id) = id.filter(|id| doc.is_small_masked_picture(*id)) else {
             return;
         };
         let mut told = Told {
+            other: None,
             at,
             matrix: state.matrix,
             text: "".into(),
@@ -401,7 +398,8 @@ impl Walk<'_> {
             unread: false,
             paints: self.paints.len(),
         };
-        // The innermost sequence that has a number.
+        // The innermost sequence that has a number. The tags are asked before the picture is
+        // unpacked: most of them tell nothing.
         let mut open = sequences.iter_mut().rev().take_while(|_| self.may(1));
         let open = open.find_map(|sequence| {
             let operands = &content[sequence.operands.clone()];
@@ -410,13 +408,19 @@ impl Walk<'_> {
             sequence.number = Some(number);
             number.map(|number| (sequence, number))
         });
-        if let Some((sequence, number)) = open {
-            // An element can have several pictures. Its text is given once.
-            let new = |text: &Arc<str>| {
-                let last = self.given.as_ref();
-                last.is_none_or(|last| !Arc::ptr_eq(last, text))
-            };
-            if let Some(text) = self.tag(number).filter(new) {
+        // An element can have several pictures. Its text is given once.
+        let new = |text: &Arc<str>| {
+            let last = self.given.as_ref();
+            last.is_none_or(|last| !Arc::ptr_eq(last, text))
+        };
+        let open = open.and_then(|(sequence, number)| Some((sequence, self.tag(number)?)));
+        let open = open.filter(|(_, text)| new(text));
+        match open {
+            None => told.other = Some(id),
+            Some((sequence, text)) => {
+                let Some(stencil) = self.stencil(id) else {
+                    return;
+                };
                 // The end of a paragraph is told as a control character, and a sign of
                 // private use has no meaning without its font.
                 let private = |c| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fffd}');
@@ -436,6 +440,11 @@ impl Walk<'_> {
             }
         }
         self.told.push(told);
+    }
+
+    fn stencil(&mut self, id: ObjectRef) -> Option<Stencil> {
+        let known = self.stencils.entry(id);
+        *known.or_insert_with(|| Stencil::new(self.doc, id))
     }
 
     /// What the tags tell for a marked sequence of the page.
@@ -536,6 +545,11 @@ impl Walk<'_> {
         if !self.told.iter().any(tells) {
             return None;
         }
+        // The others count only beside these.
+        let mut told = std::mem::take(&mut self.told);
+        let mut shows = |id| self.stencil(id).is_some();
+        told.retain(|told| told.other.is_none_or(&mut shows));
+        self.told = told;
         let given = self.letters(missing);
         // Nothing is lost where the page has letters in the middle of such a picture.
         let mut unread = self.told.iter().filter(|told| told.unread);
