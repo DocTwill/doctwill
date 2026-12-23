@@ -6,13 +6,15 @@ from test_pdf_characters import stream, to_unicode
 from test_pdf_mapping import composite, page
 
 SIZE = 14
+RING = "ring"
+"""The glyph of the ring in the Thai "ำ", which has no width and which Word calls a blank."""
 
 
 class Face:
     """A font with a code for each glyph. A key that is no text stands for a glyph with another name."""
 
     def __init__(self, names=None):
-        self.names = names or {}
+        self.names = {RING: " ", **(names or {})}
         self.codes = {}
         self.widths = {}
 
@@ -77,3 +79,41 @@ def test_a_letter_with_no_width_stays_in_its_word(tmp_path):
     """The lower part of a group of consonants is drawn below the letter before it."""
     glyphs = [("ক", 0.6), ("র্", 0.5), ("low", 0), ("ক", 0.6), ("ত", 0.5), ("low", 0), ("ো", 0.2)]
     assert read(tmp_path, *apart(glyphs, 0.08, names={"low": "ম"})) == "কর্মকতমো"
+
+
+VOWELS = {
+    "ทำงาน": [("ท", 0.5), (RING, 0), ("า", 0.3), ("ง", 0.5), ("า", 0.3), ("น", 0.5)],
+    "ลำดับ": [("ล", 0.5), (RING, 0), ("ำ", 0.3), ("ด", 0.5), ("ั", 0), ("บ", 0.5)],
+    "น้ำใจ": [("น", 0.5), (RING, 0), ("้", 0), ("า", 0.3), ("ใ", 0.3), ("จ", 0.5)],
+    "ค่ำนี้": [("ค", 0.5), ("่", 0), (RING, 0), ("า", 0.3), ("น", 0.5), ("ี", 0), ("้", 0)],
+}
+
+
+@pytest.mark.parametrize("back", [0, 0.045])
+@pytest.mark.parametrize("name", [" ", "\u0e4d"])
+@pytest.mark.parametrize("text", VOWELS)
+def test_the_ring_of_a_vowel_is_no_blank(tmp_path, text, name, back):
+    assert read(tmp_path, *apart(VOWELS[text], back, names={RING: name})) == text
+
+
+@pytest.mark.parametrize("name", [" ", "\u0e4d"])
+@pytest.mark.parametrize("text", VOWELS)
+def test_the_ring_in_one_string(tmp_path, text, name):
+    face = Face({RING: name})
+    codes = b"".join(face.code(*glyph) for glyph in VOWELS[text])
+    assert read(tmp_path, face, b"<%s> Tj" % codes) == text
+
+
+def test_no_word_begins_with_the_vowel(tmp_path):
+    """The other blanks of the line stay, and so does one behind another vowel."""
+    face = Face()
+    glyphs = word("สวนป่ าไม้ ใหญ่ สระ า", "่้")
+    codes = b"".join(face.code(c, 0.25 if c == " " else width) for c, width in glyphs)
+    assert read(tmp_path, face, b"<%s> Tj" % codes) == "สวนป่าไม้ ใหญ่ สระ า"
+
+
+def test_a_blank_with_no_width_before_another_letter_is_a_blank(tmp_path):
+    glyphs = [*word("ไป", ""), (RING, 0), *word("บาน", "")]
+    face = Face()
+    codes = b"".join(face.code(*glyph) for glyph in glyphs)
+    assert read(tmp_path, face, b"<%s> Tj" % codes) == "ไป บาน"
