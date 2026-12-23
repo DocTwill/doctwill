@@ -143,6 +143,35 @@ def test_smaller_lines_in_the_placeholder_of_a_title_are_text():
     assert content(both, GREW) == ["## Results of the year", *SAID]
 
 
+def broken(*runs, mark="<a:br/>", more=""):
+    """One paragraph whose lines end with a break. Each run is its words and the size of its letters."""
+    parts = [f'<a:r><a:rPr sz="{size}"/><a:t>{words}</a:t></a:r>' for words, size in runs]
+    return f"<a:p>{more}{mark.join(parts)}</a:p>"
+
+
+@pytest.mark.parametrize("mark", ["<a:br/>", '<a:br><a:rPr lang="en-US" sz="4000"/></a:br>'])
+@pytest.mark.parametrize("kind", ["title", ""])
+def test_smaller_lines_behind_a_break_in_the_title_are_text(mark, kind):
+    def said(*runs, more=""):
+        head = text(HEAD, broken(*runs, mark=mark, more=more), kind=kind, number=7)
+        doc = read(slides(GREW + head), "a.pptx")
+        lines = [line.rstrip() for line in doc.content.splitlines() if line]
+        return lines, doc.metadata["block_shapes"]
+
+    # The rest is no point of a list, also where the title is one.
+    for more in ("", '<a:pPr><a:buChar char="-"/></a:pPr>'):
+        lines, shapes = said(("Results", 4000), ("The board", 2000), ("of the company", 2000), more=more)
+        assert lines == ["## Results", "The board", "of the company", *SAID]
+        assert shapes == [7, 7, 2, 2]
+    # Lines alike, a last one in larger letters, and a sentence that goes on are one title.
+    assert said(("Results", 4000), ("Of the year", 4000))[0] == ["## Results Of the year", *SAID]
+    assert said(("Part 1", 2000), ("Results", 4000))[0] == ["## Part 1 Results", *SAID]
+    assert said(("Results", 4000), ("of the year", 2000))[0] == ["## Results of the year", *SAID]
+    # An address begins with a small letter too.
+    lines = said(("Results", 4000), ("board@example.org", 2000))[0]
+    assert lines == ["## Results", "board@example.org", *SAID]
+
+
 def linked(data, address):
     link = f'<Relationship Id="web" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{address}" TargetMode="External"/>'
     part = "ppt/slides/_rels/slide1.xml.rels"
