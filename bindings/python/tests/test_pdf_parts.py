@@ -297,3 +297,19 @@ def test_an_annex_can_quote_the_next_one(tmp_path):
     """A law that changes another one: the new annex stands in quotes right below the number of this one."""
     parts = [[("Article 1", "")], TEXT, [("Annex I", "")], [("“Annex IVa", "")], TEXT, TEXT]
     assert headings(page_of(tmp_path / "quoted.pdf", parts)) == ["Article 1", "Annex I", "“Annex IVa"]
+
+
+def test_a_part_is_no_value_and_no_item(tmp_path):
+    parts = [
+        TEXT,
+        [("HAS ADOPTED THESE RULES:", "")],
+        [("1 artikla", "")],
+        TEXT,
+        [("1. The captain pays for the boat.", "")],
+        [("2. The pilot pays for nothing.", "")],
+        [("2. artikla", "")],
+        [("1. The office answers each letter.", "")],
+        [("2. The town reads the answers.", "")],
+    ]
+    path = page_of(tmp_path / "items.pdf", parts, center=False)
+    assert headings(path) == ["1 artikla", "2. artikla"]

@@ -289,6 +289,7 @@ fn is_md_list_item_line(line: &str) -> bool {
     digits > 0
         && matches!(t.as_bytes().get(digits), Some(b'.') | Some(b')'))
         && t.as_bytes().get(digits + 1) == Some(&b' ')
+        && !super::names_part(t)
 }
 
 /// Collapse blank lines that sit between two consecutive list-item marker lines

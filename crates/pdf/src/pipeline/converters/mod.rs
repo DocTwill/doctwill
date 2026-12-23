@@ -29,6 +29,7 @@ use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
+use doctwill_core::parts;
 
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
@@ -821,6 +822,14 @@ pub fn inner_stars(text: &str, sign: &str) -> String {
     out
 }
 
+/// Modified by DocTwill: whether a line names and numbers a part of the text and holds nothing else:
+/// "5. cikk" is no item of a list, and "1 artikla" no value.
+pub(crate) fn names_part(line: &str) -> bool {
+    let line = line.trim().trim_matches('*');
+    line.len() <= 60
+        && parts::part(line).is_some_and(|part| part.title.is_empty() && !parts::vague(part.name))
+}
+
 /// Post-process rendered text to merge key-value pairs that were split across
 /// lines due to column-based reading order.
 ///
@@ -854,7 +863,10 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
         // is never a value — merging it into the line above would glue a list
         // item onto a heading or label. A footnote or prose sentence starting
         // with a number ("1 Footnote body text.") is not a bare value either.
-        if is_ordered_list_marker(trimmed).is_some() || starts_with_bullet(trimmed) {
+        if is_ordered_list_marker(trimmed).is_some()
+            || starts_with_bullet(trimmed)
+            || names_part(trimmed)
+        {
             return false;
         }
         if trimmed
