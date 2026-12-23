@@ -1898,7 +1898,7 @@ fn write<'p>(
                     row_pages.push(page);
                 }
                 let view = text.as_deref().unwrap_or(&md);
-                let (painted, led, tables) = match painted {
+                let (painted, led, mut tables) = match painted {
                     Some(compose::Better::Page(parts)) => (Some(parts), None, vec![]),
                     Some(compose::Better::View(led, tables)) => (None, led, tables),
                     None => (None, None, vec![]),
@@ -1921,15 +1921,16 @@ fn write<'p>(
                 let painted = painted.filter(|_| columns.is_none());
                 let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
                 // The reading by rows leaves the names above the columns lines of text.
-                let grown = if painted.is_some() {
-                    None
-                } else {
-                    ordered
-                        .then(|| entire::place(view, &md, tables.iter().chain(&more)))
-                        .flatten()
-                        .or_else(|| grow::place(view, &tables))
-                };
-                let (grown, shapes) = grown.unzip();
+                let named = (ordered && painted.is_none())
+                    .then(|| entire::place(view, &md, &mut tables, &more))
+                    .flatten();
+                let (named, mut shapes) = named.unzip();
+                let grown = grow::place(named.as_deref().unwrap_or(view), &tables);
+                let grown = grown.map(|(grown, more)| {
+                    shapes.get_or_insert_default().extend(more);
+                    grown
+                });
+                let grown = grown.or(named);
                 let better = painted.is_some() || led.is_some() || grown.is_some();
                 if better && reflowed.last() != Some(&page) {
                     reflowed.push(page);

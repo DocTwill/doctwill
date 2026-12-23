@@ -250,11 +250,13 @@ fn valued(rows: &[Vec<String>]) -> bool {
 }
 
 /// A view with the tables of the second reading in the place of the lines that hold their words, and
-/// the shapes of these tables. The tables of the `first` view that are only lines now come back too.
-pub(super) fn place<'a>(
+/// the shapes of these tables, which leave `tables`. The tables of the `first` view that are only
+/// lines now come back too.
+pub(super) fn place(
     view: &str,
     first: &str,
-    tables: impl Iterator<Item = &'a Part>,
+    tables: &mut Vec<Part>,
+    more: &[Part],
 ) -> Option<(String, Vec<TableShape>)> {
     let mut page = Page::of(view);
     let first = Page::of(first);
@@ -262,19 +264,26 @@ pub(super) fn place<'a>(
     let known: HashSet<_> = known.map(|line| line.key.as_str()).collect();
     let mut shapes = vec![];
     let mut found = vec![];
-    for table in tables.take(MAX_TABLES) {
+    let mut seen = 0;
+    let mut stays = |table: &Part| {
         let Body::Table(rows, merges) = &table.body else {
-            continue;
+            return true;
         };
+        seen += 1;
         let (rows, merges) = &untitled(rows, merges);
-        if let Some(range) = tabular(rows)
-            .then(|| page.take(rows, merges, &known))
-            .flatten()
-        {
-            page.close(&range);
-            shapes.push(shape(rows, merges));
-            found.push((range, pipes(rows)));
-        }
+        let looked_at = seen <= MAX_TABLES && tabular(rows);
+        let place = looked_at.then(|| page.take(rows, merges, &known));
+        let Some(range) = place.flatten() else {
+            return true;
+        };
+        page.close(&range);
+        shapes.push(shape(rows, merges));
+        found.push((range, pipes(rows)));
+        false
+    };
+    tables.retain(&mut stays);
+    for table in more {
+        stays(table);
     }
     for table in first.tables.iter().take(MAX_TABLES) {
         let lines = || first.lines[table.clone()].iter();
@@ -332,7 +341,11 @@ mod tests {
     fn a_table_takes_the_place_of_lines_with_its_words() {
         let view = "Prices\n\nCalves up to 4 months class 3 6.60\nOxen under 26 months class 3 4.50\n\
                     Cows below 360 kg class 2 2.43 to 2.75\n\nAll per kg.";
-        let (text, shapes) = place(view, "", [table(&CATTLE, vec![])].iter()).unwrap();
+        let other: [&[&str]; 2] = [&["Sheep", "class 1", "5.10"], &["Goats", "class 2", "4.80"]];
+        let mut tables = vec![table(&other, vec![]), table(&CATTLE, vec![])];
+        let (text, shapes) = place(view, "", &mut tables, &[]).unwrap();
+        // The other one stays for the next step.
+        assert_eq!(tables.len(), 1);
         assert_eq!(
             text,
             "Prices\n\n\n| Calves | up to 4 months | class 3 | 6.60 |\n|---|---|---|---|\n\
@@ -342,7 +355,7 @@ mod tests {
         assert_eq!((shapes[0].rows, shapes[0].columns), (3, 4));
         // A line between two of its rows leaves all of them lines.
         let torn = view.replace("\nOxen", "\nin May\nOxen");
-        assert!(place(&torn, "", [table(&CATTLE, vec![])].iter()).is_none());
+        assert!(place(&torn, "", &mut vec![table(&CATTLE, vec![])], &[]).is_none());
     }
 
     #[test]
@@ -352,11 +365,11 @@ mod tests {
             &["It elects a chair.", "Il elit un president."],
         ];
         let view = rows.map(|row| row.join("\n")).join("\n");
-        assert!(place(&view, "", [table(&rows, vec![])].iter()).is_none());
+        assert!(place(&view, "", &mut vec![table(&rows, vec![])], &[]).is_none());
         // The first view has it as a table of the same rows.
         let first = "| The council meets in May. | Le conseil se reunit en mai. |\n|---|---|\n\
                      | It elects a chair. | Il elit un president. |";
-        let (text, _) = place(&view, first, [table(&rows, vec![])].iter()).unwrap();
+        let (text, _) = place(&view, first, &mut vec![table(&rows, vec![])], &[]).unwrap();
         assert_eq!(text.trim(), first);
     }
 
@@ -372,13 +385,13 @@ mod tests {
         let view = "The harbours\nEnded in March\n|  | 2010 | 2009 |\n| --- | --- | --- |\n\
                     | Boats | 1,204 | 988 |\n| Crews | 77 | 65 |";
         let part = table(&rows, vec![name(1, 1, 3), name(2, 2, 2)]);
-        let (text, shapes) = place(view, "", [part].iter()).unwrap();
+        let (text, shapes) = place(view, "", &mut vec![part], &[]).unwrap();
         assert!(text.starts_with(
             "The harbours\n\n|  | Ended in March |  |\n|---|---|---|\n|  | 2010 | 2009 |\n"
         ));
         assert_eq!(shapes[0].rows, 4);
         // Without a sign that it spans the columns it stays a line above them.
-        assert!(place(view, "", [table(&rows, vec![])].iter()).is_none());
+        assert!(place(view, "", &mut vec![table(&rows, vec![])], &[]).is_none());
     }
 
     #[test]
@@ -390,12 +403,12 @@ mod tests {
             &["Crews", "77 65"],
             &["Anchors", "12 9"],
         ];
-        assert!(place(view, "", [table(&coarse, vec![])].iter()).is_none());
+        assert!(place(view, "", &mut vec![table(&coarse, vec![])], &[]).is_none());
         let fine: [&[&str]; 3] = [
             &["Boats", "1,204", "988"],
             &["Crews", "77", "65"],
             &["Anchors", "12", "9"],
         ];
-        assert!(place(view, "", [table(&fine, vec![])].iter()).is_some());
+        assert!(place(view, "", &mut vec![table(&fine, vec![])], &[]).is_some());
     }
 }
