@@ -156,13 +156,15 @@ pub struct Beside {
     /// Whether it covers several columns.
     pub spans: bool,
     pub kind: Shown,
+    /// Whether it only counts an item of a list.
+    pub item: bool,
 }
 
-/// How many of these rows hold names, where one name at their left is merged down over all of them.
-/// It can be the label of a group, too, which stands beside the names and beside data: numbers below
-/// the words of their own column, or two rows with words below words. One such row holds units or
-/// parts of a name.
-pub fn names_beside(rows: &[Vec<Beside>]) -> usize {
+/// How many of these rows hold names, where one name at their left is merged down over all of them, and
+/// what data begin below them, if any do. The name can be the label of a group, too, which stands beside
+/// the names and beside data: numbers below the words of their own column, two rows with words below
+/// words, or the items of a list. One row of words below words holds units or parts of a name.
+pub fn names_beside(rows: &[Vec<Beside>]) -> (usize, Option<Shown>) {
     let mut named: HashMap<usize, Shown> = HashMap::new();
     for (at, row) in rows.iter().enumerate() {
         let below_words = |row: &[Beside], kind: Shown| {
@@ -176,13 +178,36 @@ pub fn names_beside(rows: &[Vec<Beside>]) -> usize {
             rows.get(at)
                 .is_some_and(|row| below_words(row, Shown::Text))
         };
-        if below_words(row, Shown::Number) || words(at) && words(at + 1) {
-            return at;
+        if below_words(row, Shown::Number) {
+            return (at, Some(Shown::Number));
+        }
+        let item = matches!(&row[..], [sign, text, ..] if at > 0 && sign.item && !text.item);
+        if item || words(at) && words(at + 1) {
+            return (at, Some(Shown::Text));
         }
         let own = row.iter().filter(|text| !text.spans);
         named.extend(own.map(|text| (text.column, text.kind)));
     }
-    rows.len()
+    (rows.len(), None)
+}
+
+/// Whether a text only counts an item of a list, as `a.`, `(2)`, `iv)` and a dash do.
+pub fn counts_item(text: &str) -> bool {
+    let text = text.trim();
+    let numeral = |part: &str| {
+        let one = |c: char| c.is_alphabetic() && part.chars().nth(1).is_none();
+        let roman = |c: char| matches!(c.to_ascii_lowercase(), 'i' | 'v' | 'x');
+        // A year with a dot can be a name.
+        part.len() < 4 && part.chars().all(|c| c.is_ascii_digit())
+            || part.chars().all(roman)
+            || part.chars().all(one)
+    };
+    let signs = |c: char| matches!(c, '.' | '(' | ')');
+    let mut parts = text.split(signs).filter(|part| !part.is_empty());
+    match text.contains(signs) {
+        true => parts.clone().next().is_some() && parts.all(numeral),
+        false => matches!(text, "-" | "–" | "—" | "•" | "·" | "▪" | "*"),
+    }
 }
 
 /// The cell that covers a column.
@@ -775,12 +800,28 @@ impl<'a> Lines<'a> {
     /// records the next one is cut in the same way, or has one value for the whole group. Where the
     /// name at the left stands beside data as well, the names end above them.
     fn tied(&self, row: usize, merges: &[Merge]) -> Option<usize> {
-        let last = self.framed(row, merges)?;
-        (last + 1 < self.cells.len()).then(|| row + self.names_among(row..last + 1) - 1)
+        let (last, group) = self.framed(row, merges)?;
+        let (names, data) = self.names_among(row..last + 1);
+        let end = row + names - 1;
+        let named = data != Some(Shown::Text) || self.names_each(group, end);
+        (last + 1 < self.cells.len() && named).then_some(end)
     }
 
-    /// The last row that the name at the left reaches down to, also where the table ends with it.
-    fn framed(&self, row: usize, merges: &[Merge]) -> Option<usize> {
+    /// Whether each column below a cell over several ones has a name that ends with the rows up to this
+    /// one. The fields of a form fill only some of them.
+    fn names_each(&self, group: &Cell, last: usize) -> bool {
+        let named = |row: usize, column: usize| {
+            let name = over(&self.cells[row], column).filter(|name| name.top > group.bottom);
+            name.is_some_and(|name| name.bottom <= last)
+        };
+        // A blank row can follow the names.
+        let row = (group.bottom + 1..=last).rfind(|&row| self.first(row).is_some());
+        row.is_some_and(|row| (group.column..=group.right).all(|column| named(row, column)))
+    }
+
+    /// The last row that the name at the left reaches down to, also where the table ends with it, and
+    /// a cell over the group of columns that divides on the way.
+    fn framed(&self, row: usize, merges: &[Merge]) -> Option<(usize, &Cell)> {
         let line = self.own(row);
         let name = line.first()?;
         // The corner can be empty.
@@ -808,7 +849,7 @@ impl<'a> Lines<'a> {
         {
             return None;
         }
-        let group = line.iter().find(|cell| {
+        let group = line.into_iter().find(|cell| {
             cell.kind != Shown::Number && self.divides(cell, cell.bottom + 1..last + 1)
         })?;
         let cut = |row: usize| {
@@ -820,16 +861,18 @@ impl<'a> Lines<'a> {
             return None;
         }
         let (whole, parts) = self.below(group, below);
-        (whole * 2 <= parts).then_some(last)
+        (whole * 2 <= parts).then_some((last, group))
     }
 
-    /// How many of these rows hold names, where one at their left is merged down over all of them.
-    fn names_among(&self, rows: Range<usize>) -> usize {
+    /// How many of these rows hold names, where one at their left is merged down over all of them, and
+    /// what data begin below them.
+    fn names_among(&self, rows: Range<usize>) -> (usize, Option<Shown>) {
         let texts = |row: usize| {
             let texts = self.own(row).into_iter().map(|cell| Beside {
                 column: cell.column,
                 spans: cell.spans(),
                 kind: cell.kind,
+                item: counts_item(self.text(cell)),
             });
             texts.collect()
         };
@@ -899,9 +942,30 @@ impl<'a> Lines<'a> {
             let line = self.own(top);
             let reaches = line.iter().any(|cell| cell.bottom >= end);
             let ends = |cell: &&Cell| cell.bottom > cell.top && cell.bottom + 1 == end;
+            // Beside a label that goes on past them, words above words can be the fields of a form or
+            // the items of a list. The columns of names go on below the label.
+            let label = line.first().filter(|first| first.bottom >= end);
+            let label = label.map(|first| top..last.min(first.bottom + 1));
+            let data = label.clone().map(|label| self.names_among(label));
+            let names = |cell: &Cell| {
+                let goes_on = || {
+                    let below = label.as_ref().map_or(end, |label| label.end)..last;
+                    let (whole, parts) = self.below(cell, below);
+                    whole * 2 <= parts
+                };
+                match data {
+                    None | Some((_, Some(Shown::Number))) => true,
+                    Some((_, None)) => goes_on(),
+                    Some((count, _)) => {
+                        end <= top + count && self.names_each(cell, end - 1) && goes_on()
+                    }
+                }
+            };
             let split = |row: usize| {
                 let mut own = self.own(row).into_iter();
-                own.any(|cell| !question(cell) && self.divides(cell, cell.bottom + 1..end))
+                own.any(|cell| {
+                    !question(cell) && self.divides(cell, cell.bottom + 1..end) && names(cell)
+                })
             };
             if !reaches
                 || line.iter().any(ends)
@@ -935,8 +999,8 @@ impl<'a> Lines<'a> {
                 || self.divides(cell, cell.bottom + 1..rows)
         };
         self.framed(row, merges)
-            .is_some_and(|last| last + 1 == rows)
-            && self.names_among(row..rows) == rows - row
+            .is_some_and(|(last, _)| last + 1 == rows)
+            && self.names_among(row..rows).0 == rows - row
             && self.own(row).iter().filter(tells).count() > 2
     }
 

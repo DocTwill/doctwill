@@ -14,7 +14,7 @@ use super::{
 use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
-use doctwill_renderers::{Beside, Header, names_beside};
+use doctwill_renderers::{Beside, Header, counts_item, names_beside};
 use std::{borrow::Cow, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
@@ -617,6 +617,26 @@ impl<'a> Reader<'a, '_> {
                 })
             })
         };
+        // Whether the columns below a name over several ones go on under the label, without one text over
+        // all of them again and again.
+        let goes_on = |at: usize, to: usize| {
+            lines[at].cells.iter().all(|name| {
+                let Some(right) = across(name.row, name.column) else {
+                    return true;
+                };
+                let (mut whole, mut parts) = (0, 0);
+                for line in lines[to..].iter().take(SAMPLE) {
+                    let from = line.cells.partition_point(|cell| cell.column < name.column);
+                    let below = line.cells[from..]
+                        .first()
+                        .filter(|cell| cell.column <= right);
+                    let same = across(line.row, name.column).is_some_and(|other| other >= right);
+                    whole += usize::from(same && line.cells.len() > 1);
+                    parts += usize::from(below.is_some());
+                }
+                whole * 2 <= parts
+            })
+        };
         for at in (first..end).filter(|&at| label(&lines[at], past)) {
             let last = bottom(&lines[at].cells[0]);
             let to = lines.partition_point(|line| line.row <= last);
@@ -629,10 +649,23 @@ impl<'a> Reader<'a, '_> {
                         Kind::Number if !is_year(cell) => Shown::Number,
                         _ => Shown::of(self.sheet.plain(cell)),
                     },
+                    item: counts_item(self.sheet.plain(cell)),
                 };
                 let texts = |line: &Line<'_>| line.cells.iter().map(text).collect();
                 let texts: Vec<Vec<_>> = lines[at..to].iter().map(texts).collect();
-                return end.max(at + names_beside(&texts));
+                let (names, data) = names_beside(&texts);
+                let last = at + names - 1;
+                let cells = lines[last].cells;
+                let beside = &cells[cells.partition_point(|cell| cell.column <= left)..];
+                let named = match data {
+                    Some(Shown::Number) => true,
+                    // Above words the look tells names from the fields of a form.
+                    Some(_) => self.names_columns_beside(table, last, beside, |c| question(at, c)),
+                    None => goes_on(at, to),
+                };
+                if named {
+                    return end.max(last + 1);
+                }
             }
         }
         let opens = |at: usize| {
