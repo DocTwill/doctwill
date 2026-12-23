@@ -24,6 +24,8 @@ const EDGE: f32 = 0.23;
 const NEAR: f32 = 1.5;
 /// A box wider than this many times its height is one only where the page has several of them.
 const WIDE: f32 = 1.25;
+/// How far above a box the name of its column can stand, in heights of the box.
+const HEAD: f32 = 3.0;
 /// Squares that are looked at on a page, at most. A drawing can have any number.
 const MAX_SQUARES: usize = 1_000;
 /// The sides of a picture that can lie in a box or fill it, at most. A larger one lies under the page.
@@ -801,7 +803,8 @@ pub(super) fn boxes(
         };
         !square.is_wide() || places.iter().zip(&sides).filter(own).count() >= 4
     };
-    let kept = |(square, (label, line)): (&Square, &(bool, bool))| {
+    let heads: Vec<Option<usize>> = places.iter().map(|s| head(&runs, &s.place)).collect();
+    let kept = |((square, (label, line)), own): ((&Square, &(bool, bool)), &Option<usize>)| {
         // The keys of a legend stand in one line or in one column, and most of them are filled.
         let legend =
             |other: &Square| other.full && (in_line(square, other) || in_column(square, other));
@@ -816,10 +819,17 @@ pub(super) fn boxes(
             };
             places.iter().zip(&sides).filter(own).nth(1).is_some()
         };
-        let beside = *label || *line && (table() || row());
+        // A table can have one row only, whose boxes stand below the names of their columns.
+        let headed = || {
+            let other = |(other, head): (&Square, &Option<usize>)| {
+                head.is_some() && head != own && in_line(square, other) && like(square, other)
+            };
+            own.is_some() && places.iter().zip(&heads).any(other)
+        };
+        let beside = *label || *line && (table() || row() || headed());
         !square.full && beside && several(square) && !equal(square).any(legend)
     };
-    let kept: Vec<bool> = places.iter().zip(&sides).map(kept).collect();
+    let kept: Vec<bool> = places.iter().zip(&sides).zip(&heads).map(kept).collect();
     // The points of a diagram can stand beside a word by chance.
     if 2 * kept.iter().filter(|kept| **kept).count() < kept.len() {
         return printed;
@@ -833,6 +843,19 @@ pub(super) fn boxes(
     }
     squares.extend(printed);
     squares
+}
+
+/// The run right above a square that can be the name of its column.
+fn head(runs: &[&TextSpan], square: &Rect) -> Option<usize> {
+    let top = square.y + square.height;
+    let from = runs.partition_point(|run| run.bbox.y < top);
+    let near = runs[from..].iter().take(MAX_NEAR);
+    let mut near = near.take_while(|run| run.bbox.y <= top + HEAD * square.height);
+    let own = near.position(|run| {
+        let meets = run.bbox.x <= square.right() && run.bbox.right() >= square.x;
+        meets && run.text.contains(char::is_alphabetic)
+    });
+    own.map(|at| from + at)
 }
 
 /// What stands beside a square in its line.

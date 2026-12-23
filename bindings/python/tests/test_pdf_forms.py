@@ -781,6 +781,23 @@ def test_the_last_box_of_a_row_can_stand_farther_from_its_word(tmp_path):
     assert found == "Requested service: Standard: ☐ Priority: ☐ Emergency: ☐"
 
 
+@pytest.mark.parametrize("comment", ["", "has nothing to do with it"])
+def test_a_table_can_have_one_row_of_boxes(tmp_path, comment):
+    """Each box stands below the name of its column. The words behind the last one are the next field of
+    the row and not its label: that box alone was read then."""
+    edges = (67, 225, 275, 325, 387, 437, 562)
+    names = ("Name of the firm", "Grant", "Fees", "Support", "Other", "Remarks")
+    draw = "0.5 w\n" + word(72, 630, "Imagen", 10) + word(442, 630, comment, 10)
+    for n, (left, right) in enumerate(zip(edges, edges[1:])):
+        draw += word(left + 5, 655, names[n], 10)
+        draw += f"{left} 645 {right - left} 25 re {left} 620 {right - left} 25 re S\n"
+        draw += square(left + 11, 628) if 0 < n < 5 else ""
+        draw += CROSS.format(x=left + 13, y=630, r=left + 19, t=636) if n == 2 else ""
+    found = drawn(tmp_path / "row.pdf", draw)
+    assert found[0] == f"| {' | '.join(names)} |"
+    assert found[-1] == f"| Imagen | ☐ | ☒ | ☐ | ☐ | {comment} |"
+
+
 def test_an_item_behind_a_title_is_no_title(tmp_path):
     """Tags call the whole line of a form a title, and a blank is painted between its two halves."""
     text = [f"Line {n} of the letter tells everyone how to come to the town and back." for n in range(4)]
