@@ -532,6 +532,56 @@ def test_two_tables_on_one_frame_keep_the_columns_in_their_drawn_cells(tmp_path)
     assert texts == [[v for row in table for v in row] for table in (left, right)], doc.content
 
 
+@pytest.mark.parametrize("pair", [("0.57", "0.67"), ("(51,240)", "73,118"), ("--", "1,500")])
+@pytest.mark.parametrize("count", [1, 2])
+def test_two_values_without_a_rule_between_them_stand_in_their_rows(tmp_path, pair, count):
+    # The rule below the first row leaves out the cell of its value, which is `count` columns wide. Each
+    # value is painted with its row.
+    walls = [56, 130, 220, 270, 320]
+    middles = [175, 245, 295]
+    end = walls[count + 1]
+    lines = [line([*NAMES[:3], "F"], middles), *(line(row[:4], middles) for row in BODY)]
+    for texts, value in zip(lines[1:], pair, strict=False):
+        texts[1 : count + 1] = [((130 + end) / 2, value)]
+    level = [(n, 56, 320) for n in (0, 1, 3, 4, 5)] + [(2, 56, 130), (2, end, 320)]
+    upright = [(x, first, last) for x in walls for first, last in [(0, 1), (1, 3), (3, 5)]]
+    if count == 2:
+        upright.remove((220, 1, 3))
+    doc = load(draw(tmp_path / "gap.pdf", lines, level, upright))
+    assert {(n, 2, 1, count, value) for n, value in enumerate(pair, 2)} <= cells(doc)
+
+
+def test_labels_without_a_rule_between_them_stand_in_their_rows(tmp_path):
+    # Only the rule above the sum passes the label column by, and the other rows have no rules at all.
+    texts = [
+        ["Held at the end", "", "", "of the period"],
+        ["of these in:", "", "", "consisting of"],
+        ["Notes", "12,400", "1,950", "paper"],
+        ["Coins", "6,100", "87,300", "metal"],
+        ["Total", "18,500", "89,250", "all"],
+    ]
+    walls = [56, 180, 230, 280, 370]
+    middles = [205, 255]
+    put = lambda row: [(-62, row[0]), *zip(middles, row[1:3], strict=True), (-286, row[3])]
+    lines = [put(["Cash", "2017", "2016", "Kind"]), *map(put, texts)]
+    lines = [[(x, text) for x, text in row if text] for row in lines]
+    level = [(n, 56, 370) for n in (0, 1, 6)] + [(5, 180, 370)]
+    doc = load(draw(tmp_path / "labels.pdf", lines, level, [(x, 0, 6) for x in walls]))
+    assert rows(doc.content)[1:] == texts
+
+
+@pytest.mark.parametrize("values", [("64", "88,20%"), ("four weeks", "five weeks")])
+def test_a_label_that_is_painted_line_by_line_stays_one(tmp_path, values):
+    # The page is painted from the top down, so the lines of the label take turns with the fields beside
+    # them. Each of these has a drawn row of its own.
+    body = [("Growth", values[0], "86"), ("of weight", values[1], "91"), ("Length", "80", "93")]
+    walls = [56, 180, 260, 320]
+    lines = [line(fields, [220, 290]) for fields in [("Weeks", "24", "26"), *body]]
+    level = [(n, 56, 320) for n in (0, 1, 3, 4)] + [(2, 180, 320)]
+    doc = load(draw(tmp_path / "label.pdf", lines, level, [(x, 0, 4) for x in walls]))
+    assert (2, 1, 2, 1, "Growth of weight") in cells(doc)
+
+
 @pytest.mark.parametrize("sign", ["\u2014", "\u2022"])
 def test_a_value_painted_behind_a_list_stands_beside_all_of_it(tmp_path, sign):
     # The date stands at the middle of the list and not beside its last line.

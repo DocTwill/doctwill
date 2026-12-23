@@ -2,7 +2,7 @@
 //! Coordinates here are PDF points, increasing upwards.
 use super::pdf::{columns, heads::Rules, inner, paint};
 use super::pdf_sheet::Area;
-use doctwill_core::Merge;
+use doctwill_core::{Merge, Shown};
 use doctwill_pdf::{
     elements::{PathContent, PathOperation},
     geometry::{Point, Rect},
@@ -620,15 +620,25 @@ fn build(
     });
     let mut order: Vec<usize> = fields.iter().flatten().map(|l| l.painted().0).collect();
     order.sort_unstable();
-    merges.retain(|m| {
+    let steps = LazyCell::new(|| steps(&fields));
+    let apart = |m: &Merge| {
         let at = (m.row - 1) * nc + m.column - 1;
-        m.rowspan < 2 || m.colspan > 1 || !in_turn(&fields[at], &order, &row) || {
-            for line in std::mem::take(&mut fields[at]) {
-                fields[row(line.y) * nc + m.column - 1].push(line);
-            }
-            false
+        let width = xs[m.column - 1 + m.colspan] - xs[m.column - 1];
+        let wide = m.colspan > 1;
+        m.rowspan > 1 && in_turn(&fields[at], (width, wide), &order, &row, &steps)
+    };
+    let (apart, mut merges): (Vec<Merge>, Vec<Merge>) = merges.into_iter().partition(apart);
+    for m in apart {
+        for line in std::mem::take(&mut fields[(m.row - 1) * nc + m.column - 1]) {
+            fields[row(line.y) * nc + m.column - 1].push(line);
         }
-    });
+        let rows = (m.row..m.row + m.rowspan).filter(|_| m.colspan > 1);
+        merges.extend(rows.map(|row| Merge {
+            row,
+            rowspan: 1,
+            ..m
+        }));
+    }
     let drawn = inner::Drawn::new(&fields, &xs, &ys, &merges);
     // A table has a label in half of its rows or a name for half of its columns, even where a row of
     // pictures stands below each row of texts. Charts and music are drawn with lines as well.
@@ -778,18 +788,49 @@ fn squared_paper(v: &[Edge], xs: &[f32], texts: &[Text], bbox: &Rect) -> bool {
     crossed * 2 > words
 }
 
-// A rule can be missing between the rows of one column. The lines there are
-// then painted in turn with the other fields of their rows. `order` has the
-// places of all lines of the grid in the paint order.
-fn in_turn(lines: &[paint::Piece], order: &[usize], row: &impl Fn(f32) -> usize) -> bool {
-    let (mut pairs, mut turns) = (0, 0);
-    for w in lines.windows(2).filter(|w| row(w[0].y) != row(w[1].y)) {
+/// Where values stand below each other in one drawn cell, from the top down: they show two rows.
+fn steps(fields: &[Vec<paint::Piece>]) -> Vec<(f32, f32)> {
+    let pairs = fields.iter().flat_map(|lines| lines.windows(2));
+    let pairs = pairs.filter(|w| !subrows::level(&w[0], &w[1]) && w.iter().all(value));
+    let mut steps: Vec<(f32, f32)> = pairs.map(|w| (w[0].y, w[1].y)).collect();
+    steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    steps
+}
+
+/// Whether a line is a number, a date or a dash.
+fn value(line: &paint::Piece) -> bool {
+    Shown::of(&line.text()) != Shown::Text
+}
+
+/// Whether the rules between the rows of a drawn cell are missing. Its lines are then painted in turn
+/// with the other fields of their rows. Values are never the lines of one text, so one turn shows it.
+/// Words can be, on a page that is painted line by line. They take two turns, or one where some cell
+/// has a value beside each of two lines and the next word had room behind the first of them, and those
+/// in a `wide` cell over several columns show nothing. `order` has the places of all lines of the grid
+/// in the paint order.
+fn in_turn(
+    lines: &[paint::Piece],
+    (width, wide): (f32, bool),
+    order: &[usize],
+    row: &impl Fn(f32) -> usize,
+    steps: &impl Deref<Target = Vec<(f32, f32)>>,
+) -> bool {
+    let (mut pairs, mut turns, mut shown) = (0, 0, false);
+    for w in lines.windows(2) {
         let (from, to) = (w[0].painted().1, w[1].painted().0);
         let between = order.partition_point(|s| *s <= from) < order.partition_point(|s| *s < to);
-        pairs += 1;
-        turns += usize::from(between);
+        let apart = row(w[0].y) != row(w[1].y);
+        pairs += usize::from(apart);
+        turns += usize::from(apart && between);
+        shown = shown
+            || between && !wide && {
+                let near = |y: f32, line: &paint::Piece| (y - line.y).abs() < 0.4 * line.em;
+                let first = steps.partition_point(|s| s.0 >= w[0].y + 0.4 * w[0].em);
+                let mut below = steps[first..].iter().take_while(|s| near(s.0, &w[0]));
+                subrows::room(&w[0], &w[1], width) && below.any(|s| near(s.1, &w[1]))
+            };
     }
-    turns >= 2 && turns * 10 >= pairs * 9
+    turns > 0 && turns * 10 >= pairs * 9 && (shown || turns > 1 && !wide || lines.iter().all(value))
 }
 
 #[cfg(test)]
