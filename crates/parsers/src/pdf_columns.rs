@@ -609,14 +609,19 @@ pub(super) fn worth(text: &str) -> Option<f64> {
 /// The two columns of a chart whose figures stand behind the names of its bars: each one at the end of
 /// its bar, and so the greater ones farther to the right. In a table they stand in columns.
 fn bars(rows: &[Row]) -> Option<Vec<Column>> {
+    let behind = |c: &Cell| {
+        c.lines
+            .first()
+            .is_some_and(|line| line.joint == Joint::Behind)
+    };
     let figure = |r: &Row| match &r.cells[..] {
-        [_, c] if c.lines[0].joint == Joint::Behind => Some((c.x0, worth(&cell_text(c))?)),
+        [_, c] if behind(c) => Some((c.x0, worth(&cell_text(c))?)),
         _ => None,
     };
     let mut figures: Vec<(f32, f64)> = rows.iter().map(figure).collect::<Option<_>>()?;
     figures.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let far = 0.5 * rows[0].em();
     let (mut steps, mut last) = (0, *figures.first()?);
+    let far = 0.5 * rows[0].em();
     for next in &figures[1..] {
         if next.0 - last.0 > far {
             if next.1 <= last.1 {
@@ -1813,6 +1818,17 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    /// A field can have no line at all. Its row is none of a chart then.
+    #[test]
+    fn a_field_without_a_line_is_no_figure_of_a_chart() {
+        let field = || Cell::of(vec![]);
+        let row = || Row {
+            cells: vec![field(), field()],
+        };
+        assert!(bars(&[]).is_none());
+        assert!(bars(&[row(), row(), row()]).is_none());
     }
 
     #[test]
