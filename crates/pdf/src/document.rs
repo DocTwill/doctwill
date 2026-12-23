@@ -889,6 +889,8 @@ pub struct PdfDocument {
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
     tag_ordered: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: the pages whose tables are those of the structure tree.
+    tag_tables: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how the last regions of pages were divided for their reading order.
     pub(crate) divided: Arc<crate::pipeline::reading_order::Divided>,
     /// Modified by DocTwill: the pages that are known to have no form field.
@@ -1703,6 +1705,7 @@ impl PdfDocument {
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
+            tag_tables: Mutex::default(),
             divided: Arc::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
@@ -19236,11 +19239,13 @@ impl PdfDocument {
                             .lock_or_recover()
                             .insert(page_index, shapes);
                     }
+                    self.tag_tables.lock_or_recover().insert(page_index);
                     return tables;
                 }
             }
         }
 
+        self.tag_tables.lock_or_recover().remove(&page_index);
         // Spatial tables require text. A tagged empty grid, if one
         // exists, was handled above. A region filter can hide text
         // still used by the unfiltered word reader, so keep that path.
@@ -19614,6 +19619,12 @@ impl PdfDocument {
     /// text knows: the answer can change with the order in which the runs are handed over.
     pub fn follows_tags(&self, page_index: usize) -> bool {
         self.tag_ordered.lock_or_recover().contains(&page_index)
+    }
+
+    /// Modified by DocTwill: whether the last Markdown of a page has the tables of the tags. Many files
+    /// tag the fields of a table as paragraphs.
+    pub fn tags_tables(&self, page_index: usize) -> bool {
+        self.tag_tables.lock_or_recover().contains(&page_index)
     }
 
     /// Convert a page to Markdown format.

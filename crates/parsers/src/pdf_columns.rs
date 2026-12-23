@@ -10,6 +10,7 @@ use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
+use doctwill_pdf::layout::TextSpan;
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
@@ -832,6 +833,32 @@ pub(super) fn first_values(fields: &[Vec<String>]) -> usize {
     let full = || fields.iter().position(|row| filled(row) == most);
     let first = fields.iter().position(|row| values(row) && !period(row));
     first.or_else(|| full().map(|row| row + 1)).unwrap_or(0)
+}
+
+/// How far apart two fields of a line stand at least, in ems. A space between two words is narrower.
+const FIELDS: f32 = 0.55;
+
+/// Whether two lines of a page have a number apart from the words before it, one below the other, as the
+/// rows of a table of values do. Signs alone, as of a currency or a leader, are no words.
+pub(super) fn has_values(spans: &[TextSpan]) -> bool {
+    let sign = |s: &TextSpan| !s.text.contains(char::is_alphanumeric);
+    let mut runs: Vec<&TextSpan> = spans.iter().filter(|s| !sign(s)).collect();
+    runs.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let near = |a: &&TextSpan, b: &&TextSpan| a.bbox.y - b.bbox.y < 0.2 * a.font_size;
+    let number = |line: &mut [&TextSpan]| {
+        line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let mut before: Option<f32> = None;
+        line.iter().find_map(|s| {
+            let (x0, x1) = (s.bbox.x, s.bbox.x + s.bbox.width);
+            let apart = before.is_some_and(|end| x0 - end > FIELDS * s.font_size);
+            before = Some(before.map_or(x1, |end| end.max(x1)));
+            let first = s.text.chars().find(|c| c.is_alphanumeric());
+            (apart && first.is_some_and(char::is_numeric)).then_some((x0, x1))
+        })
+    };
+    let numbers: Vec<(f32, f32)> = runs.chunk_by_mut(near).filter_map(number).collect();
+    let below = |w: &[(f32, f32)]| w[0].0 < w[1].1 && w[1].0 < w[0].1;
+    numbers.windows(2).any(below)
 }
 
 /// Whether some rows begin a table with a row of values, so that nothing names its columns. A label

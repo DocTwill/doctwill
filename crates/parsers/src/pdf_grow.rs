@@ -264,8 +264,15 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
 /// as those of pages, of formulas and of items do.
 pub(super) fn counts(rows: &[Vec<String>]) -> bool {
     let mut last = 0;
+    // The number of an entry, as in "2.1:", can stand in a field of its own before the title.
+    let entry = |f: &String| {
+        let own = f.trim_end_matches(['.', ')', ':']);
+        let figures = |c: char| c.is_ascii_digit() || c == '.';
+        own.len() < f.len() && !own.is_empty() && own.chars().all(figures)
+    };
     rows.iter().all(|row| {
-        let mut values = row.iter().skip(1).filter(|f| !f.is_empty() && value(f));
+        let own = |f: &&String| !f.is_empty() && value(f) && !entry(f);
+        let mut values = row.iter().skip(1).filter(own);
         let Some(only) = values.next() else {
             return true;
         };
@@ -580,8 +587,12 @@ fn around(a: Rect, b: Rect) -> Rect {
 }
 
 /// A view with tables of values in the place of the lines that hold their words, or of a worse table
-/// with these words, and the shapes of these tables.
-pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
+/// with these words, and the shapes of these tables. A heading that the page is `tagged` with is no row.
+pub(super) fn place(
+    view: &str,
+    tables: &[Part],
+    tagged: bool,
+) -> Option<(String, Vec<TableShape>)> {
     let tables = tables.iter().filter_map(|table| match &table.body {
         Body::Table(rows, merges) if holds(rows) => Some((&rows[..], &merges[..])),
         _ => None,
@@ -600,7 +611,8 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         // row by row.
         rows = line.starts_with('|') && (rows || ahead.clone().next().is_some_and(rule));
         ahead.next();
-        let kind = if code || fence || line.starts_with('<') {
+        let kept = line.starts_with('<') || tagged && line.starts_with('#');
+        let kind = if code || fence || kept {
             Kind::Taken
         } else if rows {
             Kind::Row
@@ -694,7 +706,7 @@ mod tests {
     #[test]
     fn a_table_takes_the_place_of_its_own_lines() {
         let view = "The fleet grew.\n\n2019 2018\nBoats ........ 1,204 988\n**Crews ........** 77 —\n\nAll boats are blue.";
-        let (text, shapes) = place(view, &[table(&FLEET)]).unwrap();
+        let (text, shapes) = place(view, &[table(&FLEET)], false).unwrap();
         assert_eq!(
             text,
             "The fleet grew.\n\n\n|  | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n\
@@ -706,9 +718,37 @@ mod tests {
     #[test]
     fn a_table_stays_away_if_other_words_stand_between_its_rows() {
         let torn = "2019 2018\nBoats ........ 1,204 988\nAll boats are blue.\nCrews ........ 77 —";
-        assert!(place(torn, &[table(&FLEET)]).is_none());
+        assert!(place(torn, &[table(&FLEET)], false).is_none());
         let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
-        assert!(place(has, &[table(&FLEET)]).is_none());
+        assert!(place(has, &[table(&FLEET)], false).is_none());
+    }
+
+    #[test]
+    fn contents_with_the_numbers_of_their_entries_in_a_field_are_no_table_of_values() {
+        let contents = |sign: &str| {
+            let [one, two] = ["1.1", "1.2"].map(|number| number.to_owned() + sign);
+            owned(&[
+                &["1", "", "The harbour", "", "4"],
+                &["", &one, "Boats of the lake", "4", ""],
+                &["", &two, "Duties of the crew", "5", ""],
+                &["2", "", "The town", "", "7"],
+            ])
+        };
+        for sign in [":", ".", ")"] {
+            assert!(!holds(&contents(sign)), "{sign}");
+        }
+        // A value with a sign behind it is still one.
+        assert!(holds(&owned(&[
+            &["Boats", "4 kg.", "12"],
+            &["Crews", "5 kg.", "14"],
+        ])));
+    }
+
+    #[test]
+    fn a_heading_of_the_tags_is_no_row() {
+        let view = "2019 2018\nBoats ........ 1,204 988\n## Crews ........ 77 —";
+        assert!(place(view, &[table(&FLEET)], false).is_some());
+        assert!(place(view, &[table(&FLEET)], true).is_none());
     }
 
     #[test]
@@ -723,7 +763,7 @@ mod tests {
             let text =
                 |rows: &[&[&str]]| rows.iter().map(|r| r.concat() + "\n\n").collect::<String>();
             let text = [&text(above), view, &text(below)].concat();
-            place(&text, &[table(&[above, &rows[..], below].concat())]).is_some()
+            place(&text, &[table(&[above, &rows[..], below].concat())], false).is_some()
         };
         assert!(!taken(
             &[],
