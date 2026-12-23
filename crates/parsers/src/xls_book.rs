@@ -12,6 +12,7 @@ mod graph;
 mod parts;
 pub(crate) mod plots;
 pub(crate) mod sheets;
+use super::visibility::tell_apart;
 use super::{
     bands::Hiding,
     xls_flat,
@@ -1368,23 +1369,6 @@ fn locked(stream: &[u8]) -> bool {
     false
 }
 
-/// The reader finds what a sheet hides by its name, so no two may have the same, and none is empty.
-fn tell_apart<'n>(names: impl Iterator<Item = &'n mut String>) {
-    let mut used = HashSet::new();
-    let mut next: HashMap<String, usize> = HashMap::new();
-    for (name, number) in names.zip(1..) {
-        if name.is_empty() {
-            *name = format!("Sheet{number}");
-        }
-        let base = name.clone();
-        let more = next.entry(base.to_lowercase()).or_insert(2);
-        while !used.insert(name.to_lowercase()) {
-            *name = format!("{base}_{more}");
-            *more += 1;
-        }
-    }
-}
-
 /// A sheet with its place among the records and in the directory.
 struct Listed {
     name: String,
@@ -1429,7 +1413,8 @@ fn sheets(records: &Records, globals: &mut Globals) -> (Vec<Listed>, Vec<String>
         .filter_map(|(_, entry)| entry.name.clone())
         .collect();
     list.sort_by_key(|sheet| sheet.entry.unwrap_or(usize::MAX));
-    tell_apart(list.iter_mut().map(|sheet| &mut sheet.name));
+    let names = list.iter_mut();
+    tell_apart(names.map(|s| (&mut s.name, s.state == "visible")).collect());
     // Formulas count the entries of the directory, also those of modules with macros.
     let entries = globals.entries.iter();
     let mut names: Vec<_> = entries
