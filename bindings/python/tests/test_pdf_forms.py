@@ -836,6 +836,82 @@ def test_lines_of_a_note_closer_than_those_of_the_form_are_not_glued(tmp_path):
     assert "both of Bergen" in read and "Street:" in read and "Hagen,both" not in read
 
 
+WORD = "2 w 0 G 10 4 m 10 24 l 20 24 l 20 14 l 10 14 l S 30 4 m 36 24 l 42 4 l S 33 12 m 39 12 l S 50 4 m 50 24 l S 60 4 m 60 24 l 70 14 l 60 4 l S"
+FRAMED = "0.5 w 0 0 1 RG 1 1 0.8 rg 1 1 198 28 re B 2 3 m 198 3 l S "
+PICTURE = "/Type/XObject/Subtype/Image/ColorSpace/DeviceGray/BitsPerComponent 8/Width {0}/Height {0}"
+LETTERS = "BT /F 10 Tf 2 4 Td (SEEN {}) Tj ET"
+
+
+@pytest.mark.parametrize("kind", ["FreeText", "Stamp"])
+def test_the_words_of_a_note_can_be_drawn(tmp_path, kind):
+    """A look without letters shows its words as lines or as a picture. One that shows nothing says that nobody sees them."""
+    looks = {
+        "SEEN lines": WORD,
+        "SEEN lines in a frame": FRAMED + WORD,
+        "SEEN light on dark": "0 g 0 0 200 30 re f " + WORD.replace("0 G", "1 G"),
+        "SEEN picture": "q 100 0 0 20 4 4 cm /Large Do Q",
+        "SEEN form": "/Lines Do",
+        "SEEN state": {"On": LETTERS.format("state"), "Off": ""},
+        "SEEN fonts of the page": None,
+        "SEEN missing": "null",
+        "LEAK nothing": " ",
+        "LEAK frame": FRAMED,
+        "LEAK state": {"On": "", "Off": WORD},
+        "LEAK light": WORD.replace("0 G", "1 G"),
+        "LEAK dark on dark": "0 g 0 0 200 30 re f " + WORD,
+        "LEAK under a sheet": WORD + " 1 g 0 0 200 30 re f",
+        "LEAK clipped": "0 0 1 1 re W n " + WORD,
+        "LEAK not painted": WORD.replace(" S", " n"),
+        "LEAK outside": "1 0 0 1 500 0 cm " + WORD,
+        "LEAK one dot": ".001 0 0 .001 9 9 cm " + WORD,
+        "LEAK layer": "/OC /L BDC " + WORD + " EMC",
+        "LEAK clear": "/Clear gs " + WORD,
+        "LEAK picture of one dot": "q 100 0 0 20 4 4 cm /Small Do Q",
+        "LEAK empty form": "/Nothing Do",
+        "LEAK broken": "broken",
+    }
+    own = "/Type/XObject/Subtype/Form/BBox[0 0 200 30]"
+    names = "/Font<</F 5 0 R>>/XObject<</Large 201 0 R/Small 202 0 R/Lines 203 0 R/Nothing 204 0 R>>"
+    names = f"/Resources<<{names}/Properties<</L 205 0 R>>/ExtGState<</Clear<</CA 0/ca 0>>>>>>"
+    more = {
+        1: "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[205 0 R]/D<</OFF[205 0 R]>>>>>>",
+        201: stream(bytes(range(0, 250, 10)) * 25, PICTURE.format(25).encode()),
+        202: stream(b"\0", PICTURE.format(1).encode()),
+        203: stream(WORD.encode(), own.encode()),
+        204: stream(b"", own.encode()),
+        205: "<</Type/OCG/Name(Notes)>>",
+    }
+    fields = []
+    for at, (text, look) in enumerate(looks.items()):
+        number, (column, row) = 300 + 3 * at, divmod(at, 12)
+        x, y = 72 + 250 * column, 650 - 50 * row
+        painted = f"{number} 0 R"
+        if isinstance(look, dict):
+            painted = f"<</On {painted}/Off {number + 1} 0 R>>"
+        fields.append(
+            f"<</Type/Annot/Subtype/{kind}/F 4/Rect[{x} {y} {x + 200} {y + 30}]/DA(/Helv 10 Tf 0 g)"
+            f"/Contents({text})/AS/On/AP<</N {painted}>>>>"
+        )
+        if look is None:
+            more[number] = stream(LETTERS.format("fonts of the page").encode(), own.encode())
+        elif look == "null":
+            more[number] = look
+        elif look == "broken":
+            more[number] = stream(WORD.encode(), (own + "/Filter/FlateDecode" + names).encode())
+        else:
+            for part, draw in enumerate(look.values() if isinstance(look, dict) else [look]):
+                more[number + part] = stream(draw.encode(), (own + names).encode())
+    path = form(tmp_path / "drawn.pdf", [HEAD], fields, more=more)
+    doc = doctwill.load(path)
+    passages = (c["text"] for d in doctwill.ingest(path) for c in d.chunks)
+    for text in (said(path), " ".join(" ".join(passages).split())):
+        assert "LEAK" not in text, text
+        for words in (words for words in looks if words.startswith("SEEN")):
+            assert words in text, (words, text)
+    hidden = sum(words.startswith("LEAK") for words in looks)
+    assert doc.metadata["hidden_content"] == {"text": hidden}
+
+
 def test_a_note_says_what_its_look_paints(tmp_path):
     """The text that it keeps besides can be an older one, or a remark that nobody is to read."""
     own = "/Type/XObject/Subtype/Form/BBox[0 0 200 70]/Resources<</Font<</F 5 0 R>>/Properties<</L 70 0 R>>>>"
@@ -864,12 +940,77 @@ def test_a_note_says_what_its_look_paints(tmp_path):
         for at, (kind, kept, look) in enumerate(notes)
     ]
     path = form(tmp_path / "notes.pdf", [HEAD], fields, more=more)
+    # Nobody sees three of the texts. That of a stamp is a remark on it.
+    assert doctwill.load(path).metadata["hidden_content"] == {"text": 3}
     passages = (c["text"] for d in doctwill.ingest(path) for c in d.chunks)
     found = [said(path), " ".join(" ".join(passages).split())]
     for text in found:
         assert "LEAK" not in text, text
         for words in ("words", "row a", "row b", "row c", "row d", "stamp", "without a look"):
             assert f"SEEN {words}" in text, (words, text)
+
+
+def note_with_a_look(place, words, number):
+    """A typed note of one or more lines, and the object that paints it."""
+    x0, y0, x1, y1 = place
+    rows = " T* ".join(f"({row}) Tj" for row in words)
+    kept = "\\r".join(words)
+    note = (
+        f"<</Type/Annot/Subtype/FreeText/F 4/Rect[{x0} {y0} {x1} {y1}]/DA(/Helv 10 Tf 0 g)"
+        f"/Contents({kept})/AP<</N {number} 0 R>>>>"
+    )
+    return note, look(f"BT /F 10 Tf 12 TL 2 {y1 - y0 - 11} Td {rows} ET", x1 - x0, y1 - y0)
+
+
+def test_a_note_above_the_text_changes_nothing_in_its_order(tmp_path):
+    """Three lines typed over the middle of a page made it look like one with columns."""
+    rows = [
+        (231.1, 672, 8.4, "Losses of the water works in the last year"),
+        (279.1, 645.7, 7.3, "2018"),
+        (225.9, 629.2, 7.3, "*** The data of this report are right by 88 of 100 points. ***"),
+        (199.9, 511.2, 7.3, "Water without revenue as a share of the water supplied:"),
+        (420.2, 511.2, 7.3, "26.8%"),
+        (202.8, 498.3, 7.3, "Water without revenue as a share of the running costs:"),
+        (231.8, 396.1, 7.3, "Index of the leaks in the mains [now / at best]:"),
+    ]
+    draw = "".join(f"BT /F {size} Tf 82 Tz {x} {y} Td ({text}) Tj ET\n" for x, y, size, text in rows)
+    more = {
+        1: "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 50 0 R>>",
+        4: stream(f"/P<</MCID 0>>BDC\n{draw}EMC".encode()),
+        50: "<</Type/StructTreeRoot/K 51 0 R>>",
+        51: "<</S/Document/P 50 0 R/K[52 0 R]>>",
+        52: "<</S/P/P 51 0 R/Pg 100 0 R/K 0>>",
+    }
+    title = ["City of Bergen", "Schedule of the water works", "30 June 2018"]
+    note, painted = note_with_a_look((220, 720, 400, 772), title, 60)
+    plain = said(form(tmp_path / "plain.pdf", [], [], more=more))
+    typed = said(form(tmp_path / "typed.pdf", [], [note], more=more | {60: painted}))
+    assert typed == f"{' '.join(title)} {plain}"
+
+
+def test_the_title_below_a_stamped_number_stays(tmp_path):
+    """Two of many papers in one file have the same title in the same place. It is no running head."""
+    font = "/Resources<</Font<</F 5 0 R>>>>"
+    more, notes = {}, {}
+    for page in range(12):
+        top = "THE CORPORATION OF THE TOWN" if page in (5, 7) else f"Paper {page} of the council"
+        rows = [(738 if page in (5, 7) else 745, top), (712, f"Order {31 + page}")]
+        rows += [
+            (680 - 14 * n, f"Line {n} of paper {page} says something of its own, {n * page}.")
+            for n in range(14)
+        ]
+        draw = "".join(f"BT /F 11 Tf 72 {y} Td ({row}) Tj ET\n" for y, row in rows)
+        if page in (5, 7):
+            stamp = [f"10.{3 if page == 5 else 4}"]
+            notes[page], more[300 + page] = note_with_a_look((520, 768, 560, 784), stamp, 300 + page)
+            more[400 + page] = notes[page]
+        more[200 + page] = stream(draw.encode())
+        marks = f"/Annots[{400 + page} 0 R]" if page in notes else ""
+        more[100 + page] = (
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {200 + page} 0 R{font}{marks}>>"
+        )
+    found = doctwill.load(form(tmp_path / "papers.pdf", [], [], pages=12, more=more)).content
+    assert found.count("THE CORPORATION OF THE TOWN") == 2
 
 
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):

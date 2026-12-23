@@ -10,7 +10,7 @@ use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
-    pipeline::converters::Run,
+    pipeline::converters::{Run, list_sign},
 };
 use std::{
     borrow::Cow,
@@ -252,7 +252,20 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
     let (lead, trail) = (width(&text[..first]), width(&text[last..]));
     let scale = if lead + trail > room * 0.8 { 0. } else { 1. };
     let at = text[..first].chars().count();
-    push(first, last, at, x + lead * scale, x + room - trail * scale);
+    let (start, mut end) = (x + lead * scale, x + room - trail * scale);
+    // The blank behind a sign can be as wide as any sign of its font, and reach over the words.
+    let mut ink = text[first..last].chars();
+    if last < text.len()
+        && ink.next().is_some_and(list_sign)
+        && ink.next().is_none()
+        && let Some((x, below, turned)) = next.map(frame)
+        && turned == axis
+        && (below - y).abs() < 0.2 * em
+        && x > start
+    {
+        end = end.min(x);
+    }
+    push(first, last, at, start, end);
 }
 
 // Moves of the pen on one line that are narrower than most of a common blank.
@@ -2148,6 +2161,20 @@ pub(crate) mod tests {
         assert_eq!(count(&[blank(68., 75.), blank(75., 82.)]), 1);
         // Near miss: glyphs far behind the first word leave the gap open.
         assert_eq!(count(&[blank(75., 82.)]), 2);
+    }
+
+    #[test]
+    fn a_sign_with_a_wide_blank_stays_on_the_line_of_its_words() {
+        // The blank is as wide as a sign of its font, and the words begin over it.
+        let read = |sign: &str| {
+            let mut sign = run(sign, 50., 0., 9., 0);
+            (sign.char_x_offsets, sign.char_widths) = (Vec::new(), Vec::new());
+            let spans = [sign, run("Return the unit", 59., 0., 5., 1)];
+            pieces(&spans).unwrap().len()
+        };
+        assert_eq!(read("• "), 1);
+        // Near miss: an amount and its blank are painted over other words.
+        assert_eq!(read("9,668,758 "), 2);
     }
 
     #[test]

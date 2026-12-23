@@ -2,8 +2,7 @@
 //! In the contents it is a line, as the entries around it are. A line that ends with a number between
 //! those of the entries around it is an entry as well.
 use super::{contents::Order, gaps};
-use crate::pdf_titles::names_part;
-use doctwill_core::{Document, Kind};
+use doctwill_core::{Document, Kind, parts};
 use doctwill_pdf::pipeline::converters::{number, written};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -132,7 +131,7 @@ fn entry(text: &str, pages: RangeInclusive<u32>) -> Option<(String, u32)> {
     let word = words.clone().next_back()?.trim_matches('*');
     let several = words.any(|word| word.parse().is_ok_and(|page| pages.contains(&page)));
     let row = title.contains("...") || title.ends_with([',', ';', '+', '&', '-', '–', '/']);
-    if several || row || names_part(word) || !title.contains(char::is_alphabetic) {
+    if several || row || parts::names(word) || !title.contains(char::is_alphabetic) {
         return None;
     }
     Some((format!("{title}\t{last}"), value))

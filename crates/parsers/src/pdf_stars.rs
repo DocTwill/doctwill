@@ -9,9 +9,12 @@ use std::ops::Range;
 pub struct Stars<'a> {
     text: &'a str,
     at: usize,
+    /// Where the text ends but for blanks.
+    end: usize,
     /// The marks of each emphasis that is open, the outer one first.
     open: Vec<usize>,
-    /// The least number of marks that were open since the last look.
+    /// All these marks, and the fewest that were open since the last look.
+    marks: usize,
     least: usize,
     /// Where the last group stands that can end an emphasis.
     closer: usize,
@@ -37,7 +40,9 @@ impl<'a> Stars<'a> {
         Self {
             text,
             at: 0,
+            end: ends.len(),
             open: Vec::new(),
+            marks: 0,
             least: 0,
             closer,
         }
@@ -63,11 +68,10 @@ impl<'a> Stars<'a> {
     /// end in it, and those that begin in it and are open at its end.
     pub fn cut(mut self, range: Range<usize>) -> (usize, usize) {
         self.go(range.start);
-        let first = self.open.iter().sum();
+        let first = self.marks;
         self.least = first;
         self.go(range.end);
-        let last = self.open.iter().sum::<usize>();
-        (first - self.least, last - self.least)
+        (first - self.least, self.marks - self.least)
     }
 }
 
@@ -84,10 +88,10 @@ impl Iterator for Stars<'_> {
         if let [last] = self.open[..]
             && last < count
             && before.is_some_and(char::is_whitespace)
-            && rest.trim_end().is_empty()
+            && self.at >= self.end
         {
             self.open.clear();
-            self.least = 0;
+            (self.marks, self.least) = (0, 0);
             return Some((start..self.at, start..self.at - last));
         }
         let mut left = count;
@@ -100,11 +104,12 @@ impl Iterator for Stars<'_> {
             {
                 let closed = left.min(last);
                 left -= closed;
+                self.marks -= closed;
                 if last > closed {
                     self.open.push(last - closed);
                 }
             }
-            self.least = self.least.min(self.open.iter().sum());
+            self.least = self.least.min(self.marks);
         }
         // What is left of them is a sign of the page, unless it opens another
         // emphasis. Behind a letter only one that is closed again does so.
@@ -116,6 +121,7 @@ impl Iterator for Stars<'_> {
             && (apart || rest.contains('*'));
         if left > 0 && opens {
             self.open.push(left);
+            self.marks += left;
             left = 0;
         }
         Some((start..self.at, self.at - left..self.at))
@@ -199,5 +205,11 @@ mod tests {
         for text in ["a*b ", "*a ", "**a*** "] {
             assert!(Stars::of(&text.repeat(200_000)).count() >= 200_000);
         }
+        // Each star that ends one looks at the marks of all that are open, and
+        // each group behind a blank at what follows it.
+        let ends = "*a **b ".repeat(100_000) + &"c* ".repeat(100_000);
+        assert_eq!(Stars::of(&ends).count(), 300_000);
+        let blanks = "*a ".to_owned() + &"** ".repeat(100_000) + &" ".repeat(1 << 20);
+        assert_eq!(Stars::of(&blanks).count(), 100_001);
     }
 }
