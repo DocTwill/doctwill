@@ -14,7 +14,7 @@ the stretch itself. Prose needs the heading above it. A row of a table needs wha
 names, the line that the passage writes them on, by which the index text found the unit. The stretch of an excerpt
 is the unit's own, widened with the lines around it in its passage until the excerpt holds about one unit of
 tokens: a unit is cut small so that the search finds it, and a reader of one hit also needs the lines beside it.
-No two units of a passage give the same excerpt: such are one unit (`told`).
+The parts of a passage that is not longer than an excerpt are one unit, if all of them are short (`told`).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from __future__ import annotations
 import itertools
 import re
 from bisect import bisect_left, bisect_right
-from collections import Counter, defaultdict
+from collections import defaultdict
 from functools import reduce
 
 from ._index import (
@@ -1106,72 +1106,43 @@ def _pieces(text, a, b, budget, measure):
         at += len(part)
 
 
-def told(text, pieces, measure=count_tokens, tall=False, sheet=False, slides=False, notes=frozenset()):
-    """The units `pieces` of a passage, each as (unit, its excerpt as `widen` gives it), no two with the same stretch.
+def told(text, pieces, measure=count_tokens, slides=False):
+    """The units `pieces` of a passage, as one unit where each of them would give a reader the whole passage.
 
-    Small units take the lines around them, so that the excerpts of two can be the same: the second hit then tells its
-    reader nothing. A short passage whose parts are all short, such as a small table and the few lines that explain it,
-    is one unit. One that fills half a unit by itself is found better alone, and so is each of several `slides`: such
-    units take at most half of the room below them, as above them. What still gives the same is one unit too, as the
-    slides of a deck of a few lines are. Only speaker notes, the blocks `notes`, are never one with what a slide shows:
-    the later one of the two gives its own lines alone."""
-
-    def given(piece, even=False):
-        return widen(text, *piece[1:3], piece[4], measure=measure, tall=tall, sheet=sheet, even=even)
-
-    excerpts = [given(piece) for piece in pieces]
-    often = Counter(excerpt[:2] for excerpt in excerpts)
-    if len(often) == len(pieces):
-        return list(zip(pieces, excerpts, strict=True))
-    if len(often) == 1 and not slides and all(measure(piece[0]) < UNIT // 2 for piece in pieces):
-        return [(reduce(_joined, pieces), excerpts[0])]
-    found, at = [], {}
-    for piece, excerpt in zip(pieces, excerpts, strict=True):
-        if often[excerpt[:2]] > 1:
-            excerpt = given(piece, even=True)
-        # Units between two that give the same stand in it too.
-        same = at.get(excerpt[:2], len(found))
-        met = [other for other, _ in found[same:]]
-        if met and any(notes.issuperset(other[3]) for other in (piece, *met)):
-            found.append((piece, (piece[1], piece[2], piece[4])))
-            continue
-        for other, _ in found[same + 1 :]:
-            found[same] = _joined(found[same][0], other), excerpt
-        if same < len(found):
-            piece = _joined(found[same][0], piece)
-        del found[same:]
-        at[excerpt[:2]] = same
-        found.append((piece, excerpt))
-    return found
+    An excerpt gives the lines around its unit too, so that the parts of a short passage, such as a small table and the
+    few lines that explain it, all give the same text: the second hit tells its reader nothing. A part that fills half
+    a unit by itself is found better alone. The units of `slides` are never one: a slide has few words, which say best
+    by themselves what it is about."""
+    short = len(text) <= _WIDEST * EXCERPT and measure(text) <= EXCERPT
+    if slides or not short or len(pieces) < 2 or any(measure(piece[0]) >= UNIT // 2 for piece in pieces):
+        return pieces
+    return [reduce(_joined, pieces)]
 
 
 def _joined(first, second):
-    """Two units that follow each other as one. What leads the second, such as the title and the names of its columns,
-    stands once."""
+    """Two units of a short passage that follow each other as one. What leads the second, such as the title and the
+    names of its columns, stands once. The passage has all that an excerpt would put above it."""
     lines, more = first[0].split("\n"), second[0].split("\n")
     led = next((k for k, line in enumerate(more) if line not in lines), len(more))
     ids = list(dict.fromkeys([*first[3], *second[3]]))
-    return "\n".join([*lines, *more[led:]]), first[1], second[2], ids, first[4]
+    return "\n".join([*lines, *more[led:]]), first[1], second[2], ids, ""
 
 
-def widen(
-    text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False, sheet=False, even=False
-):
+def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False, sheet=False):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
     A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
     and one above in turn, while the names and the stretch hold at most `size` tokens and the lines above at most half
     of the room that the unit and its names leave; then a piece of the next line below fills what is left, cut at a
-    sentence end, else between words. With `even`, those below hold at most half of it too, and no passage is given
-    whole that has more. A title joins only with text below it. Rows above join only from the unit's own table, whose
-    column names the names repeat: a row is never given without them, and another table above joins as a whole. In a
-    `tall` table, whose cells can reach down over several rows, a row above does not join where its signs stand for
-    other labels. Neither does a row of a `sheet` above one that begins a group. A line of the names that the lines
-    above the unit show already is not repeated.
+    sentence end, else between words. A title joins only with text below it. Rows above join only from the unit's own
+    table, whose column names the names repeat: a row is never given without them, and a table above is not entered
+    from below. In a `tall` table, whose cells can reach down over several rows, a row above does not join where its
+    signs stand for other labels. Neither does a row of a `sheet` above one that begins a group. A line of the names
+    that the lines above the unit show already is not repeated.
     Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
-    if not even and len(text) <= _WIDEST * size and measure(text) <= size:
+    if len(text) <= _WIDEST * size and measure(text) <= size:
         return 0, len(text), ""
     room = size - (measure(names) + 1 if names else 0) - measure(text[start:end])
     if room <= 0:
@@ -1180,7 +1151,6 @@ def widen(
     # column names, and the text that follows the found part keeps its share, also where the next line is long;
     # the found part then stands in the first half of what its excerpt adds.
     upper = room // 2
-    lower = upper if even else room
     top, bottom = start, end
     first = text[text.rfind("\n", 0, start) + 1 : _line_end(text, start)]
     after = text[_line_end(text, start) + 1 : _line_end(text, _line_end(text, start) + 1)]
@@ -1203,8 +1173,7 @@ def widen(
     signs = signed(text.rfind("\n", 0, start) + 1) if tall and in_rows and group else set()
     if signs:
         signs &= {k for k, label in enumerate(_row_cells(group[-1])) if label}
-    titled = in_rows and _alone(first, 0, len(first))
-    if titled:
+    if in_rows and _alone(first, 0, len(first)):
         in_rows = False
 
     # The names above a part of a row are those of its own cells, so that the part stays in them.
@@ -1231,18 +1200,8 @@ def widen(
             return None
         if sheet and _parted(line, text[top : _line_end(text, top)]):
             return None
-        if line.startswith("|") and in_rows and _ruled(line):
-            # The names of the columns, with the rule below them.
-            return (text.rfind("\n", 0, max(0, a - 1)) + 1, top - 1) if even else None
-        if line.startswith("|") and not in_rows:
-            if titled:
-                return None
-            # Another table joins as a whole, with the names of its columns.
-            while a > 0 and text.startswith("|", b := text.rfind("\n", 0, a - 1) + 1):
-                if top - b > _WIDEST * upper:
-                    return None
-                a = b
-            return a, top - 1
+        if line.startswith("|") and (not in_rows or _ruled(line)):
+            return None
         if group and text.startswith(group[-1], top):
             return None
         # The last one to join is the row that has the text of such a label, and one with a sign for another label none.
@@ -1268,32 +1227,21 @@ def widen(
     while open_above or open_below:
         if open_below:
             step = below()
-            limit = min(room, lower)
-            spent = cost(step, False, limit) if step else 0
-            if step is None or spent > limit:
+            spent = cost(step, False, room) if step else 0
+            if step is None or spent > room:
                 open_below, rest = False, step
             else:
-                bottom, room, lower = step[1], room - spent, lower - spent
+                bottom, room = step[1], room - spent
         if open_above:
             step = above()
-            if (
-                even
-                and step
-                and in_rows
-                and (named := text[step[0] : _line_end(text, step[0])]) in names.split("\n")
-            ):
-                # The names that lead the excerpt make room for the same ones in it.
-                room, upper = room + measure(named) + 1, upper + measure(named) + 1
             limit = min(room, upper)
             spent = cost(step, True, limit) if step else 0
             if step is None or spent > limit:
                 open_above = False
             else:
-                # What stands above the names of the columns is no row of the table.
-                if not text.startswith("|", step[0]) or "\n" in text[slice(*step)]:
+                if not text[step[0] : step[1]].startswith("|"):
                     in_rows = False
                 top, room, upper = step[0], room - spent, upper - spent
-    room = min(room, lower)
     if rest is not None and room - 1 >= 8:
         # The next line below is longer than what is left: a piece of it, as the fill of a unit takes one.
         stop = min(rest[1], rest[0] + _WIDEST * room)

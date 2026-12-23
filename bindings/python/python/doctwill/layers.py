@@ -216,7 +216,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         }
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
-    def add(kind: LayerKind, text, sources, span=None, given=None, names=""):
+    def add(kind: LayerKind, text, sources, span=None, names=""):
         key = " ".join(text.split())
         # A unit is dropped only for another one that gives the same words too: a search may embed the units alone, and
         # they must cover the passage even where the scope layer repeats one of them, as the column names of a table
@@ -231,7 +231,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         if span is not None:
             layer["span"] = span
             if excerpts:
-                start, end, names = given or widen(packet["text"], *span, measure=measure)
+                of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
+                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, **of)
                 stretch = packet["text"][start:end]
                 layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
                 layer["lead"] = len(names) + 1 if names else 0
@@ -266,12 +267,9 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     # like all of it, as that of the slide below the title of a deck can: the others have no word of their own.
     native = getattr(packet, "_units", None)
     pieces = heads(native, packet["text"]) if native is not None else units(packet, primary, UNIT, measure)
-    blocks = packet.get("evidence", ())
-    notes = {e.get("id") for e in blocks if e.get("type") == "notes"}
-    slides = bool(notes) or len({e["slide"] for e in blocks if e.get("slide") is not None}) > 1
-    of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
-    pieces = told(packet["text"], pieces, measure, **of, slides=slides, notes=notes)
-    own = {" ".join(piece[0].split()) for piece, _ in pieces}
+    slides = any(e.get("slide") is not None for e in packet.get("evidence", ()))
+    pieces = told(packet["text"], pieces, measure, slides)
+    own = {" ".join(piece[0].split()) for piece in pieces}
     if (native is None and len(pieces) < 2) or " ".join(primary.split()) in own:
         pieces, own = [], set()
     # A unit of nothing but titles and names says the same as they, and has a place in the passage.
@@ -279,8 +277,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
     # Keep the original passage intact. The units of a long passage are finer search keys, each for the
     # stretch of the passage that it covers, while the caller still returns the same parent packet.
-    for (text, start, end, cited, names), given in pieces:
-        add("detail", text, cited, [start, end], given, names)
+    for text, start, end, cited, names in pieces:
+        add("detail", text, cited, [start, end], names)
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.
     line = ""
