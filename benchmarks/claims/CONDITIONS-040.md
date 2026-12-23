@@ -6,11 +6,12 @@ known then. Nothing here changes a number of 0.3.2.
 
 **What was known before.** *Rules 1 to 12 and 14 were written on 23 December 2026, between 08:00 and 08:30.* All results
 of 0.3.2 were final. Several unreleased states of the next version had been tried on known files, and this **rehearsal**
-goes on until the state from which 0.4.0 is made. It has two parts. The words of 19,442 of the 104,049 public files are
-counted, from the closed half in sums only. And the search, without a model, looks for the answers to the questions of the
-sets A to E in the passages of the new state. The sessions that change the reader learn from it which kinds of faults there
-are, with files made up to show them. They get no question, no answer and no name of a file. So the rehearsal chose part
-of the work, and none of the sets A to E is blind. It uses no question of set F. Of the 600 files of set F, 104 are among
+goes on until the state from which 0.4.0 is made. One of these states was released on 23 December as 0.3.3, without a
+measurement of its own. The rehearsal has two parts. The words of 19,442 of the 104,049 public files are counted, from
+the closed half in sums only. And the search, without a model, looks for the answers to the questions of the sets A to E
+in the passages of the new state. The sessions that change the reader learn from it which kinds of faults there are,
+with files made up to show them. They get no question, no answer and no name of a file. So the rehearsal chose part of
+the work, and none of the sets A to E is blind. It uses no question of set F. Of the 600 files of set F, 104 are among
 the 19,442 and count in the sums of the closed half.
 
 **Which rules closed first.** *Written on 23 December 2026, 09:23.* Rules 14 and 16 to 19 were closed on 23 December at 09:22.
@@ -90,13 +91,13 @@ nothing of 0.4.0 is scored before that.
     warm-up files, the kind of machine, the limits and the versions of the other readers are those of 22 December.
     **Every reader reads every block again, the slow ones too, so that no time of 22 December stands beside a time of
     this run. The result is published whatever it is.**
-    - **0.3.2 beside 0.4.0.** The release before is timed in the same blocks, `load()` and `ingest()`, each in a
-      process of its own, from its wheel on PyPI. It is there for the changelog only. It stands in no table with the
-      other readers, and it does not decide which files such a table holds. In every block it runs directly beside the
-      new release, behind it in one block and in front of it in the next. The order of the other ways of reading is
-      that of 22 December. The changelog compares the two over the files from which both got text. It calls the new
-      release quicker by the rule for every other reader: the interval lies above 1, and the ratio holds in each of
-      the two halves. Where the interval lies below 1, the changelog says that the new release is slower.
+    - **0.3.2 beside 0.4.0.** The release whose times are published is timed in the same blocks, `load()` and `ingest()`,
+      each in a process of its own, from its wheel on PyPI. It is there for the changelog only. It stands in no table
+      with the other readers, and it does not decide which files such a table holds. In every block it runs directly
+      beside the new release, behind it in one block and in front of it in the next. The order of the other ways of
+      reading is that of 22 December. The changelog compares the two over the files from which both got text. It calls
+      the new release quicker by the rule for every other reader: the interval lies above 1, and the ratio holds in each
+      of the two halves. Where the interval lies below 1, the changelog says that the new release is slower.
     - **Not tried again.** The other readers and 0.3.2 are not given again what they did not finish in the reading of
       all files, as on 22 December. 0.4.0 is given every file, because its own reading of all files runs only at the
       same time as this run. What it does not finish here, by an error or after 300 seconds, counts as not read here.
@@ -121,7 +122,7 @@ nothing of 0.4.0 is scored before that.
       them beside itself, now and then, first on the 12 blocks of the 2,000 files. A difference changes none of these
       rules. If the check shows a fault of the set-up, the run stops, all its times are thrown away, and this page
       says so.
-    - **The end.** The run ends when every block is read, when it has cost 120 USD, or at 08:00 on 24 December
+    - **The end.** The run ends when every block is read, when it has cost 120 USD, or at 11:00 on 24 December
       (Taipei). All its machines are spot machines, up to 120 at a time. *A correction for 22 December:* that run cost
       about 65 USD and not 93. The counter had counted machines that had shut themselves down as running until the
       end, and had left out the traffic between the zones, about 7 USD.
