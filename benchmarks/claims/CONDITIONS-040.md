@@ -23,9 +23,11 @@ nothing of 0.4.0 is scored before that.
    the tag is made, before the first score. The files are read with the wheel of the release run on GitHub as soon as it is
    built, because PyPI gets the same file half an hour later. No answer is graded and no total is made before PyPI lists
    a file with the same SHA-256. *The last two sentences were added on 23 December 2026, 15:55.*
-   *Entered on 23 December 2026, 17:27, before the first score:* v0.4.0 is commit
-   bffe9ed5e8cb21e877431cac052e5f87a8ed3037. It holds these rules as they were closed at 16:57, at commit
-   8b547ad9cee1f3e1afb95505a06edab5bd9a412c.
+   *Entered on 23 December 2026, 17:33:* a tag v0.4.0 on commit bffe9ed5e8cb21e877431cac052e5f87a8ed3037 stood on GitHub from
+   17:26 to 17:29. It was withdrawn before a wheel was uploaded, because one more change goes into 0.4.0. By then no
+   question of set F had been asked, no passage had been searched for one, and nothing of 0.4.0 had been scored. The
+   commit of the release is entered here when it is made. These rules were closed at 16:57, at commit
+   8b547ad9cee1f3e1afb95505a06edab5bd9a412c, and stay so.
 2. **One version.** As before: every number of the public texts is 0.4.0's, and the way there from 0.3.2 stands only in the
    changelog and the release notes. Until the texts are made from 0.4.0's numbers they keep those of 0.3.2 and say so in
    one sentence.
