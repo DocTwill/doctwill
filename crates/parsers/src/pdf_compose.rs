@@ -1109,6 +1109,16 @@ impl Evidence {
     }
 }
 
+/// Letters of a line that is not short, and the lines of a paragraph in a narrow column with the letters
+/// that one of them has at least.
+const SHORT: usize = 16;
+const NARROW: (usize, usize) = (4, 8);
+
+/// Whether a line and the one before it have so many letters.
+fn near(lines: &[Line], at: usize, least: usize) -> bool {
+    at > 0 && lines[at].chars.min(lines[at - 1].chars) >= least
+}
+
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
         if rows.is_empty() {
@@ -1150,7 +1160,7 @@ impl Composer<'_> {
                 .clamp(em, 2. * em);
             let item = lines[at].bullet() || marker(lines[at].first());
             let item = item.then_some(&lines[at]);
-            self.joints(&lines, at, close);
+            let mut closed = vec![close];
             close = false;
             let mut end = at + 1;
             while end < lines.len() {
@@ -1182,10 +1192,20 @@ impl Composer<'_> {
                 if !goes_on {
                     break;
                 }
-                // What stands beside a short line can have been painted elsewhere.
-                self.joints(&lines, end, close || turns[end] == Turn::Sure);
+                closed.push(close || turns[end] == Turn::Sure);
                 close = false;
                 end += 1;
+            }
+            // What stands beside a short line can have been painted elsewhere. Those of a paragraph of
+            // several lines fill a narrow column.
+            let least = if closed.len() >= NARROW.0 {
+                NARROW.1
+            } else {
+                SHORT
+            };
+            for (i, close) in closed.into_iter().enumerate() {
+                let least = if i > 0 { least } else { SHORT };
+                self.joints(&lines, at + i, close && near(&lines, at + i, least));
             }
             self.emit(&lines[at..end]);
             at = end;
@@ -1224,7 +1244,6 @@ impl Composer<'_> {
     /// Notes the pieces of a line for the evidence. A line that stands `close` below another one is
     /// the next one to read, also where a paragraph begins.
     fn joints(&mut self, lines: &[Line], at: usize, close: bool) {
-        let close = close && at > 0 && lines[at].chars.min(lines[at - 1].chars) >= 16;
         for (i, piece) in lines[at].pieces.iter().enumerate() {
             self.evidence.text.piece(piece, close && i == 0);
         }
@@ -4286,6 +4305,41 @@ The door stays open until the last boat is in.";
         // One size, and two that take turns, as names with their numbers below them.
         assert_eq!(read(1).len(), 1);
         assert_eq!(read(2).len(), 1);
+    }
+
+    #[test]
+    fn a_narrow_column_tells_that_a_view_reads_across() {
+        // Each field is painted whole, and its lines are short.
+        let read = |count: usize| {
+            let left = [
+                "the end of a",
+                "year or the",
+                "day on which",
+                "the boats go",
+                "out of here",
+            ];
+            let right = [
+                "the pilots of",
+                "the lake who",
+                "have to look",
+                "for a light",
+                "in the dark",
+            ];
+            let line =
+                |x: f32| move |(i, text): (usize, &&'static str)| (*text, x, 700. - 13. * i as f32);
+            let mut lines: Vec<_> = left[..count].iter().enumerate().map(line(72.)).collect();
+            lines.extend(right[..count].iter().enumerate().map(line(180.)));
+            let across = left
+                .iter()
+                .zip(right)
+                .take(count)
+                .map(|(a, b)| format!("{a} {b}"));
+            let view = across.collect::<Vec<_>>().join(" ");
+            reading(&painted(&lines, 5.), &view)
+        };
+        assert_eq!(read(5), Some(2));
+        // Two lines or three can be the parts of a label.
+        assert_eq!(read(3), None);
     }
 
     #[test]
