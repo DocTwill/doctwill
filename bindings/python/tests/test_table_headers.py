@@ -943,7 +943,10 @@ def test_a_long_text_above_figures_is_their_name(tmp_path):
     names = bold("Pressure (GPa)", parts)
     assert of_merged(tmp_path, [names, ["61", "3.54 2.68 85.4 1,898 9.9 10/15 200"]])[1] == [1]
     # Figures themselves name nothing, however many of them stand in a cell.
-    assert of_merged(tmp_path, [bold("(5 + 7)", "(501 - 50) + (7 * 12) - " * 12), ["(6 + 7)", "(5 - 4)"]])[1] == []
+    assert (
+        of_merged(tmp_path, [bold("(5 + 7)", "(501 - 50) + (7 * 12) - " * 12), ["(6 + 7)", "(5 - 4)"]])[1]
+        == []
+    )
     # Such a text above a few others explains them.
     assert of_merged(tmp_path, [names, ["61", "The plate was cold."]])[1] == []
 
