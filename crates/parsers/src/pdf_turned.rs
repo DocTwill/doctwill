@@ -8,6 +8,7 @@ use doctwill_pdf::geometry::Rect;
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
+    ops::Range,
 };
 
 /// The white between two parts of a page that stand apart, in sizes of its text: more than two lines.
@@ -408,12 +409,16 @@ fn places_in(view: &str, texts: &[String], end: End) -> Vec<Option<usize>> {
 }
 
 /// Finds the texts that begin like others, or are too short to be found by their first letters: each is one
-/// part of a page or a few that follow each other. Texts that are the same can take each other's places.
+/// part of a page or a few that follow each other. Of texts that are the same, each is the one that stands on
+/// the page beside the text before it or behind it, as the lines of cards do. What is left takes the places
+/// that are left.
 fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
     /// Letters of such a text, and parts.
     const LETTERS: usize = 64;
     const PARTS: usize = 8;
-    let mut wanted: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    // The texts that are the same, and where they begin and end among the parts.
+    type Group = (Vec<usize>, Vec<Range<usize>>);
+    let mut wanted: HashMap<&str, Group> = HashMap::new();
     for (n, text) in texts.iter().enumerate() {
         if at[n].is_none() && !text.is_empty() && text.len() <= LETTERS {
             wanted.entry(text).or_default().0.push(n);
@@ -422,21 +427,64 @@ fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
     let mut key = String::new();
     for from in 0..parts.len() {
         key.clear();
-        for part in parts[from..].iter().take(PARTS) {
+        for (n, part) in parts[from..].iter().take(PARTS).enumerate() {
             if part.is_empty() || key.len() + part.len() > LETTERS {
                 break;
             }
             key.push_str(part);
             if let Some((_, places)) = wanted.get_mut(key.as_str()) {
-                places.push(from);
+                places.push(from..from + n + 1);
             }
         }
     }
-    for (texts, places) in wanted.into_values().filter(|(a, b)| a.len() == b.len()) {
-        texts
-            .iter()
-            .zip(places)
-            .for_each(|(text, place)| at[*text] = Some(place));
+    let mut same = vec![None; texts.len()];
+    let (mut begins, mut ends) = (HashMap::new(), HashMap::new());
+    let groups = wanted.into_values().filter(|(a, b)| a.len() == b.len());
+    let mut groups: Vec<Group> = groups.collect();
+    for (n, (texts, places)) in groups.iter().enumerate() {
+        if let ([text], [place]) = (&texts[..], &places[..]) {
+            at[*text] = Some(place.start);
+            continue;
+        }
+        for (text, place) in texts.iter().zip(places) {
+            same[*text] = Some(n);
+            begins.insert((n, place.start), place.start);
+            ends.insert((n, place.end), place.start);
+        }
+    }
+    // Where the part behind a text begins.
+    let behind = |text: usize, from: usize| {
+        let mut left = texts[text].len();
+        let shorter = parts[from..].iter().take(LETTERS).take_while(|part| {
+            let more = left > 0;
+            left = left.saturating_sub(part.len());
+            more
+        });
+        from + shorter.count()
+    };
+    let mut taken = HashSet::new();
+    for n in 1..texts.len() {
+        if let (Some(group), Some(before)) = (same[n], at[n - 1])
+            && let Some(place) = begins.get(&(group, behind(n - 1, before)))
+            && taken.insert(*place)
+        {
+            at[n] = Some(*place);
+        }
+    }
+    for n in (1..texts.len()).rev() {
+        if let (Some(group), None, Some(next)) = (same[n - 1], at[n - 1], at[n])
+            && let Some(place) = ends.get(&(group, next))
+            && taken.insert(*place)
+        {
+            at[n - 1] = Some(*place);
+        }
+    }
+    for (texts, places) in &mut groups {
+        texts.retain(|text| at[*text].is_none());
+        places.retain(|place| !taken.contains(&place.start));
+        for (text, place) in texts.iter().zip(places) {
+            at[*text] = Some(place.start);
+        }
     }
 }
 
@@ -982,6 +1030,30 @@ mod tests {
             body: Body::Text((*text).into()),
         };
         parts.iter().map(part).collect()
+    }
+
+    #[test]
+    fn a_line_that_several_cards_have_stays_in_its_card() {
+        // Two rows of two cards. The view goes down the left column first.
+        let card = |name: &'static str, kind, place| [name, kind, "Open all year", place];
+        let cards = [
+            card("Bridge", "Made of stone", "By the river"),
+            card("Harbour", "Made of wood", "By the sea"),
+            card("Tower", "Made of wood", "On the hill"),
+            card("Gate", "Made of stone", "In the wall"),
+        ];
+        let named: Vec<String> = cards.iter().flatten().map(|line| letters(line)).collect();
+        let order = [0, 2, 1, 3];
+        let texts: Vec<String> = order.iter().flat_map(|n| cards[*n]).map(letters).collect();
+        let mut at = vec![None; texts.len()];
+        whole(&texts, &named, &mut at);
+        let own = order.iter().flat_map(|n| 4 * n..4 * n + 4).map(Some);
+        assert_eq!(at, own.collect::<Vec<_>>());
+        // A line alone has nothing beside it that is known: then the places are taken in their order.
+        let same = ["Open".to_string(), "Open".to_string()];
+        let mut at = [None, None];
+        whole(&same, &same, &mut at);
+        assert_eq!(at, [Some(0), Some(1)]);
     }
 
     #[test]

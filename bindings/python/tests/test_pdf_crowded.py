@@ -69,6 +69,15 @@ def test_rows_and_columns_inside_the_drawn_cells(tmp_path):
     assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
 
 
+def test_the_label_of_the_first_values_is_no_name_of_its_column(tmp_path):
+    # No rule stands between the names and these values, so the drawn cell of the label goes up to the top.
+    lines = [[(170, "Strong"), (270, "Weak")], line(NAMES)[1:], *map(line, BODY)]
+    level = [(0, *SIDES), (1, WALLS[0], SIDES[1]), (3, *SIDES), (6, *SIDES)]
+    doc = load(draw(tmp_path / "first.pdf", lines, level, [(x, 0, 6) for x in SIDES + WALLS]))
+    assert rows(doc.content)[1:] == [["", *NAMES[1:]], *BODY]
+    assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak"), (3, 1, 1, 1, "Cortex")} <= cells(doc)
+
+
 def test_a_field_of_two_lines_hides_no_column_in_its_drawn_cell(tmp_path):
     # One upright rule parts the labels from all values. The second line of the last field is a row of
     # its own to the rules.
