@@ -1,11 +1,12 @@
-//! What stands where on a slide: the order in which one reads it, and the title that no placeholder has.
+//! What stands where on a slide: the order in which one reads it, the title that no placeholder has, and
+//! how much of the slide its pictures take.
 use super::{
     Element, Signs, Styles, attr, complete, family, heavy, is_drawing, is_foot, points, tag, worded,
 };
 use crate::{
     office::letters::wide,
     pdf_evidence::right_to_left,
-    picture_signs::LEAST,
+    picture_signs::{LEAST, Picture},
     slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
     slide_titles::{self, Hand, Line},
 };
@@ -31,13 +32,18 @@ pub(super) struct Slide<'a> {
     head: HashMap<NodeId, usize>,
     words: String,
     aside: Vec<Element<'a>>,
+    /// Whether it shows a picture.
+    pub pictures: bool,
 }
 
 impl<'a> Slide<'a> {
     pub fn new(page: Element<'a>, scene: &Scene<'a>, styles: &Styles<'a>) -> Self {
         let title = scene.placed(styles).or_else(|| scene.plain(styles));
         let mut order = scene.order(styles, title.as_ref().map(|title| title.part));
-        let mut slide = Self::default();
+        let mut slide = Self {
+            pictures: (scene.parts.iter()).any(|part| part.shows && pictured(part.shape)),
+            ..Self::default()
+        };
         if let Some(title) = title {
             let nodes = scene.nodes();
             let order = order.get_or_insert_with(|| slide_order::leading(&nodes, title.part));
@@ -110,7 +116,7 @@ fn front(order: &mut Order, nodes: &[Node], first: usize) {
 }
 
 /// Whether a frame shows a picture. A table has one for programs that cannot draw it.
-fn pictured(shape: Element<'_>) -> bool {
+pub(super) fn pictured(shape: Element<'_>) -> bool {
     let holds = |name| shape.children().any(|n| tag(n) == name);
     tag(shape) == "frame" && holds("image") && !holds("table")
 }
@@ -183,6 +189,22 @@ impl<'a> Scene<'a> {
             })
         });
         Self { parts, size }
+    }
+
+    /// Its pictures by the frames that hold them, for the signs that stand in their place.
+    pub fn pictures(&self) -> Vec<Picture> {
+        let holds = self.parts.iter().filter(|part| pictured(part.shape));
+        let pictures = holds.map(|part| {
+            let image = part.shape.children().find(|n| tag(*n) == "image");
+            let file = image.and_then(|image| attr(image, "href"));
+            let file = file.filter(|href| !href.is_empty());
+            Picture {
+                id: part.shape.id().get(),
+                share: part.frame.map_or(0.0, |frame| share(frame, self.size)),
+                file: file.map(|href| (crc32fast::hash(href.as_bytes()), href.len() as u64)),
+            }
+        });
+        pictures.collect()
     }
 
     fn nodes(&self) -> Vec<Node> {

@@ -1,7 +1,10 @@
-"""Slides of OpenDocument: the order in which one reads them, and their titles."""
+"""Slides of OpenDocument: the order in which one reads them, their titles, and the places of their pictures."""
 
+import re
+
+import doctwill
 import pytest
-from test_opendocument import XLINK, load, p
+from test_opendocument import XLINK, load, p, package
 
 LOOKS = {
     "small": (12, False),
@@ -202,7 +205,63 @@ def test_a_title_in_a_list_keeps_its_number():
         assert said(doc, "heading") == [told]
 
 
-LARGE = (2, 5, 12, 9)
+LARGE, SMALL = (2, 5, 12, 9), (24, 18, 2, 2)
+
+
+def test_a_picture_that_carries_content_has_a_sign():
+    title = box("Results", HEAD, "large", TITLE)
+    logo = picture("logo.png", (22, 0, 5, 4))
+    named = "<svg:title>Pump</svg:title><svg:desc>The new pump in the yard</svg:desc>"
+    slides = [
+        [title, picture("a.png", LARGE), box("Below it", (2, 15, 12, 2)), logo],
+        [title, picture("a.png", SMALL), logo],
+        [
+            title,
+            picture("b.png", LARGE, inside=named),
+            picture("c.png", SMALL, inside="<svg:desc>A dot</svg:desc>"),
+            logo,
+        ],
+        [title, group(picture("c.png", LARGE)), logo],
+    ]
+    doc = read(*slides)
+    told = [["Results"], ["Results"], ["Results"], ["Results"]]
+    for block, text in zip(doc.blocks, said(doc), strict=True):
+        if text != "Results":
+            told[block["source"]["slide"] - 1].append(text)
+    assert told == [
+        ["Results", "<!-- picture -->", "Below it"],
+        ["Results"],
+        ["Results", "<!-- picture: Pump. The new pump in the yard -->", "<!-- picture: A dot -->"],
+        ["Results", "<!-- picture -->"],
+    ]
+
+
+def test_passages_get_the_words_about_a_picture_and_no_sign(tmp_path):
+    title = box("Results", HEAD, "large", TITLE)
+    named = "<svg:desc>The new pump in the yard</svg:desc>"
+    slides = [
+        [title, picture("a.png", LARGE), box("Sales grew", RIGHT)],
+        [title, picture("b.png", LARGE, inside=named)],
+    ]
+    path = tmp_path / "a.odp"
+    path.write_bytes(package("odp", deck(*slides), STYLES, COMMON))
+    (item,) = doctwill.ingest(path)
+    text = " ".join(chunk["text"] for chunk in item.chunks)
+    assert "The new pump in the yard" in text and "Sales grew" in text and "<!--" not in text
+    assert [w for w in item.warnings if "slide 1 were not read" in w] == item.warnings
+
+
+def test_slides_with_nothing_but_pictures_are_named():
+    photo = picture("a.png", LARGE)
+    empty = f'<draw:frame {spot(HEAD)}{TITLE} presentation:placeholder="true"><draw:text-box/></draw:frame>'
+    doc = read([box("Results", HEAD, "large", TITLE)], [photo], [empty], [empty, picture("b.png", LARGE)])
+    assert doc.warnings == [
+        "No text in slides 2, 4: only pictures. OCR may be required.",
+        "No text or picture in slide 3.",
+    ]
+    assert re.findall("<!--.*?-->", doc.content) == ["<!-- picture -->"] * 2
+    # A file of nothing but pictures has no text.
+    assert read([photo], [picture("b.png", LARGE)]).content == ""
 
 
 def test_what_a_slide_hides_stays_out_of_its_title_and_its_signs():

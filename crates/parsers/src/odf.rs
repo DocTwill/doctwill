@@ -3,7 +3,9 @@
 use super::{
     bands::{LINE, MAX_COLUMNS},
     media::Pictures,
+    picture_signs::{self, Sign},
     slide_feet::Feet,
+    without_text::{Shows, WithoutText},
 };
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
@@ -1705,7 +1707,11 @@ pub(super) fn parse(
         layouts: HashMap::new(),
         feet: Feet::default(),
         slide: 0,
+        scenes: HashMap::new(),
         read: Default::default(),
+        signs: Default::default(),
+        bare: 0,
+        silent: WithoutText::default(),
         element: 0,
         margin: None,
         cut_hrefs,
@@ -1772,6 +1778,16 @@ pub(super) fn parse(
                 }
             }
         }
+        if !reader.styles.pictures {
+            let pages = body.descendants().filter(|n| tag(*n) == "page");
+            let mut scenes = HashMap::new();
+            let pictures = pages.map(|page| {
+                let scene = (!reader.skips(page)).then(|| reader.scene(page))?;
+                Some(scenes.entry(page.id()).or_insert(scene).pictures())
+            });
+            reader.signs = picture_signs::Signs::new(pictures);
+            reader.scenes = scenes;
+        }
     }
     let (odt_masters, mut margin_styles) =
         if let Some(shared) = shared_tree.filter(|_| format == Format::Odt) {
@@ -1811,7 +1827,9 @@ pub(super) fn parse(
             .set(reader.styles.unseen.get().saturating_add(ms.unseen.get()));
     }
     if reader.slide > 0 {
+        out.unsign();
         out.field("slide_count", reader.slide);
+        (reader.silent).report(out, "in", "slide", !reader.styles.pictures);
     }
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         crate::media::drawn_report(out, pictures.session);
@@ -1909,8 +1927,13 @@ struct Reader<'a, 's, 'v, 'p> {
     layouts: HashMap<&'a str, [f64; 2]>,
     feet: Feet,
     slide: usize,
-    /// How the slide in hand is read
+    /// The slides that are still to come, how the one in hand is read, and the pictures of all of them
+    scenes: HashMap<NodeId, slides::Scene<'a>>,
     read: slides::Slide<'a>,
+    signs: picture_signs::Signs,
+    /// How many of these have a sign and no words, and the slides that say nothing
+    bare: usize,
+    silent: WithoutText,
     element: usize,
     margin: Option<Source>,
     cut_hrefs: HashSet<String>,
@@ -2124,6 +2147,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 }
                 return Ok(());
             }
+            "frame" if self.slide > 0 && !self.styles.pictures && slides::pictured(node) => {
+                return self.photo(out, node, depth);
+            }
             "g" if self.slide > 0 => {
                 for child in self.read.parts(node) {
                     self.block(out, child, depth + 1)?;
@@ -2138,12 +2164,47 @@ impl<'a> Reader<'a, '_, '_, '_> {
         Ok(())
     }
 
+    /// A picture of a slide: its sign, and the words of a drawing that says them itself.
+    fn photo(&mut self, out: &mut Builder, frame: Element<'a>, depth: usize) -> Result<()> {
+        let mut words: Vec<&str> = frame.children().filter_map(description).collect();
+        words.dedup();
+        let words = (!words.is_empty()).then(|| words.join(". "));
+        let id = Some(frame.id().get());
+        let sign = (self.signs).of(self.slide - 1, id, words.as_deref());
+        let source = self.source(out);
+        let start = out.doc.blocks.len();
+        if let Some(words) = &words {
+            out.picture(words, &breaks(words), source.clone())?;
+        }
+        let own = out.doc.blocks.len();
+        for child in frame.children().filter(|n| n.is_element()) {
+            if description(child).is_none() {
+                self.block(out, child, depth + 1)?;
+            }
+        }
+        if sign == Sign::Place && words.is_none() && out.doc.blocks.len() == own {
+            out.picture("", "", source)?;
+            self.bare += 1;
+        }
+        if sign == Sign::Said {
+            // The words of a logo say nothing about a second slide.
+            let words = words.unwrap_or_default();
+            self.feet.again(self.slide, "picture", &words, start..own);
+        }
+        Ok(())
+    }
+
     /// What stands where on a slide. Its size stands in the layout of its master.
     fn scene(&self, page: Element<'a>) -> slides::Scene<'a> {
         let master = attr(page, "master-page-name").and_then(|name| self.masters.get(name));
         let layout = master.and_then(|master| attr(*master, "page-layout-name"));
         let size = layout.and_then(|name| self.layouts.get(name)).copied();
         slides::Scene::new(page, &self.styles, size)
+    }
+
+    /// Whether a slide does not show.
+    fn skips(&self, page: Element<'a>) -> bool {
+        attr(page, "visibility") == Some("hidden") || self.styles.hides("drawing-page", page)
     }
 
     /// One slide: its title, the rest of its frames, and what stands at its edge.
@@ -2156,14 +2217,17 @@ impl<'a> Reader<'a, '_, '_, '_> {
         if !self.comments {
             crate::visibility::left_out(out, "comments", comments(node));
         }
-        if attr(node, "visibility") == Some("hidden") || self.styles.hides("drawing-page", node) {
+        if self.skips(node) {
             crate::visibility::left_out(out, "slides", 1);
             return Ok(());
         }
         if self.markers {
             out.mark("slide", self.slide);
         }
-        let scene = self.scene(node);
+        let told = |own: &Self, out: &Builder| out.doc.blocks.len() - own.bare - own.feet.blocks;
+        let before = told(self, out);
+        let scene = self.scenes.remove(&node.id());
+        let scene = scene.unwrap_or_else(|| self.scene(node));
         self.read = slides::Slide::new(node, &scene, &self.styles);
         for child in self.read.parts(node) {
             if !is_foot(child) {
@@ -2174,6 +2238,15 @@ impl<'a> Reader<'a, '_, '_, '_> {
         self.feet(out, node, depth + 1)?;
         if let Some(pictures) = &mut self.pictures {
             pictures.session.read_media(out, self.slide)?;
+        }
+        // A slide that says only what the feet of others say has no text of its own.
+        if told(self, out) == before {
+            let ground = self.styles.says("drawing-page", node, "fill");
+            let shows = match self.read.pictures || ground == Some("bitmap") {
+                true => Shows::Pictures,
+                false => Shows::NoPicture,
+            };
+            self.silent.add(self.slide, shows);
         }
         Ok(())
     }
