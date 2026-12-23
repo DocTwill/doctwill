@@ -24,6 +24,16 @@ const THREADS: usize = 4;
 const AHEAD: usize = 12;
 /// One page is read by the caller.
 pub const MIN_PAGES: usize = 2;
+/// Bytes of drawing instructions in a document from which on helpers save more
+/// time on the clock than they cost of processor time, for the look for hidden
+/// text and the one for running heads. To start them and to fill the caches of
+/// their processors costs up to a millisecond for each pass over the pages. The
+/// look for hidden text is the first pass and loads the fonts, so there each
+/// font counts as some bytes more. The pass that reads the text is worth it in
+/// every document.
+pub const HIDDEN: usize = 192 << 10;
+pub const FONT: usize = 8 << 10;
+pub const HEADS: usize = 32 << 10;
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
 
@@ -184,6 +194,8 @@ pub fn in_turn<T: Send, R>(
     work: impl FnOnce(&mut dyn FnMut(usize) -> T) -> R,
 ) -> R {
     let wanted = if threads && count >= MIN_PAGES {
+        #[cfg(test)]
+        tests::HELPED.set(tests::HELPED.get() + 1);
         count - 1
     } else {
         0
@@ -236,10 +248,43 @@ fn with<T: Send, R>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::pdf_update::sample::{pages, stream};
+    use super::super::pdf_update::sample::{file, pages, stream};
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
+
+    thread_local! {
+        /// Passes over pages with helpers, for the test that counts them.
+        pub static HELPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn short_passes_have_helpers_only_in_documents_with_much_to_read() {
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned();
+        let services = crate::Services::default();
+        let cases = [
+            (1 << 10, 1, 1),
+            (HEADS, 1, 2),
+            (HIDDEN, 1, 3),
+            (1 << 10, HIDDEN / FONT, 2),
+        ];
+        for (size, count, passes) in cases {
+            let names: String = (0..count).map(|i| format!("/F{i} {} 0 R", 3 + i)).collect();
+            let filled = " ".repeat(size / 2);
+            let page = |text: &str| {
+                let entries = format!("/Resources<</Font<<{names}>>>>");
+                let show = format!("BT /F0 12 Tf 50 700 Td ({text}) Tj ET{filled}");
+                (entries, show)
+            };
+            let fonts = vec![font.clone(); count];
+            let bytes = file(&[page("Harbour"), page("Lantern")], &fonts);
+            HELPED.set(0);
+            let path = std::path::Path::new("two.pdf");
+            let doc = services.load(path, bytes, Default::default()).unwrap();
+            assert!(doc.content.contains("Harbour") && doc.content.contains("Lantern"));
+            assert_eq!(HELPED.get(), passes, "{size} {count}");
+        }
+    }
 
     /// What the threads rely on. The pages have a font F each that makes a
     /// letter of its own. One form has another F, one has no resources, and one

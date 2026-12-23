@@ -47,7 +47,7 @@ mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
 #[path = "pdf_links.rs"]
-mod links;
+pub(super) mod links;
 #[path = "pdf_listed.rs"]
 mod listed;
 #[path = "pdf_merged.rs"]
@@ -71,6 +71,42 @@ pub(crate) use merged::fields as rows;
 
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
+
+/// A line that only counts pages: "12", "Page 3", "3 of 9", "3/9". Every line
+/// is asked, so the pattern is left to the digits of other scripts.
+fn counts_pages(line: &str) -> bool {
+    if !line.starts_with(|c: char| c.is_numeric() || c.eq_ignore_ascii_case(&'p')) {
+        return false;
+    }
+    if line.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
+        return PAGE.is_match(line);
+    }
+    let number = |text: &str| {
+        let end = text.find(|c: char| !c.is_ascii_digit());
+        let end = end.unwrap_or(text.len());
+        (1..=5).contains(&end).then_some(end)
+    };
+    let behind = |text: &str, word: &str| {
+        let start = text.get(..word.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(word))
+    };
+    let text = if behind(line, "page") {
+        line[4..].trim_start()
+    } else {
+        line
+    };
+    let Some(end) = number(text) else {
+        return false;
+    };
+    let rest = &text[end..];
+    let count = match rest.trim_start() {
+        of if of.starts_with('/') => &of[1..],
+        of if behind(of, "of") => &of[2..],
+        _ => return rest.is_empty(),
+    };
+    let count = count.trim_start();
+    number(count) == Some(count.len())
+}
 
 fn render(pdf: &PdfDocument, page: usize, pixels: u64) -> Result<Vec<u8>> {
     let (image, _, _) = render_at(pdf, page, 170, pixels.min(12_000_000))?;
@@ -421,7 +457,7 @@ fn margin(y: f32, height: f32) -> bool {
 
 // The number of this page, or a number that says itself that it counts pages.
 fn numbered(line: &str, page: usize) -> bool {
-    PAGE.is_match(line) && (line == page.to_string() || line.contains([' ', '/']))
+    counts_pages(line) && (line == page.to_string() || line.contains([' ', '/']))
 }
 
 // Page numbers and repeated notices in the margins are not page content.
@@ -957,7 +993,7 @@ impl Finish {
             let marks = pdf.heading_marks(i);
             compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
-        let whole = || better(md)?.paragraphs();
+        let whole = || better(md)?.lines();
         let ordered = row_order::recover(spans, md, values, whole);
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
@@ -968,6 +1004,12 @@ impl Finish {
         // The runs lack the accents which were put back into the view, but they have its
         // signs.
         let painted = accented.is_none().then(|| better(view)).flatten();
+        // The runs lack the spaces that were put back into the view too.
+        let space = |text: &str| super::pdf_spaces::restore(pdf, i, spans, text);
+        let painted = painted.map(|page| match parted {
+            Some(_) => page.spaced(space),
+            None => page,
+        });
         Self {
             ordered: ordered.is_some(),
             text: parted.or(complete).or(ordered),
@@ -1138,11 +1180,17 @@ struct Prepared {
 }
 
 /// Rendering and OCR must see the same fonts, text layer and page turns.
-fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Prepared {
+fn prepare(
+    pdf: PdfDocument,
+    pages: usize,
+    (actual, content): (bool, usize),
+    limits: &Limits,
+) -> Prepared {
     let super::pdf_fonts::Corrected {
         pdf,
         unverified,
         steady,
+        fonts,
     } = super::pdf_fonts::corrected(pdf, pages);
     // The page check already saw the decoded instructions. Only a
     // document that uses ActualText needs the pass over those entries.
@@ -1151,7 +1199,9 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     } else {
         pdf
     };
-    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, steady);
+    let work = content.saturating_add(fonts * super::pdf_ahead::FONT);
+    let threads = steady && work >= super::pdf_ahead::HIDDEN;
+    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, threads);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages);
@@ -1201,7 +1251,8 @@ pub(super) fn render_pages(
     if let Some(&(i, reason)) = checked.partial.first() {
         return Err(invalid(format!("Page {}: {reason}.", i + 1)));
     }
-    let prepared = prepare(checked.pdf, pages, checked.actual, limits);
+    let known = (checked.actual, checked.content);
+    let prepared = prepare(checked.pdf, pages, known, limits);
     let pdf = &prepared.document.pdf;
     let mut layers = super::pdf_layers::Layers::new(pdf, rebuilt);
     for i in 0..pages {
@@ -1252,8 +1303,9 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         actual,
         partial,
         plain,
+        content,
     } = super::pdf_budget::bounded(pdf, pages, out.limits.max_output_bytes)?;
-    for (index, reason) in partial {
+    for &(index, reason) in &partial {
         session.incomplete = true;
         out.warn(format!("Page {}: {reason}.", index + 1));
     }
@@ -1263,7 +1315,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         steady,
         unverified,
         unseen,
-    } = prepare(pdf, pages, actual, &out.limits);
+    } = prepare(pdf, pages, (actual, content), &out.limits);
     unseen.tell(out, session, &mut skipped);
     if unverified > 0 {
         out.warn(format!(
@@ -1285,7 +1337,8 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     if steady {
         let read = |i: usize| pdf.header_page(i);
         let find = |read: &mut dyn FnMut(usize) -> _| pdf.find_running_headers(read);
-        super::pdf_ahead::in_order(pages, steady, read, find).map_err(invalid)?;
+        let threads = content >= super::pdf_ahead::HEADS;
+        super::pdf_ahead::in_order(pages, threads, read, find).map_err(invalid)?;
     }
     let estimate = session.options.estimate_ocr && !session.media();
     let ruled = !session.ocr() && !estimate;
@@ -1311,7 +1364,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             &document,
             pages,
             (&corners, &notes),
-            (&skipped, &plain, rebuilt),
+            (&skipped, &plain, rebuilt, &partial),
             (view, &secondary),
         )
     })
@@ -1428,6 +1481,11 @@ fn write<'p>(
         } = view(i)?;
         raised.read(page, runs);
         super::visibility::left_out(out, "text", pdf.hidden_fields(i));
+        let omitted = super::pdf_budget::OMITTED;
+        if pdf.left_out_forms(i) && !bounded.3.contains(&(i, omitted)) {
+            session.incomplete = true;
+            out.warn(format!("Page {page}: {omitted}."));
+        }
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
         let substitutes = pdf.substitute_fonts(i);
@@ -1734,6 +1792,7 @@ fn write<'p>(
                     reflowed.push(page);
                 }
                 let view = grown.as_deref().unwrap_or(view);
+                converted.push(page);
                 let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
@@ -1756,7 +1815,6 @@ fn write<'p>(
                     let again = bare || tagged || ordered || columns.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
-                    converted.push(page);
                     page_text(
                         out,
                         &spans,
@@ -1935,6 +1993,13 @@ fn write<'p>(
         session.incomplete = true;
         out.warn("An unclosed PDF operand was skipped. Some page text may be missing.".into());
     }
+    for page in pdf.unread_rest() {
+        session.incomplete = true;
+        out.warn(format!(
+            "Page {} has more text commands than the limit allows. Any text behind the limit was left out.",
+            page + 1
+        ));
+    }
     if pdf.flattened_tags() {
         out.warn(
             "Deeply nested PDF structure was flattened. Check the reading order against the page."
@@ -2010,7 +2075,8 @@ fn write<'p>(
 }
 
 // The converter puts a backslash before a bar that begins a line, so that
-// no reader takes the line for a row of a table. `pages` are those it wrote.
+// no reader takes the line for a row of a table, and before a number sign, so
+// that none takes it for a title. `pages` are those it wrote.
 fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
     for (i, block) in doc.blocks.iter().enumerate() {
         let Source::Page { page } = block.source else {
@@ -2019,7 +2085,10 @@ fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
         let Some(text) = doc.content.get(block.start..block.end) else {
             continue;
         };
-        let bar = |line: &str| line.trim_start().starts_with("\\|");
+        let bar = |line: &str| {
+            let line = line.trim_start();
+            line.starts_with("\\|") || line.starts_with("\\#")
+        };
         if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
         {
             continue;
@@ -2519,6 +2588,45 @@ mod tests {
     use super::super::pdf_update::sample::pages;
     use super::*;
 
+    /// A line is read as the pattern reads it.
+    #[test]
+    fn a_line_that_counts_pages_is_known_without_a_pattern() {
+        let starts = [
+            "",
+            "Page",
+            "page ",
+            "PAGE\u{a0}\t",
+            "pages ",
+            "p",
+            " ",
+            "P. ",
+            "é",
+        ];
+        let numbers = ["", "7", "12345", "123456", "٣", "１２", "½", "x", "1 2"];
+        let counts = [
+            "",
+            " of ",
+            "of",
+            "OF\u{2003}",
+            "/",
+            " / ",
+            " o ",
+            "//",
+            "-",
+            " ",
+        ];
+        for start in starts {
+            for number in numbers {
+                for count in counts {
+                    for last in numbers {
+                        let line = format!("{start}{number}{count}{last}");
+                        assert_eq!(counts_pages(&line), PAGE.is_match(&line), "{line:?}");
+                    }
+                }
+            }
+        }
+    }
+
     fn painted(finish: Finish) -> Option<Vec<(Rect, String)>> {
         let body = |body: compose::Body| match body {
             compose::Body::Text(text) => text,
@@ -2532,6 +2640,55 @@ mod tests {
             }
             compose::Better::View(text, _) => Some(vec![(Rect::new(0., 0., 0., 0.), text?)]),
         }
+    }
+
+    #[test]
+    fn a_page_in_paint_order_has_the_spaces_that_the_pen_leaves() {
+        let page = [
+            "The bridge was closed for the winter because the water",
+            "had washed out the ground below the pillar in the middle.",
+            "In spring the town will put a ferry in its place until",
+            "the new bridge is ready for carts and for people on foot.",
+            "This page is from the book of the town.",
+        ];
+        let y = |i: usize| 700. - 14. * i as f32 - 22. * (i / 2) as f32;
+        // The first line is painted in two strings, which stand as far apart as a space of the page is wide.
+        let show = |(i, line): (usize, &&str)| {
+            let (first, second) = line.split_at(if i == 0 { 29 } else { line.len() });
+            let spaces = first.matches(' ').count() as f32;
+            let next = 72. + 5. * first.len() as f32 - 3.5 * spaces + 1.5;
+            let string =
+                |x: f32, text: &str| format!("BT /F 10 Tf -3.5 Tw {x} {} Td ({text}) Tj ET ", y(i));
+            string(72., first) + &string(next, second.trim_start())
+        };
+        let text: String = page.iter().enumerate().map(show).collect();
+        let widths = "500 ".repeat(95);
+        let font = format!(
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 126/Widths[{widths}]>>"
+        );
+        let entries = "/Resources<</Font<</F 3 0 R>>>>".to_owned();
+        let pdf = pages(&[(entries, text)], &[font]);
+        let notes = links::Annotations::of(&pdf);
+        let View { spans, text, .. } = View::of(&pdf, 0, true, 1000, None, false).unwrap();
+        assert!(text.contains("thewinter"), "{text}");
+        // The view puts the end of a sentence at the foot of the page.
+        assert!(text.contains(page[3]), "{text}");
+        let torn = format!("{}\n\n{}", text.replacen(page[3], "", 1), page[3]);
+        let visual = super::super::pdf_flow::visual_order(&spans);
+        let values = pdf_numbers::Values::positioned(&spans, visual.as_deref());
+        let finish = Finish::of(
+            &pdf,
+            0,
+            &spans,
+            (&torn, &Listed::of(&torn), false),
+            &values,
+            (800., None),
+            &notes,
+        );
+        let painted = painted(finish).unwrap();
+        let texts: Vec<&str> = painted.iter().map(|part| part.1.as_str()).collect();
+        let want = [page[..2].join(" "), page[2..4].join(" ")];
+        assert_eq!(texts[..2], want);
     }
 
     /// Two columns of lines, and a page with a ruled table.

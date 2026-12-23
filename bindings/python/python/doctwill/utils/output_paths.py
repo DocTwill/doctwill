@@ -1,14 +1,11 @@
 # Adapted from doc2mark 0.10.0. See DOC2MARK-LICENSE.txt.
 """Output names for a run that converts many files into one output folder."""
 
-import logging
 import os
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePath
-
-logger = logging.getLogger(__name__)
 
 
 def _key(path: PurePath) -> str:
@@ -87,7 +84,10 @@ def plan_output_names(
         shown = natural[group[0]].as_posix() + suffixes[0]
         outputs = ", ".join(names[path].as_posix() + suffixes[0] for path in group)
         if len(group) > 1:
-            logger.warning(f"{inputs} would all be written as {shown}; writing {outputs} instead")
+            message = f"{inputs} would all be written as {shown}; writing {outputs} instead"
         else:
-            logger.warning(f"{inputs} would overwrite an input file ({shown}); writing {outputs} instead")
+            message = f"{inputs} would overwrite an input file ({shown}); writing {outputs} instead"
+        import logging
+
+        logging.getLogger(__name__).warning(message)
     return names

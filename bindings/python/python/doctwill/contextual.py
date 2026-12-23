@@ -7,10 +7,13 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain, islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from doctwill.layout import Block, DocumentGraph, LayoutChunk, _split
-from doctwill.workbook import WorkbookLimits, read_workbook
-from doctwill.workbook.package import cell_position, range_position
+
+if TYPE_CHECKING:
+    # The reader of workbooks takes long to load, and the rows of other documents come here too.
+    from doctwill.workbook import WorkbookLimits
 
 
 def _label(text):
@@ -28,6 +31,8 @@ def _columns(sheet, table, hidden, hidden_cols, closed=frozenset()):
     rows = iter(table.iter_rows())
     if len(table.header_rows) != 1 or not sheet.merges or hidden_cols or table.row_count < 2:
         return cols, rows, table.header_rows
+    from doctwill.workbook.package import range_position
+
     top = table.header_rows[0]
     spans = []
     for ref in sheet.merges:
@@ -75,6 +80,8 @@ def _columns(sheet, table, hidden, hidden_cols, closed=frozenset()):
 
 def _tables(sheet, digest, unseen=frozenset()):
     """The typed tables of a sheet. `unseen` are cells that show nothing of what they hold."""
+    from doctwill.workbook.package import cell_position
+
     hidden, hidden_cols = set(sheet.hidden_rows), set(sheet.hidden_columns)
     closed = {position[0] for ref in unseen if (position := cell_position(ref))}
 
@@ -275,6 +282,7 @@ def iter_spreadsheet_chunks(
         raise ValueError("max_size must be positive")
     path = Path(path)
     from doctwill.layout import _digest
+    from doctwill.workbook import read_workbook
 
     digest = _digest(path)
     index = 0
@@ -467,7 +475,7 @@ def split_table_text(
 
     if max_size < 1:
         raise ValueError("max_size must be positive")
-    from ._merged import STARTS, chunk_html
+    from ._merged import STARTS, chunk_html, packed
 
     marker = re.compile(r"<!-- (?:page|slide|sheet) [0-9]+ -->")
 
@@ -653,7 +661,7 @@ def split_table_text(
                     leading = "".join(lines[start:i])
                     if leading.strip():
                         result.extend(split_text(leading))
-                    result.extend(chunks)
+                    result.extend(packed(chunks, sheet, max_size, measure))
                     start = i = end + 1
                     continue
         cols = cells(line)
@@ -743,6 +751,7 @@ def iter_native_sections(document, *, presentation: bool = False):
 def _physical_tables(sheet, digest, unseen=frozenset()):
     """Index the sparse rows of a form without assuming any header, table, or data types."""
     from ._columns import get_column_letter
+    from .workbook.package import range_position
 
     if sheet._physical is None or sheet.state != "visible":
         return

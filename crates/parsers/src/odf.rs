@@ -6,12 +6,13 @@ use super::{
     slide_feet::Feet,
 };
 use doctwill_core::{
-    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid,
-    scripts::{self, Script},
+    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
+    scripts::Script,
 };
-use doctwill_renderers::Grid;
+use doctwill_renderers::{Grid, Look, shows};
 use roxmltree::{Node, NodeId};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -27,6 +28,7 @@ const NESTING: usize = 200;
 /// One element can stand for any number of spaces. More than these only fill a line.
 const SPACES: usize = 256;
 
+#[inline]
 pub(super) fn attr<'a>(node: Element<'a>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|a| a.name() == name)
@@ -280,11 +282,60 @@ fn meets(condition: &str, n: f64) -> Option<bool> {
     })
 }
 
+/// What a style says about how its text or its cell looks: weight, slant, size, colour and place of
+/// the text, and the colour behind it.
+type Signs<'a> = [Option<&'a str>; 6];
+
+/// The signs that a style gives itself.
+fn signs(style: Element<'_>) -> Signs<'_> {
+    let mut signs = Signs::default();
+    for set in style.children() {
+        let cell = tag(set) == "table-cell-properties";
+        for sign in set.attributes() {
+            let at = match sign.name() {
+                "font-weight" => 0,
+                "font-style" => 1,
+                "font-size" => 2,
+                "color" => 3,
+                "text-align" => 4,
+                "background-color" if cell => 5,
+                _ => continue,
+            };
+            signs[at] = Some(sign.value());
+        }
+    }
+    signs
+}
+
+/// Fills in what the signs leave open.
+fn complete<'a>(signs: &mut Signs<'a>, with: Signs<'a>) {
+    for (sign, other) in signs.iter_mut().zip(with) {
+        *sign = sign.or(other);
+    }
+}
+
+/// What a style itself says. Its parent says the rest.
+struct Style<'a> {
+    node: Element<'a>,
+    parent: Option<&'a str>,
+    hidden: Option<bool>,
+    bold: Option<bool>,
+    script: Option<Option<Script>>,
+    secret: Option<bool>,
+    size: Option<f32>,
+    cropped: Option<bool>,
+    data: Option<&'a str>,
+    list: Option<&'a str>,
+}
+
 /// What the styles say about hidden and bold text, by style family and name.
 #[derive(Default)]
 pub(super) struct Styles<'a> {
     hidden: HashSet<(&'a str, &'a str)>,
     bold: HashSet<(&'a str, &'a str)>,
+    all: HashMap<(&'a str, &'a str), Style<'a>>,
+    /// How the styles look that were asked for, with what their parents say
+    signs: RefCell<HashMap<(&'a str, &'a str), Signs<'a>>>,
     /// Text styles that say where their text stands: raised, lowered, or on the line.
     scripts: HashMap<&'a str, Option<Script>>,
     /// Cell styles that show nothing at all on a protected sheet.
@@ -606,6 +657,11 @@ fn shown_is_target(shown: &str, target: &str) -> bool {
                 .any(|scheme| target.strip_prefix(scheme) == Some(shown))
 }
 
+/// The lines of a paragraph.
+fn breaks(text: &str) -> String {
+    text.replace('\n', &marks::own("  \n"))
+}
+
 fn push_link(out: &mut String, label: &str, target: &str) {
     let shown = label.trim();
     if shown.is_empty() || shown.contains('\n') || shown_is_target(shown, target) {
@@ -615,42 +671,26 @@ fn push_link(out: &mut String, label: &str, target: &str) {
     let lead = label.len() - label.trim_start().len();
     let trail = label.len() - label.trim_end().len();
     out.push_str(&label[..lead]);
-    out.push('[');
-    for c in shown.chars() {
-        if matches!(c, '[' | ']') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push_str("](");
+    marks::put(out, "[");
+    out.push_str(shown);
+    let mut address = String::from("](");
     for c in target.chars() {
         match c {
-            ' ' => out.push_str("%20"),
-            '(' => out.push_str("%28"),
-            ')' => out.push_str("%29"),
-            '<' => out.push_str("%3C"),
-            '>' => out.push_str("%3E"),
-            c => out.push(c),
+            ' ' => address.push_str("%20"),
+            '(' => address.push_str("%28"),
+            ')' => address.push_str("%29"),
+            '<' => address.push_str("%3C"),
+            '>' => address.push_str("%3E"),
+            c => address.push(c),
         }
     }
-    out.push(')');
+    address.push(')');
+    marks::put(out, &address);
     out.push_str(&label[label.len() - trail..]);
 }
 
 impl<'a> Styles<'a> {
     pub fn new(content: Element<'a>, common: Option<Element<'a>>) -> Self {
-        #[derive(Default)]
-        struct Style<'a> {
-            parent: Option<&'a str>,
-            hidden: Option<bool>,
-            bold: Option<bool>,
-            script: Option<Option<Script>>,
-            secret: Option<bool>,
-            size: Option<f32>,
-            cropped: Option<bool>,
-            data: Option<&'a str>,
-            list: Option<&'a str>,
-        }
         let mut all: HashMap<_, Style<'a>> = HashMap::new();
         let mut styles = Self::default();
         // Common styles have names of their own. The automatic ones beside them belong to masters.
@@ -687,10 +727,16 @@ impl<'a> Styles<'a> {
                     continue;
                 };
                 let mut own = Style {
+                    node: style,
                     parent: attr(style, "parent-style-name"),
+                    hidden: None,
+                    bold: None,
+                    script: None,
+                    secret: None,
+                    size: None,
+                    cropped: None,
                     data: attr(style, "data-style-name"),
                     list: attr(style, "list-style-name"),
-                    ..Default::default()
                 };
                 for set in style.children() {
                     let hidden = match tag(set) {
@@ -716,8 +762,7 @@ impl<'a> Styles<'a> {
                             None
                         }
                         "text-properties" => {
-                            let weight = attr(set, "font-weight");
-                            own.bold = weight
+                            own.bold = attr(set, "font-weight")
                                 .map(|v| v == "bold" || v.parse().is_ok_and(|n: u16| n >= 600));
                             own.script = attr(set, "text-position").map(script);
                             attr(set, "display").map(|v| v == "none")
@@ -801,6 +846,7 @@ impl<'a> Styles<'a> {
                 styles.scripts.extend(script.map(|script| (name, script)));
             }
         }
+        styles.all = all;
         styles
     }
 
@@ -855,6 +901,64 @@ impl<'a> Styles<'a> {
             return None;
         }
         (self.sizes.get(&(family, attr(node, "style-name")?))).copied()
+    }
+
+    /// How the style of an element looks, with what its parents say.
+    fn signs(&self, family: &'static str, node: Element<'a>) -> Signs<'a> {
+        let Some(name) = attr(node, "style-name") else {
+            return Signs::default();
+        };
+        if let Some(found) = self.signs.borrow().get(&(family, name)) {
+            return *found;
+        }
+        let (mut found, mut next) = (Signs::default(), Some(name));
+        for _ in 0..32 {
+            let Some(style) = next.and_then(|name| self.all.get(&(family, name))) else {
+                break;
+            };
+            complete(&mut found, signs(style.node));
+            next = style.parent;
+        }
+        self.signs.borrow_mut().insert((family, name), found);
+        found
+    }
+
+    /// The first text in a cell that one can see.
+    fn first_text(&self, cell: Element<'a>) -> Option<Element<'a>> {
+        let mut next = cell.first_child();
+        while let Some(node) = next {
+            if node.is_text() && node.text().is_some_and(shows) {
+                return Some(node);
+            }
+            let open = node.is_element()
+                && !matches!(tag(node), "table" | "note" | "annotation")
+                && !self.gone(node);
+            let inside = open.then(|| node.first_child()).flatten();
+            let mut around = node.ancestors().take_while(|node| *node != cell);
+            next = inside.or_else(|| around.find_map(|node| node.next_sibling()));
+        }
+        None
+    }
+
+    /// How a cell of a table and the first text in it look.
+    fn look(&self, cell: Element<'a>) -> Option<Look> {
+        let text = self.first_text(cell)?;
+        let mut signs = Signs::default();
+        for node in text.ancestors().take_while(|node| *node != cell) {
+            match tag(node) {
+                "span" => complete(&mut signs, self.signs("text", node)),
+                "p" | "h" => complete(&mut signs, self.signs("paragraph", node)),
+                _ => {}
+            }
+        }
+        complete(&mut signs, self.signs("table-cell", cell));
+        // What says no more than nothing
+        let [text @ .., cell] = &mut signs;
+        for sign in text {
+            sign.take_if(|sign| matches!(*sign, "normal" | "start" | "left" | "#000000"));
+        }
+        cell.take_if(|sign| matches!(*sign, "transparent" | "#ffffff"));
+        Some(Look::new(signs))
     }
 
     pub fn is_bold(&self, family: &str, name: &str) -> bool {
@@ -917,6 +1021,7 @@ impl<'a> Styles<'a> {
                 "note" if worded(child) => {
                     let mark = format!("[^{}]", self.notes.borrow_mut().label(child));
                     line.turn(None);
+                    let mark = marks::own(&mark);
                     line.marks
                         .as_mut()
                         .unwrap_or(&mut line.text)
@@ -1922,7 +2027,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "object" => {
                 if let Some(formula) = object_formula(node, self.styles.formulas) {
                     let source = self.source(out);
-                    out.block(&formula, Kind::Text, source, None)?;
+                    out.prose(&formula, Kind::Text, source, None)?;
                 }
                 return Ok(());
             }
@@ -1935,7 +2040,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "title" | "desc" if !self.styles.gone(node) => {
                 if let Some(text) = description(node) {
                     let source = self.source(out);
-                    out.block(&text.replace('\n', "  \n"), Kind::Image, source, None)?;
+                    out.prose(&breaks(text), Kind::Image, source, None)?;
                 }
                 return Ok(());
             }
@@ -2024,8 +2129,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
             .collect();
         if !words.is_empty() {
             let source = self.source(out);
-            let text = format!("## {}", scripts::tagged(&words.join(" ")));
-            out.block(&text, Kind::Heading, source, Some(2))?;
+            let text = marks::own("## ") + &words.join(" ");
+            out.prose(&text, Kind::Heading, source, Some(2))?;
         }
         for node in aside {
             self.block(out, node, depth + 1)?;
@@ -2099,17 +2204,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let label = (!line.hidden)
             .then(|| self.styles.label(node, place))
             .flatten();
-        let text = scripts::tagged(&line.text);
-        let text = text.trim();
+        let text = line.text.trim();
         let heading = tag(node) == "h" && self.margin.is_none();
         match place {
             _ if text.is_empty() => (),
             _ if self.note.is_some() => {
                 let mark = self.note.take().unwrap_or_default();
                 let label = label.map_or(String::new(), |label| format!("{label} "));
-                let text = format!("[^{mark}]: {label}{}", text.replace('\n', "  \n"));
+                let text = marks::own(&format!("[^{mark}]: {label}")) + &breaks(text);
                 let source = self.source(out);
-                out.block(&text, Kind::Text, source, None)?;
+                out.prose(&text, Kind::Text, source, None)?;
             }
             Some(place) if !heading => self.entry(out, place, label.as_deref(), text)?,
             _ if heading => {
@@ -2121,12 +2225,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 let text = text.replace('\n', " ");
                 let label = label.filter(|label| label != "-");
                 let label = label.map_or(String::new(), |label| format!("{label} "));
-                out.block(
-                    &format!("{} {label}{text}", "#".repeat(level as usize)),
-                    Kind::Heading,
-                    source,
-                    Some(level),
-                )?;
+                let hashes = "#".repeat(level as usize) + " ";
+                let text = marks::own(&hashes) + &marks::own(&label) + &text;
+                out.prose(&text, Kind::Heading, source, Some(level))?;
             }
             _ => {
                 let source = self.source(out);
@@ -2135,7 +2236,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 } else {
                     Kind::Text
                 };
-                out.block(&text.replace('\n', "  \n"), kind, source, None)?;
+                out.prose(&breaks(text), kind, source, None)?;
             }
         }
         for node in aside {
@@ -2174,7 +2275,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             (None, Some(above)) if above.list == place.list => above.depth,
             // The list shows no labels, or a table or a picture stands above.
             (None, _) => {
-                return out.block(&text.replace('\n', "  \n"), Kind::Text, source, None);
+                return out.prose(&breaks(text), Kind::Text, source, None);
             }
         };
         if !out.doc.content.is_empty() {
@@ -2184,19 +2285,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
         }
         let start = out.start_block()?;
         const INDENT: &str = "    ";
-        for _ in 0..depth {
-            out.append(INDENT)?;
-        }
-        out.append(label.unwrap_or(INDENT))?;
-        out.append(if label.is_some() { " " } else { "" })?;
+        let lead = label.map_or(INDENT.to_owned(), |label| format!("{label} "));
+        let mut entry = marks::own(&(INDENT.repeat(depth) + &lead));
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
-                out.append("  \n")?;
-                out.append(&INDENT.repeat(depth + 1))?;
+                marks::put(&mut entry, "  \n");
+                marks::put(&mut entry, &INDENT.repeat(depth + 1));
             }
-            out.append(line)?;
+            entry.push_str(line);
         }
-        out.finish_block(start, Kind::Text, source, None)?;
+        out.finish_prose(start, &entry, Kind::Text, source, None)?;
         self.above = Some(Above {
             list: place.list,
             depth,
@@ -2217,22 +2315,15 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 .lines(child, &mut lines, &mut aside, depth + 1)?;
         }
         let text = lines.join("\n\n");
-        let text = scripts::tagged(&text);
         if !text.trim().is_empty() {
             let name = node
                 .children()
                 .find(|n| tag(*n) == "creator")
                 .and_then(|n| n.text())
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map_or(String::new(), |name| format!(" ({name})"));
+                .unwrap_or_default();
             let source = self.source(out);
-            out.block(
-                &format!("**Comment{name}:** {}", text.trim()),
-                Kind::Text,
-                source,
-                None,
-            )?;
+            let text = crate::office::comment_marker(name) + " " + text.trim();
+            out.prose(&text, Kind::Text, source, None)?;
         }
         Ok(())
     }
@@ -2253,7 +2344,6 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 }
                 if matches!(tag(node), "p" | "h") {
                     let text = self.styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
-                    let text = scripts::tagged(&text);
                     let text = text.trim();
                     if !text.is_empty() {
                         self.feet.write(out, self.slide, place, text)?;
@@ -2326,7 +2416,6 @@ impl<'a> Reader<'a, '_, '_, '_> {
                         continue;
                     }
                     let text = styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
-                    let text = scripts::tagged(&text);
                     let trimmed = text.trim();
                     let is_field_stub = trimmed.starts_with('<')
                         && trimmed.ends_with('>')
@@ -2380,7 +2469,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
         for row in rows {
             let mut fields = Vec::new();
             let mut budget = (out.limits.max_output_bytes).saturating_sub(out.doc.content.len());
-            for (column, end, text) in &row.cells {
+            for (column, end, text, _) in &row.cells {
                 let (start, end) = (hidden.1.index(*column), hidden.1.index(*end));
                 if start == end || text.is_empty() {
                     continue;
@@ -2399,7 +2488,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             }
             left -= row.repeat.min(left);
         }
-        grid.finish(out)?;
+        grid.finish_shown(out, &mut |row| layout.looks(&self.styles, node, row))?;
         let table_index = out.doc.tables.len() - 1;
         if parent.is_some() {
             out.doc.tables[table_index].parent_cell = parent;
@@ -2420,10 +2509,11 @@ impl<'a> Reader<'a, '_, '_, '_> {
     }
 }
 
-/// A row element, and the first and last column of each of its cells with their text.
+/// A row element, and the first and last column of each of its cells with their text and their place
+/// in the file.
 struct Row {
     repeat: usize,
-    cells: Vec<(usize, usize, String)>,
+    cells: Vec<(usize, usize, String, NodeId)>,
 }
 
 /// The grid of a table, in the rows and columns of the file. `size` counts only those that show.
@@ -2574,7 +2664,7 @@ impl<'a> Layout<'a> {
                         ],
                     });
                 } else {
-                    cells.push((column, after, text));
+                    cells.push((column, after, text, cell.id()));
                 }
                 column = after;
             }
@@ -2606,6 +2696,27 @@ impl<'a> Layout<'a> {
             layout.join(styles, node, parts, limits)?;
         }
         Ok(layout)
+    }
+
+    /// How the cells with text in a row that shows look, each with its column, from left to right.
+    fn looks(&self, styles: &Styles<'a>, table: Element<'a>, at: usize) -> Vec<(usize, Look)> {
+        let rows = self.rows.iter();
+        let row = rows
+            .flat_map(|row| std::iter::repeat_n(row, row.repeat))
+            .nth(at);
+        let mut looks = Vec::new();
+        for &(start, end, ref text, cell) in row.into_iter().flat_map(|row| &row.cells) {
+            let columns = self.hidden.1.index(start)..self.hidden.1.index(end);
+            if !text.is_empty()
+                && !columns.is_empty()
+                && let Some(cell) = table.document().get_node(cell)
+                && let Some(look) = styles.look(cell)
+            {
+                looks.extend(columns.map(|column| (column, look)));
+            }
+        }
+        looks.sort_by_key(|look| look.0);
+        looks
     }
 
     /// The merges as a reader sees them, without hidden rows and columns.

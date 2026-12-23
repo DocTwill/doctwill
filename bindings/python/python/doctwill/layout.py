@@ -3,22 +3,21 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from doctwill.core.base import UnsupportedFormatError
-
 from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
+from ._native import UnsupportedFormatError
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
-_BLANK = re.compile(r"\|[| ]*(?:\n[| :-]+(?:\n[| ]*)*)?|(?:\s|<[^>]*>)*")
+# Any other `<` than that of a tag or a comment is text.
+_BLANK = re.compile(r"\|[| ]*(?:\n[| :-]+(?:\n[| ]*)*)?|(?:\s|<[a-z/!][^>]*>)*")
 # What tells where a block stands: its page, slide or sheet and its part of a drawing.
 _PLACE = ("page", "page_hint", "slide", "sheet", "layout", "layer", "insert")
 
@@ -311,8 +310,6 @@ class DocumentGraph:
 
         from itertools import groupby
 
-        from doctwill.contextual import _row_chunks
-
         def ordered():
             for grid_id, group in groupby(self.blocks, key=lambda b: b.parent if b.kind == "row" else None):
                 if grid_id is None:
@@ -324,6 +321,8 @@ class DocumentGraph:
                 if "merged_html" in lookup[grid_id].attributes:
                     # The grid already emitted the original visible cells.
                     continue
+                from doctwill.contextual import _row_chunks
+
                 for chunk in _row_chunks(lookup[grid_id], group, max_size, measure, pack_rows):
                     chunk.index = len(chunks)
                     chunks.append(chunk)
@@ -433,7 +432,7 @@ class DocumentGraph:
                     b.source.get("layout"),
                     b.source.get("layer"),
                     b.source.get("insert"),
-                    b.kind if b.kind in {"table", "chart", "image", "cad", "notes"} else None,
+                    b.kind if b.kind in {"table", "chart", "image", "cad", "notes", "note"} else None,
                 )
             )
             # A callable macro gets a passage of its own. Small internal helpers
@@ -457,7 +456,7 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if b.kind == "table" and self._table(b):
+            if self._table(b) and (b.kind == "table" or b.id in captions):
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
@@ -493,6 +492,9 @@ class DocumentGraph:
             if b.kind == "notes":
                 # Speaker notes follow the text of their slide, under a label that says what they are.
                 heading = "Notes"
+            if b.kind == "note":
+                # The notes of a sheet share a passage, as those of later workbooks do.
+                heading = f"{b.source['sheet']} › Notes"
             if b.id in captions:
                 caption = captions[b.id].text
                 heading = "\n".join(filter(None, (heading, caption)))
@@ -527,6 +529,8 @@ class DocumentGraph:
                             )
                         )
                     continue
+            # The table of a page header stands among the lines of its passage.
+            among = b.kind in {"header", "footer"} and self._table(b) is not None
             # Split Markdown tables by complete rows and repeat their header. A part of a table over pages that
             # has no header of its own repeats the names of the part that it continues: Markdown puts a row above
             # every rule line, and in such a part that row is its first row. So it is where nothing names the
@@ -549,11 +553,21 @@ class DocumentGraph:
                     # The header itself is oversized. Retain every character.
                     heading = captions[b.id].text if b.id in captions else ""
                     units = [text]
+            elif among:
+                units = [part.text for part in self._cut_table(b, "", lookup, max_size, measure)]
+                if units and lines and self._table(members[-1]):
+                    # An empty line ends the table above.
+                    units[0] = "\n" + units[0]
             else:
                 units = [text]
+            # A note can have several lines, so an empty one parts it from the note before it.
+            noted = b.kind == "note"
             for number, unit in enumerate(units, first_row or 0):
+                if lines and noted:
+                    unit = "\n" + unit
                 if lines and not budget.fits(lines, unit):
                     flush()
+                    unit = unit.removeprefix("\n") if noted or among else unit
                 prefix = (
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
                 )
@@ -681,8 +695,8 @@ class DocumentGraph:
 _LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
 # The most characters of a link behind a cut: more than most programs allow a web address.
 _LONGEST_LINK = 4096
-# Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>`
-_SCRIPT = re.compile(r"[^\W_]*<(su[bp])>[^<\n]*</\1>")
+# Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>` or `1,234<sup>2</sup>`
+_SCRIPT = re.compile(r"(?:[^\W_]|(?<=\d)[.,](?=\d))*<(su[bp])>[^<\n]*</\1>")
 _LONGEST_SCRIPT = 256
 
 
@@ -699,7 +713,8 @@ def _boundary(text, end):
                 break
             if link.end() > end and link.start():
                 return link.start()
-    if text.find("<su", max(0, end - _LONGEST_SCRIPT), end) >= 0:
+    # Its tag can be cut in two as well.
+    if text.find("<su", max(0, end - _LONGEST_SCRIPT), end + 2) >= 0:
         for script in _SCRIPT.finditer(text, max(0, end - _LONGEST_SCRIPT), end + _LONGEST_SCRIPT):
             if script.start() < end < script.end() and script.start():
                 return script.start()
@@ -765,6 +780,8 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
 
 
 def _digest(path):
+    import hashlib
+
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for data in iter(lambda: stream.read(1024 * 1024), b""):
@@ -778,9 +795,10 @@ def read_layout(
     """Build a DocumentGraph from a local path. Use an accurate extension.
 
     For XLSX and XLSM, select inferred tables (default) or physical rows with
-    sheet_mode. include_workflows opts into static workflow analysis. For PPTX
-    use include_notes=True for speaker notes. For DOCX use render_word=True to
-    request page matching through LibreOffice. OCR is off by default.
+    sheet_mode. include_workflows opts into static workflow analysis. For PPTX,
+    PPT and PPS use include_notes=True for speaker notes, and for XLS for the
+    notes of cells. For DOCX use render_word=True to request page matching
+    through LibreOffice. OCR is off by default.
     """
     path = Path(path)
     fmt = path.suffix.lower()
@@ -798,9 +816,19 @@ def read_layout(
         _pages(graph, path, ocr)
         if fmt == ".docx" and render_word:
             _word_pages(graph, path)
+    elif include_notes and fmt in {".ppt", ".pps", ".xls"}:
+        from ._native import Loader
+
+        _native_graph(graph, path, ocr, *Loader(ocr=ocr)._noted(path.name, _held(path)))
     else:
         _native_graph(graph, path, ocr)
     return graph
+
+
+def _held(path):
+    """The bytes of a file. One more than the reader takes shows that a file is too large."""
+    with path.open("rb") as stream:
+        return stream.read((64 << 20) + 1)
 
 
 _SECTION = re.compile(
@@ -867,9 +895,11 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
+    # The notes of cells follow the text of all sheets, each below the title of its own.
+    noted, titles = [(*place, note) for place, note in notes if isinstance(place, tuple)], {}
     # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
     # the text of the masters, which stands after every slide.
-    spoken = list(reversed(notes))
+    spoken = [] if noted else list(reversed(notes))
     # The title of a slide heads all of its text, also what stands before it, and nothing of the next slide.
     slide, untitled = None, []
     for place, (index, kind, level, source, text) in enumerate(blocks):
@@ -920,6 +950,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
+            titles.setdefault(source.get("sheet"), bid)
             for block in untitled:
                 block.parent = bid
             untitled = []
@@ -931,6 +962,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             table_ids[number] = bid
     for number, note in reversed(spoken):
         graph.add("notes", note, {"type": "notes", "slide": number})
+    for sheet, cell, note in noted:
+        graph.add("note", note, {"type": "sheet", "sheet": sheet, "cell": cell}, titles.get(sheet))
     _link_titles(graph, doc, graph._ids)
     if meta["format"] in ("xml", "html", "md", "txt"):
         from ._references import resolve
@@ -1167,11 +1200,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     from .workbook.package import flagged, truth
 
     def held():
-        if not isinstance(path, Path):
-            return path.getvalue()
-        # One byte more than the reader takes shows that a file is too large.
-        with path.open("rb") as stream:
-            return stream.read((64 << 20) + 1)
+        return _held(path) if isinstance(path, Path) else path.getvalue()
 
     numbers = {}
     if native is not None:
@@ -1181,7 +1210,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     else:
         loader = Loader(include_table_cells=True)
         if include_notes:
-            native, notes = loader._deck(graph.filename, held())
+            native, notes = loader._noted(graph.filename, held())
         elif isinstance(path, Path):
             native = loader.load(path)
         else:
@@ -1191,6 +1220,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
 
         graph.warnings.extend(native.warnings)
         if not isinstance(path, _DeckArchive):
+            import hashlib
             import io
 
             data = held()

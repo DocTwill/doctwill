@@ -12,7 +12,7 @@
 //! the header or footer as their source, split no paragraph and are never
 //! headings.
 use super::{
-    marks,
+    frames, marks,
     numbering::{is_on, next, reader, setting},
     package::{self, Edits, Package},
     pictures, render,
@@ -76,6 +76,7 @@ pub(super) fn prepare(
             edited = true;
         }
         let mut ff_cuts = super::word::form_fields(&xml);
+        ff_cuts.extend(super::fields::codes(&xml));
         ff_cuts.extend(found.symbols.edits(package, &xml));
         if !ff_cuts.is_empty() {
             xml = package::splice(&xml, ff_cuts);
@@ -729,6 +730,7 @@ impl Margins {
             if !self.read.insert(Shows::of(&part.content)) {
                 continue;
             }
+            frames::open(&mut part.content, true);
             pictures::describe(&mut part.content, false);
             plain(&mut part.content);
             if !header {

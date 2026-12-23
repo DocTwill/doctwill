@@ -486,7 +486,7 @@ def test_cells_under_a_merge_may_be_left_out():
         row(cell("a", number_columns_spanned=2, number_rows_spanned=2), "b"), row("c"), row("d", "e", "f")
     )
     doc = load("odt", short)
-    assert '<th rowspan="2" colspan="2">a</th><th>b</th>' in doc.content
+    assert '<td rowspan="2" colspan="2">a</td><td>b</td>' in doc.content
     assert doc.content == load("odt", complete).content
 
 
@@ -722,7 +722,7 @@ def test_merges_of_a_sheet():
     )
     doc = load("ods", grid)
     assert '<th colspan="3">Report</th>' in doc.content and "stale" not in doc.content
-    assert '<td rowspan="2">Area</td>' in doc.content
+    assert '<th rowspan="2">Area</th>' in doc.content
     assert [len(t["merges"]) for t in doc.tables] == [2]
     assert any("merge" in warning for warning in doc.warnings)
 
@@ -894,7 +894,7 @@ def test_overlapping_merges_keep_the_document(fmt):
         row(cell("e", number_columns_spanned=4)),
     )
     doc = load(fmt, grid)
-    assert '<th rowspan="3"' in doc.content and len(doc.tables) == 1
+    assert ' rowspan="3" colspan="3">a</t' in doc.content and len(doc.tables) == 1
 
 
 @pytest.mark.parametrize("fmt", ["ods", "odt"])
@@ -970,11 +970,13 @@ def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
 
     ranges = "&apos;Table A&apos;.B3:B4 " * 200_000
     setting = f'<table:consolidation table:source-cell-range-addresses="{ranges}"/>'
-    doc = doctwill.load_bytes("range.ods", packaged(setting))
+    # Packed once: an archive holds the time, and with it another hash.
+    data = packaged(setting)
+    doc = doctwill.load_bytes("range.ods", data)
     assert "There" in doc.content and "Last" in doc.content
     assert "Table A" not in doc.content
     # Nobody reads the ranges, so they do not count.
-    short = doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=2 << 20)
+    short = doctwill.load_bytes("range.ods", data, max_archive_bytes=2 << 20)
     assert short.to_dict() == doc.to_dict() and not doc.warnings
     with pytest.raises(doctwill.LimitError, match="xml_part_bytes"):
         doctwill.load_bytes("range.ods", packaged(setting.replace("consolidation", "other")))

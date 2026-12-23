@@ -2,12 +2,12 @@
 mod destinations;
 mod table;
 mod text;
-use super::{Plan, html::hashes};
+use super::Plan;
 use crate::services::Session;
 use doctwill_core::{
-    Builder, Error, Kind, Limits, Result, Source, invalid,
-    scripts::{self, Script},
+    Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
 };
+use doctwill_renderers::shows;
 use std::{collections::HashSet, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
 use text::{Font, Look, Run, charset, decode, prose, sign, target, words, words_of};
@@ -333,6 +333,9 @@ struct Reader<'a> {
     fields: Vec<Field>,
     links: Vec<String>,
     flows: Vec<Flow>,
+    /// Whether the text of a paragraph stands in the middle, or at the right. Only the look of cells
+    /// needs it, so it is not part of the state that each group copies.
+    aligned: (bool, bool),
     /// Settings of the next cell, and the shape of rows at each depth.
     edge: Edge,
     shapes: Vec<Rc<Shape>>,
@@ -412,6 +415,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         fields: vec![],
         links: vec![],
         flows: vec![Flow::default()],
+        aligned: (false, false),
         edge: Edge::default(),
         shapes: vec![Rc::default(); MAX_TABLES + 1],
         marked: false,
@@ -572,8 +576,7 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
         above = depth;
         let start = out.start_block()?;
-        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
-        out.append(&scripts::tagged(&text))?;
+        let text = marks::own(&"    ".repeat(depth.unwrap_or(0))) + &text;
         let kind = if level.is_some() {
             Kind::Heading
         } else {
@@ -582,9 +585,23 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         let source = Source::Element {
             element: out.doc.blocks.len() + 1,
         };
-        out.finish_block(start, kind, source, level)?;
+        out.finish_prose(start, &text, kind, source, level)?;
     }
     Ok(())
+}
+
+/// Whether a word says what nothing here reads: the borders, widths and margins of cells, the fonts of
+/// other scripts, languages, editing sessions. In files from Word these are two of three words, so
+/// their first letters tell them before they are compared with all others.
+fn idle(word: &str) -> bool {
+    match word.as_bytes() {
+        [b'b', b'r', b'd', b'r', ..] | [b'l', b'a', b'n', b'g', ..] => true,
+        [b'c', b'l', b'b' | b'f' | b'p' | b't' | b'w', ..] | [b'c', b'l', b'v', b'e', ..] => true,
+        _ => matches!(
+            word,
+            "fcs" | "af" | "afs" | "ltrch" | "rtlch" | "insrsid" | "charrsid"
+        ),
+    }
 }
 
 impl Reader<'_> {
@@ -1262,7 +1279,7 @@ impl Reader<'_> {
             }
             self.enter(Part::RecoveredTable);
         }
-        if self.destination(word) {
+        if !starred && idle(word) || self.destination(word) {
             return Ok(());
         }
         if self.state.place == Place::Styles && word == "cs" {
@@ -1427,6 +1444,7 @@ impl Reader<'_> {
         match word {
             "pard" => {
                 self.state.paragraph = Paragraph::default();
+                self.aligned = (false, false);
                 if self.state.char_hidden.is_none() {
                     self.state.look.hidden = self.hidden_styles.contains(&(false, 0));
                 }
@@ -1491,6 +1509,11 @@ impl Reader<'_> {
                 }
                 self.edge = Edge::default();
             }
+            "ql" | "qj" => self.aligned = (false, false),
+            "qc" => self.aligned = (true, false),
+            "qr" => self.aligned = (false, true),
+            "clcbpat" => self.edge.fill[0] = value,
+            "clshdng" => self.edge.fill[1] = value,
             _ => {}
         }
         Ok(())
@@ -1679,7 +1702,7 @@ impl Reader<'_> {
                 if body && !look.hidden && !look.deleted {
                     let mark = if std::mem::take(&mut self.marked) {
                         self.marks += 1;
-                        let text = format!("[^{}]", self.marks);
+                        let text = marks::own(&format!("[^{}]", self.marks));
                         self.flow().runs.push(Run {
                             text,
                             look: Look::default(),
@@ -1884,7 +1907,7 @@ impl Reader<'_> {
             }
             Part::Note(mark) => {
                 if let (1.., Some(Block::Text { text, .. })) = (mark, blocks.first_mut()) {
-                    *text = format!("[^{mark}]: {text}");
+                    *text = marks::own(&format!("[^{mark}]: ")) + text;
                 }
                 self.notes.append(&mut blocks);
             }
@@ -2047,16 +2070,24 @@ impl Reader<'_> {
         if !text.is_empty() {
             // The bullet of the second level in Word is the letter o of a font like Courier New.
             if label != "o" && label.chars().any(char::is_alphanumeric) {
-                text = format!("{label} {text}");
+                text = marks::own(&format!("{label} ")) + &text;
             } else if listed {
-                text = format!("- {text}");
+                text = marks::own("- ") + &text;
             }
         }
         if depth > 0 {
             while flow.tables.len() < depth {
                 flow.tables.push(Table::default());
             }
-            let cell = &mut flow.tables[depth - 1].cell;
+            let table = &mut flow.tables[depth - 1];
+            if table.asks()
+                && let Some(Run { look, .. }) = runs.iter().find(|run| shows(&run.text))
+            {
+                let (middle, right) = self.aligned;
+                let text = [look.bold, look.italic, middle, right];
+                table.cell.look = Some((text, [0; 2]));
+            }
+            let cell = &mut table.cell;
             let mut lines = vec![text];
             let mut pictures = Vec::new();
             for block in frames {
@@ -2082,9 +2113,9 @@ impl Reader<'_> {
             }
             let level = heading.map(|level| level.min(5) as u8 + 1);
             let text = match level {
-                Some(level) => format!("{} {}", "#".repeat(level.into()), text.replace('\n', " ")),
-                // A paragraph is no heading, whatever sign it starts with.
-                None if hashes(&text) > 0 => format!("\\{text}"),
+                Some(level) => {
+                    marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
+                }
                 None => text,
             };
             // Entries of several lists nest by their indent: levels count

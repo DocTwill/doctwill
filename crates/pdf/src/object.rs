@@ -3,11 +3,13 @@
 
 use crate::error::{Error, Result};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// PDF object representation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub enum Object {
     /// Null object
+    #[default]
     Null,
     /// Boolean value
     Boolean(bool),
@@ -75,6 +77,38 @@ pub fn encode_pdf_text_string(s: &str) -> Vec<u8> {
             buf.push((unit & 0xFF) as u8);
         }
         buf
+    }
+}
+
+/// Modified by DocTwill: an object that is looked at where it stands in another
+/// one, or where the document keeps it. A tree has an object for each paragraph
+/// and cell of a document, and a page can draw a form a hundred thousand times,
+/// so none is copied to be read.
+pub enum Held<'a> {
+    /// It stands in another object.
+    Here(&'a Object),
+    /// The document keeps it.
+    Shared(Arc<Object>),
+}
+
+impl Held<'_> {
+    /// The object itself, copied if others hold it too.
+    pub fn into_owned(self) -> Object {
+        match self {
+            Self::Here(object) => object.clone(),
+            Self::Shared(object) => Arc::unwrap_or_clone(object),
+        }
+    }
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match self {
+            Self::Here(object) => object,
+            Self::Shared(object) => object,
+        }
     }
 }
 

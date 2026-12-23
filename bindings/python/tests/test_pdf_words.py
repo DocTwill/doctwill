@@ -4,6 +4,7 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_characters import scan
 
 
 def stream(data, entries=b""):
@@ -462,7 +463,7 @@ def test_invisible_ocr_courier_with_horizontal_scaling_preserves_word_spaces(tmp
     invisible (`3 Tr`) Courier words compressed with `Tz` (~50-65%) and positioned
     word-by-word with `Td`. Space detection must scale by `Tz` and must not apply
     visible monospace's 1.2x Courier cell-width margin to invisible OCR text."""
-    ocr = (
+    ocr = scan(612, 792) + (
         b"BT 3 Tr 50 700 Td /F2 9.90 Tf 58.00 Tz (an) Tj "
         b"59.90 Tz -0.36 Ts 10.20 0 Td (adjustable) Tj "
         b"62.40 Tz -0.42 Ts 37.86 0 Td (pressure) Tj "

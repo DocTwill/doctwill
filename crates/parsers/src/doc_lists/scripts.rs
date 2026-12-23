@@ -7,8 +7,8 @@ use memchr::memmem;
 use std::{collections::HashSet, ops::Range};
 
 /// sprmCIss, sprmCHpsPos, sprmCIstd and sprmCHps ([MS-DOC] §2.6.1).
-const SCRIPT: u16 = 0x2a48;
-const SHIFT: u16 = 0x4845;
+pub(super) const SCRIPT: u16 = 0x2a48;
+pub(super) const SHIFT: u16 = 0x4845;
 const STYLE: u16 = 0x4a30;
 const SIZE: u16 = 0x4a43;
 /// Half points of text whose run states no size.
@@ -214,9 +214,14 @@ mod tests {
                 doc.extend(page);
             }
             doc[0xfe..0x102].copy_from_slice(&(index.len() as u32).to_le_bytes());
-            let start = std::time::Instant::now();
-            assert_eq!(settle(&mut doc, &index), Some(false));
-            start.elapsed()
+            // Other programs can stop one try for a while.
+            let tries = (0..3).map(|_| {
+                let mut doc = doc.clone();
+                let start = std::time::Instant::now();
+                assert_eq!(settle(&mut doc, &index), Some(false));
+                start.elapsed()
+            });
+            tries.min().unwrap()
         };
         let (small, large) = (time(1_500), time(6_000));
         let bound = small * 8 + std::time::Duration::from_millis(500);

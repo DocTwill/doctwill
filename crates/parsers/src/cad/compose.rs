@@ -4,7 +4,7 @@
 //! value or a position rule stated here; nothing is inferred from meaning.
 use super::{Drawing, Reading, grid, record, shape::measured};
 use acadrust::{EntityType, entities::Viewport};
-use doctwill_core::{Kind, Result, Source};
+use doctwill_core::{Kind, Result, Source, marks};
 use serde_json::{Map, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -715,9 +715,9 @@ impl Drawing<'_> {
         if !self.room(1) {
             return Ok(());
         }
-        let text = text.replace('\n', " ");
-        self.out.block(
-            &format!("{} {text}", "#".repeat(level.into())),
+        let mark = marks::own(&("#".repeat(level.into()) + " "));
+        self.out.prose(
+            &(mark + &text.replace('\n', " ")),
             Kind::Heading,
             Source::Document,
             Some(level),
@@ -728,7 +728,7 @@ impl Drawing<'_> {
         if !self.room(1) {
             return Ok(());
         }
-        self.out.block(text, Kind::Text, Source::Document, None)
+        self.out.prose(text, Kind::Text, Source::Document, None)
     }
 
     fn unit_label(&self) -> String {
@@ -1686,7 +1686,7 @@ impl Drawing<'_> {
         }
         for (text, source) in r.lines {
             self.letter(&text, &source);
-            self.out.block(&text, Kind::Text, source, None)?;
+            self.out.prose(&text, Kind::Text, source, None)?;
         }
         self.pieces[i].blocks = Some([start, self.out.doc.blocks.len()]);
         Ok(())
@@ -1779,7 +1779,7 @@ impl Drawing<'_> {
             self.heading(&label, 3)?;
             for (text, source) in group {
                 self.letter(&text, &source);
-                self.out.block(&text, Kind::Text, source, None)?;
+                self.out.prose(&text, Kind::Text, source, None)?;
             }
         }
         self.pieces[i].blocks = Some([start, self.out.doc.blocks.len()]);

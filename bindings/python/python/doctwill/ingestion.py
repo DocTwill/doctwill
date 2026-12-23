@@ -7,7 +7,6 @@ import json
 import os
 import re
 import sys
-import zipfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -68,6 +67,13 @@ class IngestedDocument:
 _ordinary = count_tokens
 
 
+def _broken_zip():
+    """The error of a broken ZIP archive. Few files need its module, which takes long to load."""
+    from zipfile import BadZipFile
+
+    return BadZipFile
+
+
 # A list cut short ("and 3 more") names too few slides to tell.
 _NOTES_ONLY = re.compile(
     r"No text in slides? (\d+(?:-\d+)?(?:, \d+(?:-\d+)?)*): only speaker notes, which are not included\."
@@ -104,8 +110,8 @@ class _Name:
 
 def _graph(doc, data, name, ocr, notes=()):
     # The passages give the speaker notes of each shown slide: what the speaker says there is part of what the
-    # deck tells, as the notes of worksheet cells are in the passages of a workbook. The native reader gives
-    # them beside its document.
+    # deck tells, as the notes of cells are part of what a workbook tells. The native reader gives them beside
+    # its document.
     meta = doc.metadata
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
@@ -428,8 +434,8 @@ def _one(
     if fmt == "xls":
         options["include_workflows"] = True
         options["include_macro_source"] = include_macro_source
-    if fmt in ("pptx", "ppt", "pps"):
-        doc, notes = Loader(**options)._deck(reader_name.name, data)
+    if fmt in ("pptx", "ppt", "pps", "xls"):
+        doc, notes = Loader(**options)._noted(reader_name.name, data)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []
     return _ingested(name, reader_name, doc, data, None, size, ocr, notices, notes)
@@ -474,7 +480,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.warnings.append("Layout unavailable, using native evidence: " + _named(exc))
         try:
             graph = DocumentGraph(path.name, meta["sha256"])
-            _native_graph(graph, reader_name, None, doc)
+            _native_graph(graph, reader_name, None, doc, notes)
             result.chunks = _packets(doc, graph, size)
         except Exception:  # noqa: BLE001 - what one part of a file upsets does not cost the words of the others
             graph, away = DocumentGraph(path.name, meta["sha256"]), aside(meta)
@@ -576,7 +582,7 @@ def ingest(
                     result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
                 except LimitError as exc:
                     result = IngestedDocument(name, "limit", warnings=[str(exc)])
-                except (DocumentError, OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as exc:
+                except (DocumentError, OSError, ValueError, KeyError, IndexError, _broken_zip()) as exc:
                     result = IngestedDocument(name, "failed", warnings=[str(exc)])
                 except Exception as exc:  # noqa: BLE001 - one file never ends the run
                     result = IngestedDocument(name, "failed", warnings=[f"{_named(exc)}: {exc}"])

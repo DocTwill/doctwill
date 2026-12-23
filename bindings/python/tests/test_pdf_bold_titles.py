@@ -96,9 +96,86 @@ def test_stressed_words_are_no_headings(tmp_path):
     assert headings(page_of(tmp_path / "stressed.pdf", parts)) == []
 
 
+def numbered(path, parts):
+    """A page of parts: a number in the weight of the text with a title in bold type, or "table", or "text"."""
+    page = canvas(path)
+    y = 760
+    for part in ["text", *parts, "text"]:
+        if part == "table":
+            for row in (("Boat", "Harbour", "Crew"), ("Anna", "Kiel", "12"), ("Berta", "Bremen", "7")):
+                for x, words in zip((72, 220, 368), row, strict=True):
+                    page.rect(x, y - 6, 148, 18)
+                    page.drawString(x + 4, y, words)
+                y -= 18
+            y -= 30
+        elif part == "text":
+            for i, line in enumerate(BODY):
+                page.drawString(72, y - 14 * i, line)
+            y -= 14 * len(BODY) + 14
+        else:
+            number, words = part
+            page.drawString(72, y, number)
+            # A number has a wider space behind it than a word.
+            end = 72 + page.stringWidth(number, "Helvetica", 11) + (8 if number[:1].isdigit() else 3)
+            page.setFont("Helvetica-Bold", 11)
+            page.drawString(end, y, words)
+            page.setFont("Helvetica", 11)
+            y -= 18
+    page.save()
+    return path
+
+
+def test_the_number_of_a_title_can_have_the_weight_of_the_text(tmp_path):
+    """Behind the number of a section bold words are a title above a table as well."""
+    boats, north, people = "Boats of the town", "Harbours of the north", "Study population"
+    parts = [("2.1", boats), "table", ("Chapter 3.", north), "table", ("4.", people), "text"]
+    path = numbered(tmp_path / "light.pdf", parts)
+    assert headings(path) == [f"2.1 {boats}", f"Chapter 3. {north}", f"4. {people}"]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        # A list of contents.
+        [("2.1", "Boats of the town"), ("2.2", "Harbours of the north"), ("2.3", "Crew"), "table"],
+        # An item with its label.
+        [("2.", "Name of the boat:"), "text"],
+        # The number of a page, or of a line.
+        [("14", "Boats of the town"), "text"],
+        # The words go on in the next line.
+        [("2.1", "Letters to the office of the"), ("", "Harbour"), "table"],
+        [("2.1", "Letters to the office"), ("", "And its Harbour"), "table"],
+    ],
+)
+def test_bold_words_behind_a_light_number_are_not_always_a_title(tmp_path, parts):
+    assert headings(numbered(tmp_path / "light.pdf", parts)) == []
+
+
 def test_a_star_of_the_page_is_not_lost(tmp_path):
     path = page_of(tmp_path / "star.pdf", [[("Weight * price of the boats", True)], TEXT])
     assert "Weight * price of the boats" in doctwill.load(path).content
+
+
+def test_slanted_words_behind_bold_ones_are_not_bold(tmp_path):
+    path = tmp_path / "slanted.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-BoldOblique", 11)
+    page.drawString(72, 740, "Lead office")
+    end = 72 + page.stringWidth("Lead office", "Helvetica-BoldOblique", 11)
+    page.setFont("Helvetica-Oblique", 11)
+    page.drawString(end, 740, ": Harbour of the north")
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate(BODY):
+        page.drawString(72, 712 - 14 * i, line)
+    page.save()
+    assert headings(path) == []
+
+
+@pytest.mark.parametrize("size", [11, 16])
+def test_a_star_within_a_word_or_a_number_stays_in_its_title(tmp_path, size):
+    titles = ["Splitter in a mini box (45*10)", "For all Kandidat*innen", "A box of 45*10 in one of 60*20"]
+    parts = [part for words in titles for part in ([(words, size)], TEXT)]
+    assert headings(page_of(tmp_path / "stars.pdf", parts)) == titles
 
 
 def test_a_value_behind_its_label_is_no_heading(tmp_path):
@@ -128,6 +205,50 @@ def test_a_bold_line_over_a_few_words_is_one_if_other_titles_look_like_it(tmp_pa
     short = [[("Funding", True)], [("None.", False)]]
     path = page_of(tmp_path / "titles.pdf", [*titles, *short, TEXT])
     assert headings(path) == ["Study population", "Method of work", "Funding"]
+
+
+NAMES = ["Boats of the town", "Letters of the captains", "Fees and fines", "Signals at night", "Pilots"]
+
+
+def test_the_lines_of_a_list_are_no_headings(tmp_path):
+    """A list of contents without page numbers: the later lines with the same words are the titles."""
+    contents = [[(name, True)] for name in NAMES]
+    sections = [part for name in NAMES for part in ([(name, True)], TEXT)]
+    parts = [[("The harbour book", 18)], TEXT, *contents, TEXT, *sections]
+    path = page_of(tmp_path / "contents.pdf", parts, leading=11, size=9)
+    assert headings(path) == ["The harbour book", *NAMES]
+    # Two titles above each other are no list.
+    path = page_of(tmp_path / "two.pdf", [*sections, [("Letters", True)], [("Answers", True)], TEXT])
+    assert headings(path) == [*NAMES, "Letters", "Answers"]
+
+
+@pytest.mark.parametrize("colon", ["", ":"])
+def test_a_term_with_its_text_beside_it_is_no_heading(tmp_path, colon):
+    path = tmp_path / "terms.pdf"
+    page = canvas(path)
+
+    def put(x, y, words, bold=False):
+        page.setFont("Helvetica-Bold" if bold else "Helvetica", 11)
+        page.drawString(x, y, words)
+
+    for name in NAMES:
+        put(72, 740, name, True)
+        for i, line in enumerate(BODY):
+            put(72, 726 - 14 * i, line)
+        page.showPage()
+    for i, term in enumerate(["Owner", "Boats", "Pilots", "Town"]):
+        put(72, 740 - 28 * i, term + colon, True)
+    for i in range(4):
+        put(200, 740 - 28 * i, "the harbour office of the town, which rents its boats")
+        put(200, 726 - 28 * i, "to all who ask for them, and which writes down each")
+    page.save()
+    assert headings(path) == NAMES
+
+
+@pytest.mark.parametrize("words", ["C F G C", "D A D", "Œ Œ Œ Œ"])
+def test_notes_are_no_heading(tmp_path, words):
+    parts = [[(NAMES[0], True)], TEXT, [(words, True)], TEXT, [("Q / A", True)], TEXT]
+    assert headings(page_of(tmp_path / "song.pdf", parts)) == [NAMES[0], "Q / A"]
 
 
 def test_the_head_of_a_table_and_the_label_of_a_field_are_no_headings(tmp_path):

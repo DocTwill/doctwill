@@ -9,7 +9,7 @@
 use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
-    content::{Matrix, Operator, TextElement, parse_and_execute_text_only},
+    content::{Matrix, Operator, Saved, TextElement, parse_and_execute_text_only},
     extractors::forms::TURNED,
     layout::TextSpan,
     object::{Object, ObjectRef},
@@ -29,10 +29,8 @@ const MAX_ITEMS: usize = 10_000;
 const MAX_RUNS: usize = 1 << 26;
 /// The library reads a longer stream in parts, which can begin anywhere.
 const MAX_PLAIN: usize = 1 << 18;
-/// Forms, by the place where they are drawn, whose text the library keeps, and
-/// how many it reads for one page. Those that it keeps do not count again.
+/// Forms, by the place where they are drawn, whose text the library keeps.
 const KEPT_FORMS: usize = 1 << 10;
-const READ_FORMS: usize = 500;
 
 /// The direction in which a line of text runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -426,6 +424,9 @@ struct Form {
 struct Scan<'a> {
     update: &'a Update<'a>,
     forms: HashMap<ObjectRef, Option<Rc<Form>>>,
+    /// The forms that resources name, by the object that lists them or, if they
+    /// do it themselves, by that of the resources. Many forms can share it.
+    lists: HashMap<(ObjectRef, bool), Rc<HashMap<String, Object>>>,
     /// Forms without text that runs along the side.
     flat: HashMap<ObjectRef, Option<Flat>>,
     /// Bytes searched for turned text.
@@ -438,11 +439,8 @@ struct Scan<'a> {
     lines: HashSet<i32>,
     stamps: Vec<Stamp>,
     work: usize,
-    /// How often a form is drawn whose text the library keeps, and how many
-    /// forms it reads for one page.
+    /// How often a form is drawn whose text the library keeps.
     kept: usize,
-    drawn: usize,
-    steady: bool,
 }
 
 fn number(value: &Object) -> Option<f32> {
@@ -452,16 +450,28 @@ fn number(value: &Object) -> Option<f32> {
 
 impl Scan<'_> {
     /// The forms that a page or form can draw, and whether it has any or fonts.
-    fn names(&self, owner: &Object) -> Option<(Rc<HashMap<String, Object>>, bool)> {
-        let resources = owner.as_dict()?.get("Resources")?;
-        let resources = self.update.pdf.resolve_object(resources).ok()?;
+    fn names(&mut self, owner: &Object) -> Option<(Rc<HashMap<String, Object>>, bool)> {
+        let pdf = self.update.pdf;
+        let own = owner.as_dict()?.get("Resources")?;
+        let resources = pdf.held(own).ok()?;
         let entries = resources.as_dict();
-        let names = entries.and_then(|entries| entries.get("XObject"));
-        let kept = names.is_some() || entries.is_some_and(|all| all.contains_key("Font"));
-        match names.and_then(|names| self.update.pdf.resolve_object(names).ok()) {
-            Some(Object::Dictionary(names)) => Some((names.into(), kept)),
-            _ => Some((Rc::default(), kept)),
+        let list = entries.and_then(|entries| entries.get("XObject"));
+        let kept = list.is_some() || entries.is_some_and(|all| all.contains_key("Font"));
+        let place = match list.and_then(Object::as_reference) {
+            Some(id) => Some((id, true)),
+            None => own.as_reference().map(|id| (id, false)),
+        };
+        if let Some(known) = place.and_then(|place| self.lists.get(&place)) {
+            return Some((Rc::clone(known), kept));
         }
+        let list = list.and_then(|list| pdf.held(list).ok());
+        let names = match list.as_deref() {
+            Some(Object::Dictionary(names)) => Rc::new(names.clone()),
+            _ => Rc::default(),
+        };
+        self.lists
+            .extend(place.map(|place| (place, Rc::clone(&names))));
+        Some((names, kept))
     }
 
     fn load(&mut self, id: ObjectRef, outer: &Content) -> Option<Rc<Form>> {
@@ -473,7 +483,7 @@ impl Scan<'_> {
         form
     }
 
-    fn form(&self, id: ObjectRef, outer: &Content) -> Option<Form> {
+    fn form(&mut self, id: ObjectRef, outer: &Content) -> Option<Form> {
         let pdf = self.update.pdf;
         if !pdf.is_form_xobject(id) {
             return None;
@@ -570,7 +580,6 @@ impl Scan<'_> {
             return;
         };
         self.kept += usize::from(form.kept);
-        self.drawn += usize::from(form.kept || form.bare);
         let before = self.sizes;
         self.around.push(id);
         self.read(page, &form.content, form.matrix.multiply(&matrix));
@@ -596,15 +605,15 @@ impl Scan<'_> {
             return;
         }
         let (mut matrix, mut leading) = (matrix, 0.);
-        let mut saved = Vec::new();
+        let mut saved = Saved::default();
         let mut line = Matrix::identity();
         // Reading stops at errors like the library does.
         let _ = parse_and_execute_text_only(&content.data, |operator| {
             let mut step = |x, y| line = Matrix::translation(x, y).multiply(&line);
             match operator {
-                Operator::SaveState => saved.push((matrix, leading)),
+                Operator::SaveState => saved.save(&(matrix, leading)),
                 Operator::RestoreState => {
-                    (matrix, leading) = saved.pop().unwrap_or((matrix, leading));
+                    (matrix, leading) = saved.restore().unwrap_or((matrix, leading));
                 }
                 Operator::Cm { a, b, c, d, e, f } => {
                     matrix = Matrix { a, b, c, d, e, f }.multiply(&matrix);
@@ -652,16 +661,8 @@ impl Scan<'_> {
         }
     }
 
-    fn page(&mut self, page: usize) -> Option<Turn> {
-        let kept = self.kept;
-        self.drawn = 0;
-        let turn = self.turn(page);
-        self.steady &= self.kept == kept || self.drawn <= READ_FORMS;
-        turn
-    }
-
     /// How to turn a page so that its text is upright.
-    fn turn(&mut self, page: usize) -> Option<Turn> {
+    fn page(&mut self, page: usize) -> Option<Turn> {
         let pdf = self.update.pdf;
         self.sizes = [0; 4];
         self.lines.clear();
@@ -673,7 +674,6 @@ impl Scan<'_> {
         if let Some(flat) = self.flat(&content, 0) {
             self.work = self.work.saturating_add(flat.work);
             self.kept = self.kept.saturating_add(flat.kept);
-            self.drawn = flat.kept;
             return None;
         }
         let first = self.stamps.len();
@@ -945,6 +945,7 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
         let mut scan = Scan {
             update: &update,
             forms: HashMap::new(),
+            lists: HashMap::new(),
             flat: HashMap::new(),
             searched: 0,
             around: Vec::new(),
@@ -953,12 +954,10 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
             stamps: Vec::new(),
             work: 0,
             kept: 0,
-            drawn: 0,
-            steady: true,
         };
         turns.extend((0..pages).filter_map(|page| Some((page, scan.page(page)?))));
         let whole = scan.work.max(scan.searched) <= MAX_WORK;
-        steady = scan.steady && scan.kept <= KEPT_FORMS && whole;
+        steady = scan.kept <= KEPT_FORMS && whole;
         let stamps = scan.stamps;
         if !turns.is_empty() {
             let ids = page_ids(&pdf, pages).unwrap_or_default();
@@ -1161,8 +1160,9 @@ mod tests {
                 let all = vec![(names, content); count];
                 open(pages(&all, &objects), count).steady
             };
-            assert!(steady("X", 500, 2));
-            assert!(!steady("X", 501, 1));
+            assert!(steady("X", 512, 2));
+            assert!(steady("X", 1024, 1));
+            assert!(!steady("X", 1025, 1));
             assert!(!steady("X", 400, 3));
             assert!(steady("Y", 800, 3));
         }

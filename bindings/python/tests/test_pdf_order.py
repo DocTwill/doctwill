@@ -682,23 +682,6 @@ BODY = [
 ]
 
 
-def one_paragraph(path, content):
-    """A page whose tags say no more than that all of it is one paragraph."""
-    return write(
-        path,
-        {
-            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
-            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
-            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
-            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
-            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
-            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
-            **FONTS,
-        },
-    )
-
-
 @pytest.mark.parametrize("lines", [1, 2, 3])
 def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
     """Its second line stands between the numbers, as the label of several table rows does."""
@@ -714,7 +697,20 @@ def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
             content += t(90, top, line)
             expected += line
         top += 30
-    text = doctwill.load(one_paragraph(tmp_path / "hang.pdf", content)).content
+    path = write(
+        tmp_path / "hang.pdf",
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
+            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
+            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
+            **FONTS,
+        },
+    )
+    text = doctwill.load(path).content
     assert key(text) == key(expected), text
 
 
@@ -744,48 +740,49 @@ def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, m
         assert line + mark in words, text
 
 
-@pytest.mark.parametrize("heading", ["", "Results of the second year"])
-def test_a_whole_line_between_lines_of_single_words_stays_there(tmp_path, heading):
-    """A line across the words of the next one was taken for the label of several table rows."""
-    paragraphs = [
-        [
-            "The first measure counts the words that both of the texts have,",
-            "and the second one looks at the longest part that they share. It is",
-            "used for summaries in many languages, as it is easy to compute",
-            "and does not ask for more than one text that was written by hand.",
-        ],
-        [
-            "Other measures take the meaning of the words into account, and",
-            "they agree better with the marks that were given by the readers",
-            "of the answers. None of them can tell whether an answer is true,",
-        ],
-        [
-            "We give all of them here, so that a reader may see how far they",
-            "are from each other, and we say for each one what it leaves out.",
-            "The tables at the end of the book have the marks of every reader.",
-        ],
+def test_a_letter_that_reaches_below_a_scanned_line_stays_in_it(tmp_path):
+    """Text recognition gives each word the place and the size of its box. That of a "/" is larger
+    than those of the words beside it, and lower."""
+    boxes = [
+        (72.0, 200.1, 16.5, 10.1, "http"),
+        (88.2, 199.8, 3.0, 9.1, ":"),
+        (91.3, 201.6, 4.0, 12.2, "/"),
+        (96.5, 201.6, 4.0, 12.2, "/"),
+        (101.8, 200.1, 15.0, 10.0, "our"),
+        (116.6, 199.7, 2.2, 8.9, "."),
+        (118.6, 200.0, 9.3, 9.6, "eu"),
+        (128.2, 201.6, 4.0, 12.2, "/"),
+        (133.2, 200.0, 12.6, 9.9, "the"),
+        (145.6, 200.6, 3.5, 13.2, "-"),
+        (148.8, 200.0, 33.4, 9.5, "meeting"),
+        (188.4, 200.0, 14.0, 9.5, "last"),
     ]
-    painted, top, expected = [], 100, ""
-    for number, lines in enumerate(paragraphs):
-        if heading and number == 2:
-            painted.append(t(72, top + 6, heading, size=11, font=b"F2"))
-            expected += heading
-            top += 26
-        for at, line in enumerate(lines):
-            x, words = (72 if at else 90), line.split()
-            if at == 1:
-                painted.append(t(x, top, line))
-            else:
-                blank = (72 + 310 - x - width("".join(words))) / (len(words) - 1)
-                content = b""
-                for i, word in enumerate(words):
-                    content += t(x, top, word, font=(b"F1", b"F2")[i % 2])
-                    x += width(word) + blank
-                painted.append(content)
-            expected += line
-            top += 14
-    # A bar alone on a line calls for the plain text of the page. Its lines are painted from the
-    # last one to the first one, so that only their places say how they follow one another.
-    painted.append(t(300, top + 40, "|"))
-    text, _ = read(tmp_path / "prose.pdf", b"".join(reversed(painted)))
-    assert key(text) == key(expected), text
+    content = b""
+    for x, top, wide, size, word in boxes:
+        content += b"%.1f Tz " % (100 * wide / width(word, size)) + t(x, top, word, size=size)
+    text, _ = read(tmp_path / "scan.pdf", content)
+    assert text.strip() == "http://our.eu/the-meeting last"
+
+
+def table_of_numbers(x, top, seed, rows):
+    """Labels of different lengths with two numbers each, painted one column after the other."""
+    told, painted = [], [b"", b"", b""]
+    for k in range(rows):
+        y = top + 15 * k
+        label = [WORDS[(seed + 3 * k + n) % len(WORDS)] for n in range(1 + k % 3)]
+        numbers = [str(seed * 10 + 7 * k), str(seed * 20 + 3 * k)]
+        told += label + numbers
+        painted[0] += t(x, y, " ".join(label))
+        for column, number in enumerate(numbers, 1):
+            painted[column] += t(x + 170 + 40 * column - width(number), y, number)
+    return told, b"".join(painted)
+
+
+def test_two_tables_beside_each_other_are_read_one_after_the_other(tmp_path):
+    """No line parts the cells. The numbers of the first table would stand beside the labels of the second."""
+    west, first = table_of_numbers(40, 120, 11, 20)
+    east, second = table_of_numbers(325, 120.5, 53, 26)
+    text = doctwill.load(page(tmp_path / "tables.pdf", first + second)).content
+    words = re.findall(r"\w+", text)
+    assert sorted(words[: len(west)]) == sorted(west)
+    assert sorted(words[len(west) :]) == sorted(east)

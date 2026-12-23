@@ -168,8 +168,8 @@ def add_private_cell(data):
                     b'<row r="8"><c r="A8" t="inlineStr"><is><t>Unplotted</t></is></c></row></sheetData>',
                 )
             elif item.filename.startswith("ppt/charts/chart"):
-                # A cache can hold more digits than a float can display.
-                part = part.replace(b"<c:v>10</c:v>", b"<c:v>10.0000000000000001</c:v>")
+                # A cache can hold more digits than Office shows.
+                part = part.replace(b"<c:v>10</c:v>", b"<c:v>10.250000000000001</c:v>")
             target.writestr(item, part)
     return out.getvalue()
 
@@ -182,7 +182,7 @@ def test_chart_uses_only_the_points_the_host_displays(tmp_path, ext, draw):
     path.write_bytes(add_private_cell(embedded_rows_hidden(source, [3], plot_hidden=draw)))
     shown = ["North", "Sales", "South", "Column chart"]
     if ext == "pptx":
-        shown += ["Preise", "10.0000000000000001"]
+        shown += ["Preise", "| 10.25 |"]
     hidden = ["Unplotted"] if ext == "pptx" else ["SpeakerOnly", "Unplotted"]
     (shown if draw else hidden).append("Secret")
     item = check(path, shown, hidden)

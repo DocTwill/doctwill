@@ -9,13 +9,17 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
-    layout::{TextChar, TextSpan},
+    layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
+    pipeline::converters::Run,
 };
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
+
+#[path = "pdf_beside.rs"]
+mod beside;
 
 /// Visible glyphs on one baseline, in a frame where the text runs upright.
 #[derive(Clone)]
@@ -107,7 +111,8 @@ fn ink(c: char) -> bool {
 // Left and right edges of the characters. The PDF library looks them up by
 // character. A blank which it put in itself can take the place of a later one
 // and shift the text up to the next match, and a short run can be found in
-// another column. The character before a merged run can be as wide as the gap.
+// another column. The character before a merged run can be as wide as the gap:
+// it counts as a common letter then, or as the square of a Chinese character.
 fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     let seen: Vec<bool> = span.text.chars().map(ink).collect();
     let n = seen.len();
@@ -123,7 +128,11 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         .char_x_offsets
         .iter()
         .zip(&span.char_widths)
-        .map(|(x, w)| (*x, x + if *w > 1.3 * em { 0.6 * em } else { *w }))
+        .zip(span.text.chars())
+        .map(|((x, w), c)| {
+            let glyph = if cjk(c) { em } else { 0.6 * em };
+            (*x, x + if *w > 1.3 * em { glyph } else { *w })
+        })
         .collect();
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its
@@ -344,6 +353,22 @@ impl<'a> Bit<'a> {
         };
         let pair = edges.get(self.at..self.at + 2);
         Some(matches!(pair, Some([a, b]) if b.0 - a.1 > 0.15 * self.em))
+    }
+
+    /// The bit as the lines of its column see it.
+    pub(crate) fn run(&self) -> Run<'a> {
+        let count = self.text.chars().count();
+        let width = |from: usize, n: usize| {
+            let edges = self.edges.as_ref();
+            match edges.and_then(|edges| edges.get(self.at + from..self.at + from + n)) {
+                Some([a, .., b]) => (b.1 - a.0).max(a.1 - b.0),
+                Some([a]) => a.1 - a.0,
+                Some([]) => 0.,
+                None => (self.x1 - self.x0) * n as f32 / count.max(1) as f32,
+            }
+        };
+        let bold = self.span.font_weight.is_bold();
+        Run::new(self.text, (self.x0, self.x1), self.y, self.em, bold, width)
     }
 
     /// Its words, if the places of the letters are known.
@@ -838,9 +863,11 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
             return None;
         }
     }
-    let mut pieces = join(nest(painted(&items)));
+    let pieces = join(nest(painted(&items)));
+    let lines = beside::Lines::of(&pieces);
+    let mut pieces = lines.part(pieces);
     fill(&mut pieces, blanks);
-    let mut pieces = mend(pieces);
+    let mut pieces = mend(pieces, &lines);
     signs_first(&mut pieces);
     Some(pieces)
 }
@@ -913,7 +940,7 @@ fn fill(pieces: &mut [Piece], blanks: &[Blank]) {
 // short piece goes into the place that a piece of its line leaves for it;
 // pieces that touch end to end become one. The piece goes where the paint
 // order puts the first of them.
-fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
+fn mend<'a>(pieces: Vec<Piece<'a>>, lines: &beside::Lines) -> Vec<Piece<'a>> {
     let mut rising: Vec<usize> = (0..pieces.len()).filter(|&i| pieces[i].axis == 0).collect();
     rising.sort_by(|&a, &b| pieces[a].y.total_cmp(&pieces[b].y));
     // The pieces whose baselines a raised mark of the line of `p` can reach.
@@ -946,8 +973,8 @@ fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
     }
     // Then pieces that continue one another.
     let goes_on = |a: &Piece, b: &Piece| {
-        (End::of(a).next(&b.bits[0]).is_some() && b.x0 > a.x0 && b.x1 > a.x1)
-            .then(|| (b.x0 - a.x1) / a.em.max(b.em))
+        let next = End::of(a).next(&b.bits[0]).is_some() && b.x0 > a.x0 && b.x1 > a.x1;
+        (next && !lines.apart(a, b)).then(|| (b.x0 - a.x1) / a.em.max(b.em))
     };
     let (mut left, mut right) = (vec![None; pieces.len()], vec![None; pieces.len()]);
     for (i, p) in pieces.iter().enumerate() {
@@ -999,7 +1026,8 @@ fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
         for j in line(p) {
             let q = &pieces[j];
             let free = head[j] == j && j != h && left[j].is_none() && into[j].is_none();
-            if free && end.next(&q.bits[0]).is_some() && q.x0 > end.x0 && q.x1 > p.x1 {
+            let next = free && end.next(&q.bits[0]).is_some() && q.x0 > end.x0 && q.x1 > p.x1;
+            if next && !lines.apart(&pieces[h], q) {
                 let g = (q.x0 - p.x1) / end.em.max(q.em);
                 if after.is_none_or(|(_, best)| g < best) {
                     after = Some((j, g));
@@ -1082,11 +1110,25 @@ pub(crate) fn cjk(c: char) -> bool {
     matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
 }
 
+/// Whether the text of one run goes on in the next one without a blank, as their whole
+/// line tells for Chinese and Japanese. None for other text and for parts of a run.
+fn goes_on(a: &Bit, b: &Bit) -> Option<bool> {
+    let parted = a.after || b.before || std::ptr::eq(a.span, b.span);
+    let (end, start) = (a.x1 - a.span.bbox.right(), b.x0 - b.span.bbox.x);
+    if parted || end.abs().max(start.abs()) >= 0.1 * a.em {
+        return None;
+    }
+    runs_on(a.span, b.span)
+}
+
 /// Use the producer's blanks, otherwise the gap on the page.
 pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
+    if let Some(on) = goes_on(a, b) {
+        return if on { "" } else { " " };
+    }
     // The letter or number in front of a note is not part of its first word.
     // The letters behind the number of an isotope, as in ¹³C, are fewer.
     let word = |b: &Bit| {
@@ -1125,7 +1167,7 @@ pub(crate) fn wrap(last: &str, next: &str) -> &'static str {
         || matches!(c, '-' | '\u{2010}')
             && end.next().is_some_and(char::is_alphabetic)
             && !crate::pdf_torn::shared(next)
-        || cjk(c) && next.chars().next().is_some_and(cjk)
+        || cjk(c) && next.chars().next().is_some_and(cjk) && !numbered(last, next)
         || unit()
     {
         ""
@@ -1287,7 +1329,12 @@ fn beside_word(p: &Piece, b: &Bit) -> bool {
 // meaning only if it stays off the baseline in the text.
 fn script(p: &Piece, b: &Bit) -> Option<String> {
     let rise = (b.y - p.y) / p.em;
-    if rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
+    // The words under a scan have guessed sizes and heights. Only a short number that stands clearly
+    // higher is a note or an exponent there, no year and no hyphen.
+    let text = b.text.trim();
+    let short = text.len() <= 3 && text.contains(|c: char| c.is_ascii_digit());
+    let guessed = b.span.is_invisible && !(rise >= 0.2 && short);
+    if guessed || rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
         return None;
     }
     let map = if rise > 0. { raised } else { lowered };
@@ -1386,6 +1433,15 @@ pub(crate) fn each<'a>(c: &Cell<'a>, mut put: impl FnMut(&Piece<'a>, &Bit<'a>, &
         let sep = if n == 0 {
             ""
         } else if (l.y - c.lines[n - 1].y).abs() <= 0.3 * l.em {
+            // The letters of a short word can stand far apart in a field.
+            let ends = c.lines[n - 1].bits.last().zip(l.bits.first());
+            match ends.and_then(|(a, b)| goes_on(a, b)) {
+                Some(true) => "",
+                _ => " ",
+            }
+        } else if line_runs_on(&out, &line)
+            && had_room(&line, (c.x1 - c.lines[n - 1].x1) / l.em.max(1.))
+        {
             " "
         } else {
             wrap(&out, &line)
@@ -1582,6 +1638,22 @@ impl Joints {
     /// How many of these places the other reading separates, and how many
     /// exist. A line break separates the fields of a row, but not a sentence.
     pub fn broken(&mut self, text: &str, rows: bool) -> (usize, usize) {
+        let found = self.found(text, rows);
+        let lost = found
+            .values()
+            .map(|(want, have)| want.saturating_sub(*have));
+        (lost.sum(), self.windows.len())
+    }
+
+    /// How many of the places of sentences the other reading does not have at all. Those near the end of a
+    /// line can have the same letters around them, and it has these letters once.
+    pub fn absent(&mut self, text: &str) -> usize {
+        let found = self.found(text, false);
+        found.values().filter(|(_, have)| *have == 0).count()
+    }
+
+    /// How often the letters around each place stand on the page, and in the other reading.
+    fn found(&mut self, text: &str, rows: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
         let page: Vec<char> = text
             .chars()
@@ -1609,9 +1681,7 @@ impl Joints {
                 *have += 1;
             }
         }
-        let lost = left.values().map(|(want, have)| want.saturating_sub(*have));
-        let lost = lost.sum();
-        (lost, self.windows.len())
+        left
     }
 }
 
@@ -1657,6 +1727,22 @@ pub(crate) mod tests {
             out.push_str(b.text);
         }
         out
+    }
+
+    /// The last values of a row are short, so that the letters around their places are the same.
+    #[test]
+    fn places_near_the_end_of_a_line_are_not_torn() {
+        let spans: Vec<_> = (["Group", "54", "57", "60", "66"].iter().enumerate())
+            .map(|(i, text)| run(text, 50. + 60. * i as f32, 700., 5., i))
+            .collect();
+        let mut joints = Joints::default();
+        for (i, p) in pieces(&spans).unwrap().iter().enumerate() {
+            joints.piece(p, i > 0);
+        }
+        let whole = "| Group | 54 | 57 | 60 | | 66 |";
+        assert_eq!(joints.broken(whole, false), (1, 4));
+        assert_eq!(joints.absent(whole), 0);
+        assert_eq!(joints.absent("| Group | 54 |\nTown | 57 | 60 | 66 |"), 3);
     }
 
     /// The places that another reading separates, counted one after the other.
@@ -1820,6 +1906,7 @@ pub(crate) mod tests {
         assert_eq!(wrap("(mg/k", "g)"), "");
         assert_eq!(wrap("(mg/kg", "daily)"), " ");
         assert_eq!(wrap("中文", "字"), "");
+        assert_eq!(wrap("中文", "（二）字"), " ");
         assert_eq!(wrap("the", "next"), " ");
         // Some producers write a soft hyphen for a hard one: it stays.
         let spans = [
