@@ -25,7 +25,7 @@ const ACROSS: f32 = 8.0;
 
 /// Whether a text has more than twice as many letters that are read from the right as
 /// Latin ones.
-pub(crate) fn reads_from_right<'a>(texts: impl Iterator<Item = &'a str>) -> bool {
+pub fn reads_from_right<'a>(texts: impl Iterator<Item = &'a str>) -> bool {
     let (mut right, mut latin) = (0usize, 0usize);
     for c in texts.flat_map(str::chars) {
         right += usize::from(is_rtl_text(c as u32));

@@ -6,6 +6,7 @@ use doctwill_pdf::{
     elements::{PathContent, PathOperation},
     geometry::{Point, Rect},
     layout::TextSpan,
+    reads_from_right,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -31,6 +32,25 @@ pub struct Region {
     pub bbox: Rect,
     pub fields: Vec<Vec<String>>,
     pub merges: Vec<Merge>,
+}
+
+impl Region {
+    /// Make the right column the first one. The places of its rules then count from the right, so
+    /// that a table which begins at the left does not go on with this one.
+    fn turn(&mut self, columns: usize) {
+        for merge in &mut self.merges {
+            let last = merge.column + merge.colspan - 1;
+            // The text of a cell stands in its first column.
+            let row = self.fields.get_mut(merge.row - 1);
+            if let Some(row) = row.filter(|row| row.len() == columns) {
+                row.swap(merge.column - 1, last - 1);
+            }
+            merge.column = columns + 1 - last;
+        }
+        self.fields.iter_mut().for_each(|row| row.reverse());
+        self.column_rules.reverse();
+        self.column_rules.iter_mut().for_each(|x| *x = -*x);
+    }
 }
 
 fn edge(list: &mut Vec<Edge>, axis: f32, from: f32, to: f32) {
@@ -496,6 +516,8 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
             false
         }
     });
+    let beside = texts.iter().filter(|(p, _)| !bbox.contains_point(p));
+    let from_right = from_right(&fields, nc, beside.map(|(_, run)| *run));
     let mut shared = vec![false; nr];
     let mut held = vec![false; nr * nc];
     let mut wide = vec![false; nr];
@@ -575,12 +597,46 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
     }
-    Some(Region {
+    let mut region = Region {
         column_rules: xs,
         bbox,
         fields: values,
         merges,
-    })
+    };
+    if from_right {
+        region.turn(nc);
+    }
+    Some(region)
+}
+
+/// How many cells of a table are painted to the left of the one before in their row, for each that
+/// is painted to its right, at least, if the table begins at its right side.
+const LEFTWARDS: usize = 2;
+/// So many runs beside a table tell from which side they are read.
+const RUNS: usize = 2000;
+
+/// Whether the first column of a table is the right one. The letters alone do not tell: a table can
+/// begin at the left in a text that is read from the right. But the cells of a row are painted in
+/// the order in which they are read.
+fn from_right<'a>(
+    fields: &[Vec<paint::Piece>],
+    columns: usize,
+    beside: impl Iterator<Item = &'a TextSpan>,
+) -> bool {
+    let (mut left, mut right) = (0, 0);
+    for row in fields.chunks(columns) {
+        let begun = |cell: &Vec<paint::Piece>| cell.iter().map(|line| line.painted().0).min();
+        let begun: Vec<usize> = row.iter().filter_map(begun).collect();
+        for pair in begun.windows(2) {
+            left += usize::from(pair[1] < pair[0]);
+            right += usize::from(pair[1] > pair[0]);
+        }
+    }
+    let bits = || fields.iter().flatten().flat_map(|line| &line.bits);
+    // A table of numbers or of names in Latin letters is read as the text around it.
+    left > LEFTWARDS * right
+        && (reads_from_right(bits().map(|bit| &*bit.span.text))
+            || reads_from_right(beside.take(RUNS).map(|run| &*run.text)))
 }
 
 // Text is written on squared paper without regard to its lines, so they pass
