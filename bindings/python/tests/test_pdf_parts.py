@@ -339,6 +339,15 @@ def test_the_first_line_of_the_title_of_an_act_is_a_heading(tmp_path, date):
     assert SUBJECT in doctwill.load(path).content
 
 
+def test_the_title_of_an_act_can_have_commas(tmp_path):
+    lines = [f"{ACT},", "annettu 8 huhtikuuta 2026,", SUBJECT]
+    path = page_of(tmp_path / "commas.pdf", [*act(*lines), [("Article 1", "")], TEXT])
+    assert levels(path) == [(f"{ACT},", 1), ("Article 1", 2)]
+    # "Dear Sir," begins a letter.
+    path = page_of(tmp_path / "letter.pdf", act("DEAR CAPTAINS,"), center=False)
+    assert headings(path) == []
+
+
 @pytest.mark.parametrize(
     ("parts", "center"),
     [

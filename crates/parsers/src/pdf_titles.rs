@@ -289,7 +289,13 @@ impl Titles {
             // The first view of a page gives numbered titles in bold type a level by their number.
             let known = numbered(doc, block);
             let words = known.map(|words| (words.to_owned(), true));
-            let words = words.or_else(|| plain(doc, block).filter(|(words, _)| title(words)));
+            let words = words.or_else(|| {
+                let (words, marked) = plain(doc, block)?;
+                let words = unstopped(&words);
+                // The first line of the title of an act can end in a comma.
+                let whole = title(words.strip_suffix(',').unwrap_or(words));
+                whole.then(|| (words.to_owned(), marked))
+            });
             let Some((words, marked)) = words else {
                 continue;
             };
@@ -322,6 +328,9 @@ impl Titles {
             let part = part.is_some() && !listed && !cut(doc, (&words, block + 1));
             // The next block can stand in another column than the lines below the title.
             let act = || marked && act(doc, boxes, (&words, place), block + 1..blocks.end);
+            if words.ends_with(',') && !act() {
+                continue;
+            }
             let sure = known.is_some() || part || running_below(&frame.lines, line) || act();
             let below =
                 || heads(doc, &frame.lines, line, (block + 1, next)).filter(|_| next.y0 > place.y0);
@@ -892,6 +901,7 @@ fn half_points(size: f32) -> Reverse<u32> {
 /// How many numbers the number of a heading has: "2.1 Method" has two, "Section 2: Method" has one.
 fn rank(words: &str) -> Option<usize> {
     let digits = |number: &str| number.bytes().all(|b| b.is_ascii_digit());
+    let words = unstopped(words);
     let part = || parts::part(words).filter(|part| !part.number.is_empty() && digits(part.number));
     depth(words).or_else(|| part().map(|_| 1))
 }
@@ -1042,7 +1052,8 @@ impl Bold {
     ) -> Option<Self> {
         let line = || {
             let (words, marked) = plain(doc, block)?;
-            let short = !words.ends_with(STOPS) && words.split_whitespace().count() <= WORDS;
+            let stops = unstopped(&words).ends_with(STOPS);
+            let short = !stops && words.split_whitespace().count() <= WORDS;
             let named = letters(&words) >= 2 && !words.contains("__");
             (marked && short && named).then_some(words)
         };
@@ -1275,6 +1286,17 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     Some((words, marked))
 }
 
+/// The words of a short title with a number without the full stop behind them: "5.3 Duties of the captain.",
+/// "SEC. 12. FEES." One without a number, or a long one that has small letters, is a sentence.
+fn unstopped(words: &str) -> &str {
+    let bare = words.strip_suffix('.').filter(|bare| {
+        let part = || parts::part(bare).is_some_and(|part| !part.title.is_empty());
+        let few = bare.split_whitespace().count() <= LABEL || !bare.contains(char::is_lowercase);
+        few && (depth(bare).is_some() || part())
+    });
+    bare.unwrap_or(words)
+}
+
 /// Whether words can be a title: no sentence, no value, no caption, no address on the net.
 fn title(text: &str) -> bool {
     let words = numbered_title(text).or_else(|| lettered(text));
@@ -1337,7 +1359,7 @@ fn person(text: &str) -> bool {
 }
 
 /// The words behind the number of an article or a part, which is none of a section: "§ 3 Scope",
-/// "(b) Scope", "ii. Scope" and "3-1 Scope".
+/// "(b) Scope", "ii. Scope", "3-1 Scope", "3) Scope" and "3.Scope".
 fn lettered(text: &str) -> Option<&str> {
     let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
     // "3a"
@@ -1361,17 +1383,36 @@ fn lettered(text: &str) -> Option<&str> {
                 }
                 at = text.len() - part.len() + n;
             }
-            let rest = (at > first).then(|| &text[behind(text, at)..])?;
+            let letter = |c: char| c.is_alphabetic() && !parts::small_letter(c);
+            let one = text[at..].strip_prefix(['.', ')']).filter(|rest| {
+                rest.starts_with(letter) || text[at..].starts_with(')') && rest.starts_with(' ')
+            });
+            let rest = if at > first {
+                &text[behind(text, at)..]
+            } else {
+                one?
+            };
             let rest = rest.strip_prefix(['.', ')']).unwrap_or(rest);
             // "3-1 – Scope"
             rest.trim_start_matches([' ', '–', '—', '-'])
         }
         _ => {
-            let text = text.strip_prefix('(').unwrap_or(text);
+            let inside = text.strip_prefix(['(', '（']);
+            let text = inside.unwrap_or(text);
             let roman = text.bytes().take_while(|b| b"ivxIVX".contains(b)).count();
             let one = usize::from(text.starts_with(|c: char| c.is_ascii_alphabetic()));
-            let at = if (2..=5).contains(&roman) { roman } else { one };
-            text[at..].strip_prefix(['.', ')']).filter(|_| at > 0)?
+            // "(2) Scope", and in the wide digits of Japanese "（２）概要"
+            let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+            let number = text.find(|c| !digit(c)).unwrap_or(0);
+            let few = inside.is_some() && text[..number].chars().count() < 3;
+            let at = match roman {
+                _ if few && number > 0 => number,
+                2..=5 => roman,
+                _ => one,
+            };
+            text[at..]
+                .strip_prefix(['.', ')', '）'])
+                .filter(|_| at > 0)?
         }
     };
     // A range of days goes on with its month and year.

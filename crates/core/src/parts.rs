@@ -211,9 +211,9 @@ fn named(text: &str) -> Option<Part<'_>> {
         };
     }
     let (number, title) = numeral(rest)?;
-    // "Art. 1407" is a thing that a shop sells.
+    // "Art. 1407" is a thing that a shop sells, but "SEC. 1201" is no such thing.
     let long = number.len() > 3 && number.bytes().all(|b| b.is_ascii_digit());
-    (!long || names(name)).then_some(Part {
+    (!long || small(name) != "art").then_some(Part {
         name,
         number,
         title,

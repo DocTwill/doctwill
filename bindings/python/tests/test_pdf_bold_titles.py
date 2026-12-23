@@ -584,6 +584,36 @@ def test_a_bar_can_part_the_number_of_a_section_from_its_title(tmp_path):
     assert headings(page_of(tmp_path / "page.pdf", parts)) == []
 
 
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ["1. Submission of tenders.", "2. Duties of the captain."],
+        ["5.3 Letters of the harbour office.", "5.4 Fees for boats and nets."],
+        ["SEC. 1201. FEES OF THE HARBOUR FOR BOATS THAT STAY.", "SEC. 1202. LETTERS TO CAPTAINS."],
+        ["1.Vehicles in the harbour", "2.Boats and nets"],
+        ["1) Vehicles in the harbour", "2) Boats and nets"],
+        ["(1) Vehicles in the harbour", "(2) Boats and nets"],
+    ],
+    ids=["one", "two", "law", "tight", "round", "both"],
+)
+def test_the_signs_behind_a_number_can_be_others(tmp_path, titles):
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    assert headings(page_of(tmp_path / "signs.pdf", parts)) == titles
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The harbour is closed.",
+        "1.1 The captain shall pay the fees of the harbour before the boat leaves.",
+        "(2021) Yearbook of the harbour",
+        "2) 14 boats",
+    ],
+)
+def test_a_bold_sentence_or_value_is_no_title(tmp_path, line):
+    assert headings(page_of(tmp_path / "sentence.pdf", [[(line, True)], TEXT])) == []
+
+
 def test_a_roman_number_can_stand_apart_from_its_title(tmp_path):
     """Papers of physics leave a wide space there: "II.", "IV." and "A." alike."""
     path = tmp_path / "roman.pdf"
