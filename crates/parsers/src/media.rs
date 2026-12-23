@@ -403,7 +403,9 @@ pub(crate) fn drawn(
         return Ok(());
     }
     let key = known.map(|(key, _)| key);
-    let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, crop) {
+    let dark = session.dark;
+    let stand = |crop| pictures::Stand { crop, dark };
+    let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, stand(crop)) {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             Err(Error::Io(error))
         }
@@ -491,6 +493,8 @@ pub(crate) fn drawn(
     if out.doc.blocks.len() == start {
         return Ok(());
     }
+    // Where it stood before, it did not surely show its words.
+    session.drawn_hidden.remove(&key);
     let name = match (records, kind) {
         (false, _) => "PDF in EMF",
         (true, Format::Emf) => "EMF text records",

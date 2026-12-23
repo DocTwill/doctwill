@@ -1010,6 +1010,7 @@ fn read(
             }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
+            session.dark = signs.dark(index, id);
             // An object that is a chart has its mark for a name.
             let name = match &item {
                 Element::Image(image) if kind == Office::Ppt => image.alt_text.as_deref(),

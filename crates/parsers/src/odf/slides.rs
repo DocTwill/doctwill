@@ -202,6 +202,7 @@ impl<'a> Scene<'a> {
                 id: part.shape.id().get(),
                 share: part.frame.map_or(0.0, |frame| share(frame, self.size)),
                 file: file.map(|href| (crc32fast::hash(href.as_bytes()), href.len() as u64)),
+                dark: false,
             }
         });
         pictures.collect()

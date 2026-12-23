@@ -24,6 +24,8 @@ use office_oxide::{
 };
 use std::ops::Range;
 
+pub(crate) mod ground;
+
 const CLIENT_DATA: u16 = 0xF011;
 const TEXT_BOX: u16 = 0xF00D;
 const OBJECT_REFERENCE: u16 = 0x0BC1;
@@ -297,6 +299,8 @@ pub(crate) struct Stage<'a> {
     pub art: bool,
     /// What its master says of its texts.
     pub styles: &'a Styles,
+    /// Which of its shapes are drawings that surely stand on a dark ground, if any are.
+    pub dark: &'a [bool],
 }
 
 impl Stage<'_> {
@@ -331,12 +335,14 @@ impl Stage<'_> {
             return None;
         }
         let size = self.size();
-        let pictures = self.shapes.iter().zip(&holds).filter_map(|(shape, own)| {
+        let shapes = self.shapes.iter().zip(&holds).enumerate();
+        let pictures = shapes.filter_map(|(at, (shape, own))| {
             let (id, number) = own.picture.filter(|_| !shape.hidden)?;
             Some(Picture {
                 id: u32::try_from(id).ok()?,
                 share: shape.frame.map_or(0.0, |frame| share(frame, size)),
                 file: Some((u32::try_from(number).ok()?, 0)),
+                dark: self.dark.get(at) == Some(&true),
             })
         });
         let pictures = pictures.collect();

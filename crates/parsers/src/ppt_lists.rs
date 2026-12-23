@@ -19,7 +19,7 @@ use crate::{
     picture_signs::Picture,
     ppt_charts::Charts,
     ppt_pictures::records,
-    ppt_scene::{self, Stage, Title},
+    ppt_scene::{self, Stage, Title, ground::Grounds},
     ppt_tables::{Listed, Live, SLIDE, read_i32, read_u16, read_u32},
     slide_titles::{Hand, Line},
     symbol_fonts::{self, Font, is_code},
@@ -1010,6 +1010,7 @@ pub(crate) fn apply(
     let numbers = usize::from(read_u16(atom, 32).unwrap_or(1))..;
     let side = |at: usize| read_i32(atom, at).filter(|&side| side > 0).map(f64::from);
     let size = side(0).zip(side(4)).map(|(width, height)| [width, height]);
+    let mut grounds = Grounds::new(live.document, &masters);
     let mut pictures = vec![Vec::new(); deck.slides.len()];
     let sections = deck.slides.iter().zip(&mut ir.sections).zip(&mut pictures);
     for ((entry, number), ((slide, section), pictures)) in
@@ -1037,6 +1038,7 @@ pub(crate) fn apply(
         }
         let own = holds(entry.body).unwrap_or(0);
         let styles = &*styles.entry(own).or_insert_with(|| master_styles(own));
+        let dark = grounds.dark(entry.body, &shapes);
         let stage = Stage {
             shapes: &shapes,
             texts: &found,
@@ -1045,6 +1047,7 @@ pub(crate) fn apply(
             size,
             art,
             styles,
+            dark: &dark,
         };
         let (plan, title) = stage.page();
         let number = number.to_string();
