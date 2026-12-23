@@ -160,6 +160,29 @@ def test_the_line_of_an_entry_can_begin_with_a_blank(tmp_path):
     )
 
 
+def test_the_number_of_the_next_section_begins_an_entry(tmp_path):
+    """It stands right below the entry of its chapter, and has a gap before its own title."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica", 16)
+    canvas.drawString(LEFT, 760, "Contents")
+    canvas.setFont(FONT, SIZE)
+    want, y = [], 730
+    for i in range(1, 5):
+        page = 12 * i - 6
+        canvas.drawString(LEFT, y, str(i))
+        canvas.drawString(LEFT + 18, y, entry(TITLES[0], page, RIGHT - LEFT - 18))
+        want.append(f"{i} {TITLES[0]}\t{page}")
+        y -= 14
+        for n, title in enumerate(TITLES[1:4], 1):
+            canvas.drawString(LEFT + 12, y, f"{i}.{n}")
+            canvas.drawString(LEFT + 44, y, title)
+            canvas.drawRightString(RIGHT, y, str(page + n))
+            want.append(f"{i}.{n} {title}\t{page + n}")
+            y -= 14
+    canvas.save()
+    assert blocks(tmp_path)[1:] == want
+
+
 def test_an_entry_in_bold_type_is_no_title(tmp_path):
     """The chapters of this file have titles that look like their entries in the contents."""
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
