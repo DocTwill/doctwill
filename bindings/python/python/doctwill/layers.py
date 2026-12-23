@@ -52,7 +52,7 @@ class LayeredRecord(TypedDict):
 class ChunkPacket(dict):
     """A doctwill.chunk.v1 dictionary. Its layers and search units are computed on demand."""
 
-    __slots__ = ("_headings", "_lettering", "_limit", "_titled", "_units")
+    __slots__ = ("_headings", "_lettering", "_limit", "_tall", "_titled", "_units")
 
     def __init__(
         self,
@@ -61,11 +61,14 @@ class ChunkPacket(dict):
         units: list[tuple] | None = None,
         titled: bool = False,
         headings: set[str] | None = None,
+        tall: bool = False,
     ):
         super().__init__(packet)
         self._limit = limit
         # Whether its table has titles: cells as wide as the table.
         self._titled = titled
+        # Whether cells of its table reach down over several rows.
+        self._tall = tall
         # The heading lines of its document that start with the signs of their level.
         self._headings = signs(packet) if headings is None else headings
         # Text, start, end and citations of the search units, where the native reader has cut them.
@@ -225,7 +228,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         if span is not None:
             layer["span"] = span
             if excerpts:
-                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure)
+                tall = getattr(packet, "_tall", False)
+                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, tall=tall)
                 stretch = packet["text"][start:end]
                 layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
                 layer["lead"] = len(names) + 1 if names else 0

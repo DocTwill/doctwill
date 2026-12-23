@@ -41,6 +41,21 @@ const STACK: usize = 8 << 20;
 /// at once share them, as their own threads already use the machine.
 static HELPING: AtomicUsize = AtomicUsize::new(0);
 
+/// The processors that the process may use. Linux reads several small files to tell them, which takes
+/// longer than the start of a thread, and a file with pictures asks for each of its helpers. A process
+/// that is forked while another thread asks for the first time asks again: nobody waits here.
+fn cores() -> usize {
+    static CORES: AtomicUsize = AtomicUsize::new(0);
+    match CORES.load(Relaxed) {
+        0 => {
+            let cores = thread::available_parallelism().map_or(1, NonZero::get);
+            CORES.store(cores, Relaxed);
+            cores
+        }
+        cores => cores,
+    }
+}
+
 pub struct Helpers(pub usize);
 
 impl Helpers {
@@ -48,8 +63,7 @@ impl Helpers {
         if wanted == 0 {
             return Self(0);
         }
-        let cores = thread::available_parallelism().map_or(1, NonZero::get);
-        let most = wanted.min(cores.min(THREADS) - 1);
+        let most = wanted.min(cores().min(THREADS) - 1);
         let mut given = 0;
         let _ = HELPING.fetch_update(Relaxed, Relaxed, |busy| {
             given = most.min((THREADS - 1).saturating_sub(busy));

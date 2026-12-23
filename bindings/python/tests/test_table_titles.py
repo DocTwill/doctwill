@@ -320,6 +320,19 @@ def test_a_title_on_the_other_side_than_the_rest(tmp_path):
     assert titles(tmp_path, docx(*parts)) == {"Alba": NORTH, "Brest": SOUTH, "Corfu": WEST}
 
 
+def test_tables_and_titles_in_turn_say_the_side_themselves(tmp_path):
+    nets = [["Nets", "Ropes"], ["7", "9"]]
+    above, below = ["Table 4: Nets", nets, TEXT] * 3, [nets, "Table 4: Nets", TEXT] * 3
+    first, last = [ALBA, NORTH, BREST, SOUTH], [NORTH, ALBA, SOUTH, BREST]
+    found = {"Alba": NORTH, "Brest": SOUTH}
+    for rest, turns in ([], first), (above, first), (below, last):
+        assert titles(tmp_path, docx(*rest, *turns, WEST, CORFU, TEXT)) == {**found, "Corfu": WEST}
+        assert titles(tmp_path, docx(*rest, *turns, TEXT, TEXT, TEXT)) == found
+    # The last title may name the table behind the texts.
+    unsure = titles(tmp_path, docx(*above, *first, TEXT, TEXT, CORFU, TEXT))
+    assert unsure == {"Alba": None, "Brest": NORTH, "Corfu": None}
+
+
 def test_a_line_in_the_style_of_a_caption_takes_no_title_away(tmp_path):
     found = titles(tmp_path, docx(NORTH, ALBA, ("Conclusion", CAPTION), TEXT, SOUTH, BREST))
     assert found == {"Alba": NORTH, "Brest": SOUTH}

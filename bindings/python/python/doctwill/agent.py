@@ -823,7 +823,8 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
-            titled = any(self._tables[t]["titled"] for t in _table_numbers(chunk) if t < len(self._tables))
+            tables = [self._tables[t] for t in _table_numbers(chunk) if t < len(self._tables)]
+            titled, tall = (any(table[key] for table in tables) for key in ("titled", "tall"))
             if not chunk.places:
                 fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
             elif _fits({**item, "index_text": item["text"]}, max_size, measure):
@@ -837,7 +838,9 @@ class AgentDocument:
                 else:
                     packets = (packet,)
                 for ready in packets:
-                    ready = ChunkPacket(ready, text_budget, titled=titled, headings=self.graph._headings)
+                    ready = ChunkPacket(
+                        ready, text_budget, titled=titled, tall=tall, headings=self.graph._headings
+                    )
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):

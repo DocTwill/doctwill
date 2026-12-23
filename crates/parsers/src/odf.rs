@@ -3,8 +3,10 @@
 use super::{
     bands::{LINE, MAX_COLUMNS},
     media::Pictures,
+    picture_signs::{self, Sign},
     slide_feet::Feet,
     small_lists::{Inner, LONG},
+    without_text::{Shows, WithoutText},
 };
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
@@ -19,10 +21,18 @@ use std::ops::Range;
 
 mod level;
 mod lists;
+mod slides;
 mod split;
+mod unstyled;
 use lists::{Lists, Place};
+use unstyled::{Is, Shared};
 
 pub(super) type Element<'a> = Node<'a, 'a>;
+
+/// A map of styles, and a set of them. Every paragraph and every piece of text asks for its own, so
+/// the hash has to be a quick one.
+type Map<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+type Set<K> = HashSet<K, foldhash::fast::RandomState>;
 
 /// Documents nest far less than this. The readers below call themselves for each level.
 const NESTING: usize = 200;
@@ -48,6 +58,12 @@ pub(super) fn count(node: Element<'_>, key: &str) -> Result<usize> {
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| invalid("invalid OpenDocument repetition"))
+}
+
+/// The level of a heading, from 1.
+fn level_of(node: Element<'_>) -> u8 {
+    let level = attr(node, "outline-level").and_then(|level| level.parse().ok());
+    level.unwrap_or(1).clamp(1, 6)
 }
 
 /// Sections, fields and paragraphs can be hidden in the file itself, also by a condition.
@@ -79,6 +95,15 @@ fn description<'a>(node: Element<'a>) -> Option<&'a str> {
     }
     let text = node.text()?.trim();
     crate::office::pictures::written(text).then_some(text)
+}
+
+/// The family of the style that a drawing names.
+fn family(node: Element<'_>) -> &'static str {
+    let named = node.attributes().find(|a| a.name() == "style-name");
+    match named.and_then(|named| named.namespace()) {
+        Some(space) if space.contains("presentation") => "presentation",
+        _ => "graphic",
+    }
 }
 
 /// Whether an element is or holds a picture.
@@ -308,6 +333,11 @@ fn signs(style: Element<'_>) -> Signs<'_> {
     signs
 }
 
+/// Whether letters of this weight are bold.
+fn heavy(weight: &str) -> bool {
+    weight == "bold" || weight.parse().is_ok_and(|weight: u16| weight >= 600)
+}
+
 /// Fills in what the signs leave open.
 fn complete<'a>(signs: &mut Signs<'a>, with: Signs<'a>) {
     for (sign, other) in signs.iter_mut().zip(with) {
@@ -331,33 +361,38 @@ struct Style<'a> {
     list: Option<&'a str>,
 }
 
+/// What styles say, by their family, their name and what somebody asked for.
+type Said<'a> = HashMap<(&'a str, &'a str, &'a str), Option<&'a str>>;
+
 /// What the styles say about hidden and bold text, by style family and name.
 #[derive(Default)]
 pub(super) struct Styles<'a> {
-    hidden: HashSet<(&'a str, &'a str)>,
-    bold: HashSet<(&'a str, &'a str)>,
-    all: HashMap<(&'a str, &'a str), Style<'a>>,
+    hidden: Set<(&'a str, &'a str)>,
+    bold: Set<(&'a str, &'a str)>,
+    all: Map<(&'a str, &'a str), Style<'a>>,
     /// How the styles look that were asked for, with what their parents say
-    signs: RefCell<HashMap<(&'a str, &'a str), Signs<'a>>>,
+    signs: RefCell<Map<(&'a str, &'a str), Signs<'a>>>,
+    /// What the styles say under a name, each with its parents, as far as somebody has asked
+    said: RefCell<Said<'a>>,
     /// Text styles that say where their text stands: raised, lowered, or on the line.
-    scripts: HashMap<&'a str, Option<Script>>,
+    scripts: Map<&'a str, Option<Script>>,
     /// Cell styles that show nothing at all on a protected sheet.
-    secret: HashSet<&'a str>,
+    secret: Set<&'a str>,
     /// Whether the cells of a style have a line at the left and at the right, if one of them is there.
-    sides: HashMap<&'a str, (bool, bool)>,
+    sides: Map<&'a str, (bool, bool)>,
     /// The heights of rows and the widths of columns below `bands::LINE`, in points.
-    sizes: HashMap<(&'a str, &'a str), f32>,
+    sizes: Map<(&'a str, &'a str), f32>,
     /// The data styles, and those of the cell styles.
-    patterns: HashMap<&'a str, Pattern<'a>>,
-    data: HashMap<&'a str, &'a str>,
+    patterns: Map<&'a str, Pattern<'a>>,
+    data: Map<&'a str, &'a str>,
     /// Layers of drawings that do not show (`draw:display="none"`)
-    layers: HashSet<&'a str>,
+    layers: Set<&'a str>,
     /// The width of the columns of a style, and their share of the table. 0 where it gives none
-    widths: HashMap<&'a str, [f32; 2]>,
+    widths: Map<&'a str, [f32; 2]>,
     /// Graphic styles whose `fo:clip` crops their picture.
-    cropped: HashSet<&'a str>,
+    cropped: Set<&'a str>,
     /// Graphic styles whose `fo:clip` explicitly leaves their picture uncropped.
-    uncropped: HashSet<&'a str>,
+    uncropped: Set<&'a str>,
     /// Whether a `<style:default-style>` for graphic/presentation crops pictures by default.
     default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
@@ -368,7 +403,7 @@ pub(super) struct Styles<'a> {
     pub formulas: Option<&'a HashMap<String, String>>,
     lists: Lists<'a>,
     /// Paragraph styles that belong to no list. A heading of one has no number.
-    unlisted: HashSet<&'a str>,
+    unlisted: Set<&'a str>,
     notes: std::cell::RefCell<Notes>,
     /// Paragraphs and stretches of text that do not show.
     pub concealed: std::cell::Cell<usize>,
@@ -696,7 +731,7 @@ fn push_link(out: &mut String, label: &str, target: &str) {
 
 impl<'a> Styles<'a> {
     pub fn new(content: Element<'a>, common: Option<Element<'a>>) -> Self {
-        let mut all: HashMap<_, Style<'a>> = HashMap::new();
+        let mut all: Map<_, Style<'a>> = Map::default();
         let mut styles = Self::default();
         // Common styles have names of their own. The automatic ones beside them belong to masters.
         for (root, group) in [
@@ -775,8 +810,7 @@ impl<'a> Styles<'a> {
                             None
                         }
                         "text-properties" => {
-                            own.bold = attr(set, "font-weight")
-                                .map(|v| v == "bold" || v.parse().is_ok_and(|n: u16| n >= 600));
+                            own.bold = attr(set, "font-weight").map(heavy);
                             own.script = attr(set, "text-position").map(script);
                             attr(set, "display").map(|v| v == "none")
                         }
@@ -924,9 +958,10 @@ impl<'a> Styles<'a> {
 
     /// How the style of an element looks, with what its parents say.
     fn signs(&self, family: &'static str, node: Element<'a>) -> Signs<'a> {
-        let Some(name) = attr(node, "style-name") else {
-            return Signs::default();
-        };
+        attr(node, "style-name").map_or_else(Signs::default, |name| self.looks(family, name))
+    }
+
+    fn looks(&self, family: &'static str, name: &'a str) -> Signs<'a> {
         if let Some(found) = self.signs.borrow().get(&(family, name)) {
             return *found;
         }
@@ -939,6 +974,35 @@ impl<'a> Styles<'a> {
             next = style.parent;
         }
         self.signs.borrow_mut().insert((family, name), found);
+        found
+    }
+
+    /// How the text of a drawing looks where it does not say so itself.
+    fn drawn(&self, node: Element<'a>) -> Signs<'a> {
+        let own = attr(node, "text-style-name");
+        let mut signs = own.map_or_else(Signs::default, |name| self.looks("paragraph", name));
+        complete(&mut signs, self.signs(family(node), node));
+        signs
+    }
+
+    /// What the style of an element says under a name, or one of its parents.
+    fn says(&self, family: &'static str, node: Element<'a>, key: &'static str) -> Option<&'a str> {
+        let name = attr(node, "style-name")?;
+        if let Some(found) = self.said.borrow().get(&(family, name, key)) {
+            return *found;
+        }
+        let (mut found, mut next) = (None, Some(name));
+        for _ in 0..32 {
+            let Some(style) = next.and_then(|name| self.all.get(&(family, name))) else {
+                break;
+            };
+            found = style.node.children().find_map(|set| attr(set, key));
+            if found.is_some() {
+                break;
+            }
+            next = style.parent;
+        }
+        self.said.borrow_mut().insert((family, name, key), found);
         found
     }
 
@@ -1041,7 +1105,10 @@ impl<'a> Styles<'a> {
                     line.push(' ', spaces.min(SPACES));
                 }
                 "tab" | "tab-stop" => line.push('\t', 1),
-                "line-break" => line.push('\n', 1),
+                "line-break" => {
+                    line.turn(None);
+                    line.push('\n', 1);
+                }
                 "note" if worded(child) => {
                     let mark = format!("[^{}]", self.notes.borrow_mut().label(child));
                     line.turn(None);
@@ -1701,14 +1768,21 @@ pub(super) fn parse(
         masters: HashMap::new(),
         pages: HashMap::new(),
         decls: HashMap::new(),
+        layouts: HashMap::new(),
         feet: Feet::default(),
         slide: 0,
+        scenes: HashMap::new(),
+        read: Default::default(),
+        signs: Default::default(),
+        bare: 0,
+        silent: WithoutText::default(),
         element: 0,
         margin: None,
         cut_hrefs,
         above: None,
         later: Vec::new(),
         note: None,
+        known: Map::default(),
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
@@ -1731,6 +1805,19 @@ pub(super) fn parse(
             {
                 if let Some(name) = page.parent().and_then(|style| attr(style, "name")) {
                     reader.pages.insert(name, page);
+                }
+            }
+            for layout in shared
+                .descendants()
+                .filter(|n| tag(*n) == "page-layout-properties")
+            {
+                let length = |key| attr(layout, key).and_then(points).map(f64::from);
+                if let Some(name) = layout.parent().and_then(|layout| attr(layout, "name"))
+                    && let (Some(width), Some(height)) =
+                        (length("page-width"), length("page-height"))
+                    && width.min(height) > 0.0
+                {
+                    reader.layouts.insert(name, [width, height]);
                 }
             }
         }
@@ -1756,6 +1843,16 @@ pub(super) fn parse(
                 }
             }
         }
+        if !reader.styles.pictures {
+            let pages = body.descendants().filter(|n| tag(*n) == "page");
+            let mut scenes = HashMap::new();
+            let pictures = pages.map(|page| {
+                let scene = (!reader.skips(page)).then(|| reader.scene(page))?;
+                Some(scenes.entry(page.id()).or_insert(scene).pictures())
+            });
+            reader.signs = picture_signs::Signs::new(pictures);
+            reader.scenes = scenes;
+        }
     }
     let (odt_masters, mut margin_styles) =
         if let Some(shared) = shared_tree.filter(|_| format == Format::Odt) {
@@ -1774,6 +1871,13 @@ pub(super) fn parse(
     let mut seen_margins: HashSet<String> = HashSet::new();
     if let Some(ms) = margin_styles.as_mut() {
         reader.emit_odt_margins(out, ms, &odt_masters, true, &mut seen_margins)?;
+    }
+    if format == Format::Odt {
+        let shared = match shared_tree {
+            Some(tree) => Shared::Read(tree.root_element()),
+            None => Shared::Written(common),
+        };
+        reader.known = unstyled::find(body, &reader.styles, shared);
     }
     for node in body.children() {
         reader.block(out, node, 0)?;
@@ -1795,7 +1899,9 @@ pub(super) fn parse(
             .set(reader.styles.unseen.get().saturating_add(ms.unseen.get()));
     }
     if reader.slide > 0 {
+        out.unsign();
         out.field("slide_count", reader.slide);
+        (reader.silent).report(out, "in", "slide", !reader.styles.pictures);
     }
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         crate::media::drawn_report(out, pictures.session);
@@ -1889,8 +1995,17 @@ struct Reader<'a, 's, 'v, 'p> {
     masters: HashMap<&'a str, Element<'a>>,
     pages: HashMap<&'a str, Element<'a>>,
     decls: HashMap<(&'static str, &'a str), &'a str>,
+    /// The width and the height of the pages of a layout, in points
+    layouts: HashMap<&'a str, [f64; 2]>,
     feet: Feet,
     slide: usize,
+    /// The slides that are still to come, how the one in hand is read, and the pictures of all of them
+    scenes: HashMap<NodeId, slides::Scene<'a>>,
+    read: slides::Slide<'a>,
+    signs: picture_signs::Signs,
+    /// How many of these have a sign and no words, and the slides that say nothing
+    bare: usize,
+    silent: WithoutText,
     element: usize,
     margin: Option<Source>,
     cut_hrefs: HashSet<String>,
@@ -1900,6 +2015,8 @@ struct Reader<'a, 's, 'v, 'p> {
     later: Vec<Element<'a>>,
     /// The label of a note whose first paragraph comes next
     note: Option<String>,
+    /// The paragraphs of the body that are something else than the file says
+    known: Map<NodeId, Is<'a>>,
 }
 
 /// The labels of notes. The file holds the mark that it shows for each of them.
@@ -2104,12 +2221,58 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 }
                 return Ok(());
             }
+            "frame" if self.slide > 0 && !self.styles.pictures && slides::pictured(node) => {
+                return self.photo(out, node, depth);
+            }
             _ => (),
         }
-        for child in node.children().filter(|n| n.is_element()) {
+        for child in self.read.parts(node) {
             self.block(out, child, depth + 1)?;
         }
         Ok(())
+    }
+
+    /// A picture of a slide: its sign, and the words of a drawing that says them itself.
+    fn photo(&mut self, out: &mut Builder, frame: Element<'a>, depth: usize) -> Result<()> {
+        let mut words: Vec<&str> = frame.children().filter_map(description).collect();
+        words.dedup();
+        let words = (!words.is_empty()).then(|| words.join(". "));
+        let id = Some(frame.id().get());
+        let sign = (self.signs).of(self.slide - 1, id, words.as_deref());
+        let source = self.source(out);
+        let start = out.doc.blocks.len();
+        if let Some(words) = &words {
+            out.picture(words, &breaks(words), source.clone())?;
+        }
+        let own = out.doc.blocks.len();
+        for child in frame.children().filter(|n| n.is_element()) {
+            if description(child).is_none() {
+                self.block(out, child, depth + 1)?;
+            }
+        }
+        if sign == Sign::Place && words.is_none() && out.doc.blocks.len() == own {
+            out.picture("", "", source)?;
+            self.bare += 1;
+        }
+        if sign == Sign::Said {
+            // The words of a logo say nothing about a second slide.
+            let words = words.unwrap_or_default();
+            self.feet.again(self.slide, "picture", &words, start..own);
+        }
+        Ok(())
+    }
+
+    /// What stands where on a slide. Its size stands in the layout of its master.
+    fn scene(&self, page: Element<'a>) -> slides::Scene<'a> {
+        let master = attr(page, "master-page-name").and_then(|name| self.masters.get(name));
+        let layout = master.and_then(|master| attr(*master, "page-layout-name"));
+        let size = layout.and_then(|name| self.layouts.get(name)).copied();
+        slides::Scene::new(page, &self.styles, size)
+    }
+
+    /// Whether a slide does not show.
+    fn skips(&self, page: Element<'a>) -> bool {
+        attr(page, "visibility") == Some("hidden") || self.styles.hides("drawing-page", page)
     }
 
     /// One slide: its title, the rest of its frames, and what stands at its edge.
@@ -2122,71 +2285,79 @@ impl<'a> Reader<'a, '_, '_, '_> {
         if !self.comments {
             crate::visibility::left_out(out, "comments", comments(node));
         }
-        if attr(node, "visibility") == Some("hidden") || self.styles.hides("drawing-page", node) {
+        if self.skips(node) {
             crate::visibility::left_out(out, "slides", 1);
             return Ok(());
         }
         if self.markers {
             out.mark("slide", self.slide);
         }
-        let title = self.title(out, node, depth)?;
-        let parts = node.children().filter(|n| n.is_element());
-        for child in parts.filter(|n| title != Some(*n) && !is_foot(*n)) {
-            self.block(out, child, depth + 1)?;
+        let told = |own: &Self, out: &Builder| out.doc.blocks.len() - own.bare - own.feet.blocks;
+        let before = told(self, out);
+        let scene = self.scenes.remove(&node.id());
+        let scene = scene.unwrap_or_else(|| self.scene(node));
+        self.read = slides::Slide::new(node, &scene, &self.styles);
+        for child in self.read.parts(node) {
+            if !is_foot(child) {
+                self.block(out, child, depth + 1)?;
+            }
         }
+        self.entitle(out, depth)?;
+        // The feet can come from the master, whose elements have numbers of their own.
+        let pictures = std::mem::take(&mut self.read).pictures;
         self.feet(out, node, depth + 1)?;
         if let Some(pictures) = &mut self.pictures {
             pictures.session.read_media(out, self.slide)?;
         }
+        // A slide that says only what the feet of others say has no text of its own.
+        if told(self, out) == before {
+            let ground = self.styles.says("drawing-page", node, "fill");
+            let shows = match pictures || ground == Some("bitmap") {
+                true => Shows::Pictures,
+                false => Shows::NoPicture,
+            };
+            self.silent.add(self.slide, shows);
+        }
         Ok(())
     }
 
-    /// The title of a slide heads it, wherever the file has it, as in PowerPoint files. Returns the
-    /// frame that is read with it.
-    fn title(
+    /// A paragraph of the title, which takes so many of its lines. The rest is text.
+    fn headline(
         &mut self,
         out: &mut Builder,
-        page: Element<'a>,
+        text: &str,
+        many: usize,
+        label: Option<&str>,
+        aside: Vec<Element<'a>>,
         depth: usize,
-    ) -> Result<Option<Element<'a>>> {
-        let titled = |n: &Element<'a>| {
-            tag(*n) == "frame"
-                && attr(*n, "class") == Some("title")
-                && !self.styles.gone(*n)
-                && worded(*n)
-        };
-        let Some(frame) = page.children().find(titled) else {
-            return Ok(None);
-        };
-        let (mut lines, mut aside) = (Vec::new(), Vec::new());
-        for child in frame.children().filter(|n| n.is_element()) {
-            match tag(child) {
-                "text-box" => self.styles.placed_lines(
-                    child,
-                    None,
-                    &mut lines,
-                    &mut aside,
-                    depth + 1,
-                    true,
-                )?,
-                _ => aside.push(child),
-            }
+    ) -> Result<()> {
+        let end = text.match_indices('\n').nth(many - 1);
+        let (own, below) = text.split_at(end.map_or(text.len(), |end| end.0));
+        let label = label.filter(|label| *label != "-");
+        self.read.say(label.unwrap_or_default(), own, aside);
+        if self.read.headed() {
+            self.entitle(out, depth)?;
         }
-        // Old files keep a title in a list.
-        let lines = lines.iter().flat_map(|line| line.split('\n'));
-        let words: Vec<_> = lines
-            .map(|line| line.strip_prefix("- ").unwrap_or(line).trim())
-            .filter(|line| !line.is_empty())
-            .collect();
+        let below = below.trim();
+        if !below.is_empty() {
+            let source = self.source(out);
+            out.prose(&breaks(below), Kind::Text, source, None)?;
+        }
+        Ok(())
+    }
+
+    /// Write the title of the slide, all lines of which have come, and then what stands apart from them.
+    fn entitle(&mut self, out: &mut Builder, depth: usize) -> Result<()> {
+        let (words, aside) = self.read.title();
         if !words.is_empty() {
             let source = self.source(out);
-            let text = marks::own("## ") + &words.join(" ");
+            let text = marks::own("## ") + &words;
             out.prose(&text, Kind::Heading, source, Some(2))?;
         }
         for node in aside {
             self.block(out, node, depth + 1)?;
         }
-        Ok(Some(frame))
+        Ok(())
     }
 
     /// A picture, by the part of the package that holds it or written in.
@@ -2250,13 +2421,38 @@ impl<'a> Reader<'a, '_, '_, '_> {
         if self.margin.is_some() && is_page_number_line(node) {
             return Ok(());
         }
+        // A head or a foot can stand in another file, with the same numbers for its paragraphs.
+        let known = match self.margin {
+            None => self.known.remove(&node.id()),
+            Some(_) => None,
+        };
+        if matches!(known, Some(Is::GoesOn)) {
+            // It was written with the heading above it. Its list still counts it.
+            self.styles.label(node, place);
+            return Ok(());
+        }
         let mut aside = Vec::new();
-        let line = self.styles.paragraph(node, &mut aside, depth, true)?;
+        let mut line = self.styles.paragraph(node, &mut aside, depth, true)?;
         let label = (!line.hidden)
             .then(|| self.styles.label(node, place))
             .flatten();
+        let mut level = (tag(node) == "h" && self.margin.is_none()).then(|| level_of(node));
+        match known {
+            Some(Is::Heading(own, next)) => {
+                level = Some(own);
+                for node in next {
+                    let next = self.styles.paragraph(node, &mut aside, depth, true)?;
+                    line.text.push('\n');
+                    line.text.push_str(&next.text);
+                }
+            }
+            Some(_) => level = None,
+            None => {}
+        }
         let text = line.text.trim();
-        let heading = tag(node) == "h" && self.margin.is_none();
+        if let Some(many) = self.read.heads(node) {
+            return self.headline(out, &line.text, many, label.as_deref(), aside, depth);
+        }
         match place {
             _ if text.is_empty() => (),
             _ if self.note.is_some() => {
@@ -2266,28 +2462,24 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 let source = self.source(out);
                 out.prose(&text, Kind::Text, source, None)?;
             }
-            Some(place) if !heading => self.entry(out, place, label.as_deref(), text)?,
-            _ if heading => {
-                let source = self.source(out);
-                let level = attr(node, "outline-level")
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(1)
-                    .clamp(1, 6);
-                let text = text.replace('\n', " ");
-                let label = label.filter(|label| label != "-");
-                let label = label.map_or(String::new(), |label| format!("{label} "));
-                let hashes = "#".repeat(level as usize) + " ";
-                let text = marks::own(&hashes) + &marks::own(&label) + &text;
-                out.prose(&text, Kind::Heading, source, Some(level))?;
-            }
+            Some(place) if level.is_none() => self.entry(out, place, label.as_deref(), text)?,
             _ => {
                 let source = self.source(out);
-                let kind = if self.margin.is_none() && line.is_caption() {
-                    Kind::Caption
+                let body = self.margin.is_none();
+                let shown = label.filter(|label| level.map_or(body, |_| label != "-"));
+                let label = shown.map_or(String::new(), |label| marks::own(&format!("{label} ")));
+                if let Some(level) = level {
+                    let hashes = "#".repeat(level as usize) + " ";
+                    let text = marks::own(&hashes) + &label + &text.replace('\n', " ");
+                    out.prose(&text, Kind::Heading, source, Some(level))?;
                 } else {
-                    Kind::Text
-                };
-                out.prose(&breaks(text), kind, source, None)?;
+                    let kind = if self.margin.is_none() && line.is_caption() {
+                        Kind::Caption
+                    } else {
+                        Kind::Text
+                    };
+                    out.prose(&(label + &breaks(text)), kind, source, None)?;
+                }
             }
         }
         for node in aside {

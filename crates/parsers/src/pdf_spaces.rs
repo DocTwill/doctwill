@@ -28,6 +28,7 @@
 //! drawn digit by digit is still one number, and scripts that write no spaces
 //! between their words get none.
 use super::pdf_signs::{Text, lines, spaced};
+use doctwill_core::letters::Letter;
 use doctwill_pdf::layout::{TextChar, TextSpan};
 use doctwill_pdf::{NumberMap, PdfDocument};
 use memchr::memmem;
@@ -457,7 +458,7 @@ impl Page {
             glyph = place
                 .map(|(x, width)| (x + width, font_size))
                 .filter(|g| g.0.is_finite());
-            if !c.is_alphanumeric() {
+            if !c.is_letter_or_digit() {
                 last = None;
                 if let Some(from) = spaced_from.as_mut() {
                     from.2 = c.is_whitespace();
@@ -550,9 +551,7 @@ impl Page {
                 if gap > CUT {
                     self.cuts.push(at);
                 } else if em > 0. && gap.is_finite() {
-                    let open = (before.is_alphabetic() || c.is_alphabetic())
-                        && spaced(before)
-                        && spaced(c);
+                    let open = (before.is_letter() || c.is_letter()) && spaced(before) && spaced(c);
                     found.moves.push((at, gap, open));
                 }
             } else if let Some(p) = spaced_after_punct.take() {
@@ -567,7 +566,7 @@ impl Page {
                 if em > 0. && gap > CUT {
                     self.cuts.push(at);
                 } else {
-                    let open = (before_alnum.is_alphabetic() || c.is_alphabetic())
+                    let open = (before_alnum.is_letter() || c.is_letter())
                         && spaced(before_alnum)
                         && spaced(c);
                     if closes_word(p) && em > 0. && gap.is_finite() {
@@ -1064,7 +1063,7 @@ mod tests {
             let mut run = run(50., y, text, &[]);
             let (mut at, mut k) = (50., 0);
             let chars: Vec<char> = text.chars().collect();
-            for word in chars.chunk_by(|a, b| a.is_alphabetic() && b.is_alphabetic()) {
+            for word in chars.chunk_by(|a, b| a.is_letter() && b.is_letter()) {
                 let used: f32 = word.iter().copied().map(width).sum();
                 let gap = cell.map_or(0., |cell| cell - used / word.len() as f32);
                 for &c in word {
