@@ -696,7 +696,7 @@ pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
     let longest = places.iter().map(|(_, title)| length(title)).max()?;
     let small = |title: &str| {
         let words = title.trim_start_matches(|c: char| !c.is_alphanumeric());
-        words.starts_with(char::is_lowercase)
+        words.starts_with(char::is_lowercase) && !marked(words)
     };
     // The number stands beside the first line of a title, where the lines below it go on.
     let first = places.windows(2).any(|pair| {
@@ -810,6 +810,18 @@ fn counted(word: &str) -> bool {
         && !signs.as_str().contains(['/', '-', '–'])
 }
 
+/// Whether a text begins with the letter or the small Roman number of an entry, "a) The Mill" or
+/// "iv. The Oven": that is no small first letter of a line that goes on.
+fn marked(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or("");
+    let mark = word.trim_start_matches('(').strip_suffix([')', '.']);
+    mark.is_some_and(|mark| {
+        let mut signs = mark.chars();
+        let letter = signs.next().is_some_and(char::is_alphabetic) && signs.next().is_none();
+        letter || !mark.is_empty() && mark.chars().all(|c| "ivxl".contains(c))
+    })
+}
+
 /// Whether a line ends within its title: in a comma, a dash or a word of a few small letters.
 fn breaks_off(line: &str, letters: usize) -> bool {
     let line = line.trim_end_matches(|c: char| c.is_whitespace() || c == '*');
@@ -901,7 +913,8 @@ impl<'r, 'a> Listing<'r, 'a> {
     fn small(&self, i: usize) -> bool {
         let text = self.lines[i].words[0].text();
         let word = text.split_whitespace().next().unwrap_or("");
-        word.starts_with(char::is_lowercase) || word.starts_with('(') && !word.contains(')')
+        word.starts_with(char::is_lowercase) && !marked(word)
+            || word.starts_with('(') && !word.contains(')')
     }
 
     /// How far a line stands below the one before it.
@@ -1184,6 +1197,27 @@ mod tests {
             "I/2 : The Mill by the River\t3",
             "I/3 : **The Flood**\t**9**",
             "II/1 : Repairs in the Winter\t12",
+        ];
+        assert_eq!(lines, want);
+    }
+
+    #[test]
+    fn the_letter_of_an_entry_begins_no_line_that_goes_on() {
+        let lines = written_out(&[
+            &["1. The Mill by the River", "12"],
+            &["a) The flood of", ""],
+            &["the winter", "12"],
+            &["b) The repairs", "13"],
+            &["(c) The oven, the barn", ""],
+            &["and the bridge", "16"],
+            &["iv. The second wheel", "18"],
+        ]);
+        let want = [
+            "1. The Mill by the River\t12",
+            "a) The flood of the winter\t12",
+            "b) The repairs\t13",
+            "(c) The oven, the barn and the bridge\t16",
+            "iv. The second wheel\t18",
         ];
         assert_eq!(lines, want);
     }

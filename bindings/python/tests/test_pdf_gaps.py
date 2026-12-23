@@ -282,6 +282,15 @@ def test_titles_go_on_below_their_numbers_where_small_letters_show_it(tmp_path):
     assert blocks(doctwill.load(tmp_path / "a.pdf"))[1:] == want
 
 
+def test_the_letter_of_an_entry_begins_no_line_that_goes_on(tmp_path):
+    """Titles with the letters a), b) and c) stand below one with its number, and have their own."""
+    titles = ["1. The Mill by the River", "a) The Flood of the Winter,", "the Ice and the Dam"]
+    titles += ["b) The Repairs", "c) The Oven and", "the Barn", "d) The Second Wheel"]
+    doc = draw(tmp_path, rows(titles, [12, "", 12, 13, "", 16, 18]), "Contents", pages=30)
+    joined = [titles[0], " ".join(titles[1:3]), titles[3], " ".join(titles[4:6]), titles[6]]
+    assert blocks(doc)[1:] == lines(joined, [12, 12, 13, 16, 18])
+
+
 def test_titles_below_each_other_that_lead_to_no_number_stay_apart(tmp_path):
     """The widest of them has no room for the first word of the next one, and is no beginning of it."""
     parts = ["Boxes for the Shutters of Old Houses", "Boxes for New Ones", "Frames"]
