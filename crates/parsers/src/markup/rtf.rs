@@ -7,6 +7,7 @@ use crate::services::Session;
 use doctwill_core::{
     Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
 };
+use doctwill_renderers::shows;
 use std::{collections::HashSet, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
 use text::{Font, Look, Run, charset, decode, prose, sign, target, words, words_of};
@@ -332,6 +333,9 @@ struct Reader<'a> {
     fields: Vec<Field>,
     links: Vec<String>,
     flows: Vec<Flow>,
+    /// Whether the text of a paragraph stands in the middle, or at the right. Only the look of cells
+    /// needs it, so it is not part of the state that each group copies.
+    aligned: (bool, bool),
     /// Settings of the next cell, and the shape of rows at each depth.
     edge: Edge,
     shapes: Vec<Rc<Shape>>,
@@ -411,6 +415,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         fields: vec![],
         links: vec![],
         flows: vec![Flow::default()],
+        aligned: (false, false),
         edge: Edge::default(),
         shapes: vec![Rc::default(); MAX_TABLES + 1],
         marked: false,
@@ -583,6 +588,20 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         out.finish_prose(start, &text, kind, source, level)?;
     }
     Ok(())
+}
+
+/// Whether a word says what nothing here reads: the borders, widths and margins of cells, the fonts of
+/// other scripts, languages, editing sessions. In files from Word these are two of three words, so
+/// their first letters tell them before they are compared with all others.
+fn idle(word: &str) -> bool {
+    match word.as_bytes() {
+        [b'b', b'r', b'd', b'r', ..] | [b'l', b'a', b'n', b'g', ..] => true,
+        [b'c', b'l', b'b' | b'f' | b'p' | b't' | b'w', ..] | [b'c', b'l', b'v', b'e', ..] => true,
+        _ => matches!(
+            word,
+            "fcs" | "af" | "afs" | "ltrch" | "rtlch" | "insrsid" | "charrsid"
+        ),
+    }
 }
 
 impl Reader<'_> {
@@ -1260,7 +1279,7 @@ impl Reader<'_> {
             }
             self.enter(Part::RecoveredTable);
         }
-        if self.destination(word) {
+        if !starred && idle(word) || self.destination(word) {
             return Ok(());
         }
         if self.state.place == Place::Styles && word == "cs" {
@@ -1425,6 +1444,7 @@ impl Reader<'_> {
         match word {
             "pard" => {
                 self.state.paragraph = Paragraph::default();
+                self.aligned = (false, false);
                 if self.state.char_hidden.is_none() {
                     self.state.look.hidden = self.hidden_styles.contains(&(false, 0));
                 }
@@ -1489,6 +1509,11 @@ impl Reader<'_> {
                 }
                 self.edge = Edge::default();
             }
+            "ql" | "qj" => self.aligned = (false, false),
+            "qc" => self.aligned = (true, false),
+            "qr" => self.aligned = (false, true),
+            "clcbpat" => self.edge.fill[0] = value,
+            "clshdng" => self.edge.fill[1] = value,
             _ => {}
         }
         Ok(())
@@ -2054,7 +2079,15 @@ impl Reader<'_> {
             while flow.tables.len() < depth {
                 flow.tables.push(Table::default());
             }
-            let cell = &mut flow.tables[depth - 1].cell;
+            let table = &mut flow.tables[depth - 1];
+            if table.asks()
+                && let Some(Run { look, .. }) = runs.iter().find(|run| shows(&run.text))
+            {
+                let (middle, right) = self.aligned;
+                let text = [look.bold, look.italic, middle, right];
+                table.cell.look = Some((text, [0; 2]));
+            }
+            let cell = &mut table.cell;
             let mut lines = vec![text];
             let mut pictures = Vec::new();
             for block in frames {

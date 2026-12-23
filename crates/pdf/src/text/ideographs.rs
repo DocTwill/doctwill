@@ -18,6 +18,9 @@ const EVENLY: f32 = 3.0;
 const ALIKE: f32 = 2.0 / 3.0;
 /// What a full line can leave free beyond the room of the letter that comes next.
 const SPARE: f32 = 0.5;
+/// Blanks and marks of Markdown that may stand between a letter and the end of its text. A file
+/// can write millions of them, and the text of a line is asked again for each run behind it.
+const LOOK: usize = 64;
 
 /// Characters and signs of Chinese and Japanese text.
 pub(crate) fn ideographic(c: char) -> bool {
@@ -256,7 +259,7 @@ pub(crate) fn needed(text: &str) -> f32 {
 /// Whether a text that ends a line goes on in the next one without a blank. The
 /// page does not show a blank there that the file writes.
 pub fn line_runs_on(line: &str, next: &str) -> bool {
-    ends(line) && next.chars().find(ink).is_some_and(ideographic) && !numbered(line, next)
+    ends(line) && first(next.chars()).is_some_and(ideographic) && !numbered(line, next)
 }
 
 /// Whether a line begins with the number of an item, as `（２）` or `三、` does: a
@@ -266,7 +269,7 @@ pub fn numbered(line: &str, next: &str) -> bool {
         matches!(c, '0'..='9' | '０'..='９')
             || "〇一二三四五六七八九十百壹貳參肆伍陸柒捌玖拾".contains(*c)
     };
-    let mut chars = next.chars().filter(ink).peekable();
+    let mut chars = next.chars().take(LOOK).filter(ink).peekable();
     let bracket = chars.next_if(|c| matches!(c, '（' | '〔')).is_some();
     let mut digits = 0;
     while digits < 4 && chars.next_if(numeral).is_some() {
@@ -276,7 +279,7 @@ pub fn numbered(line: &str, next: &str) -> bool {
         Some('）' | '〕') => bracket,
         Some('、' | '．') => {
             let amount = chars.peek().is_some_and(numeral);
-            !bracket && !amount && !line.chars().rev().find(ink).is_some_and(|c| numeral(&c))
+            !bracket && !amount && !first(line.chars().rev()).is_some_and(|c| numeral(&c))
         }
         _ => false,
     };
@@ -285,10 +288,34 @@ pub fn numbered(line: &str, next: &str) -> bool {
 
 /// Whether the last character of a text is one of these scripts.
 pub(crate) fn ends(text: &str) -> bool {
-    text.chars().rev().find(ink).is_some_and(ideographic)
+    first(text.chars().rev()).is_some_and(ideographic)
+}
+
+/// The first character that is no blank and no mark of Markdown, if it stands near.
+fn first(chars: impl Iterator<Item = char>) -> Option<char> {
+    chars.take(LOOK).find(ink)
 }
 
 /// Whether a character is no blank and no mark of Markdown.
 fn ink(c: &char) -> bool {
     !matches!(c, '*' | '_') && !c.is_whitespace()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page can write rows of "_" without end, and each run behind them asks for the text before.
+    #[test]
+    fn the_look_back_over_marks_has_a_limit() {
+        for (marks, seen) in [(1, true), (LOOK - 1, true), (LOOK, false)] {
+            for mark in ["*", "_", " "] {
+                let line = format!("中{}", mark.repeat(marks));
+                assert_eq!(ends(&line), seen, "{marks} of {mark:?}");
+                assert_eq!(line_runs_on(&line, "文"), seen, "{marks} of {mark:?}");
+                let next = format!("{}文", mark.repeat(marks));
+                assert_eq!(line_runs_on("中", &next), seen, "{marks} of {mark:?}");
+            }
+        }
+    }
 }

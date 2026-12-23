@@ -436,7 +436,7 @@ def test_a_table_in_a_cell_says_the_raised_names_around_it(tmp_path):
     def held(town):
         return table(["Good", "Load"], *([f"{town} {good}", 7] for good in ("fish", "ore")))
 
-    names = [tagged(name) for name in ("Port", "Site", "Load, 10^3^ t")]
+    names = [f"<b>{tagged(name)}</b>" for name in ("Port", "Site", "Load, 10^3^ t")]
     rows = [[tagged("Hof^a^"), tagged("CO~2~"), held("Hof")], [tagged("Pier 10^2^"), "Quay", held("Ulm")]]
     path = tmp_path / "a.html"
     path.write_text(f"<html><body>{table(names, *rows)}</body></html>")
