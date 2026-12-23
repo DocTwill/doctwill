@@ -777,7 +777,7 @@ fn chapter(text: &str) -> Option<&str> {
     let digits = number.len() <= 3 && number.iter().all(u8::is_ascii_digit);
     let roman = number.iter().all(|b| b"IVX".contains(b));
     let letter = matches!(number, [b'A'..=b'Z']);
-    let known = names_part(word) && !number.is_empty() && (digits || roman || letter);
+    let known = parts::names(word) && !number.is_empty() && (digits || roman || letter);
     known.then_some(rest.trim_start())
 }
 

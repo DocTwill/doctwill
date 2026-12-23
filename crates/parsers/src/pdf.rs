@@ -1888,7 +1888,9 @@ fn write<'p>(
                         &mut desk,
                         &mut boxes,
                     )?;
-                } else if let Some(texts) = outside::read(pdf, i, &spans, &areas, &first, &desk) {
+                } else if let Some(texts) =
+                    outside::read(pdf, i, &spans, &areas, &first, &desk, notes)
+                {
                     converted.push(page);
                     let merged = merged::Tables::of(pdf, i);
                     let place = (page, height);

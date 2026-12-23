@@ -4,7 +4,11 @@
 //! painting has no order, each run around the tables was a block of its own: every line of a paragraph,
 //! and every word of a line that is set wide. The first view reads what stands outside the tables as it
 //! reads a page without any.
-use super::{Desk, Positions, clean_key, compose::displayed, links, paint, row_order};
+use super::{
+    Desk, Positions, clean_key,
+    compose::{Links, displayed},
+    links, paint, row_order,
+};
 use crate::pdf_numbers::Values;
 use doctwill_core::quietly;
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
@@ -32,6 +36,7 @@ pub(super) fn read(
     areas: &[Rect],
     texts: &[String],
     desk: &Desk,
+    notes: &links::Annotations,
 ) -> Option<(Vec<TextSpan>, Vec<Piece>)> {
     // Running heads and page numbers are no part of the paragraphs beside them.
     let lines: Vec<(Rect, bool)> = desk.lines().collect();
@@ -61,7 +66,7 @@ pub(super) fn read(
         }
     }
     let spans = rest;
-    let view = in_rows(&spans, &view).unwrap_or(view);
+    let view = in_rows(&spans, &view, || notes.links(pdf, page)).unwrap_or(view);
     let view = crate::pdf_signs::restore(&spans, &view).unwrap_or(view);
     let view = crate::pdf_spaces::restore(pdf, page, &spans, &view).unwrap_or(view);
     let view = unlabelled(&view).unwrap_or(view);
@@ -159,9 +164,9 @@ fn between(above: &Rect, table: &Rect, below: &Rect) -> bool {
 
 /// The view with the rows of its values in order. A reading by lines that falls into more pieces than the
 /// view tears its paragraphs.
-fn in_rows(spans: &[TextSpan], view: &str) -> Option<String> {
+fn in_rows(spans: &[TextSpan], view: &str, links: impl FnOnce() -> Links) -> Option<String> {
     let values = Values::positioned(spans, None);
-    let rows = row_order::recover(spans, view, &values, || None)?;
+    let rows = row_order::recover(spans, view, &values, || None, links)?;
     let pieces = |text: &str| text.matches("\n\n").count();
     (pieces(&rows) <= pieces(view)).then_some(rows)
 }

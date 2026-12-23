@@ -199,7 +199,9 @@ def test_the_line_below_a_long_first_row_is_no_unit(tmp_path, above):
 
 def test_no_unit_begins_with_the_line_below_a_long_first_row(tmp_path):
     cells = f"<td>{'river stone copper quiet harbour ' * 60}</td><td>{'slate peat ' * 60}</td>"
-    rows = "".join(f"<tr><td>{word} kept in the yard</td><td>{word} by the lane</td></tr>" for word in ("hay", "oats"))
+    rows = "".join(
+        f"<tr><td>{word} kept in the yard</td><td>{word} by the lane</td></tr>" for word in ("hay", "oats")
+    )
     (tmp_path / "a.html").write_text(f"<h1>Yard</h1><p>Goods</p><table><tr>{cells}</tr>{rows}</table>")
     assert doctwill.load(tmp_path / "a.html").tables[0]["header_rows"] == []
     (item,) = doctwill.ingest(tmp_path / "a.html")
