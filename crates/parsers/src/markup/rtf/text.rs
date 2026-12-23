@@ -308,7 +308,12 @@ pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<Stri
 fn marked(runs: &[Run], links: &[String], room: usize, emphasis: bool) -> Option<String> {
     let mut parts = Vec::with_capacity(runs.len());
     let (mut at, mut size) = (0, 0);
-    for group in runs.chunk_by(|one, two| one.look.link == two.look.link) {
+    // Programs cut a link in pieces, also in the middle of a word.
+    let address = |run: &Run| run.look.link.and_then(|link| links.get(link));
+    let same = |one: &Run, two: &Run| {
+        one.look.link == two.look.link || address(one).is_some() && address(one) == address(two)
+    };
+    for group in runs.chunk_by(same) {
         let from = parts.len();
         for (i, run) in group.iter().enumerate() {
             size += run.text.len();

@@ -1201,6 +1201,23 @@ pub fn trim(text: &str) -> &str {
     text
 }
 
+/// Takes the end of a link to `address` away that stands right before `at`, so that the words behind it
+/// belong to that link, if `more` says so of what stands before that end. Tells whether it did.
+pub fn rejoin(text: &mut String, at: usize, address: &str, more: impl Fn(&str) -> bool) -> bool {
+    let Some((words, mark)) = last(&text[..at]) else {
+        return false;
+    };
+    let own = mark
+        .strip_prefix("](")
+        .and_then(|own| own.strip_suffix(')'));
+    let same = own == Some(address) && more(words);
+    if same {
+        let place = words.len();
+        text.replace_range(place..at, "");
+    }
+    same
+}
+
 /// The mark that a text ends with, and what stands before it.
 fn last(text: &str) -> Option<(&str, &str)> {
     let [.., 0xef, 0xb7, sign @ 0x92..=0x97] = text.as_bytes() else {
@@ -1211,6 +1228,11 @@ fn last(text: &str) -> Option<(&str, &str)> {
         Some((tag, _)) => Some((words, tag)),
         None => words.rsplit_once(OPEN).filter(|_| text.ends_with(CLOSE)),
     }
+}
+
+/// The mark of the writer that a text begins with
+pub fn leading(text: &str) -> Option<&str> {
+    first(text).map(|(mark, _)| mark)
 }
 
 /// The mark that a text begins with, and what stands behind it.
