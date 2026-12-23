@@ -5,6 +5,7 @@ mod gdi;
 mod identify;
 mod legacy;
 mod modern;
+mod opaque;
 mod patches;
 pub(crate) mod png;
 mod svg;
@@ -12,6 +13,7 @@ mod tiff;
 mod vector;
 pub(crate) use gdi::Words;
 pub(crate) use identify::identify;
+pub(crate) use opaque::opaque;
 
 use crate::{picture::check, route};
 use doctwill_core::{Error, Format, Limits, Result, invalid, quietly};

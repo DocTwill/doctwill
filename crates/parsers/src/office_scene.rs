@@ -469,18 +469,7 @@ impl Shared {
         if pictures::pixels(&bytes).is_none_or(|pixels| pixels > SCREEN) {
             alone.get_or_insert_with(|| lock(&self.large));
         }
-        let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
-        let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
-        // The points are looked at where they are. A copy of them can be larger than the file.
-        use image::DynamicImage::*;
-        let open = match &page.image {
-            ImageLumaA8(image) => image.pixels().any(|point| point[1] < u8::MAX),
-            ImageRgba8(image) => image.pixels().any(|point| point[3] < u8::MAX),
-            ImageLumaA16(image) => image.pixels().any(|point| point[1] < u16::MAX),
-            ImageRgba16(image) => image.pixels().any(|point| point[3] < u16::MAX),
-            other => other.color().has_alpha(),
-        };
-        Some((!open, pixels))
+        pictures::opaque(&bytes, &self.limits)
     }
 
     /// The placeholders of a layout or a master. `above` is the kind of the part that they take their
