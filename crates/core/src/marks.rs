@@ -331,17 +331,17 @@ impl Page<'_> {
         let (indent, columns) = blanks(&self.text[line.clone()]);
         let at = line.start + indent;
         let text = self.text[at..line.end].trim_end();
-        let Some(&sign) = text.as_bytes().first().filter(|sign| sign.is_ascii()) else {
+        let Some(&sign) = text.as_bytes().first() else {
             return;
         };
-        if self.owned(at).is_some() {
-            return;
-        }
         if columns > 3 {
             if !first {
                 return;
             }
             self.edits.push((line.start, indent));
+        }
+        if !sign.is_ascii() || self.owned(at).is_some() {
+            return;
         }
         let run = text.bytes().take_while(|b| *b == sign).count();
         let rest = &text[run..];
@@ -1534,6 +1534,7 @@ mod tests {
             ("    far in", "far in"),
             ("one\n    far in", "one\n    far in"),
             ("one\n\n    far in", "one\n\nfar in"),
+            ("    вдали", "вдали"),
         ] {
             assert_eq!(lines(text), markdown);
         }
@@ -1599,6 +1600,7 @@ mod tests {
             ("{~~}~x{~~} y", r"~~\~x~~ y"),
             ("one ` and {`` a`b ``}", r"one \` and `` a`b ``"),
             ("{- }5 °C", "- 5 °C"),
+            ("{- }    {**}one{**}", "- **one**"),
             ("{- }- 5 °C", r"- \- 5 °C"),
             ("{## }C #", r"## C \#"),
             ("{## }# 5", "## # 5"),
