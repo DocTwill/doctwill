@@ -1800,7 +1800,9 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
         return None;
     }
     let point = number.trim_end().ends_with(['.', ')']);
-    let light = whole && (part || point) || chapter(number).is_some_and(str::is_empty);
+    let light = whole && (part || point)
+        || chapter(number).is_some_and(str::is_empty)
+        || leads(number.trim_end()) && bold.starts_with("**");
     let text = if light { bold } else { text };
     let marked = text.contains("**") && text.split("**").step_by(2).all(|t| letters(t) == 0);
     // "**Molecular weight:** 313.4" is a value with its label.
@@ -1821,6 +1823,21 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
         return None;
     }
     Some((words, marked))
+}
+
+/// Whether signs in light type can stand before a bold title: "§", a letter or a Roman number, and one of the
+/// pictures that some fonts have for letters. A small letter can be the sign of an item.
+fn leads(signs: &str) -> bool {
+    let number = signs.trim_end_matches(['.', ')']);
+    let mut letters = number.chars();
+    let letter = letters.next().is_some_and(char::is_uppercase) && letters.next().is_none();
+    let picture = |c: char| {
+        matches!(c, '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}')
+            || ('\u{1f000}'..='\u{1faff}').contains(&c)
+    };
+    letter || roman(number) || matches!(signs, "§" | "§§" | "※") || {
+        (1..=2).contains(&signs.chars().count()) && signs.chars().all(picture)
+    }
 }
 
 /// The words of a short title with a number without the full stop behind them: "5.3 Duties of the captain.",
