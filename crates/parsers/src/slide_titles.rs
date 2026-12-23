@@ -12,7 +12,7 @@ const ROWS: f64 = 5.0;
 const TOP: f64 = 0.5;
 /// How many times larger than all that follows in the same text its first lines are if they alone are the
 /// title.
-const ABOVE: f64 = 1.15;
+pub(crate) const ABOVE: f64 = 1.15;
 /// How many times larger than all other letters those of a title are that has other text above it.
 const FAR: f64 = 1.5;
 /// How far a text may reach into the one below it, as a share of the height.
@@ -84,6 +84,8 @@ impl Hand {
     pub fn say(&mut self, words: &str, size: i32, bold: bool) {
         if !words.trim().is_empty() {
             self.size = self.size.max(Some(size));
+        }
+        if words.contains(char::is_alphanumeric) {
             self.end = (size, bold);
         }
         self.line.text.push_str(words);
@@ -261,7 +263,7 @@ fn point(text: &str) -> bool {
         })
 }
 
-fn larger(size: u32, other: u32, times: f64) -> bool {
+pub(crate) fn larger(size: u32, other: u32, times: f64) -> bool {
     f64::from(size) >= f64::from(other) * times
 }
 
@@ -272,7 +274,7 @@ fn share([a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4]) -> f64 {
 }
 
 /// Whether a text names a place on the web or a mailbox.
-fn address(text: &str) -> bool {
+pub(crate) fn address(text: &str) -> bool {
     let mailbox = |word: &str| {
         let parts = word.split_once('@');
         parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
@@ -286,7 +288,7 @@ fn sign(c: char) -> bool {
 }
 
 /// Whether a text has two letters in a row, or a sign of East Asia.
-fn letters(text: &str) -> bool {
+pub(crate) fn letters(text: &str) -> bool {
     let mut before = false;
     text.chars().any(|c| {
         let letter = c.is_alphabetic();
@@ -298,7 +300,7 @@ fn letters(text: &str) -> bool {
 }
 
 /// The words of a text. Two signs of East Asia count as one.
-fn words(text: &str) -> usize {
+pub(crate) fn words(text: &str) -> usize {
     let (mut words, mut signs, mut within) = (0, 0, false);
     for c in text.chars() {
         if sign(c) {

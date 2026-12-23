@@ -800,6 +800,7 @@ fn read(
         titles::raise(slide, section);
         bullets::apply(slide, section);
         bullets::diagrams(section, &mut ids);
+        crate::slide_heads::raise(&mut section.elements);
         origins.push(ids);
     }
     let mut shape_ids = Vec::new();

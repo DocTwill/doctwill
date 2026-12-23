@@ -553,7 +553,7 @@ impl Stage<'_> {
             thing.title = true;
         }
         let side = self.side();
-        let read = slide_order::order(&nodes, size, side, |at| things[at], |_| None);
+        let read = slide_order::order(&nodes, size, side, &[], |at| things[at], |_| None);
         let mut order = Vec::with_capacity(nodes.len());
         match read {
             Some(read) => follow(&read, None, &nodes, &mut order),

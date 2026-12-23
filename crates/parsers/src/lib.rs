@@ -129,6 +129,7 @@ mod services;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
+mod slide_heads;
 mod slide_order;
 mod slide_titles;
 mod small_lists;
