@@ -268,6 +268,20 @@ def test_titles_in_smaller_letters_have_the_level_of_their_bookmarks(tmp_path):
     )
 
 
+def test_chapters_with_sections_tell_the_level_more_than_those_without(tmp_path):
+    ends = ["Funding", "Thanks", "Competing interests", "Authors", "Data", "Terms"]
+    parts = [
+        ("Methods", 13, 0),
+        ("Study area", 11, 1),
+        ("Results", 13, 0),
+        ("Soil samples", 11, 1),
+        *((title, 9, 0) for title in ends),
+    ]
+    names = [title for title, *_ in parts]
+    path = chapters(tmp_path / "marks.pdf", parts)
+    assert levels(path) == list(zip(names, [1, 2, 1, 2, *[1] * 6], strict=True))
+
+
 def test_titles_that_look_alike_have_the_levels_of_their_bookmarks(tmp_path):
     parts = [("Methods", 11, 0), ("Study area", 11, 1), ("Results", 11, 0), ("Soil samples", 11, 1)]
     names = [title for title, *_ in parts]

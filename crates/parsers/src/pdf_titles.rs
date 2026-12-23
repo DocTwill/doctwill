@@ -1196,14 +1196,20 @@ impl Heads {
     }
 
     /// Follow the bookmarks: most headings of one depth have one level, and that is the level of the others
-    /// that stand below it. The titles behind the last chapter often have smaller letters. None goes down
-    /// by itself, as an outline can hang the first title under the one before it.
+    /// that stand below it. The titles behind the last chapter often have smaller letters, so that those
+    /// with others under them say more. None goes down by itself, as an outline can hang the first title
+    /// under the one before it.
     fn follow(&self, levels: &mut BTreeMap<usize, u8>) {
-        let mut depths: BTreeMap<usize, [usize; 7]> = BTreeMap::new();
-        for (block, depth) in &self.depths {
+        let mut depths: BTreeMap<usize, [[usize; 7]; 2]> = BTreeMap::new();
+        let mut next = 0;
+        for (block, depth) in self.depths.iter().rev() {
             let level = levels.get(block).or_else(|| self.given.get(block));
             if let Some(level) = level {
-                depths.entry(*depth).or_default()[usize::from(*level).min(6)] += 1;
+                let level = usize::from(*level).min(6);
+                let [all, above] = depths.entry(*depth).or_default();
+                all[level] += 1;
+                above[level] += usize::from(next > *depth);
+                next = *depth;
             }
         }
         let most = |levels: &[usize; 7]| {
@@ -1215,17 +1221,18 @@ impl Heads {
         };
         // The level of each depth, and whether its headings look like those of the depth above it.
         let mut steps: BTreeMap<usize, (u8, bool)> = BTreeMap::new();
-        let (mut last, mut above) = (0, 0);
-        for (depth, levels) in &depths {
-            let Some((level, count)) = most(levels) else {
+        let (mut last, mut high) = (0, 0);
+        for (depth, [all, above]) in &depths {
+            let chapters = most(above).filter(|(_, count)| *count >= LIKE);
+            let Some((level, count)) = chapters.or_else(|| most(all)) else {
                 return;
             };
             let alike = level <= last;
             // An outline can have an order of its own, where titles stand under those of a lower level.
-            if level < above || alike && count < LIKE {
+            if level < high || alike && count < LIKE {
                 return;
             }
-            above = level;
+            high = level;
             last = if alike { (last + 1).min(6) } else { level };
             steps.insert(*depth, (last, alike));
         }
