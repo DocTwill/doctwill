@@ -7,7 +7,7 @@
 use super::cff_encoding::{cff_table, parse_cff_gid_mapping};
 use super::cff_glyph::{CffPlaces, Draws};
 use super::font_dict::{standard_encoding_lookup, Encoding, FontInfo};
-use super::outline_edges::{Outlines, Path};
+use super::outline_edges::{self, Path};
 use super::program_names::glyph_names;
 use super::truetype_cmap::mac_roman_to_unicode;
 use crate::replacement::is_small;
@@ -339,7 +339,7 @@ impl FontInfo {
     fn ink_size(&self, glyph: u16) -> Option<[f32; 2]> {
         let data = self.embedded_font_data.as_deref()?;
         let unit = self.known_ink.program(data)?.unit();
-        let size = Outlines::new(data)?.size(glyph)?;
+        let size = outline_edges::size(data, glyph)?;
         Some(size.map(|side| side * unit))
     }
 
@@ -349,7 +349,7 @@ impl FontInfo {
         let data = self.embedded_font_data.as_deref()?;
         let glyph = self.glyph_for(code, width)?;
         let unit = self.known_ink.program(data)?.unit();
-        let mut path = Outlines::new(data)?.path(glyph)?;
+        let mut path = outline_edges::path(data, glyph)?;
         let points = path.iter_mut().flatten().flatten();
         points.for_each(|part| *part *= unit);
         Some(path)
