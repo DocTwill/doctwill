@@ -832,6 +832,26 @@ def test_the_cell_around_a_box_is_none(tmp_path):
     assert said_of(drawn(tmp_path / "cells.pdf", draw)) == "☐ Inspected ☐ Received ☐ Accepted"
 
 
+def test_boxes_with_a_white_ground_and_four_lines_can_stand_in_a_table(tmp_path):
+    """They have no words of their own, only the names of their columns far above them. The ground tells that they are boxes."""
+    draw = word(398, 720, "YES") + word(438, 720, "NO")
+    asked = (
+        "Have you served before?",
+        "Were you hurt then?",
+        "Do you get a pension?",
+        "Is a claim still open?",
+    )
+    for n, name in enumerate(asked):
+        y = 700 - 24 * n
+        draw += word(72, y, name)
+        for x in (400, 440):
+            draw += f"1 g {square(x, y - 1, 10, 'f')}0 g " + sided(x, y - 1)
+        draw += CROSS.format(x=403 + 40 * (n % 2), y=y + 2, r=407 + 40 * (n % 2), t=y + 6)
+    read = said_of(drawn(tmp_path / "ground.pdf", draw))
+    assert read.count("☒") == 4 and read.count("☐") == 4, read
+    assert "Have you served before? ☒ ☐" in read and "Were you hurt then? ☐ ☒" in read, read
+
+
 def test_an_icon_in_a_white_square_is_no_tick(tmp_path):
     icon = (
         "0.8 0.5 0.2 rg 60 690 300 24 re f 1 g "
