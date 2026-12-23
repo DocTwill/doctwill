@@ -25,6 +25,7 @@ mod paint;
 mod printed;
 mod stacked;
 
+pub(crate) use beside::letters;
 pub(crate) use grid::drop_frames;
 pub(crate) use paint::Space;
 
@@ -127,10 +128,11 @@ pub fn ends_in_box(line: &str) -> bool {
         && line.trim_end().ends_with([TICKED, EMPTY])
 }
 
-/// Whether a blank stands between two texts because one of them ends or begins with a box to tick. It
-/// is a word of its own, however near its label is.
-pub(crate) fn parted_by_box(before: &str, after: &str) -> bool {
-    let (Some(last), Some(next)) = (before.chars().next_back(), after.chars().next()) else {
+/// Whether a blank stands between two texts, the first of which ends with one character and the second
+/// begins with the other, because one of these is a box to tick. It is a word of its own, however near
+/// its label is.
+pub fn parted_by_box(last: Option<char>, next: Option<char>) -> bool {
+    let (Some(last), Some(next)) = (last, next) else {
         return false;
     };
     let closes = matches!(
@@ -769,7 +771,7 @@ impl PdfDocument {
     }
 
     /// Whether somebody wrote something into a field, chose an entry of it or ticked it.
-    fn is_filled(&self, widget: &Dict) -> bool {
+    pub(crate) fn is_filled(&self, widget: &Dict) -> bool {
         let entry = |key| self.resolve_inherited_field_object(widget, key);
         match entry("FT").as_ref().and_then(Object::as_name) {
             Some("Btn") => self.has_states(widget) && self.button_is_chosen(widget),
@@ -801,7 +803,7 @@ impl PdfDocument {
     }
 
     /// Whether a viewer makes the appearances of the fields anew from their values.
-    fn looks_are_stale(&self) -> bool {
+    pub(crate) fn looks_are_stale(&self) -> bool {
         let entry = |dict: &Object, key: &str| self.resolve_object(dict.as_dict()?.get(key)?).ok();
         let form = self
             .catalog()

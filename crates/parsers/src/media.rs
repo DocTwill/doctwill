@@ -54,7 +54,10 @@ fn process(
         return Ok(());
     }
     let index = out.doc.readings.len();
-    let pages = pictures::decode(bytes, &out.limits)?;
+    let pages = match pictures::decode(bytes, &out.limits) {
+        Err(error) if !standalone => return refused(out, session, &source, error),
+        pages => pages?,
+    };
     let (n, more) = (pages.len(), pages.more);
     let multiple = session.ocr() && (n > 1 || more);
     if multiple && standalone {
@@ -87,6 +90,7 @@ fn process(
             Err(err) if multiple => {
                 session.skipped_image(out, &place.source, format!("page {page}: {err}"))
             }
+            Err(err) if !standalone => return refused(out, session, &place.source, err),
             Err(err) => return Err(err),
         }
     }
@@ -116,8 +120,7 @@ pub(crate) fn pixels(
     image: DynamicImage,
 ) -> Result<()> {
     if let Err(error) = check_pixels(out, image.width(), image.height()) {
-        session.skipped_image(out, &source, error);
-        return Ok(());
+        return refused(out, session, &source, error);
     }
     present(
         out,
@@ -167,13 +170,20 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
                 .map_err(doctwill_core::invalid)?;
             data
         };
-        session.keep(out, &bytes, (w, h), place.source.clone())?;
+        if !session.keep(out, &bytes, (w, h), place.source.clone()) && !session.ocr() {
+            // A document stands without a picture. A file that is one does not.
+            let most = out.limits.max_media_bytes;
+            return match standalone {
+                true => Err(Error::Limit("max_media_bytes", most)),
+                false => Ok(()),
+            };
+        }
         if same {
             place.png = Some(bytes);
         }
     } else if !session.ocr() {
         // Standalone files still count as one picture without an export.
-        session.keep(out, &[], (w, h), place.source.clone())?;
+        session.keep(out, &[], (w, h), place.source.clone());
     }
     if !session.ocr() {
         if standalone || session.options.extract_images {
@@ -297,21 +307,37 @@ pub fn embedded(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
+    if session.full() {
+        return Ok(());
+    }
+    if crate::office::held::gave_way(bytes) {
+        let error = Error::Limit("max_archive_bytes", out.limits.max_archive_bytes);
+        return refused(out, session, &source, error);
+    }
     match process(out, session, source.clone(), bytes, false) {
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
-            Err(Error::Io(error))
-        }
-        Err(e @ Error::Limit(..)) if !session.ocr() => Err(e),
-        Err(error) if session.ocr() => {
-            session.skipped_image(out, &source, why(&error));
-            Ok(())
-        }
-        Err(error) => {
-            session.skipped_image(out, &source, error);
-            Ok(())
-        }
+        // The text has no room for the sign of a picture.
+        Err(error @ Error::Limit(..)) if !session.ocr() => Err(error),
+        Err(error) => refused(out, session, &source, error),
         Ok(()) => Ok(()),
     }
+}
+
+/// A picture of a document that cannot be read. The document stands without it.
+pub(crate) fn refused(
+    out: &mut Builder,
+    session: &mut Session,
+    source: &Source,
+    error: Error,
+) -> Result<()> {
+    match error {
+        Error::Io(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+            return Err(Error::Io(error));
+        }
+        error if session.ocr() => session.skipped_image(out, source, why(&error)),
+        Error::Limit(limit, most) => session.too_large(source, limit, most),
+        error => session.skipped_image(out, source, error),
+    }
+    Ok(())
 }
 
 /// What one picture part gave: its places in `readings` and in `images`.
@@ -342,8 +368,8 @@ impl Known {
     ) -> Result<()> {
         for first in self.images.clone() {
             let (w, h) = (out.doc.images[first].width, out.doc.images[first].height);
-            session.keep_again(out, first, source.clone())?;
-            if !session.ocr() {
+            let kept = session.keep_again(out, first, source.clone());
+            if kept && !session.ocr() {
                 let text = format!("[Image {w} × {h}]");
                 out.block(&text, Kind::Image, source.clone(), None)?;
             }
@@ -390,9 +416,13 @@ pub(crate) fn drawn(
     // one with words, and to find such a picture again, which then has as many bytes.
     let size = ahead.as_ref().map_or(bytes.len(), |ahead| ahead.size());
     let digest = || words.map_or_else(|| doctwill_core::sha256(bytes), |w| w.sha256.clone());
+    let dark = session.dark;
     let alike = session.drawn.get(&size);
-    let known = alike.map(|alike| (digest(), alike));
+    let known = alike.map(|alike| ((digest(), dark), alike));
     if let Some(&first) = known.as_ref().and_then(|(key, alike)| alike.get(key)) {
+        let Some(first) = first else {
+            return Ok(());
+        };
         let mut reading = out.doc.readings[first].clone();
         reading.source = source;
         reading.start_block = out.doc.blocks.len();
@@ -402,8 +432,7 @@ pub(crate) fn drawn(
         out.doc.readings.push(reading);
         return Ok(());
     }
-    let key = known.map(|(key, _)| key);
-    let dark = session.dark;
+    let key = known.map(|((key, _), _)| key);
     let stand = |crop| pictures::Stand { crop, dark };
     let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, stand(crop)) {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
@@ -425,6 +454,9 @@ pub(crate) fn drawn(
         return Ok(());
     }
     let key = key.unwrap_or_else(digest);
+    // Until its text is written it is one whose words are not told, wherever it stands again.
+    let alike = session.drawn.entry(size).or_default();
+    alike.insert((key.clone(), dark), None);
     // A picture that the file draws at no size gives no text at all, and one that it crops
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
@@ -518,7 +550,9 @@ pub(crate) fn drawn(
         reason: None,
     });
     let alike = session.drawn.entry(size).or_default();
-    alike.insert(key, index);
+    // Told once is told for every ground.
+    alike.insert((key.clone(), !dark), Some(index));
+    alike.insert((key, dark), Some(index));
     Ok(())
 }
 
@@ -658,6 +692,9 @@ fn recorded(out: &mut Builder, doc: &Document, mut table: Table, source: &Source
 fn why(error: &Error) -> String {
     match error {
         Error::Invalid(reason) | Error::Unsupported(reason) => reason.clone(),
+        Error::Limit(name @ "max_archive_bytes", limit) => {
+            format!("the pictures are larger than {name} ({limit}) allows")
+        }
         Error::Limit(name, limit) => format!("it is larger than {name} ({limit}) allows"),
         other => other.to_string(),
     }

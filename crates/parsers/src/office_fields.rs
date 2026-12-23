@@ -8,6 +8,8 @@ use memchr::memmem;
 use std::ops::Range;
 
 const MAX_DEPTH: usize = 32;
+/// How many brackets without an end are looked for in one code. Each look goes on to the end of it.
+const MAX_OPEN: usize = 64;
 
 /// The edits that take out what stands in the code of the fields of a DOCX part. A field in the code
 /// of another one has a result there, which Word does not show either: `{ IF { MERGEFIELD State } =
@@ -174,6 +176,18 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
     }
 }
 
+/// The same for a code that holds fields and is given with the text that they show. The first of them
+/// stands at `field`.
+pub(crate) fn format_outer_field(code: &str, field: usize) -> Option<String> {
+    let word = code.split_whitespace().next()?;
+    if !is_button(word) {
+        return format_visible_field(code, true);
+    }
+    // The target of a button is no text, wherever it comes from.
+    let text = code.get(button_text(code.as_bytes(), field)?..)?;
+    (!text.trim().is_empty()).then(|| text.to_owned())
+}
+
 fn is_button(word: &str) -> bool {
     ["MACROBUTTON", "GOTOBUTTON"]
         .iter()
@@ -275,6 +289,10 @@ fn has_utf16le_keyword(bytes: &[u8]) -> bool {
 fn parse_macrobutton(rest: &str) -> Option<String> {
     let bytes = rest.as_bytes();
     let mut i = 0;
+    // A button without a target
+    if bytes.first() == Some(&b'\\') {
+        return None;
+    }
     if bytes.first() == Some(&b'"') {
         i += 1;
         while i < bytes.len() {
@@ -321,6 +339,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
     }
     let mut out = String::new();
     let mut pos = 0;
+    let mut open = 0;
     let bytes = input.as_bytes();
     while pos < bytes.len() {
         if bytes[pos] == b'\\' && pos + 1 < bytes.len() {
@@ -340,7 +359,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                     pos += 2;
                     skip_letter_subswitches(bytes, &mut pos);
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         if args.len() == 2 {
                             if let (Some(rt_raw), None) =
@@ -369,7 +388,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                 b'f' | b'F' => {
                     pos += 2;
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         if args.len() == 2 {
                             let num = parse_eq(args[0], unicode, depth + 1);
@@ -394,7 +413,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                 b'r' | b'R' => {
                     pos += 2;
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         if args.len() == 2 {
                             let deg = parse_eq(args[0], unicode, depth + 1);
@@ -444,7 +463,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                         }
                     }
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         let joined: String = args
                             .iter()
@@ -499,7 +518,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                         }
                     }
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let body = parse_eq(inner, unicode, depth + 1);
                         out.push(left);
                         out.push_str(body.trim());
@@ -537,7 +556,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                         }
                     }
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         out.push_str(sym);
                         if let Some(lo) = args.first() {
@@ -569,7 +588,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                     pos += 2;
                     skip_letter_subswitches(bytes, &mut pos);
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let sep = if kind == b'l' { ", " } else { " " };
                         let parts: Vec<String> = split_args(inner)
                             .into_iter()
@@ -655,7 +674,7 @@ fn ruby_shift_inner(raw: &str) -> Option<&str> {
     skip_ws(bytes, &mut pos);
     skip_signed_int(bytes, &mut pos);
     skip_ws(bytes, &mut pos);
-    let inner = take_parens(trimmed, &mut pos)?;
+    let inner = take_parens(trimmed, &mut pos, &mut 0)?;
     trimmed[pos..].trim().is_empty().then_some(inner)
 }
 
@@ -714,9 +733,10 @@ fn skip_letter_subswitches(bytes: &[u8], pos: &mut usize) {
     }
 }
 
-fn take_parens<'a>(input: &'a str, pos: &mut usize) -> Option<&'a str> {
+/// What stands in the bracket at `pos`, which moves behind it. `open` counts those that never end.
+fn take_parens<'a>(input: &'a str, pos: &mut usize, open: &mut usize) -> Option<&'a str> {
     let bytes = input.as_bytes();
-    if bytes.get(*pos) != Some(&b'(') {
+    if bytes.get(*pos) != Some(&b'(') || *open >= MAX_OPEN {
         return None;
     }
     let start = *pos + 1;
@@ -740,6 +760,7 @@ fn take_parens<'a>(input: &'a str, pos: &mut usize) -> Option<&'a str> {
             _ => i += 1,
         }
     }
+    *open += 1;
     None
 }
 
@@ -876,6 +897,14 @@ mod tests {
             }
         }
         assert!(found.iter().all(|&count| count > 2000), "{found:?}");
+    }
+
+    #[test]
+    fn a_code_of_brackets_without_an_end_takes_no_longer_than_its_length() {
+        let start = std::time::Instant::now();
+        let shown = format_visible_field(&format!("EQ {}", r"\o(".repeat(300_000)), true);
+        assert_eq!(shown.map(|shown| shown.len()), Some(300_000));
+        assert!(start.elapsed().as_secs() < 20);
     }
 
     #[test]

@@ -8,9 +8,16 @@ use crate::object::{Object, ObjectRef};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-/// A map by character codes or glyph numbers. It is asked for each glyph of a
-/// page, where the hash of the standard library costs more than all the rest.
-pub type NumberMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+/// A map with short keys that is asked for each word, run or glyph of a page,
+/// where the hash of the standard library costs more than all the rest. Its
+/// seed is another one in each process.
+pub type QuickMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+
+/// See [`QuickMap`].
+pub type QuickSet<K> = HashSet<K, foldhash::fast::RandomState>;
+
+/// A map by character codes or glyph numbers.
+pub type NumberMap<K, V> = QuickMap<K, V>;
 
 /// Extension trait for Mutex to recover from poisoned locks.
 ///

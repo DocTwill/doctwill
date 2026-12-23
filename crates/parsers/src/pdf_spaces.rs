@@ -243,8 +243,8 @@ fn runs(
     chars: Option<&[TextChar]>,
 ) -> Vec<Vec<Glyph>> {
     let usual = Usual::with(spans, chars);
-    let index: HashMap<*const TextSpan, usize> = if marks.is_empty() {
-        HashMap::new()
+    let index: NumberMap<*const TextSpan, usize> = if marks.is_empty() {
+        NumberMap::default()
     } else {
         spans
             .iter()

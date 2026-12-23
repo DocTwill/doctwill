@@ -1,9 +1,14 @@
 //! Text that Word 2, 6 and 95 do not show, and the styles of its paragraphs. The shared reader hands
 //! on the words of such files without a look at the formatting that hides or deletes them, or that
 //! makes them headings.
-use super::records::{
-    Fields, Props, Runs, State, Withheld, blank, long, piece_props, styles, take, uses, word,
+use super::{
+    records::{
+        Fields, Piece, Props, Runs, State, Withheld, blank, long, piece_props, styles, take, uses,
+        word,
+    },
+    turns::{Place, calm_places},
 };
+use doctwill_core::Result;
 
 /// Files of Word 6 and 95 for Windows, and of the same versions for the Macintosh.
 pub(super) fn wrote(magic: u16) -> bool {
@@ -32,10 +37,22 @@ pub(super) fn each<'a>(
             111..=113 if macintosh => 2,
             73 | 95 => 3,
             20 | 70 => 4,
+            // Those of the rows of tables
+            185 | 186 => 1,
+            182..=184 | 189 | 195 | 197 | 198 => 2,
+            192 | 194 | 196 | 200 => 4,
+            193 | 199 => 5,
+            187 => 12,
+            // The size counts its own second byte.
+            188 | 190 => take(&mut rest, 2)
+                .and_then(|n| word(n, 0)?.checked_sub(1))
+                .map_or(usize::MAX, usize::from),
             3 | 12 | 15 | 23 | 64 | 68 | 74 | 77 | 79 | 81 | 82 | 103 | 105 | 106 | 108 => {
                 take(&mut rest, 1).map_or(usize::MAX, |n| n[0].into())
             }
-            111..=116 | 120 => take(&mut rest, 1).map_or(usize::MAX, |n| n[0].into()),
+            111..=116 | 120 | 179 | 181 | 191 | 207 => {
+                take(&mut rest, 1).map_or(usize::MAX, |n| n[0].into())
+            }
             _ => usize::MAX,
         };
         let Some(value) = take(&mut rest, size) else {
@@ -95,8 +112,13 @@ const FLAT_PARAGRAPHS: Index = Index {
     ..PARAGRAPHS
 };
 
-/// The runs of characters or of paragraphs, from the pages that an index names.
-fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs> {
+/// The runs of characters or of paragraphs, from the pages that an index names: where each begins
+/// and ends, and what `read` makes of its record.
+fn listed<T: Default>(
+    doc: &[u8],
+    from: &Index,
+    read: impl Fn(&[u8]) -> T,
+) -> Option<Vec<(u32, u32, T)>> {
     let index = part(doc, from.pair)?;
     let listed = index.len().saturating_sub(4) / 6;
     // The index can name fewer pages than there are. The others follow the first one in order.
@@ -116,7 +138,7 @@ fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs>
         for i in 0..count {
             let (start, end) = (long(page, 4 * i)?, long(page, 4 * i + 4)?);
             let at = 2 * usize::from(*page.get(4 * (count + 1) + i * from.step)?);
-            let mut props = Props::default();
+            let mut props = T::default();
             if at != 0 {
                 let size = usize::from(page[at]) * from.unit;
                 props = read(page.get(at + 1..)?.get(..size)?);
@@ -124,7 +146,12 @@ fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs>
             runs.push((start, end, props));
         }
     }
-    runs.sort_by_key(|&(start, end, _)| (start, end));
+    runs.sort_by_key(|run| (run.0, run.1));
+    Some(runs)
+}
+
+fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs> {
+    let mut runs = listed(doc, from, read)?;
     runs.dedup_by(|next, last| {
         // Two runs of a damaged file cover the same text. It is hidden when one of them hides it.
         let shared = next.0 < last.1;
@@ -170,6 +197,32 @@ fn pieces(doc: &[u8], read: impl Fn(&[u8]) -> Props) -> Option<Vec<(usize, usize
     (0..count).map(piece).collect()
 }
 
+/// What `read` makes of the properties of each paragraph of a file of Word 6 or 95, in the order of
+/// the stream. It gets their list, and whether the file is one of the Macintosh.
+pub(super) fn paragraph_lists<T: Default>(
+    doc: &[u8],
+    read: impl Fn(&[u8], bool) -> T,
+) -> Option<Vec<(u32, u32, T)>> {
+    let macintosh = macintosh(doc)?;
+    listed(doc, &PARAGRAPHS, |record| {
+        read(record.get(2..).unwrap_or_default(), macintosh)
+    })
+}
+
+/// The pieces of the text of such a file, and how many characters its body has.
+pub(super) fn text(doc: &[u8]) -> Option<(Vec<Piece>, usize)> {
+    let width = width(doc)?;
+    let mut cp = 0_usize;
+    let mut piece = |(at, len, _): (usize, usize, Props)| {
+        let piece = Piece::new(cp, at, len, width);
+        cp = cp.checked_add(len)?;
+        Some(piece)
+    };
+    let pieces = pieces(doc, |_| Props::default())?;
+    let pieces = pieces.into_iter().map(&mut piece).collect::<Option<_>>()?;
+    Some((pieces, long(doc, 0x34)? as usize))
+}
+
 /// Shows the text of buttons and equations, which stands in the code of their fields. Gives whether
 /// something has changed.
 pub(super) fn expand(doc: &mut [u8]) -> bool {
@@ -209,6 +262,29 @@ pub(super) fn expand(doc: &mut [u8]) -> bool {
         }
     }
     fields.modified
+}
+
+/// Takes the fields out of a text that has too many of them for the shared reader, which knows no
+/// looks of letters here. Gives what there is to say then.
+pub(super) fn calm(doc: &mut [u8]) -> Result<Vec<String>> {
+    let Some((pieces, width)) = pieces(doc, |_| Props::default()).zip(width(doc)) else {
+        return Ok(Vec::new());
+    };
+    let places = pieces.into_iter().map(|(start, len, _)| Place {
+        at: start..start.saturating_add(len.saturating_mul(width)),
+        width,
+        plain: true,
+    });
+    let places: Vec<_> = places.collect();
+    // No character of a sound file is read twice.
+    let sum = places.iter().map(|place| place.at.len());
+    let shared = sum.fold(0, usize::saturating_add) > doc.len();
+    calm_places(doc, &[], places, shared, false)
+}
+
+/// Whether a file was written on a Macintosh, where some codes have values of another size.
+fn macintosh(doc: &[u8]) -> Option<bool> {
+    Some(matches!(word(doc, 0)?, 0xa697..=0xa699))
 }
 
 /// How many bytes a character takes.

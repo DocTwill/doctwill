@@ -2,12 +2,15 @@
 //! a column between any two places at which some row ends a cell, and hands on neither the places
 //! nor the fills. So the rows are read once more here, to join the edges that a person takes for
 //! one, and to tell a row of names on grey from the rows below it.
-use super::records::{self, Part, Text, each, long, part, word};
+use super::{
+    old,
+    records::{self, Part, Piece, Text, each, long, part, word},
+};
 use crate::office::columns;
 use office_oxide::{
     DocumentIR,
     cfb::CfbReader,
-    ir::{Element, Table},
+    ir::{Element, InlineContent, Table, TableCell},
 };
 use std::{io::Cursor, mem};
 
@@ -15,6 +18,8 @@ use std::{io::Cursor, mem};
 const NEAR: i32 = 4;
 /// It puts tables that lie deeper than this one into the last of these levels.
 const DEPTH: usize = 15;
+/// The most cells that it takes in a row of Word 6 and 95.
+const OLD_CELLS: usize = 63;
 
 type Colour = [u8; 3];
 
@@ -24,6 +29,9 @@ struct Shape {
     edges: Vec<i32>,
     down: Vec<u16>,
     fills: Vec<Option<Colour>>,
+    /// Whether a cell is one with that before it, for Word 6 and 95. Later versions take the edge
+    /// between them away.
+    joined: Vec<bool>,
 }
 
 const GOES_ON: u16 = 1;
@@ -44,6 +52,35 @@ impl Shape {
                 .filter_map(|cell| Some(word(cell, 0)? >> 5 & 3))
                 .collect(),
             fills: vec![],
+            joined: vec![],
+        })
+    }
+
+    /// The same of Word 6 and 95: ten bytes for each cell, which may be left out, and no cell that
+    /// goes on in the row below. The shared reader takes no more cells than a row of Word can have.
+    fn old(mut value: &[u8]) -> Option<Self> {
+        let count = usize::from(records::take(&mut value, 1)?[0]);
+        let edges = records::take(&mut value, 2 * (count + 1))?.as_chunks().0;
+        let cells = value.as_chunks::<10>().0;
+        let joined = |i: usize| i > 0 && cells.get(i).is_some_and(|cell| cell[0] & 2 != 0);
+        (1..=OLD_CELLS).contains(&count).then(|| Self {
+            edges: edges
+                .iter()
+                .map(|&at| i16::from_le_bytes(at).into())
+                .collect(),
+            down: vec![0; count],
+            fills: vec![],
+            joined: (0..count).map(joined).collect(),
+        })
+    }
+
+    /// The cells that a person sees, each by its number and with its left and right side.
+    fn cells(&self) -> impl Iterator<Item = (usize, [i32; 2])> {
+        let count = self.edges.len().saturating_sub(1);
+        let alone = |&i: &usize| !self.joined.get(i).is_some_and(|&joined| joined);
+        (0..count).filter(alone).map(move |i| {
+            let next = (i + 1..count).find(alone).unwrap_or(count);
+            (i, [self.edges[i], self.edges[next]])
         })
     }
 
@@ -152,6 +189,32 @@ impl End {
         self.depth = if inside { depth.clamp(1, DEPTH) } else { 0 };
         more
     }
+
+    /// The same from a list of Word 6 or 95, which knows no table in another one.
+    fn old(list: &[u8], macintosh: bool) -> Self {
+        let mut end = Self::default();
+        let (mut inside, mut changed) = (false, false);
+        old::each(list, macintosh, |code, value| match code {
+            24 => inside = value[0] & 1 != 0,
+            25 if value[0] & 1 != 0 => {
+                end.row.get_or_insert_default();
+            }
+            190 => end.row = Some(Shape::old(value).unwrap_or_default()),
+            191 => {
+                if let Some(row) = &mut end.row {
+                    row.fill(0, value.as_chunks().0.iter().map(old_shade));
+                }
+            }
+            // Cells that are put in, taken out, moved, merged or split behind the definition
+            194..=198 => changed = true,
+            _ => {}
+        });
+        if changed && let Some(row) = &mut end.row {
+            *row = Shape::default();
+        }
+        end.depth = usize::from(inside || end.row.is_some());
+        end
+    }
 }
 
 /// The ends of all paragraphs, in the order of the stream. `None` for a damaged file.
@@ -183,12 +246,28 @@ fn ends(doc: &[u8], table: &[u8], data: &[u8]) -> Option<Vec<End>> {
     Some(ends)
 }
 
+/// The same of a file of Word 6 or 95.
+fn old_ends(doc: &[u8]) -> Option<Vec<End>> {
+    let mut ends: Vec<End> = Vec::new();
+    for (start, end, paragraph) in old::paragraph_lists(doc, End::old)? {
+        if start >= end || ends.last().is_some_and(|last| last.end > start) {
+            return None;
+        }
+        ends.push(End {
+            start,
+            end,
+            ..paragraph
+        });
+    }
+    Some(ends)
+}
+
 /// The rows of a table, each with the tables that lie in its cells.
 type Rows<'a> = Vec<(&'a Shape, Vec<Inner<'a>>)>;
 struct Inner<'a>(Rows<'a>);
 
 /// Groups the rows of the body into tables, as the shared reader does.
-fn tables<'a>(ends: &'a [End], text: &Text, body: usize) -> Vec<Inner<'a>> {
+fn tables<'a>(ends: &'a [End], pieces: &[Piece], body: usize) -> Vec<Inner<'a>> {
     let mut tables = vec![];
     // The open tables from the outermost on: their rows, and the tables in the row to come.
     let mut open: Vec<(Rows<'a>, Vec<Inner<'a>>)> = vec![];
@@ -201,7 +280,7 @@ fn tables<'a>(ends: &'a [End], text: &Text, body: usize) -> Vec<Inner<'a>> {
         }
         open.resize_with(depth, Default::default);
     };
-    for piece in text.pieces.iter().take_while(|piece| piece.cp < body) {
+    for piece in pieces.iter().take_while(|piece| piece.cp < body) {
         let stop = piece.at + piece.len.min(body - piece.cp) * piece.width;
         let first = ends.partition_point(|end| end.end as usize <= piece.at);
         let here = ends[first..].iter();
@@ -216,6 +295,60 @@ fn tables<'a>(ends: &'a [End], text: &Text, body: usize) -> Vec<Inner<'a>> {
     tables
 }
 
+/// The places between which the shared reader counts a column.
+struct Grid(Vec<i32>);
+
+impl Grid {
+    fn new(rows: &Rows<'_>) -> Self {
+        let whole = rows.iter().filter(|(row, _)| row.whole());
+        let mut grid: Vec<i32> = whole
+            .flat_map(|(row, _)| row.edges.iter().copied())
+            .collect();
+        grid.sort_unstable();
+        grid.dedup_by(|next, first| *next - *first <= NEAR);
+        Self(grid)
+    }
+
+    /// How many columns a cell has between its sides.
+    fn wide(&self, [left, right]: [i32; 2]) -> usize {
+        let below = |edge: i32| self.0.partition_point(|&at| at < edge);
+        (below(right).saturating_sub(below(left))).max(1)
+    }
+}
+
+/// Makes one cell of those that a row of Word 6 or 95 merges. All but the first of them are empty. A
+/// row in which one is not stays as it is.
+fn join(table: &mut Table, rows: &Rows<'_>) {
+    if table.rows.len() != rows.len() || !rows.iter().any(|(row, _)| row.joined.contains(&true)) {
+        return;
+    }
+    let grid = Grid::new(rows);
+    for (row, (shape, _)) in table.rows.iter_mut().zip(rows) {
+        let mut cells = row.cells.iter().zip(&shape.joined);
+        if row.cells.len() != shape.joined.len()
+            || cells.any(|(cell, joined)| *joined && !empty(cell))
+        {
+            continue;
+        }
+        let mut joined = shape.joined.iter();
+        row.cells.retain(|_| joined.next() == Some(&false));
+        for (cell, (_, sides)) in row.cells.iter_mut().zip(shape.cells()) {
+            cell.col_span = grid.wide(sides) as u32;
+        }
+    }
+}
+
+fn empty(cell: &TableCell) -> bool {
+    cell.content.iter().all(|element| match element {
+        Element::Paragraph(paragraph) => paragraph.content.iter().all(|part| match part {
+            InlineContent::Text(text) => text.text.trim().is_empty(),
+            InlineContent::LineBreak => true,
+            _ => false,
+        }),
+        _ => false,
+    })
+}
+
 /// For the cells of each row where they begin and end, and the fill of each cell of the table.
 type Places = (Vec<Vec<Option<[f64; 2]>>>, Vec<Option<Colour>>);
 
@@ -224,21 +357,14 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Places> {
     if table.rows.len() != rows.len() {
         return None;
     }
-    let whole = rows.iter().filter(|(row, _)| row.whole());
-    let mut grid: Vec<i32> = whole
-        .flat_map(|(row, _)| row.edges.iter().copied())
-        .collect();
-    grid.sort_unstable();
-    grid.dedup_by(|next, first| *next - *first <= NEAR);
-    let below = |edge: i32| grid.partition_point(|&at| at < edge);
+    let grid = Grid::new(rows);
     let (mut places, mut fills) = (vec![], vec![]);
     // The merged cells that go on into the next row.
     let mut above: Vec<[i32; 2]> = vec![];
     for (row, (shape, _)) in table.rows.iter().zip(rows) {
         let (mut cells, mut here) = (row.cells.iter(), vec![]);
         let mut open = mem::take(&mut above).into_iter().peekable();
-        for (i, sides) in shape.edges.windows(2).enumerate() {
-            let (left, right) = (sides[0], sides[1]);
+        for (i, [left, right]) in shape.cells() {
             if left > right {
                 return None;
             }
@@ -252,12 +378,8 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Places> {
                     continue;
                 }
             }
-            let wide = if shape.whole() {
-                (below(right) - below(left)).max(1)
-            } else {
-                1
-            };
-            if cells.next()?.col_span as usize != wide {
+            let wide = shape.whole().then(|| grid.wide([left, right]));
+            if cells.next()?.col_span as usize != wide.unwrap_or(1) {
                 return None;
             }
             here.push(Some([left.into(), right.into()]));
@@ -282,6 +404,7 @@ fn inner(elements: &mut [Element]) -> impl Iterator<Item = &mut Table> {
 }
 
 fn settle(table: &mut Table, rows: &Rows<'_>) {
+    join(table, rows);
     if let Some((places, fills)) = places(table, rows) {
         let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
         cells
@@ -313,23 +436,29 @@ fn grid(table: &Table) -> bool {
     })
 }
 
-/// Gives the tables of the body the columns that a person sees, and their cells the fills.
-pub(super) fn level(ir: &mut DocumentIR, bytes: &[u8]) -> Option<()> {
+/// Gives the tables of the body the columns that a person sees, and their cells the fills. A row of
+/// Word 6 or 95 that stands alone can hold cells that are one, so all tables of such a file are looked at.
+pub(super) fn level(ir: &mut DocumentIR, bytes: &[u8], old: bool) -> Option<()> {
     let sections = ir.sections.iter_mut();
     let found: Vec<_> = sections.flat_map(|s| inner(&mut s.elements)).collect();
-    if !found.iter().any(|table| grid(table)) {
+    if found.is_empty() || !old && !found.iter().any(|table| grid(table)) {
         return None;
     }
     let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
     let doc = file.open_stream("WordDocument").ok()?;
-    if word(&doc, 0)? != 0xa5ec {
+    let (ends, pieces, body) = if old {
+        let (pieces, body) = old::text(&doc)?;
+        (old_ends(&doc)?, pieces, body)
+    } else if word(&doc, 0)? == 0xa5ec {
+        let table = file.open_stream(records::table_name(&doc)?).ok()?;
+        let data = file.open_stream("Data").unwrap_or_default();
+        let (_, body) = records::story(&doc, Part::Body)?;
+        let ends = ends(&doc, &table, &data)?;
+        (ends, Text::read(&doc, &table)?.pieces, body)
+    } else {
         return None;
-    }
-    let table = file.open_stream(records::table_name(&doc)?).ok()?;
-    let data = file.open_stream("Data").unwrap_or_default();
-    let ends = ends(&doc, &table, &data)?;
-    let (_, body) = records::story(&doc, Part::Body)?;
-    let tables = tables(&ends, &Text::read(&doc, &table)?, body);
+    };
+    let tables = tables(&ends, &pieces, body);
     if tables.len() == found.len() {
         for (table, Inner(rows)) in found.into_iter().zip(&tables) {
             settle(table, rows);

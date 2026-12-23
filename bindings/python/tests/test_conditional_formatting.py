@@ -1,5 +1,7 @@
 """Conditional formatting passages: highlights, thresholds, colors, and hidden-dependency redaction."""
 
+import zipfile
+
 import doctwill
 import pytest
 
@@ -91,3 +93,23 @@ def test_conditional_formatting_redacts_hidden_dependencies_and_hidden_targets(t
     assert len(cf) == 1
     assert "a value that the workbook hides" in cf[0]["text"]
     assert "a rule on hidden cells holds" in cf[0]["text"]
+
+
+def test_a_colour_of_other_signs_leaves_the_rule_without_a_colour(tmp_path):
+    """Six or eight bytes that are no plain letters ended the reading of the rules."""
+    path, odd = tmp_path / "cf.xlsx", tmp_path / "odd.xlsx"
+    with xlsxwriter.Workbook(path) as wb:
+        ws = wb.add_worksheet("Margins")
+        ws.write_column("A1", ["Margin", 0.12, 0.28])
+        alert = wb.add_format({"bg_color": "#FFC7CE", "bold": True})
+        ws.conditional_format("A2:A3", {"type": "cell", "criteria": "<", "value": 0.15, "format": alert})
+    for colour in ("日本", "FF日本", "a日b"):
+        with zipfile.ZipFile(path) as source, zipfile.ZipFile(odd, "w") as target:
+            for item in source.infolist():
+                text = source.read(item).decode()
+                target.writestr(item, text.replace('rgb="FFFFC7CE"', f'rgb="{colour}"'))
+        (doc,) = doctwill.ingest(odd)
+        assert (doc.status, doc.warnings) == ("ok", [])
+        (rule,) = [p for p in doc.chunks if p["kind"] == "rule"]
+        assert "A2:A3: bold text when below 0.15" in rule["text"]
+        assert "| 0.12 |" in doctwill.load(odd).content

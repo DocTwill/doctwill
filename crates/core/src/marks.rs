@@ -867,6 +867,70 @@ fn target(rest: &str) -> bool {
         }
 }
 
+/// A line of Markdown in which only the words of its links are left: `see [the list](address)` says
+/// `see the list`. A link without words keeps its address, which is all that it says.
+pub fn unlinked(line: &str) -> Cow<'_, str> {
+    if !line.contains("](") {
+        return line.into();
+    }
+    let bytes = line.as_bytes();
+    let (mut open, mut cuts) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 1,
+            b'[' => open.push(at),
+            b']' => {
+                if let Some(start) = open.pop()
+                    && !line[start + 1..at].trim().is_empty()
+                    && let Some(end) = line[at + 1..].strip_prefix('(').and_then(past)
+                {
+                    let picture = usize::from(start > 0 && bytes[start - 1] == b'!');
+                    cuts.push(start - picture..start + 1);
+                    cuts.push(at..at + 2 + end);
+                    at += 1 + end;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if cuts.is_empty() {
+        return line.into();
+    }
+    // A picture in a link is closed before it.
+    cuts.sort_unstable_by_key(|cut| cut.start);
+    let mut out = String::with_capacity(line.len());
+    let mut done = 0;
+    for cut in cuts {
+        out.push_str(&line[done..cut.start]);
+        done = cut.end;
+    }
+    out.push_str(&line[done..]);
+    out.into()
+}
+
+/// Where the closing bracket behind an address and its title ends. Words with blanks are no address,
+/// and what holds another link is none either.
+fn past(rest: &str) -> Option<usize> {
+    let (mut depth, mut quote, mut blank, mut last) = (0, None, false, b' ');
+    for (at, b) in rest.bytes().enumerate().take(2 * REACH) {
+        let before = std::mem::replace(&mut last, b);
+        match b {
+            _ if quote.is_some() => quote = quote.filter(|quote| *quote != b),
+            b'"' | b'\'' if blank => quote = Some(b),
+            b'(' if before == b']' => return None,
+            b'(' => depth += 1,
+            b')' if depth == 0 => return Some(at + 1),
+            b')' => depth -= 1,
+            b' ' => blank = true,
+            _ if blank => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether what follows `[label]:` makes it the address of a label. A reader then shows none of it.
 fn definition(rest: &str) -> bool {
     let rest = rest.trim_start_matches([' ', '\t', '\n']);
@@ -1332,12 +1396,50 @@ pub fn unmarked(field: &str) -> Cow<'_, str> {
 }
 
 /// The text where no tag can stand, such as the value of a cell: raised and lowered text has the form
-/// of [`scripts::plain`].
+/// of [`scripts::plain`], and of a link only its words are left.
 pub fn words(field: &str) -> Cow<'_, str> {
-    match unmarked(field) {
-        Cow::Borrowed(text) => scripts::plain(text),
-        Cow::Owned(text) => scripts::plain(&text).into_owned().into(),
+    if !marked(field) {
+        return scripts::plain(field);
     }
+    let text = wordy(field);
+    let text = unmarked(&text);
+    scripts::plain(&text).into_owned().into()
+}
+
+/// A text without the marks of its links. What stands around the description of a picture stays.
+fn wordy(field: &str) -> Cow<'_, str> {
+    if !field.contains("](") {
+        return field.into();
+    }
+    let bytes = field.as_bytes();
+    let mut out = String::with_capacity(field.len());
+    // Whether each mark that is open belongs to a link
+    let mut open = Vec::new();
+    let (mut done, mut at) = (0, 0);
+    while let Some(sign) = next(bytes, at) {
+        at = sign + OPEN.len_utf8();
+        if script(bytes, sign) {
+            continue;
+        }
+        let Some(end) = next(bytes, at) else {
+            break;
+        };
+        let mark = &field[at..end];
+        at = end + CLOSE.len_utf8();
+        let link = match mark {
+            "[" | "![" => {
+                open.push(mark == "[");
+                mark == "["
+            }
+            _ => mark.starts_with("](") && open.pop() == Some(true),
+        };
+        if link {
+            out.push_str(&field[done..sign]);
+            done = at;
+        }
+    }
+    out.push_str(&field[done..]);
+    out.into()
 }
 
 /// A text with its marks as they are written, and where they stand.
@@ -1649,6 +1751,36 @@ mod tests {
         ] {
             assert_eq!(escape(text, &own, Place::Lines).as_deref(), Some(markdown));
         }
+    }
+
+    #[test]
+    fn a_link_leaves_its_words() {
+        let link = |mark: &str, words: &str| own(mark) + words + &own("](https://example.org/a)");
+        for (field, plain) in [
+            (format!("see {}.", link("[", "the list")), "see the list."),
+            (
+                link("[", &link("![", "plan")),
+                "![plan](https://example.org/a)",
+            ),
+            (link("[", &(own("**") + "b" + &own("**"))), "**b**"),
+            ("typed [a](b)".into(), "typed [a](b)"),
+        ] {
+            assert_eq!(words(&field), plain);
+        }
+        for (line, bare) in [
+            (
+                "| a [b](c) d | [e [1]](f?g=(h) \"i j\") |",
+                "| a b d | e [1] |",
+            ),
+            ("[![plan](a.png)](b.html)", "plan"),
+            (r"\[a](b) [c\]](d) `[e](f)`", r"\[a](b) c\] `e`"),
+            ("[](a) [ ](b) [c](d e) [f](g", "[](a) [ ](b) [c](d e) [f](g"),
+            ("[a](b[c](d)", "[a](bc"),
+        ] {
+            assert_eq!(unlinked(line), bare, "{line}");
+        }
+        let many = "[a](".repeat(50_000);
+        assert_eq!(unlinked(&many), many);
     }
 
     #[test]
