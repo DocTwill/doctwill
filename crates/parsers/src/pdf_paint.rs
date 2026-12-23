@@ -542,16 +542,18 @@ fn widest(c: char) -> f32 {
     }
 }
 
-// Smaller than its neighbour, or a few digits of the same size off the line.
+// Smaller than its neighbour, or a few digits of the same size off the line, as in "[31]".
 const SMALL: f32 = 0.88;
 
 fn marked(b: &Bit, em: f32, rise: f32) -> bool {
+    let number = |text: &str| {
+        let inside = text.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+        let digits = inside.unwrap_or(text);
+        digits.len() <= 3 && digits.bytes().all(|c| c.is_ascii_digit())
+    };
     b.em < SMALL * em
         || b.span.text_rise.abs() >= 0.1
-        || rise.abs() >= 0.2
-            && b.em < 1.05 * em
-            && b.text.len() <= 3
-            && b.text.bytes().all(|c| c.is_ascii_digit())
+        || rise.abs() >= 0.2 && b.em < 1.05 * em && number(b.text)
 }
 
 // A producer can paint the scripts of a line before or after its text. The

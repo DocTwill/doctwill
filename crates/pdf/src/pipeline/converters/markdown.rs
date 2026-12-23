@@ -12,7 +12,7 @@ use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
 use doctwill_core::letters::Letter;
-use doctwill_core::titles::caption;
+use doctwill_core::titles::{caption, caption_number};
 use memchr::memmem;
 use regex::Regex;
 use std::borrow::Cow;
@@ -1444,6 +1444,15 @@ impl MarkdownOutputConverter {
             super::tagged::keep_line_ends(&mut sorted);
         }
         marks::lead(&mut sorted);
+        marks::follow(&mut sorted);
+        // Modified by DocTwill: a paragraph goes on at the head of the next column, whatever stands
+        // between the two on the page.
+        let artifacts = config.output.include_artifacts;
+        let owners = super::Owners::of(tables);
+        paragraphs::clear(&mut sorted, |s| {
+            let left_out = !artifacts && s.span.artifact_type.is_some();
+            (!left_out).then(|| owners.owner(&s.span).is_none())
+        });
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
@@ -1564,7 +1573,6 @@ impl MarkdownOutputConverter {
         let in_table: Vec<Option<usize>> = if tables.is_empty() {
             Vec::new()
         } else {
-            let owners = super::Owners::of(tables);
             sorted.iter().map(|s| owners.owner(&s.span)).collect()
         };
         let in_table = |idx: usize| in_table.get(idx).copied().flatten();
@@ -1998,8 +2006,9 @@ impl MarkdownOutputConverter {
             // Tagged <Lbl> spans often contain only the marker (`"1."`) without
             // trailing space, so accept standalone markers inside list roles.
             // Modified by DocTwill: a number behind other words of its line, as in a date, begins
-            // no item.
-            let span_is_ordered = (is_list_item_role || marks.begins(idx))
+            // no item, and neither does one that a sentence has at the begin of a line.
+            let in_sentence = places[idx].is_some_and(|place| place.in_sentence);
+            let span_is_ordered = (is_list_item_role || marks.begins(idx) && !in_sentence)
                 && Self::is_ordered_list_marker(span.span.text.trim_start()).is_some()
                 || (is_list_item_role
                     && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
@@ -2040,9 +2049,12 @@ impl MarkdownOutputConverter {
             }
 
             // Check for paragraph break or line break
+            // Modified by DocTwill: the number of a note can be raised in the letters of its text.
+            let note = places[idx].is_none() && marks::is_note(&span.span.text);
+            let most = if note { 0.65 } else { 0.5 };
             let mut same_line = prev_span
                 .map(|prev| {
-                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * 0.5
+                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * most
                 })
                 .unwrap_or(true);
 
@@ -2276,13 +2288,13 @@ impl MarkdownOutputConverter {
                     && !span_starts_list
                     && (current_heading_level.is_none() || !alike)
                     && !(below_item && levels.goes_on(&sorted, idx))
-                    && !(second && caption(&current_line))
+                    && !(second && caption_goes_on(&current_line))
                     && !vertical_neighbors(prev, span);
                 // The order of reading and the tags of a file can part each line from the next.
                 let block_changed = block_changed && turn != Turn::Sure;
                 let parted = group_flush && !matches!(turn, Turn::Sure | Turn::On)
                     || begins
-                    || self.is_paragraph_break(span, prev, turn)
+                    || !in_sentence && self.is_paragraph_break(span, prev, turn)
                     || is_bullet && !same_line && !is_md_list_item_line(&current_line);
                 let soft_break = ends_item
                     || parted && !(goes_on && lists::wraps(&sorted, idx))
@@ -2292,8 +2304,9 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                // A blank can stand before the first word of its line.
-                let entry = turn == Turn::Entry;
+                // Modified by DocTwill: an item with a number that is known here keeps its own way.
+                // A blank can stand before the first word of a line.
+                let entry = turn == Turn::Entry || turn == Turn::Next && !span_is_ordered;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where
@@ -4169,6 +4182,12 @@ fn letters(text: &str) -> String {
         .flat_map(str::chars)
         .filter(|c| c.is_alphanumeric())
         .collect()
+}
+
+/// Whether the first line of a caption goes on although there is room behind it: its title can stand
+/// below its number, but no sentence is open behind a full stop.
+fn caption_goes_on(line: &str) -> bool {
+    caption(line) && (caption_number(line) || !paragraphs::ends(line.trim_end_matches('*')))
 }
 
 /// In a vertical caption a producer can position each upright glyph

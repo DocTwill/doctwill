@@ -542,8 +542,7 @@ pub(super) enum Grid {
     Table(Body),
     /// Rows of several fields that keep to no columns which the other rows
     /// share. Nothing on the page divides such fields but the space between
-    /// them, which can be the wide space of a justified line: each row is a
-    /// line of its own.
+    /// them: each row is a line of its own.
     Lines,
 }
 
@@ -558,7 +557,7 @@ pub(super) fn grid(
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) && !ruled(body, walls) || sums(body) {
+    if listing(body) && !ruled(body, walls) || sums(body) || spread(body) {
         return None;
     }
     let cols = layout(body, walls);
@@ -574,7 +573,60 @@ pub(super) fn grid(
         }
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
-    wide(body).then_some(Grid::Lines)
+    (wide(body) && !justified(body)).then_some(Grid::Lines)
+}
+
+/// Whether rows are the justified lines of a text: each of them fills the space between the same two
+/// edges. A first line can be set in. The gaps in the rows of a list stand below each other, those in
+/// a text do not.
+fn justified(rows: &[Row]) -> bool {
+    let ends = |r: &Row| (r.cells[0].x0, r.cells[r.cells.len() - 1].x1);
+    let left = rows.iter().map(|r| ends(r).0).fold(f32::MAX, f32::min);
+    let right = rows.iter().map(|r| ends(r).1).fold(f32::MIN, f32::max);
+    let fills = |r: &Row| {
+        let (x0, x1) = ends(r);
+        x0 - left < 3. * r.em() && right - x1 < 0.5 * r.em()
+    };
+    let (mut all, mut below) = (0, 0);
+    for pair in rows.windows(2) {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * pair[1].em();
+        for (x0, x1) in gaps(&pair[1]) {
+            all += 1;
+            below += usize::from(gaps(&pair[0]).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
+        }
+    }
+    2 * below <= all && rows.iter().all(fills)
+}
+
+/// Where the gaps between the first fields of a row begin and end.
+fn gaps(row: &Row) -> impl Iterator<Item = (f32, f32)> {
+    let gaps = row.cells.windows(2).map(|w| (w[0].x1, w[1].x0));
+    gaps.take(heads::MAX_ROWS)
+}
+
+/// Whether rows are justified lines of a few words, each of which stands as a field. The space between
+/// the words of such a line is the same, and most of them begin with a small letter.
+fn spread(rows: &[Row]) -> bool {
+    let even = |r: &Row| {
+        let gaps = r.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
+        let (least, most) = gaps.fold((f32::MAX, 0_f32), |(least, most), gap| {
+            (least.min(gap), most.max(gap))
+        });
+        most < 1.3 * least
+    };
+    if !justified(rows) || !rows.iter().all(even) {
+        return false;
+    }
+    let words = rows.iter().flat_map(|r| &r.cells).map(cell_text);
+    let (mut all, mut small) = (0, 0);
+    for word in words {
+        if word.trim().contains(char::is_whitespace) {
+            return false;
+        }
+        all += 1;
+        small += usize::from(word.trim().starts_with(char::is_lowercase));
+    }
+    2 * small > all
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the

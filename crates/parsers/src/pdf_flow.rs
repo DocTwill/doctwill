@@ -3,7 +3,7 @@
 use super::pdf::paint::wrap;
 use doctwill_core::letters::Letter;
 use doctwill_pdf::layout::{TextSpan, runs_on};
-use doctwill_pdf::pipeline::converters::{Run, Turn, turns};
+use doctwill_pdf::pipeline::converters::{Run, Text, Turn};
 use std::collections::{HashMap, HashSet};
 
 /// The most lines of a title.
@@ -181,7 +181,7 @@ pub fn recover(
         rows.push((text, field));
     }
     let single = broad >= 4 && broad * 3 >= line_count && split * 5 <= line_count;
-    let turns = turns(baselines(items).map(|row| row.iter().map(|s| Run::of(s))));
+    let turns = Text::of(baselines(items).map(|row| row.iter().map(|s| Run::of(s)))).turns();
     // The lines of two columns can stand in one row, also on a page with one column of text.
     let goes_on = |i: usize| {
         let field = rows[i - 1].1 || rows[i].1;

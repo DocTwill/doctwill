@@ -10389,9 +10389,15 @@ impl PdfDocument {
     /// Legitimate ActualText — the spec's hyphenation EXAMPLE `(c)`→`k-`,
     /// ligature/soft-hyphen substitution (NOTE 3), any real-character
     /// replacement — is alphanumeric and passes.
+    ///
+    /// Modified by DocTwill: so is a value that holds only a part of the words, as where Word gives
+    /// a run the first ones of its line. Glyphs that say the same again, as those of a shadow do,
+    /// are no other words.
     fn actual_text_is_destructive(replacement: &str, covered_glyphs: &str) -> bool {
-        covered_glyphs.chars().any(char::is_alphanumeric)
-            && !replacement.chars().any(char::is_alphanumeric)
+        let words =
+            |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+        let (said, shown) = (words(replacement), words(covered_glyphs));
+        shown.contains(&said) && !shown.replace(&said, "").is_empty()
     }
 
     fn actualtext_actions_for_page<F: Fn(&crate::structure::McidScope, u32) -> bool>(

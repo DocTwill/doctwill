@@ -23,7 +23,7 @@ pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
 pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
-pub use paragraphs::{turns, Run, Turn};
+pub use paragraphs::{Run, Text, Turn};
 pub use sections::{depth, heads_nothing, no_title, numbered_title, Items, Look};
 
 use crate::error::Result;
