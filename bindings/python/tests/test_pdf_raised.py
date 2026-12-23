@@ -263,6 +263,25 @@ def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
 
 
+def ring(x, y, r):
+    """A circle of four curves."""
+    k = 0.5523 * r
+    curves = [(x + r, y + k, x + k, y + r, x, y + r), (x - k, y + r, x - r, y + k, x - r, y)]
+    curves += [(x - r, y - k, x - k, y - r, x, y - r), (x + k, y - r, x + r, y - k, x + r, y)]
+    return b"0.5 w %g %g m %s s" % (x + r, y, b" ".join(b"%g %g %g %g %g %g c" % c for c in curves))
+
+
+@pytest.mark.parametrize("drawn", [True, False])
+def test_the_number_of_a_step_in_a_circle_is_no_note(tmp_path, drawn):
+    step = runs(90, 650, up(b"3"), (b"Fill the bottle with warm water.", BODY, 0, 12))
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Take the bottle out of its box and open it.")),
+        *([ring(92, 656.5, 7)] if drawn else []),
+        step,
+    )
+    assert ("3 Fill the" if drawn else "<sup>3</sup> Fill the") in text, text
+
 
 def test_the_number_of_a_note_can_stand_as_high_as_its_word(tmp_path):
     """Word processors raise it by six points or by a third of a line: "1970" with note 1 is no year 19701."""

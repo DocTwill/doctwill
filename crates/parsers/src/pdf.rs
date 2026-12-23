@@ -1014,7 +1014,10 @@ impl<'p> View<'p> {
         let declared = pdf.page_media_box(i).map_err(invalid)?;
         let media = declared.unwrap_or(PdfDocument::LETTER);
         let (mut spans, side, rest) = pdf.page_layout(i).map_err(invalid)?;
-        let (drawings, raised) = (rest.drawings, rest.raised);
+        let (drawings, mut raised) = (rest.drawings, rest.raised);
+        if let Some(runs) = &mut raised {
+            super::pdf_raised::leave_framed(pdf, i, runs);
+        }
         let crossed = side.iter().any(|s| !s.is_stamp());
         let slanted = doctwill_pdf::layout::slanted_lines(side);
         let points = super::pdf_points::mend(pdf, i, &mut spans);
