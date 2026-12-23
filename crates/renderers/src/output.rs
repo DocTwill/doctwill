@@ -59,7 +59,7 @@ fn output(doc: &Document, to: Output, limit: usize) -> Result<String> {
         Output::Json => serde_json::to_string(doc).map_err(doctwill_core::invalid)?,
         Output::Text => {
             let mut w = Writer::new(doc, limit);
-            outline::walk(doc, |part| text_part(&mut w, &part))?;
+            outline::walk(doc, false, |part| text_part(&mut w, &part))?;
             while w.buf.ends_with('\n') {
                 w.buf.pop();
             }
@@ -233,7 +233,7 @@ fn xml(doc: &Document, limit: usize) -> Result<String> {
         xml_reading(&mut w, index, reading);
     }
     let mut sections = Vec::new();
-    outline::walk(doc, |part| xml_part(&mut w, &part, &mut sections))?;
+    outline::walk(doc, true, |part| xml_part(&mut w, &part, &mut sections))?;
     close_sections(&mut w, &mut sections, 0);
     w.raw("</document>\n");
     w.check()?;
@@ -490,6 +490,10 @@ fn xml_cell(w: &mut Writer, cell: &Cell<'_>) {
     }
     w.raw(">");
     xml_spans(w, &cell.spans, true);
+    if !cell.items.is_empty() {
+        w.raw("\n");
+        cell.items.iter().for_each(|item| xml_item(w, item));
+    }
     w.raw("</cell>");
 }
 
@@ -577,7 +581,7 @@ fn html(doc: &Document, limit: usize) -> Result<String> {
         }
         w.raw("</aside>\n");
     }
-    outline::walk(doc, |part| html_part(&mut w, &part))?;
+    outline::walk(doc, true, |part| html_part(&mut w, &part))?;
     if !doc.readings.is_empty() {
         // What OCR was given; the elements read from a picture name it in data-reading.
         w.raw("<aside class=\"readings\">\n<ol start=\"0\">\n");
@@ -670,30 +674,7 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</p>\n");
         }
         Item::List { ordered, entries } => html_list(w, *ordered, entries),
-        Item::Table(grid) => {
-            w.raw("<table>\n");
-            for row in &grid.rows {
-                w.raw("<tr>");
-                for cell in &row.cells {
-                    let tag = if row.header { "th" } else { "td" };
-                    w.raw("<");
-                    w.raw(tag);
-                    if cell.rowspan > 1 {
-                        w.number("rowspan", cell.rowspan);
-                    }
-                    if cell.colspan > 1 {
-                        w.number("colspan", cell.colspan);
-                    }
-                    w.raw(">");
-                    html_spans(w, &cell.spans, true);
-                    w.raw("</");
-                    w.raw(tag);
-                    w.raw(">");
-                }
-                w.raw("</tr>\n");
-            }
-            w.raw("</table>\n");
-        }
+        Item::Table(grid) => html_table(w, grid),
         Item::Code { text, .. } => {
             w.raw("<pre><code>");
             w.text(text);
@@ -709,6 +690,35 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</figure>\n");
         }
     }
+}
+
+fn html_table(w: &mut Writer, grid: &Grid<'_>) {
+    w.raw("<table>\n");
+    for row in &grid.rows {
+        w.raw("<tr>");
+        for cell in &row.cells {
+            let tag = if row.header { "th" } else { "td" };
+            w.raw("<");
+            w.raw(tag);
+            if cell.rowspan > 1 {
+                w.number("rowspan", cell.rowspan);
+            }
+            if cell.colspan > 1 {
+                w.number("colspan", cell.colspan);
+            }
+            w.raw(">");
+            html_spans(w, &cell.spans, true);
+            if !cell.items.is_empty() {
+                w.raw("\n");
+                cell.items.iter().for_each(|item| html_item(w, item));
+            }
+            w.raw("</");
+            w.raw(tag);
+            w.raw(">");
+        }
+        w.raw("</tr>\n");
+    }
+    w.raw("</table>\n");
 }
 
 fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {

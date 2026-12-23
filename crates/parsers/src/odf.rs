@@ -6,6 +6,7 @@ use super::{
     picture_signs::{self, Sign},
     slide_feet::Feet,
     small_lists::{Inner, LONG},
+    symbol_fonts::{Font, drawn, exists},
     without_text::{Shows, WithoutText},
 };
 use crate::tree::{Node, NodeId};
@@ -212,6 +213,8 @@ struct Line {
     /// Whether the text at this place is raised or lowered, and the mark that stands open in `text`.
     script: Option<Script>,
     opened: Option<Script>,
+    /// The symbol font of the text at this place, if it stands in one.
+    face: Option<Face>,
 }
 
 impl Line {
@@ -230,13 +233,20 @@ impl Line {
     }
 
     /// Text of the XML. Its blanks and line breaks stand for one space.
-    fn write(&mut self, mut data: &str) {
+    fn write(&mut self, data: &str) {
+        match self.face {
+            Some(face) => self.words(data, |text, word| text.push_str(&face.drawn(word))),
+            None => self.words(data, String::push_str),
+        }
+    }
+
+    fn words(&mut self, mut data: &str, put: impl Fn(&mut String, &str)) {
         let blank = |b| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
         while !data.is_empty() {
             let end = data.bytes().position(blank).unwrap_or(data.len());
             if end > 0 {
                 self.turn(self.script);
-                self.text.push_str(&data[..end]);
+                put(&mut self.text, &data[..end]);
                 self.open = true;
                 self.concealing = false;
             }
@@ -345,6 +355,39 @@ fn complete<'a>(signs: &mut Signs<'a>, with: Signs<'a>) {
     }
 }
 
+/// A symbol font such as Wingdings, whose letters are signs.
+#[derive(Clone, Copy)]
+struct Face {
+    font: Font,
+    /// Whether it draws its signs for usual letters too, and not only for the codes of signs.
+    letters: bool,
+}
+
+impl Face {
+    /// The symbol font of a `style:font-face`, if it is one. A list begins with the font that is meant.
+    fn of(node: Element<'_>) -> Option<Self> {
+        let name = attr(node, "font-family")?.split([',', ';']).next()?;
+        let name = name.trim_matches(['\'', '"', ' ']);
+        Some(Self {
+            font: Font::named(name)?,
+            letters: exists(name) || attr(node, "font-charset") == Some("x-symbol"),
+        })
+    }
+
+    fn drawn(self, text: &str) -> String {
+        drawn(text, self.letters.then_some(self.font), Some(self.font))
+    }
+}
+
+/// Whether the body of a file has the code of a sign in a symbol font, U+F020 to U+F0FF. The styles before
+/// it have such codes for the bullets of lists.
+fn has_signs(content: &str) -> bool {
+    let content = content.as_bytes();
+    let sign = |&at: &usize| matches!(content.get(at + 1), Some(0x80..=0x83));
+    let last = memchr::memrchr_iter(0xEF, content).find(sign);
+    last.is_some_and(|at| memchr::memmem::find(&content[at..], b"<office:body").is_none())
+}
+
 /// What a style itself says. Its parent says the rest.
 struct Style<'a> {
     node: Element<'a>,
@@ -352,6 +395,7 @@ struct Style<'a> {
     hidden: Option<bool>,
     bold: Option<bool>,
     script: Option<Option<Script>>,
+    face: Option<Option<Face>>,
     secret: Option<bool>,
     left: Option<bool>,
     right: Option<bool>,
@@ -376,6 +420,9 @@ pub(super) struct Styles<'a> {
     said: RefCell<Said<'a>>,
     /// Text styles that say where their text stands: raised, lowered, or on the line.
     scripts: Map<&'a str, Option<Script>>,
+    /// The font of the text and paragraph styles that name one, in a file with a symbol font: this font,
+    /// or None for any other.
+    faces: Map<(&'a str, &'a str), Option<Face>>,
     /// Cell styles that show nothing at all on a protected sheet.
     secret: Set<&'a str>,
     /// Whether the cells of a style have a line at the left and at the right, if one of them is there.
@@ -723,6 +770,15 @@ impl<'a> Styles<'a> {
     pub fn new(content: Element<'a>, common: Option<Element<'a>>) -> Self {
         let mut all: Map<_, Style<'a>> = Map::default();
         let mut styles = Self::default();
+        let decls = common.into_iter().chain([content]);
+        let decls = decls.flat_map(|root| root.children());
+        let decls = decls.filter(|n| tag(*n) == "font-face-decls");
+        let symbols: Map<_, _> = decls
+            .flat_map(|n| n.children())
+            .filter_map(|node| Some((attr(node, "name")?, Face::of(node)?)))
+            .collect();
+        // Most files have such a font for the bullets of their lists, and no style of text with it.
+        let mut faces = false;
         // Common styles have names of their own. The automatic ones beside them belong to masters.
         for (root, group) in [
             (common, "styles"),
@@ -762,6 +818,7 @@ impl<'a> Styles<'a> {
                     hidden: None,
                     bold: None,
                     script: None,
+                    face: None,
                     secret: None,
                     left: None,
                     right: None,
@@ -800,9 +857,26 @@ impl<'a> Styles<'a> {
                             None
                         }
                         "text-properties" => {
-                            own.bold = attr(set, "font-weight").map(heavy);
-                            own.script = attr(set, "text-position").map(script);
-                            attr(set, "display").map(|v| v == "none")
+                            let (mut weight, mut place, mut font) = (None, None, None);
+                            let mut display = None;
+                            // They have twenty attributes and more: one look at each.
+                            for sign in set.attributes() {
+                                let known = match sign.name() {
+                                    "font-weight" => &mut weight,
+                                    "text-position" => &mut place,
+                                    "font-name" => &mut font,
+                                    "display" => &mut display,
+                                    _ => continue,
+                                };
+                                known.get_or_insert(sign.value());
+                            }
+                            own.bold = weight.map(heavy);
+                            own.script = place.map(script);
+                            if !symbols.is_empty() {
+                                own.face = font.map(|name| symbols.get(name).copied());
+                                faces |= matches!(own.face, Some(Some(_)));
+                            }
+                            display.map(|v| v == "none")
                         }
                         "graphic-properties" => {
                             if let Some(clip) = attr(set, "clip") {
@@ -836,7 +910,7 @@ impl<'a> Styles<'a> {
         }
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
-            let mut script = None;
+            let (mut script, mut face) = (None, None);
             let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
             let (mut size, mut left, mut right) = (None, None, None);
             // A chain of parents can be a circle in a damaged file.
@@ -847,6 +921,7 @@ impl<'a> Styles<'a> {
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
                 script = script.or(style.script);
+                face = face.or(style.face);
                 secret = secret.or(style.secret);
                 size = size.or(style.size);
                 left = left.or(style.left);
@@ -887,6 +962,11 @@ impl<'a> Styles<'a> {
             // A paragraph or a cell that is moved as a whole stands beside nothing.
             if family == "text" {
                 styles.scripts.extend(script.map(|script| (name, script)));
+            }
+            if faces && matches!(family, "text" | "paragraph") {
+                // Around a paragraph is no other font that it could take back.
+                let face = face.filter(|face| face.is_some() || family == "text");
+                (styles.faces).extend(face.map(|face| ((family, name), face)));
             }
         }
         styles.all = all;
@@ -1034,6 +1114,21 @@ impl<'a> Styles<'a> {
         Some(Look::new(signs))
     }
 
+    /// The font that the style of a paragraph or span names: a symbol font, or None for any other.
+    #[inline]
+    fn face(&self, family: &str, node: Element<'_>) -> Option<Option<Face>> {
+        match self.faces.is_empty() {
+            true => None,
+            false => self.named_face(family, node),
+        }
+    }
+
+    #[cold]
+    fn named_face(&self, family: &str, node: Element<'_>) -> Option<Option<Face>> {
+        let name = attr(node, "style-name")?;
+        self.faces.get(&(family, name)).copied()
+    }
+
     /// Whether the cells of a style have a line at the left and at the right.
     pub fn sides(&self, name: &str) -> (bool, bool) {
         self.sides.get(name).copied().unwrap_or_default()
@@ -1118,10 +1213,11 @@ impl<'a> Styles<'a> {
                 }
                 "span" => {
                     let own = attr(child, "style-name").and_then(|name| self.scripts.get(name));
-                    let around = line.script;
-                    line.script = own.copied().unwrap_or(around);
+                    let around = (line.script, line.face);
+                    line.script = own.copied().unwrap_or(line.script);
+                    line.face = self.face("text", child).unwrap_or(line.face);
                     self.inline(child, line, aside, depth + 1, links)?;
-                    line.script = around;
+                    (line.script, line.face) = around;
                 }
                 "object" => {
                     if let Some(formula) = object_formula(child, self.formulas) {
@@ -1163,6 +1259,7 @@ impl<'a> Styles<'a> {
                             concealing: line.concealing,
                             marks: Some(String::new()),
                             script: line.script,
+                            face: line.face,
                             ..Line::default()
                         };
                         self.inline(child, &mut inner, aside, depth + 1, false)?;
@@ -1205,7 +1302,10 @@ impl<'a> Styles<'a> {
         depth: usize,
         links: bool,
     ) -> Result<Line> {
-        let mut line = Line::default();
+        let mut line = Line {
+            face: self.face("paragraph", node).flatten(),
+            ..Line::default()
+        };
         if self.hides("paragraph", node) {
             self.conceal();
             self.unseen(node);
@@ -1715,7 +1815,8 @@ pub(super) fn parse(
         || can_hide(common)
         || outline().is_some() && lists::unlisted(common)
         || format == Format::Ods && common.contains("hidden-and-protected")
-        || raises(common, content);
+        || raises(common, content)
+        || format != Format::Ods && has_signs(content);
     let mut common = common;
     let mut shared = None;
     let mut styles_broken = false;

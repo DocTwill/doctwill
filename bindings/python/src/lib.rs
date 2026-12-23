@@ -317,6 +317,7 @@ type TablePassage = (
     Option<(usize, usize)>,
     Option<(usize, usize)>,
     Option<Vec<(usize, usize)>>,
+    Option<usize>,
 );
 
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
@@ -552,8 +553,9 @@ impl PyDocument {
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
     /// those of the table, and those of the sheet or file. The first and last columns of each range
-    /// that it shows follow, where these are not all columns. With `unit`, the groups of columns of a
-    /// wide table fit in search units of that size. `caption` holds the blocks of the caption and
+    /// that it shows follow, where these are not all columns, and then how many titles and labels stand
+    /// above the text of a part of one row. With `unit`, the groups of columns of a wide table fit in
+    /// search units of that size. `caption` holds the blocks of the caption and
     /// `names` the names of the columns, where the caller knows them. With `lines`, each title above
     /// the rows has a line of its own.
     #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, unit=0, caption=None, names=None, lines=false))]
@@ -634,7 +636,7 @@ impl PyDocument {
                 let ends = ranges.into_iter().map(|range| (range.start + 1, range.end));
                 ends.collect()
             });
-            (piece.text, above, rows, source, columns)
+            (piece.text, above, rows, source, columns, piece.above)
         };
         Ok(pieces.into_iter().map(passage).collect())
     }

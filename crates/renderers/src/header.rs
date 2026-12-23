@@ -23,6 +23,9 @@ const CHANCE: usize = 8;
 const LONG: usize = 40;
 /// A single word above such texts is not longer than this.
 const WORD: usize = 20;
+/// A text that is longer than this names nothing, but for a question above at least so many short answers.
+const NAME: usize = 200;
+const ANSWERS: usize = 4;
 /// A text that counts on from the one beside it, as a time or a date does, is not longer than this.
 const COUNTS: usize = 32;
 /// The rows below the names that are cut like them, where rows further down are cut in other places.
@@ -510,15 +513,15 @@ fn stands_out_from(text: &str, below: &[&str], again: bool) -> bool {
     (once + 1) * CHANCE <= n
 }
 
-/// The letters of a text. A character of Chinese or Japanese says about as much as three.
-fn size(text: &str) -> usize {
+/// Whether a text has more letters than this. A character of Chinese or Japanese says about as much as three.
+fn longer(text: &str, than: usize) -> bool {
     let size = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
-    text.chars().map(size).sum()
+    text.chars().take(than + 1).map(size).sum::<usize>() > than
 }
 
 /// Whether a text is longer than a name and a sentence ends in it.
 fn prose(text: &str) -> bool {
-    if size(text) < SENTENCE {
+    if !longer(text, SENTENCE - 1) {
         return false;
     }
     let ends = |(at, sign): (usize, &str)| {
@@ -892,8 +895,17 @@ impl<'a> Lines<'a> {
     /// Whether something sets the rows of the header apart from the rows below them. The first row of
     /// a list of people, of labels with their values or of boxes to tick is like all others. Names
     /// look another way, or their place or what stands below them tells. A row that no other one
-    /// follows names nothing.
+    /// follows names nothing, and neither does one above lines over the whole width alone.
     fn set_apart(&self, rows: &Range<usize>, looks: Looks) -> bool {
+        let width = self.values[0].len();
+        let line = |line: &Vec<Cell>| match line[..] {
+            [only] => only.column == 0 && only.spans() && only.right + 1 == width,
+            _ => false,
+        };
+        let below = &self.cells[rows.end..];
+        if rows.len() == 1 && !below.is_empty() && below.iter().all(line) {
+            return false;
+        }
         let last = rows.end == self.cells.len() && rows.end < SAMPLE;
         rows.clone().any(|row| self.names_columns(row, rows))
             || !(last || rows.is_empty() || self.blends_in(rows, looks))
@@ -1023,7 +1035,7 @@ impl<'a> Lines<'a> {
             match value.kind {
                 Shown::Number => numbers += 1,
                 Shown::Year | Shown::Date => dates += 1,
-                _ if size(text) > LONG => long += 1,
+                _ if longer(text, LONG) => long += 1,
                 _ => codes += usize::from(text.contains(char::is_numeric)),
             }
         }
@@ -1032,7 +1044,7 @@ impl<'a> Lines<'a> {
             Shown::Text => {
                 let words = !text.contains(char::is_numeric);
                 let mixed = numbers * 2 >= all && most(numbers + dates + codes);
-                let word = size(text) <= WORD && !text.contains(char::is_whitespace);
+                let word = !longer(text, WORD) && !text.contains(char::is_whitespace);
                 most(numbers)
                     || most(dates)
                     || mixed
@@ -1597,22 +1609,28 @@ impl<'a> Lines<'a> {
         labels(first) && below.iter().filter(|&&labels| labels).count() * 2 > below.len()
     }
 
-    /// Whether half of a row are sentences, above others that are as well. Such a table lays out
-    /// a text, as those of minutes and glossaries do, and its first row is one of them all.
+    /// Whether half of a row are sentences, above others that are as well, or longer than any name. Such a
+    /// table lays out a text, as those of minutes and glossaries do, and its first row is one of them all.
     fn tells(&self, row: usize) -> bool {
         let line = self.own(row);
-        let sentences = |cell: &&&Cell| prose(self.text(cell));
-        let below = |cell: &&&Cell| {
-            let rows = self.cells[row + 1..].iter();
-            let cells = rows.enumerate().filter_map(|(at, line)| {
-                over(line, cell.column).filter(|cell| cell.top == row + 1 + at)
-            });
-            let (told, all) = cells.fold((0, 0), |(told, all), cell| {
-                (told + usize::from(prose(self.text(cell))), all + 1)
-            });
-            told * 2 > all
+        let below = |cell: &Cell| -> Vec<&str> {
+            let rows = self.cells.iter().enumerate().skip(row + 1);
+            let own =
+                rows.filter_map(|(at, line)| over(line, cell.column).filter(|cell| cell.top == at));
+            own.map(|cell| self.text(cell)).collect()
         };
-        let told = line.iter().filter(sentences).filter(below).count();
+        let tells = |cell: &&&Cell| {
+            let text = self.text(cell);
+            if longer(text, NAME) {
+                let below = below(cell);
+                return below.len() < ANSWERS || below.iter().any(|text| longer(text, LONG));
+            }
+            prose(text) && {
+                let below = below(cell);
+                below.iter().filter(|text| prose(text)).count() * 2 > below.len()
+            }
+        };
+        let told = line.iter().filter(tells).count();
         told > 0 && told * 2 >= line.len()
     }
 

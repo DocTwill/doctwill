@@ -1,7 +1,7 @@
 //! Word content which the shared reader would misplace or count in its own way.
 //! The document part is completed before it opens the package.
 use super::{
-    containers, notes, numbering,
+    columns, containers, notes, numbering,
     package::{self, Edits, Package},
     xml::Tags,
 };
@@ -591,7 +591,7 @@ pub(super) fn form_fields(xml: &str) -> Edits {
 
 /// The Office IR stores rows as a list of cells. Word also permits omitted
 /// columns before the first cell and after the last cell. Materialize these
-/// before the IR computes vMerge spans, using an empty, private cell per gap.
+/// before the IR computes vMerge spans, see `columns::absent`.
 /// Returns the insertions and their size, or `None` beyond the budget.
 fn align_rows(
     doc: &Document<'_>,
@@ -627,13 +627,12 @@ fn align_rows(
             if n > 16384 || extra > max_cells {
                 return Err(Error::Limit("max_cells", max_cells));
             }
-            let prefix = package::prefix(cell);
-            let pad = format!("<{prefix}tc><{prefix}p/></{prefix}tc>");
-            total = total.saturating_add((pad.len() as u64).saturating_mul(n as u64));
+            let pad = columns::gap(&package::prefix(cell), n);
+            total = total.saturating_add(pad.len() as u64);
             if total > available {
                 return Ok(None);
             }
-            insertions.push((pos..pos, pad.repeat(n)));
+            insertions.push((pos..pos, pad));
         }
     }
     Ok(Some((insertions, total)))

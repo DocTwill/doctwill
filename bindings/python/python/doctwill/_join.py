@@ -102,7 +102,8 @@ def join(graph, chunks, max_size, measure):
                 named = _last_names(lines[0]) if area[0] == "part" else ""
             slide = chunk.sources[0].get("slide")
             start = head, slide, chunk.block_ids[0]
-            extra = _rest(chunk.text, area, lines[0], stands(lookup, previous, start) and head, told, named)
+            same_head = stands(lookup, previous, start) and head
+            extra = _rest(chunk.text, area, lines[0], same_head, told, named, chunk._above)
             if slide != previous[1]:
                 extra = f"\n{extra}"
             # Titles leave the passage where the text below them fits below them, but not here.
@@ -239,18 +240,21 @@ def _last_names(text):
     return text[text.rfind("\n", 0, at) + 1 : at] if at > 0 else ""
 
 
-def _rest(text, area, first, head, told, named=""):
+def _rest(text, area, first, head, told, named="", above=None):
     """The text of the next part without the leading context that the passage gives already: `head` is its heading line
     where the part above has the same one. `told` are the titles over the whole width of a table that stand in the
     passage: they name the rows below them up to the next one. `named` is the line with the names of the columns of its
-    last rows: the part of another group of columns keeps its own, below an empty line, which ends the rows above."""
+    last rows: the part of another group of columns keeps its own, below an empty line, which ends the rows above.
+    Below the first `above` lines, where that is known, stands the text of a row that is cut, all of it."""
     if area[0] == "part":
         lines = text.split("\n")
         # Parts of one table repeat its heading and header. Stop after a Markdown rule: a data row
         # below it may well equal another one.
         shown = first.split("\n")
-        same = 0
-        while same < min(len(lines), len(shown)) - 1 and lines[same] == shown[same]:
+        same, most = 0, min(len(lines), len(shown)) - 1
+        if above is not None:
+            most = min(most, above)
+        while same < most and lines[same] == shown[same]:
             same += 1
             if _RULE.fullmatch(shown[same - 1].strip()):
                 if named and same > 1 and shown[same - 2] != named:

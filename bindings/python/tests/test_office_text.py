@@ -1359,7 +1359,7 @@ def test_merged_cells_keep_their_lines_apart(tmp_path):
     for saved in (doc.content, doc.content.replace("<br> ", "<br>")):
         chunks = doctwill.split_table_text(saved, max_size=400, measure=len, split_text=lambda s: [s])
         assert chunks[-1].startswith("R1C1:R1C2=Unit price\n")
-    assert any(p["text"].startswith("| Unit price |\n") for p in doc.passages(400))
+    assert any(p["text"].startswith("| Unit<br>price |\n") for p in doc.passages(400))
 
 
 def test_tables_nested_too_deeply_keep_their_numbers():

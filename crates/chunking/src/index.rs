@@ -417,7 +417,7 @@ impl Written {
 }
 
 type Escapes = &'static [(&'static str, &'static str)];
-const CELL: Escapes = &[
+const CELL: &[(&str, &str); 14] = &[
     ("\\\\", "\\"),
     ("\\|", "|"),
     ("\\*", "*"),
@@ -475,6 +475,16 @@ pub(super) fn plain(text: &str) -> String {
     let mut out = String::new();
     unescape(&mut out, 0, text.trim(), CELL);
     out.truncate(out.trim_end_matches(' ').len());
+    out
+}
+
+/// The same with the line breaks of the cell.
+pub(super) fn plain_lines(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = *CELL;
+    lines[CELL.len() - 1] = ("<br>", "\n");
+    unescape(&mut out, 0, text.trim(), &lines);
+    out.truncate(out.trim_end_matches([' ', '\n']).len());
     out
 }
 
@@ -824,7 +834,10 @@ fn unescape(out: &mut String, start: usize, mut text: &str, escapes: &[(&str, &s
             while let Some(rest) = text.strip_prefix("<br>") {
                 text = rest.trim_start_matches(' ');
             }
-            if out.len() > start && !out.ends_with(' ') {
+            if to == "\n" {
+                out.truncate(start + out[start..].trim_end_matches(' ').len());
+            }
+            if out.len() > start && !out.ends_with([' ', '\n']) {
                 out.push_str(to);
             }
             continue;
