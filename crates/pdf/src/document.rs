@@ -928,6 +928,9 @@ pub struct PdfDocument {
     /// Whether the bulk page tree walk has been attempted (successful or not).
     /// Prevents re-walking the tree on every cache miss for malformed PDFs.
     page_cache_populated: AtomicBool,
+    /// The pages that a look at all objects finds, in the order of their numbers.
+    /// See `pages_by_scanning`.
+    scanned_pages: std::sync::OnceLock<Vec<ObjectRef>>,
     /// Cached object offsets from full file scan (built on first xref miss).
     /// Maps object number to byte offset in file.
     scanned_object_offsets: Mutex<Option<HashMap<u32, u64>>>,
@@ -1737,6 +1740,7 @@ impl PdfDocument {
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
             page_cache_populated: AtomicBool::new(false),
+            scanned_pages: std::sync::OnceLock::new(),
             scanned_object_offsets: Mutex::new(prepopulated_scan),
             objstm_recovery_done: Mutex::new(false),
             packed_objects: Mutex::new(None),
@@ -4704,20 +4708,20 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Get a page by scanning all objects in the PDF (fallback for broken page trees)
-    /// This method is used when the standard page tree traversal fails due to malformed structure.
-    fn get_page_by_scanning(&self, target_index: usize) -> Result<Object> {
-        let mut current_index = 0;
-
+    /// The objects that are pages or look like one, whatever the page tree says.
+    ///
+    /// Modified by DocTwill: all of them at once. Each page of a file without a
+    /// sound page tree took a look at all objects, so the time grew with the
+    /// square of its length.
+    fn pages_by_scanning(&self) -> Vec<ObjectRef> {
         // Prime the ObjStm recovery cache up front when the xref looks
-        // unreliable. Without this, the first pass below iterates only
+        // unreliable. Without this, the look below goes only through
         // `xref.all_object_numbers()` — which misses compressed objects
         // whose xref slots have been mis-flagged free. The sweep is a
         // one-shot, guarded by `objstm_recovery_done`, so this is cheap
         // if recovery already happened.
         self.recover_from_object_streams();
 
-        // Collect all object numbers first to avoid borrow checker issues.
         // Sort for deterministic iteration order (HashMap iteration is
         // non-deterministic). We union the xref-listed ids with the object
         // ids recovered from the ObjStm sweep so that pages compressed in
@@ -4729,65 +4733,47 @@ impl PdfDocument {
         obj_nums.sort_unstable();
         obj_nums.dedup();
 
-        // First pass: look for objects with /Type /Page
-        for &obj_num in &obj_nums {
-            if let Ok(obj) = self.load_object(ObjectRef {
-                id: obj_num,
-                gen: 0,
-            }) {
-                if let Some(dict) = obj.as_dict() {
-                    if let Some(type_obj) = dict.get("Type") {
-                        if let Some(type_name) = type_obj.as_name() {
-                            if type_name == "Page" {
-                                if current_index == target_index {
-                                    return Ok(obj);
-                                }
-                                current_index += 1;
-                            }
-                        }
-                    }
+        // Those with /Type /Page come first. Page-like dicts that lack a /Type
+        // entry follow, so that PDFs whose corruption stripped /Type from some
+        // page dicts still reach the full page count.
+        let (mut pages, mut others) = (Vec::new(), Vec::new());
+        for id in obj_nums {
+            let page = ObjectRef { id, gen: 0 };
+            let Ok(object) = self.load_object(page) else {
+                continue;
+            };
+            let Some(dict) = object.as_dict() else {
+                continue;
+            };
+            match dict.get("Type") {
+                Some(kind) if kind.as_name() == Some("Page") => pages.push(page),
+                // Also /Type that is an unresolvable reference (Null)
+                None | Some(Object::Null)
+                    if dict.contains_key("MediaBox")
+                        || dict.contains_key("Contents")
+                        || (dict.contains_key("Resources") && dict.contains_key("Parent")) =>
+                {
+                    others.push(page);
                 }
+                _ => {}
             }
         }
+        pages.append(&mut others);
+        pages
+    }
 
-        // Second pass: heuristic detection for pages without /Type entry.
-        // Runs as a complement to pass 1 — counts page-like dicts that lack
-        // a /Type entry alongside the /Type /Page matches, so that PDFs
-        // whose corruption stripped /Type from some page dicts still reach
-        // the full page count. Previously this pass only ran when pass 1
-        // found zero pages, which meant any partial pass-1 match (e.g. 200
-        // of 253 pages) would silently short pass 2 and fail.
-        let mut heuristic_index = current_index;
-        for &obj_num in &obj_nums {
-            if let Ok(obj) = self.load_object(ObjectRef {
-                id: obj_num,
-                gen: 0,
-            }) {
-                if let Some(dict) = obj.as_dict() {
-                    let has_no_type = dict.get("Type").is_none();
-                    // Also handle /Type that is an unresolvable reference (Null)
-                    let type_is_null = dict.get("Type").is_some_and(|t| matches!(t, Object::Null));
-                    if (has_no_type || type_is_null)
-                        && (dict.contains_key("MediaBox")
-                            || dict.contains_key("Contents")
-                            || (dict.contains_key("Resources") && dict.contains_key("Parent")))
-                    {
-                        log::debug!(
-                            "Heuristic page candidate: object {} (page-like keys without valid /Type)",
-                            obj_num
-                        );
-                        if heuristic_index == target_index {
-                            return Ok(obj);
-                        }
-                        heuristic_index += 1;
-                    }
-                }
-            }
+    /// Get a page by scanning all objects in the PDF (fallback for broken page trees)
+    /// This method is used when the standard page tree traversal fails due to malformed structure.
+    fn get_page_by_scanning(&self, target_index: usize) -> Result<Object> {
+        let pages = self
+            .scanned_pages
+            .get_or_init(|| self.pages_by_scanning());
+        if let Some(page) = pages.get(target_index) {
+            return self.load_object(*page);
         }
-        current_index = heuristic_index;
 
         // Third pass: try resolving /Kids from catalog's /Pages root directly
-        if current_index == 0 {
+        if pages.is_empty() {
             if let Ok(catalog) = self.catalog() {
                 if let Some(catalog_dict) = catalog.as_dict() {
                     if let Some(pages_ref) =
