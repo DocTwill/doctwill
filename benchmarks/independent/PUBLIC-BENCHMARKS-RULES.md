@@ -220,6 +220,10 @@ file of these benchmarks.
 - **Only what is new is asked.** In Microsoft's benchmark a request with the same words as one of the first run keeps
   its answer, and the same answer to the same question keeps its verdicts. Before the first new request, 40 requests of
   the first run, drawn by lot, are sent again. The page says how many of their answers are the same to the letter.
+- **The judge is checked again.** After the run 50 verdicts are drawn by lot from DocTwill's new answers and 50 from the
+  answers of the other readers, none of them among the 150 of the first run. They are mixed and read as in the first run,
+  without the reader's name and without the verdict. If the judge differs in more than 5 of 100, the page says so
+  beside the scores. (Added on 23 December 2026, 15:40 Taipei time, also before the release.)
 - **What was known.** The scores of 0.3.2, and what it lost them by, were known to those who led the work on 0.4.0. Its
   developers were not allowed to use a file of these benchmarks in any form.
 - **The page shows the numbers of 0.4.0** in the place of those of 0.3.2, whether they are better or worse. The first
