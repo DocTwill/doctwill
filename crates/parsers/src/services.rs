@@ -610,7 +610,7 @@ impl Services {
             Ok(format) => format,
             Err(_) => crate::route::input(path, &bytes, options.limits)?.0.format,
         };
-        if !matches!(format, Format::Xlsx | Format::Xlsm) {
+        if !crate::route::is_workbook(format) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
         let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, true)?;

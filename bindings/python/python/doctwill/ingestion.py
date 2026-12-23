@@ -430,7 +430,7 @@ def _one(
         **(limits or {}),
     }
     # The native reader finds the text encoding the way load() does and says what it inferred.
-    if fmt in ("xlsx", "xlsm"):
+    if fmt in ("xlsx", "xlsm", "slk", "dif", "gnumeric"):
         loader = Loader(
             include_formulas=True,
             include_workflows=True,
