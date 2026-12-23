@@ -70,8 +70,16 @@ class Page:
         drawn = f"q {long or wide * size / HIGH} 0 0 {size} {x} {y} cm /M{name} Do Q"
         self.content.append(f"/Span<</MCID {number}>>BDC q {way['before']} {drawn} {way['behind']} Q EMC")
 
-    def write(self, path, catalog=b""):
+    def write(self, path, catalog=b"", others=0):
+        """Behind so many pages with a line of letters that have the same resources."""
         names = b"".join(b"/M%d %d 0 R" % (n, n) for n in self.pictures)
+        before = {}
+        for n in range(300, 300 + 2 * others, 2):
+            before[n] = (
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources 9 0 R>>" % (n + 1)
+            )
+            before[n + 1] = stream(b"BT /F 10 Tf 60 700 Td (The letters of page %d) Tj ET" % n)
+        pages = b"".join(b"%d 0 R " % n for n in before if n % 2 == 0)
         kids, elements, number = [], {}, 0
         for i, (told, count) in enumerate(self.tags):
             own = b" ".join(b"%d" % (number + n) for n in range(count))
@@ -86,10 +94,10 @@ class Page:
         assert len(kids) < 80 and len(self.pictures) < 100
         objects = {
             1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>%s>>" % catalog,
-            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/StructParents 0"
-            b"/Resources<</Font<</F 5 0 R>>/XObject<</Photo 8 0 R%s>>/ExtGState<</Faint<</ca 0.02>>"
-            b"/Screen<</BM/Screen>>>>/Properties<</Off 7 0 R>>>>>>" % names,
+            2: b"<</Type/Pages/Kids[%s3 0 R]/Count %d>>" % (pages, others + 1),
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/StructParents 0/Resources 9 0 R>>",
+            9: b"<</Font<</F 5 0 R>>/XObject<</Photo 8 0 R%s>>/ExtGState<</Faint<</ca 0.02>>"
+            b"/Screen<</BM/Screen>>>>/Properties<</Off 7 0 R>>>>" % names,
             4: stream("\n".join(self.content).encode()),
             5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
             7: b"<</Type/OCG/Name(Off)>>",
@@ -98,6 +106,7 @@ class Page:
             11: b"<</Type/StructElem/S/Document/P 10 0 R/K[%s]>>" % b" ".join(kids),
             **elements,
             **self.pictures,
+            **before,
         }
         return write(path, dict(sorted(objects.items())))
 
@@ -142,6 +151,16 @@ def test_pictures_of_letters_are_read_from_the_tags(tmp_path: Path, told):
     for text in texts:
         assert f"above the picture {told.strip()} The letters below" in text, text
     assert not doc.warnings and "hidden_content" not in doc.metadata
+
+
+def test_a_page_whose_fonts_are_known_from_other_pages(tmp_path: Path):
+    """The words need a font that the pages did not have when they were looked at first."""
+    page = Page()
+    page.picture(60, 680, TOLD, shape(TOLD))
+    path = page.write(tmp_path / "pages.pdf", others=24)
+    for _ in range(4):
+        text = doctwill.load(path).content
+        assert text.count("The letters of page") == 24 and TOLD in text
 
 
 @pytest.mark.parametrize("gap", [2, 5])

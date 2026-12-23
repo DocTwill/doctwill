@@ -51,28 +51,60 @@ fn accent_base(c: char) -> Option<usize> {
     base.is_ascii_alphabetic().then_some(base as usize)
 }
 
+/// Modified by DocTwill: what the widths of a font tell about its slots above 127.
+#[derive(Clone, Copy, PartialEq)]
+enum High {
+    Unknown,
+    /// The letters that Latin-1, Latin-2 and Cork have in the same slots.
+    Shared,
+    /// Those that Cork has in the same slots as QX and TeXnANSI.
+    Western,
+    Cork,
+}
+
+const SHARED: &str = "ÁÂÄÇÉËÍÎÓÔÖÚÜÝáâäçéëíîóôöúüý";
+
 // A width coincidence is common even in unrelated scripts. Require
 // more than one width, a base with different marks, and evidence against
 // the other eight-bit alphabets in this font, including in small subsets.
-fn identifies_latin(w: &[f64; 256]) -> bool {
+// Modified by DocTwill: a page in German or French has a few letters with
+// accents only. If the seven-bit half is Latin, one letter whose width no
+// other alphabet has in its slot proves the letters that Latin encodings share.
+fn high_letters(w: &[f64; 256]) -> High {
+    let at = |c: u8| w[usize::from(c)];
+    // In LGR these two are iota and lambda.
+    let is_latin = at(b'i') > 0.0
+        && at(b'i') == at(b'l')
+        && at(b'n') > at(b'i')
+        && (at(b'm') == 0.0 || at(b'm') > at(b'n'));
     let mut first_width = None;
     let mut distinct = false;
     let mut bases = [false; 128];
     let mut repeated = false;
     let mut excludes_lgr = false;
     let mut excludes_t5 = false;
-    let mut excludes_t2 = false;
+    // In T2 the soft sign stands at FC. It is narrower than the letters at E4 and F6.
+    let mut excludes_t2 = [0xe4, 0xf6]
+        .iter()
+        .any(|&c| at(c) > 0.0 && at(0xfc) > at(c));
+    let mut shared = false;
+    // Only Cork has such letters below C0.
+    let mut own = Vec::new();
     for (slot, c) in (128..).zip(HIGH.chars()) {
         let Some(base) = accent_base(c) else { continue };
         if w[slot] == 0.0 || w[base] == 0.0 {
             continue;
         }
         if w[slot] != w[base] {
-            return false;
+            return High::Unknown;
         }
         distinct |= *first_width.get_or_insert(w[base]) != w[base];
         repeated |= bases[base];
         bases[base] = true;
+        shared |= SHARED.contains(c);
+        if slot < 0xc0 {
+            own.push(w[base]);
+        }
 
         // In LGR these are forms of iota, epsilon, omicron or
         // upsilon. Lowercase e accents alone also match Greek epsilon.
@@ -84,8 +116,12 @@ fn identifies_latin(w: &[f64; 256]) -> bool {
             0xf4..=0xf6 => differs(b'u'),
             _ => false,
         };
-        // The corresponding T5 slots build accents on i, o and u.
+        // The corresponding T5 slots build accents on i, o and u, and below C0 on a and e.
         excludes_t5 |= match slot {
+            0x80..=0x90 => differs(b'A'),
+            0x91..=0x9b => differs(b'E'),
+            0xa0..=0xb0 => differs(b'a'),
+            0xb1..=0xbb => differs(b'e'),
             0xc0 => differs(b'I'),
             0xe0 => differs(b'i'),
             0xc1..=0xcb => differs(b'O'),
@@ -104,25 +140,42 @@ fn identifies_latin(w: &[f64; 256]) -> bool {
             _ => false,
         };
     }
-    distinct && repeated && excludes_lgr && excludes_t5 && excludes_t2
+    let is_own = own.len() > 2 && own.iter().any(|width| *width != own[0]);
+    if is_latin && is_own && excludes_t5 {
+        High::Cork
+    } else if distinct && repeated && excludes_lgr && excludes_t5 && excludes_t2 {
+        High::Western
+    } else if is_latin && shared && excludes_t5 && excludes_t2 {
+        High::Shared
+    } else {
+        High::Unknown
+    }
 }
 
 fn extend_cork(w: &[f64; 256], text: &mut HashMap<u8, String>) {
-    if !identifies_latin(w) {
+    let high = high_letters(w);
+    if high == High::Unknown {
         return;
     }
     // QX and TeXnANSI share many accented positions but have ø and Æ
     // where Cork has fi and fl, and dotless i/j where Cork has quotes.
-    let i = w[usize::from(b'i')];
-    let cork = (w[28] > 0.0 && w[28] == w[29])
+    // Modified by DocTwill: they have œ, wider than two f, where Cork has ff, and
+    // ÿ where it has ß. Latin-2 has a dot there, as narrow as an i.
+    let [f, i, y] = b"fiy".map(|b| w[usize::from(b)]);
+    let cork = high == High::Cork
+        || (w[28] > 0.0 && w[28] == w[29])
         || (w[30] > 0.0 && w[30] == w[31])
-        || (w[16] > 0.0 && w[16] == w[17] && i > 0.0 && w[16] != i);
+        || (w[16] > 0.0 && w[16] == w[17] && i > 0.0 && w[16] != i)
+        || (f > 0.0 && w[27] > f && w[27] <= 2.0 * f)
+        || (i > 0.0 && w[255] > i && y > 0.0 && w[255] != y);
     for (code, c) in (128u8..=255).zip(HIGH.chars()) {
         // LaTeX uses slot D0 for both capital eth and D with stroke.
         if w[usize::from(code)] == 0.0 || code == 0xd0 {
             continue;
         }
-        if cork || (code >= 192 && accent_base(c).is_some_and(|b| w[b] > 0.0)) {
+        let has_base = accent_base(c).is_some_and(|b| w[b] > 0.0);
+        let is_common = code >= 192 && has_base && (high == High::Western || SHARED.contains(c));
+        if cork || is_common {
             let value = if code == 223 {
                 "SS".to_owned()
             } else {

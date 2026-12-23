@@ -877,6 +877,8 @@ pub struct PdfDocument {
     /// The programs of fonts that are in use, and whether they are compact ones
     /// (`/FontFile3`). Fonts with the same program share its bytes.
     font_programs: Mutex<HashMap<(ObjectRef, bool), std::sync::Weak<Vec<u8>>>>,
+    /// Those of them whose packed data is damaged, by their place in memory.
+    damaged_programs: Mutex<HashMap<usize, std::sync::Weak<Vec<u8>>>>,
     /// Font dictionaries sharing a FontFile2 stream share its parsed
     /// cmap as well. Distinct indirect objects retain separate mappings.
     program_cmaps: Mutex<
@@ -1787,6 +1789,7 @@ impl PdfDocument {
             font_cache: Mutex::new(BoundedEntryCache::new(512)),
             font_turns: Default::default(),
             font_programs: Mutex::default(),
+            damaged_programs: Mutex::default(),
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
             program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
@@ -2146,7 +2149,9 @@ impl PdfDocument {
         if let Some(program) = known {
             return Ok(program);
         }
+        crate::decoders::met_damage();
         let mut program = self.decode_stream_with_encryption(stream, id)?;
+        let is_damaged = crate::decoders::met_damage();
         if compact && program.len() > 4 && program[0] == 1 {
             program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
         }
@@ -2155,8 +2160,20 @@ impl PdfDocument {
             program.clear();
         }
         let program = Arc::new(program);
+        if is_damaged {
+            let mut damaged = self.damaged_programs.lock_or_recover();
+            damaged.insert(Arc::as_ptr(&program) as usize, Arc::downgrade(&program));
+        }
         programs().insert((id, compact), Arc::downgrade(&program));
         Ok(program)
+    }
+
+    /// Whether the packed data of a font program was damaged. What stands in it then is not
+    /// what its author wrote.
+    pub(crate) fn is_damaged_program(&self, program: &Arc<Vec<u8>>) -> bool {
+        // No other program gets the place of one that is known here.
+        let damaged = self.damaged_programs.lock_or_recover();
+        damaged.contains_key(&(Arc::as_ptr(program) as usize))
     }
 
     /// Authenticate with a password to decrypt encrypted PDFs.
@@ -3926,23 +3943,39 @@ impl PdfDocument {
     /// Modified by DocTwill: the same tree, if its tags tell the parts of the page that holds `spans`. One tag around
     /// all the text of a page, as some programs write it, tells neither its order nor where a paragraph ends. Such a
     /// page is read by its layout, unless the tag makes a heading, an item or a cell of it, or the page is drawn row
-    /// by row: what stands beside each other belongs together there, and could be taken for columns.
+    /// by row: what stands beside each other belongs together there, and could be taken for columns. Its rows are also
+    /// better than a layout that goes to and fro on the page. The spans are `ordered` if they already stand as the
+    /// layout reads them.
     pub(crate) fn struct_tree_of_page(
         &self,
         page_index: usize,
         spans: &[crate::layout::TextSpan],
+        ordered: bool,
     ) -> Option<Arc<crate::structure::StructTreeRoot>> {
+        use crate::pipeline::reading_order::{drawn_row_by_row, rows_are_nearer};
         let tree = self.struct_tree_trustworthy()?;
-        let content = self.structure_content(&tree).get(&(page_index as u32));
-        let mut marks = content.into_iter().flatten().filter(|c| c.mcid.is_some());
-        let alone = marks.next().filter(|_| marks.next().is_none());
-        let bare = alone.is_some_and(|only| {
-            only.heading_level.is_none()
-                && only.list_role.is_none()
-                && !only.in_table
-                && !only.preformatted
+        let page = page_index as u32;
+        let content = self.structure_content(&tree).get(&page);
+        let marks = || content.into_iter().flatten().filter(|c| c.mcid.is_some());
+        let is_plain = marks().all(|c| {
+            c.heading_level.is_none() && c.list_role.is_none() && !c.in_table && !c.preformatted
         });
-        (!bare || crate::pipeline::reading_order::drawn_row_by_row(spans)).then_some(tree)
+        let tells = match marks().take(2).count() {
+            _ if !is_plain => true,
+            0 => true,
+            1 => {
+                let (left, bottom, right, top) = self
+                    .get_page_media_box(page_index)
+                    .unwrap_or((0.0, 0.0, 612.0, 792.0));
+                let context = ReadingOrderContext::new()
+                    .with_page(page)
+                    .with_divided(&self.divided)
+                    .with_bbox(crate::geometry::Rect::from_points(left, bottom, right, top));
+                drawn_row_by_row(spans) || rows_are_nearer(spans, ordered, &context)
+            }
+            _ => true,
+        };
+        tells.then_some(tree)
     }
 
     /// The marked content of each page in the order of the structure tree.
@@ -5489,7 +5522,7 @@ impl PdfDocument {
         // hello_structure.pdf predate /MarkInfo but are still tagged, §14.7.1),
         // AND /MarkInfo /Suspects is not true. Suspect documents fall through to
         // the geometric `else` arm below, the spec-correct behaviour.
-        let cached_tree = self.struct_tree_of_page(page_index, &base_spans);
+        let cached_tree = self.struct_tree_of_page(page_index, &base_spans, false);
 
         let tables = if options.extract_tables {
             // text_fallback=false: extract_text preserves the pre-v0.3.47 behaviour
@@ -20360,7 +20393,8 @@ impl PdfDocument {
             // honours /MarkInfo /Suspects so markdown stays consistent with
             // extract_text / to_plain_text. (The /Table-element table path in
             // extract_page_tables intentionally keeps its own gate.)
-            let cached_tree = self.struct_tree_of_page(page_index, &spans);
+            let ordered = prose_reordered || sidebar_reordered;
+            let cached_tree = self.struct_tree_of_page(page_index, &spans, ordered);
 
             if let Some(ref struct_tree) = cached_tree {
                 // Build per-page traversal cache once, then O(1) lookup per page

@@ -392,6 +392,21 @@ pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
         && current.text.chars().take(3).filter(letter).count() == 3
 }
 
+/// Whether a run is the number of a note and the next one its text: that begins beside the number, or
+/// up to a wide tab away. The number of a line in the margin is as small, but not raised.
+fn numbers_a_note(number: &TextSpan, text: &TextSpan) -> bool {
+    let (em, digits) = (text.font_size, number.text.trim());
+    let (from, to) = (&number.bbox, &text.bbox);
+    // From right to left the text stands at the left of its number.
+    let apart = (to.x - from.x - from.width).max(from.x - to.x - to.width);
+    (1..=3).contains(&digits.len())
+        && digits.bytes().all(|c| c.is_ascii_digit())
+        && text.text.contains(char::is_alphabetic)
+        && marks::raised(number, text)
+        && from.y - to.y < em
+        && apart < 3. * em
+}
+
 /// True when a run reads as a piece of a sentence rather than a title.
 ///
 /// The heading predicates are built from typography — font size, weight, word
@@ -974,6 +989,10 @@ impl Inks {
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
 
+/// Modified by DocTwill: a line that is a note begins with this sign. However short it is, it is no value
+/// of the text that ends above it. A number below can still be the end of the note.
+pub(crate) const NOTE_SENTINEL: char = '\u{2}';
+
 /// Modified by DocTwill: stands behind a title that has more text on its line, far to the right. No
 /// text has this character: it is none of Unicode.
 pub(crate) const BESIDE_SENTINEL: char = '\u{fdd7}';
@@ -1023,7 +1042,8 @@ pub(crate) fn names_part(line: &str) -> bool {
 /// alphabetic text (no trailing punctuation that would indicate a complete
 /// sentence).
 ///
-/// Modified by DocTwill: a line that begins with [`ASIDE_SENTINEL`] is neither. A title is only a label
+/// Modified by DocTwill: a line that begins with [`ASIDE_SENTINEL`] is neither, and one with
+/// [`NOTE_SENTINEL`] is no value. A title is only a label
 /// if it ends with [`BESIDE_SENTINEL`]: a date, an address or the first value of a column below it is
 /// none of its words.
 pub(crate) fn merge_key_value_pairs(text: &str) -> String {
@@ -1088,7 +1108,8 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
         }
         // Must not itself be a value-only line
         // Modified by DocTwill: nor a longer row of numbers, which names nothing.
-        if is_value_line(line) || !trimmed.contains(char::is_alphabetic) {
+        let own = line.trim_start_matches(NOTE_SENTINEL);
+        if is_value_line(own) || !trimmed.contains(char::is_alphabetic) {
             return false;
         }
         // Last non-whitespace character should be alphanumeric or ')' or ':'
@@ -1340,5 +1361,20 @@ mod owner_tests {
         let line = "one two three four five six";
         assert!(owned(line, &["one", "two", "three", "four"]));
         assert!(!owned(line, &["one", "three", "five"]));
+    }
+
+    #[test]
+    fn a_note_is_no_value_of_the_text_above_it() {
+        let merged = |lines: [&str; 2]| merge_key_value_pairs(&lines.join("\n\n"));
+        let text = "and once more in the winter, when";
+        assert_eq!(
+            merged([text, "49 Ibid, p. 155"]),
+            format!("{text} 49 Ibid, p. 155")
+        );
+        let note = format!("{NOTE_SENTINEL}49 Ibid, p. 155");
+        assert_eq!(merged([text, &note]), format!("{text}\n\n{note}"));
+        // The number that ends a note stands below it.
+        let address = format!("{NOTE_SENTINEL}1 Research Unit, 15 Chaucer Road, Cambridge, CB2");
+        assert_eq!(merged([&address, "7EF, UK"]), format!("{address} 7EF, UK"));
     }
 }

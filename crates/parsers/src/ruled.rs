@@ -925,7 +925,7 @@ fn build(
             .any(|c| c.len() > 1 && c.iter().all(|l| subrows::amount(&l.text())));
     let mut fields = fields.into_iter();
     let mut boundaries = vec![0];
-    // Whether the last row of a grid whose names show its side holds several ones.
+    // Whether a grid whose names show its side joins columns, or rows at its end.
     let mut joined = false;
     let mut groups = Vec::new();
     for (r, shared) in shared.into_iter().enumerate() {
@@ -958,7 +958,11 @@ fn build(
             }
             values.extend(split.rows);
         } else {
-            joined |= named && r + 1 == nr && inner::several(&lines);
+            let joins = || {
+                lines.iter().any(|cell| inner::values_beside(cell))
+                    || r + 1 == nr && inner::several(&lines)
+            };
+            joined |= named && joins();
             values.push(lines.into_iter().map(paint::lines_text).collect());
         }
         boundaries.push(values.len());

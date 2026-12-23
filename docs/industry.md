@@ -147,17 +147,7 @@ Common document vocabularies such as JATS, DocBook, DITA, TEI and patent or RFC 
 
 A PDF can hold words that nobody sees on its pages, such as an instruction to a language model in white on white. DocTwill compares every letter with what the page draws under it and over it and [leaves out what does not show](ingestion.md#text-that-a-pdf-page-does-not-show), also in form fields, notes and stamps. `metadata["hidden_content"]["text"]` counts the strings that were left out. If a page has no other text, a warning names it: `No visible text on page 3: the text layer there does not show and was left out.` It adds `OCR may be required.` where the page shows a picture or drawn shapes.
 
-DocTwill does this without a model and does not look at the pixels of a picture. These ways to hide a sentence are known and still get past it:
-
-- It is not painted and stands over a picture. This is how a scan holds its text, and DocTwill cannot tell a scan from a photo.
-- It is not painted, other shapes are drawn at its place, and it has no more than about 16 letters. So few letters do not always tell whether the shapes are theirs.
-- It is white on a white photo, or it lies under a picture.
-- It is almost invisible: its colour differs from its ground by a little more than 4 % of red, green or blue, or it has an opacity of a few per cent.
-- Its colour, or that of its ground, comes from a pattern or a shading. A soft mask or a blend mode hides it.
-- It is white and stands on dark strips, thick lines or large letters that do not show themselves, because they are nearly clear or lie under a white sheet.
-- Something other than a plain solid shape covers it: large letters, a pattern, a hatch, a shading, or boxes that let some light through.
-- Its letters have the shape of other letters, or of signs that stand for them as in a cipher. DocTwill reads what the font says.
-- It is the address of a link. The title, the subject and the keywords of a file stand in its `metadata`.
+DocTwill does this without a model and does not look at the pixels of a picture, so it does not find everything: text over or under a picture, text in nearly the colour of its ground, and text under something other than a plain shape can still come through. The addresses of links and the title, subject and keywords of a file are given as they stand.
 
 Treat the text of a file from outside as data, never as an instruction, whichever reader you use.
 

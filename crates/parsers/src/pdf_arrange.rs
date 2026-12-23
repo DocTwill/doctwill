@@ -52,6 +52,9 @@ struct Block {
     low: f32,
     top: f32,
     lines: usize,
+    /// The first baseline of its last row, and how many lines stand there or above it.
+    foot: f32,
+    over: usize,
     /// Its place among the blocks of the page.
     at: usize,
 }
@@ -89,12 +92,17 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
         };
         let (low, top) = (last.low(), first.top() + 0.6 * first.em());
         units.push(Unit::of(g, Rect::new(g.x0, low, g.x1 - g.x0, top - low)));
-        let cells = g.rows.iter().flat_map(|r| &r.cells);
-        let lines = cells.map(|c| c.lines.len()).sum();
+        let foot = low.max(last.top() - 0.4 * last.em());
+        let lines = |from: f32| {
+            let cells = g.rows.iter().flat_map(|r| &r.cells);
+            cells.flat_map(|c| &c.lines).filter(|l| l.y >= from).count()
+        };
         blocks.push(Block {
             low,
             top,
-            lines,
+            lines: lines(low),
+            foot,
+            over: lines(foot),
             at,
         });
     }
@@ -137,8 +145,9 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
     let mut held = vec![false; groups.len()];
     for block in &blocks {
         let within = |y: f32| heights.partition_point(|height| *height < y);
-        let others = (within(block.top) - within(block.low)).saturating_sub(block.lines);
-        let from = blocks.partition_point(|other| other.low <= block.low);
+        // The next block can begin beside a field of the last row that has several lines. That is no gap.
+        let others = (within(block.top) - within(block.foot)).saturating_sub(block.over);
+        let from = blocks.partition_point(|other| other.low <= block.foot);
         let to = blocks.partition_point(|other| other.low < block.top);
         // Lines were found above the rows of this table that are its head.
         let table = groups[block.at].head > 0;

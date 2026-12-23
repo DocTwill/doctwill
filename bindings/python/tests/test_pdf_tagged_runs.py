@@ -1,5 +1,9 @@
 """A column cut must not detach the ends of lines within a tagged paragraph."""
 
+import itertools
+import random
+import re
+
 import doctwill
 import pytest
 from test_pdf_characters import array, codes, stream, to_unicode, write
@@ -187,6 +191,33 @@ def test_one_tag_around_a_page_tells_nothing_of_its_boxes(tmp_path):
     one = doctwill.load(tagged_page(tmp_path / "one.pdf", data, [0])).content
     none = doctwill.load(tagged_page(tmp_path / "none.pdf", data, [])).content
     assert one == none and "Casino" in one
+
+
+SYLLABLES = re.findall(
+    "[a-z]+", "ky ri e e lei son chri ste do mi ne je su rex coe les tis de us pa ter om ni po tens"
+)
+
+
+@pytest.mark.parametrize("seed", [3, 51, 73, 85, 122])
+def test_the_rows_of_a_chant_in_one_tag_stay_whole(tmp_path, seed):
+    """Signs of music are drawn over each syllable, and the syllables of a word stand far apart. The layout cut the rows
+    into pieces and read them in another order."""
+    draw = random.Random(seed)
+    many, lead, signs = draw.choice((4, 6, 8, 11)), draw.choice((40, 50, 60)), draw.choice((1, 2, 3))
+    gaps, end = draw.choice(((0.6, 1.2, 1.8), (1.2, 2.6, 4), (0.8, 3, 6))), draw.choice((330, 430, 520))
+    data, rows, syllables = b"/P <</MCID 0>> BDC ", [], itertools.cycle(SYLLABLES)
+    for top in range(90, 90 + lead * many, lead):
+        x, row = 60, []
+        while x < end:
+            row.append(next(syllables))
+            for i in range(signs):
+                data += t(x + 2 + 6 * i, top - 14 - draw.choice((0, 3, 7, 12)), "~", 18)
+            data += t(x, top, row[-1], 14)
+            x += 7 * len(row[-1]) + 14 * draw.choice(gaps)
+        rows.append(" ".join(row))
+    text = doctwill.load(tagged_page(tmp_path / "chant.pdf", data + b"EMC", [0])).content
+    text = " ".join(re.sub(r"[~|#*\\-]", " ", text).split())
+    assert [row for row in rows if row not in text] == [], text
 
 
 def test_one_tag_around_a_page_can_name_its_heading(tmp_path):

@@ -177,6 +177,14 @@ impl CMap {
         listed.chain(runs)
     }
 
+    /// Added by DocTwill: whether a text of the table has such a character. Of a run of codes only the ends are asked.
+    pub(super) fn has(&self, is_such: impl Fn(char) -> bool) -> bool {
+        let ends = |run: &RangeEntry| [run.target, run.target.saturating_add(run.end - run.start)];
+        let runs = self.ranges.iter().flat_map(ends);
+        let mut runs = runs.filter_map(char::from_u32);
+        self.chars.values().any(|text| text.contains(&is_such)) || runs.any(&is_such)
+    }
+
     /// The codes that stand for this character alone.
     pub(crate) fn codes(&self, character: char) -> impl Iterator<Item = u32> + '_ {
         let chars = self.chars.iter();

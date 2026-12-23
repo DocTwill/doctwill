@@ -134,7 +134,12 @@ pub(super) fn shown(
     if found.is_empty() {
         return (pdf, unseen, seen);
     }
-    match copies.and_then(|copies| copies.update.open_pages(pages)) {
+    let copy = copies.and_then(|copies| match copies.font {
+        // The first document can know the fonts of a page, and this one is not among them.
+        Some(_) => copies.update.open_fonts(pages),
+        None => copies.update.open_pages(pages),
+    });
+    match copy {
         Some(copy) => {
             if torn {
                 copy.note_incomplete_operands();
