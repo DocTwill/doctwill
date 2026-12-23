@@ -323,11 +323,13 @@ def _with_size(tables):
 
 # Places that give each letter without an outline one of the boxes.
 FALSE = pack(">192I", *[0] * 96, *range(0, 96 * 36, 36))
+ALL = {f"c{code}": BOX for code in range(0x81, 0xE0)}
 # A program can say in an odd way where its outlines are. This is what viewers make of it.
 ODD = {
     "places of a size that there is not": truetype(change=_with_size),
     "fewer places than glyphs": truetype(short=4 * 100),
     "a second table of places": truetype(change=lambda tables: [*tables.items(), *[(b"loca", FALSE)] * 2]),
+    "outlines of another kind": truetype(change=lambda t: [*t.items(), (b"CFF ", _cff(_boxes(**ALL)))]),
     "no outlines": truetype(
         change=lambda t: [part for part in t.items() if part[0] not in (b"glyf", b"loca")]
     ),
