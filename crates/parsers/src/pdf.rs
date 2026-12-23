@@ -21,7 +21,7 @@ use doctwill_pdf::{
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -1111,9 +1111,7 @@ impl Settled {
         let visual = super::pdf_flow::visual_order(spans);
         let visual = visual.as_deref();
         let values = pdf_numbers::Values::positioned(spans, visual);
-        if let Some(items) = visual {
-            super::pdf_aligned::supplement(&mut regions, items, text, cells);
-        }
+        add_aligned(&mut regions, (spans, visual), text, &values, cells);
         let mut md = text.to_owned();
         let (mut recovered, mut restored, mut reflowed) = (false, false, false);
         if regions.is_empty() {
@@ -1258,14 +1256,12 @@ impl Finish {
     ) -> Option<(String, Self)> {
         let visual = super::pdf_flow::visual_order(spans);
         let visual = visual.as_deref();
+        let values = pdf_numbers::Values::positioned(spans, visual);
         let mut regions = Vec::new();
-        if let Some(items) = visual {
-            super::pdf_aligned::supplement(&mut regions, items, text, cells);
-        }
+        add_aligned(&mut regions, (spans, visual), text, &values, cells);
         if !regions.is_empty() {
             return None;
         }
-        let values = pdf_numbers::Values::positioned(spans, visual);
         let mut md = text.to_owned();
         restore_lines(spans, visual, &mut md, size.0, &values);
         repair_fields(pdf, i, spans, visual, &mut md);
@@ -1274,6 +1270,22 @@ impl Finish {
         let finish = Self::of(pdf, i, spans, view, &values, geometry, notes);
         Some((md, finish))
     }
+}
+
+/// Adds the tables of amounts in aligned fields. A part of a longer table is none if the page has a reading by
+/// the rows of its tables.
+fn add_aligned(
+    regions: &mut Vec<ruled::Region>,
+    (spans, visual): (&[TextSpan], Option<&[&TextSpan]>),
+    text: &str,
+    values: &pdf_numbers::Values,
+    cells: usize,
+) {
+    let Some(items) = visual else { return };
+    let by_rows = LazyCell::new(|| {
+        row_order::recover(spans, text, values, || None, compose::Links::default).is_some()
+    });
+    super::pdf_aligned::supplement(regions, items, text, cells, &|| *by_rows);
 }
 
 /// Digits and lines that the text of a page has lost: whether some digits came

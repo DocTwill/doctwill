@@ -92,7 +92,7 @@ struct Runs<'a> {
 struct Known {
     /// The line that the run stands on: its lower edge in whole points.
     line: i32,
-    /// Its characters without the blanks.
+    /// Its characters without the blanks and the accents that stand behind their letters.
     letters: usize,
     /// Where so many letters end. The box of a run can reach further, over
     /// blanks at its end or with widths that are too large.
@@ -102,7 +102,8 @@ struct Known {
 impl<'a> Runs<'a> {
     fn of(spans: &'a [TextSpan]) -> Self {
         let known = spans.iter().map(|s| {
-            let letters = s.text.chars().filter(|c| !c.is_whitespace()).count();
+            let own = |c: &char| !c.is_whitespace() && !cut::over_letter(*c);
+            let letters = s.text.chars().filter(own).count();
             // 0.45em per char is a reasonable average across common PDF
             // fonts (Helvetica/Times/Arial at body size) and narrower
             // than the 0.5em advance used for monospace.
@@ -2958,6 +2959,28 @@ mod tests {
         // Without the blank the end has six letters, of 0.45 times the size each.
         let end = lines.sorted().last().unwrap()[1];
         assert_eq!((end.letters, end.core_right), (6, 90.0 + 6.0 * 4.5));
+    }
+
+    #[test]
+    fn a_letter_with_its_accent_is_one_letter() {
+        let run = |text: &str| TextSpan {
+            text: text.into(),
+            font_size: 10.0,
+            ..Default::default()
+        };
+        let runs = [
+            run("K"),
+            run("K\u{303}"),
+            run("x\u{20d7}"),
+            run("\u{915}\u{93e}"),
+        ];
+        let letters: Vec<usize> = Runs::of(&runs)
+            .known
+            .iter()
+            .map(|run| run.letters)
+            .collect();
+        // The sign of a vowel in Hindi has a place of its own.
+        assert_eq!(letters, [1, 1, 1, 2]);
     }
 
     #[test]

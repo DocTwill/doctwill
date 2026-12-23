@@ -13,7 +13,7 @@ H = 792
 # The large signs have the widths of an extension font, by which their size is known.
 SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
 SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "∫": 556, "[": 417, "]": 417, "√": 833, "−": 778}
-SIGNS |= {"⇒": 1000, "⊤": 778}
+SIGNS |= {"⇒": 1000, "⊤": 778, "τ": 500}
 CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
 
 
@@ -208,6 +208,34 @@ def test_a_small_figure_is_not_raised_by_the_line_of_another_column(tmp_path):
     line = t(72, 200, "a coat of Al") + t(132, 200, "2", 7) + t(136, 200, "O on the tool")
     text = read(tmp_path, line + t(330, 202.5, "It holds for a year in the shop"))
     assert "a coat of Al2O on the tool" in text
+
+
+@pytest.mark.parametrize(
+    "accent, letter, both",
+    [("ˆ", "n", "n\u0302"), ("˜", "K", "K\u0303"), ("¯", "d", "d\u0304"), ("ˆ", "a", "â")],
+)
+def test_an_accent_that_begins_behind_the_edge_of_its_letter(tmp_path, accent, letter, both):
+    # The accent of a slanted letter stands to the right, and that of a tall one higher.
+    top = 200 if letter in "na" else 197.6
+    line = t(72, 200, "where the unit vector ") + t(182.8, top, accent) + t(182, 200, letter)
+    line += t(187, 201.5, "i", 7) + t(193, 200, "is normal to the plane")
+    assert f"unit vector {both}<sub>i</sub> is normal to the plane" in read(tmp_path, line)
+
+
+def test_a_letter_of_another_font_under_a_bar(tmp_path):
+    # The bar is drawn first, and the letter begins half a point to the left of it.
+    line = t(72, 200, "The matching optical depths, ") + t(217.5, 200, "¯") + t(217, 200, "τ")
+    text = read(tmp_path, line + t(222, 200, ", which depend on the gas"))
+    assert "optical depths, τ\u0304, which depend on the gas" in text
+
+
+def test_an_accent_with_a_place_of_its_own_is_a_sign(tmp_path):
+    # One that is typed as an apostrophe, below another text that is drawn over it.
+    text = read(tmp_path, t(72, 200, "that we don´t know") + t(114, 200, "s"))
+    assert "ś" not in text and "don´" in text
+    # One that covers two letters.
+    text = read(tmp_path, t(72, 200, "the angle of ab") + t(137, 200, "ˆ", 20) + t(147, 200, " is right"))
+    assert "of ab" in text and "ˆ" in text
 
 
 def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
