@@ -170,6 +170,50 @@ impl Font {
     }
 }
 
+/// The names of signs in the registry of IBM (code page 437, positions 01 to 1F and 7F). The fonts of
+/// its books name their glyphs so.
+const REGISTERED: [(&str, char); 32] = [
+    ("SS000000", '☺'),
+    ("SS010000", '☻'),
+    ("SS020000", '♥'),
+    ("SS030000", '♦'),
+    ("SS040000", '♣'),
+    ("SS050000", '♠'),
+    ("SM570000", '•'),
+    ("SM570001", '◘'),
+    ("SM750000", '○'),
+    ("SM750002", '◙'),
+    ("SM280000", '♂'),
+    ("SM290000", '♀'),
+    ("SM930000", '♪'),
+    ("SM910000", '♫'),
+    ("SM690000", '☼'),
+    ("SM590000", '►'),
+    ("SM630000", '◄'),
+    ("SM760000", '↕'),
+    ("SP330000", '‼'),
+    ("SM250000", '¶'),
+    ("SM240000", '§'),
+    ("SM700000", '▬'),
+    ("SM770000", '↨'),
+    ("SM320000", '↑'),
+    ("SM330000", '↓'),
+    ("SM310000", '→'),
+    ("SM300000", '←'),
+    ("SA420000", '∟'),
+    ("SM780000", '↔'),
+    ("SM600000", '▲'),
+    ("SV040000", '▼'),
+    ("SM790000", '⌂'),
+];
+
+/// The sign with this name in the registry of IBM.
+pub fn registered(name: &str) -> Option<char> {
+    let known = name.len() == 8 && name.starts_with('S');
+    let mut names = REGISTERED.iter().filter(|_| known);
+    names.find(|sign| sign.0 == name).map(|sign| sign.1)
+}
+
 /// Whether this is the code of a sign.
 pub fn is_code(c: char) -> bool {
     matches!(c, '\u{f020}'..='\u{f0ff}')
@@ -178,6 +222,18 @@ pub fn is_code(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signs_have_their_names_of_the_registry() {
+        assert_eq!(registered("SM590000"), Some('►'));
+        assert_eq!(registered("SM570000"), Some('•'));
+        for name in ["SM59", "SV610000", "LA010000", "S"] {
+            assert_eq!(registered(name), None);
+        }
+        // Each sign stands once.
+        let signs = |at: usize| REGISTERED[..at].iter().map(|sign| sign.1);
+        assert!((0..REGISTERED.len()).all(|at| signs(at).all(|c| c != REGISTERED[at].1)));
+    }
 
     #[test]
     fn a_font_has_a_sign_or_a_gap_for_each_code() {

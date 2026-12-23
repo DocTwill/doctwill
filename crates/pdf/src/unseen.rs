@@ -24,6 +24,7 @@
 //! appearance.
 use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
+use crate::extractors::images::extract_image_from_xobject_at;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
 use crate::fonts::known_texts::GlyphText;
@@ -35,6 +36,7 @@ use crate::optional_content::{
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
+use image::RgbImage;
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
@@ -82,6 +84,10 @@ const DEPTH: usize = 32;
 const PATIENCE: usize = 400_000_000;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
+/// How many comparisons the decoding of one pixel costs.
+const PIXEL: usize = 8;
+/// How far the colours of two pictures may lie apart that show the same.
+const ALIKE: f32 = 0.1;
 /// An outline with more points is first reduced to those near a text.
 const LONG: usize = 64;
 
@@ -222,6 +228,8 @@ struct Paint {
 #[derive(Clone)]
 struct Picture {
     source: Source,
+    /// From its unit square to the page.
+    place: Matrix,
     /// How wide and high it is on the page.
     sides: [f32; 2],
     /// Whether it is mixed with what lies under it.
@@ -346,10 +354,19 @@ impl Ground<'_> {
 
     /// The colour at a point, if the drawing tells it.
     fn colour(&self, point: Point) -> Option<Colour> {
+        self.colour_with(point, |_| None)
+    }
+
+    /// The same, where `known` may tell what a picture shows at the point.
+    fn colour_with(
+        &self,
+        point: Point,
+        known: impl Fn(&Paint) -> Option<Colour>,
+    ) -> Option<Colour> {
         let mut over: SmallVec<[(Colour, f32); 4]> = SmallVec::new();
         let (mut base, mut light) = (WHITE, 1.0);
         for paint in self.paints().filter(|paint| paint.holds(point)) {
-            match (paint.opaque(), paint.mark) {
+            match (paint.opaque().or_else(|| known(paint)), paint.mark) {
                 (Some(colour), _) => {
                     base = colour;
                     break;
@@ -1268,6 +1285,8 @@ struct Walk<'d> {
     runs: Vec<Run>,
     known: usize,
     replaced: Vec<Replaced>,
+    /// Where the reading of a frame stopped. What follows is left out.
+    ends: Vec<(usize, usize)>,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1284,12 +1303,16 @@ struct Walk<'d> {
     /// Whether there is any picture, and what those are like that text lies on.
     pictured: bool,
     pixels: RefCell<HashMap<Source, Pixels>>,
+    /// What the pictures show that are seen through letters or lie under them.
+    shown: RefCell<HashMap<ObjectRef, Option<Rc<RgbImage>>>>,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
     off: usize,
     /// Lines that may be letters, if they are asked for. Then no text is noted.
     traced: Option<Traced>,
+    /// The place and the number of the strokes of each path that can be seen, if this is asked for.
+    strokes: Option<Vec<(Area, usize)>>,
     /// Comparisons that are left, and the place of what is painted after them.
     patience: Cell<usize>,
     unclear: Area,
@@ -1314,6 +1337,7 @@ impl<'d> Walk<'d> {
             runs: Vec::new(),
             known: 0,
             replaced: Vec::new(),
+            ends: Vec::new(),
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
@@ -1326,9 +1350,11 @@ impl<'d> Walk<'d> {
             absent: HashMap::new(),
             pictured: false,
             pixels: RefCell::default(),
+            shown: RefCell::default(),
             last: None,
             off: 0,
             traced: None,
+            strokes: None,
             patience: Cell::new(PATIENCE),
             unclear: Area::NONE,
         }
@@ -1351,14 +1377,20 @@ impl<'d> Walk<'d> {
         let mut sequences: Vec<Sequence> = Vec::new();
         // Where the current path starts, and the rule by which it clips.
         let (mut path, mut clip) = (None, None);
+        let mut before: &[u8] = b"";
         while let Some((op, operands)) = scan.next() {
             let args = &data[operands.clone()];
             let bytes = operands.start..scan.at;
+            let same = std::mem::replace(&mut before, op) == b"q";
             match op {
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     path.get_or_insert(operands.start);
                 }
-                b"q" => saved.save(&state),
+                b"q" if saved.is_full() => {
+                    self.ends.push((frame, operands.start));
+                    break;
+                }
+                b"q" => saved.save(&state, same),
                 b"Q" => state = saved.restore().unwrap_or(state),
                 b"cm" => {
                     if let Some([a, b, c, d, e, f]) = numbers(args) {
@@ -1564,6 +1596,11 @@ impl<'d> Walk<'d> {
         };
         let marks = state.marks();
         if self.off == 0 {
+            let seen = self.strokes.is_some() && (fills || strokes);
+            let seen = seen.then(|| {
+                let marks = &marks[usize::from(!fills)..=usize::from(strokes)];
+                self.strokes_seen(path, marks, state)
+            });
             if self.traced.is_some() && (fills || strokes) && state.letters.is_empty() {
                 let lines = outline(path, &matrix);
                 let marks = marks.map(|mark| state.mix(mark));
@@ -1591,6 +1628,9 @@ impl<'d> Walk<'d> {
                     self.hatch(line, width, marks[1], state);
                 }
             }
+            if let (Some(all), Some(Some(new))) = (&mut self.strokes, seen) {
+                all.push(new);
+            }
             self.painted();
         }
         if let Some(even_odd) = clip {
@@ -1602,6 +1642,7 @@ impl<'d> Walk<'d> {
         let at = &state.matrix;
         let picture = Picture {
             source,
+            place: *at,
             sides: [at.a.hypot(at.b), at.c.hypot(at.d)],
             mixed: state.mixed || state.masked || state.mixed_group,
         };
@@ -1618,6 +1659,7 @@ impl<'d> Walk<'d> {
     fn paint(&mut self, shape: Shape, mark: Mark, state: &State) {
         let picture = Picture {
             source: Source::Mask,
+            place: state.matrix,
             sides: [0.0; 2],
             mixed: true,
         };
@@ -1676,7 +1718,45 @@ impl<'d> Walk<'d> {
         self.paints.push(paint);
     }
 
-    /// Letters that clip what is painted show where it stands out.
+    /// What a picture shows at a point of the page, if nothing shines through.
+    fn pixel(&self, paint: &Paint, point: Point) -> Option<Colour> {
+        let picture = paint.picture.as_ref()?;
+        let Source::Object(id) = picture.source else {
+            return None;
+        };
+        let Pixels { count, masked } = self.pixels(picture.source);
+        if masked || picture.mixed || paint.mark.1 <= 0.99 {
+            return None;
+        }
+        let decode = || {
+            let [wide, high] = count?;
+            let object = self.doc.load_object(id).ok()?;
+            // Without a look at its pixels a picture is one that shows.
+            let cost = (wide * high) as usize * PIXEL;
+            (cost < self.patience.get() / 2 && self.may(cost)).then_some(())?;
+            // Two pixels for each point of the page are enough.
+            let [across, down] = picture
+                .sides
+                .map(|side| (2.0 * side + 1.0).min(4096.0) as u32);
+            let size = Some((across, down));
+            let image =
+                extract_image_from_xobject_at(Some(self.doc), &object, Some(id), None, size);
+            let image = image.ok()?.to_dynamic_image().ok()?.to_rgb8();
+            (!image.is_empty()).then(|| Rc::new(image))
+        };
+        let mut shown = self.shown.borrow_mut();
+        let image = shown.entry(id).or_insert_with(decode).as_ref()?;
+        let [x, y] = in_unit_square(&picture.place, point);
+        // The first row of a picture is the upper one.
+        let pick = |along: f32, count: u32| (along * count as f32).clamp(0.0, count as f32 - 1.0);
+        let (wide, high) = image.dimensions();
+        let pixel = image.get_pixel(pick(x, wide) as u32, pick(1.0 - y, high) as u32);
+        Some(pixel.0.map(|part| f32::from(part) / 255.0))
+    }
+
+    /// Letters that clip what is painted show where it stands out. A picture
+    /// shows nothing where it is like the one below it: a program that puts all
+    /// layers of a page into one leaves such letters of a layer that is covered.
     fn shine(&mut self, paint: &Paint, letters: Range<usize>) {
         for index in letters {
             let run = &self.runs[index];
@@ -1690,9 +1770,17 @@ impl<'d> Walk<'d> {
             let near = near.as_ref().unwrap_or(paint);
             let (spots, ground) = (self.spots(index), self.ground(&run.core));
             self.may(spots.len() * 9 * near.points());
+            let differ =
+                |own: Colour, under: Colour| (0..3).any(|i| (own[i] - under[i]).abs() > ALIKE);
             let shines = |spot| {
-                let under = || ground.colour(spot);
-                near.holds(spot) && under().is_none_or(|under| stands_out(paint.mark, under))
+                let under = || ground.colour_with(spot, |paint| self.pixel(paint, spot));
+                near.holds(spot)
+                    && under().is_none_or(|under| match paint.mark.0 {
+                        Ink::Unknown => {
+                            self.pixel(paint, spot).is_none_or(|own| differ(own, under))
+                        }
+                        _ => stands_out(paint.mark, under),
+                    })
             };
             let shines: Vec<_> = spots.iter().map(|spots| bits(spots, shines)).collect();
             if let Some(points) = &mut self.runs[index].points {
@@ -1729,6 +1817,7 @@ impl<'d> Walk<'d> {
 
     /// Take away the points of earlier text that a paint covers.
     fn hide(&mut self, paint: &Paint) {
+        self.hide_strokes(paint);
         self.note_runs();
         let mut under: Vec<usize> = Vec::new();
         for (cell, _) in cells(self.page, paint.area) {
@@ -2205,6 +2294,9 @@ impl<'d> Walk<'d> {
         let (Some(dict), Some(content)) = (form.as_dict(), form_content(doc, form, id)) else {
             return;
         };
+        if self.strokes.is_some() && !self.may(content.len()) {
+            return;
+        }
         if let Some(own) = matrix(doc, form) {
             inner.matrix = own.multiply(&inner.matrix);
         }
@@ -2420,6 +2512,26 @@ impl<'d> Walk<'d> {
         gone.contains(&true).then_some(gone)
     }
 
+    /// Letters can be painted, and again be a window at the same place, so that
+    /// the shadow or the light of a picture falls on them. Such painted text is
+    /// looked at together with the windows.
+    fn join_windows(&mut self) {
+        let shows = |run: &&Run| {
+            let points = run.points.iter().flatten();
+            run.clips && points.max() > Some(&0)
+        };
+        let windows = self.runs.iter().filter(shows).map(|run| run.core);
+        let Some(windows) = windows.reduce(|all, core| all.join(&core)) else {
+            return;
+        };
+        for run in &mut self.runs {
+            if !run.clips && !run.layer && run.cut.is_none() && run.core.meets(&windows) {
+                let points = run.points.get_or_insert_with(|| vec![ALL; run.count]);
+                run.cut = Some(points.clone());
+            }
+        }
+    }
+
     /// A page that is painted in parts, each through a clip of its own, holds
     /// the text on the border once for each part, or only the letters that the
     /// part meets. What one of the copies shows is seen, so the copies of a
@@ -2431,11 +2543,15 @@ impl<'d> Walk<'d> {
         if left.flatten().all(|points| *points == 0) {
             return;
         }
+        self.join_windows();
         let (mut letters, mut places) = (Vec::<Letter>::new(), Grid::default());
         // The runs that a clip cuts, and their letters.
         let mut texts = Vec::new();
         for (index, run) in self.runs.iter().enumerate() {
-            let Some(cut) = run.left() else {
+            // A window that nothing is seen through has no letters to give.
+            let left = run.left();
+            let left = left.filter(|left| !run.clips || left.iter().any(|points| shows(*points)));
+            let Some(cut) = left else {
                 continue;
             };
             let reach = 0.05 * run.size();
@@ -2489,13 +2605,13 @@ impl<'d> Walk<'d> {
             return;
         }
         // Whether the clip of a run hides what another one shows. Equal copies
-        // stay as they are.
+        // stay as they are, but a window is no second text.
         let mut parts = Vec::with_capacity(texts.len());
         for (run, text) in &texts {
             let run = &self.runs[*run];
             let mut points: Vec<u16> = text.iter().map(|letter| letters[*letter].cut).collect();
             let own = run.left().unwrap_or_default().iter();
-            parts.push(own.zip(&points).any(|(own, all)| own != all));
+            parts.push(run.clips || own.zip(&points).any(|(own, all)| own != all));
             run.complete(self.operands(run), &mut points, false);
             let own = run.points.iter().flatten();
             for ((letter, points), own) in text.iter().zip(points).zip(own) {
@@ -2504,7 +2620,7 @@ impl<'d> Walk<'d> {
         }
         // How much of its word and of all its text each run shows with a letter.
         // The most of both keeps it, so that a word stays in one piece.
-        let mut worth: Vec<Vec<(usize, usize)>> = Vec::with_capacity(texts.len());
+        let mut worth: Vec<Vec<(usize, usize, bool)>> = Vec::with_capacity(texts.len());
         for (run, text) in &texts {
             let run = &self.runs[*run];
             let shown = |word: Range<usize>| {
@@ -2513,7 +2629,8 @@ impl<'d> Walk<'d> {
             };
             let all = shown(0..text.len());
             let words = run.words(self.operands(run)).into_iter();
-            let words = words.flat_map(|word| vec![(shown(word.clone()), all); word.len()]);
+            let words =
+                words.flat_map(|word| vec![(shown(word.clone()), all, !run.clips); word.len()]);
             worth.push(words.collect());
         }
         for letter in &letters {
@@ -2560,7 +2677,7 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
-        if missing.iter().flatten().count() == 0 {
+        if missing.iter().flatten().count() == 0 && self.ends.is_empty() {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
@@ -2574,6 +2691,9 @@ impl<'d> Walk<'d> {
                 cuts[run.frame].push((run.bytes.clone(), text));
             }
         }
+        for (frame, end) in &self.ends {
+            cuts[*frame].push((*end..self.frames[*frame].content.len(), Vec::new()));
+        }
         // A replacement text would still say what the glyphs did.
         for mark in &self.replaced {
             if missing[mark.runs.clone()].iter().any(Option::is_some) {
@@ -2586,7 +2706,10 @@ impl<'d> Walk<'d> {
                 cuts[mark.frame].push((mark.bytes.clone(), text));
             }
         }
-        let hidden = |note: &&Note| missing[note.runs.clone()].iter().any(Option::is_some);
+        let hidden = |note: &&Note| {
+            missing[note.runs.clone()].iter().any(Option::is_some)
+                || self.ends.iter().any(|end| note.frame == Some(end.0))
+        };
         let notes = Vec::from_iter(self.notes.iter().filter(hidden));
         let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
@@ -2634,7 +2757,9 @@ impl<'d> Walk<'d> {
                         forms: inner,
                         notes: notes.collect(),
                         withheld,
-                        unclear: !self.may(0) || traced.is_some_and(|traced| traced.unclear),
+                        unclear: !self.may(0)
+                            || !self.ends.is_empty()
+                            || traced.is_some_and(|traced| traced.unclear),
                     });
                 }
             };
@@ -2655,6 +2780,12 @@ impl<'d> Walk<'d> {
         }
         None
     }
+}
+
+/// A point of the page in the unit square of a picture.
+fn in_unit_square(m: &Matrix, [x, y]: Point) -> Point {
+    let (x, y, size) = (x - m.e, y - m.f, m.a * m.d - m.b * m.c);
+    [(m.d * x - m.c * y) / size, (m.a * y - m.b * x) / size]
 }
 
 /// The points of a glyph for which something holds.

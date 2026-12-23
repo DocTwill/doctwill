@@ -57,10 +57,16 @@ mod loose;
 #[path = "pdf_merged.rs"]
 mod merged;
 pub use merged::page_table;
+#[path = "pdf_outside.rs"]
+mod outside;
 #[path = "pdf_paint.rs"]
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
 mod pictures;
+#[path = "pdf_ranks.rs"]
+mod ranks;
+#[path = "pdf_several.rs"]
+mod several;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
 #[path = "pdf_titled.rs"]
@@ -338,6 +344,16 @@ impl<'a> Positions<'a> {
             .reduce(|a, b| a.union(&b))
     }
 
+    /// Where a text starts: its first run that is half as long as the longest one. A short run, as the
+    /// "0.1" of a sentence, is found in a table too.
+    fn start(&mut self, text: &str) -> Option<Rect> {
+        self.locate(text, |_| false)?;
+        let length = |i: usize| self.keys[i].len();
+        let longest = self.matched.iter().map(|&i| length(i)).max()?;
+        let first = self.matched.iter().find(|&&i| 2 * length(i) >= longest);
+        first.map(|&i| self.spans[i].bbox)
+    }
+
     /// After taking a counter from one end, the other runs can locate
     /// the retained words exactly, without consuming them a second time.
     fn retained(&self, text: &str) -> Option<Rect> {
@@ -459,12 +475,26 @@ fn page_text(
     spans: &[TextSpan],
     (md, key): (&str, fn(&str) -> String),
     (paint_rows, mut merged): (bool, merged::Tables),
-    (page, height): (usize, f32),
+    place: (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
+    let tables = (paint_rows, &mut merged);
+    paragraphs(out, &mut positions, md, tables, place, desk, boxes)
+}
+
+/// Write some paragraphs of a page.
+fn paragraphs(
+    out: &mut Builder,
+    positions: &mut Positions,
+    md: &str,
+    (paint_rows, merged): (bool, &mut merged::Tables),
+    (page, height): (usize, f32),
+    desk: &mut Desk,
+    boxes: &mut Map<String, Value>,
+) -> Result<()> {
     for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
         let mut location = positions.locate(paragraph, |key| desk.says(key));
         // Correct a match against the small copy before filtering text.
@@ -531,6 +561,59 @@ fn page_text(
         if let Some(rect) = location {
             for block in first..out.doc.blocks.len() {
                 bbox(boxes, block, rect, height);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write a page with ruled tables whose other text is as the first view reads it.
+fn outside_page(
+    out: &mut Builder,
+    (spans, pieces): (Vec<TextSpan>, Vec<outside::Piece>),
+    (regions, mut merged): (Vec<ruled::Region>, merged::Tables),
+    tracker: &mut continuation::Tracker,
+    (page, height): (usize, f32),
+    desk: &mut Desk,
+    boxes: &mut Map<String, Value>,
+) -> Result<()> {
+    use outside::Piece;
+    let texts = pieces.iter().filter_map(|piece| match piece {
+        Piece::Text(text) => Some(text.as_str()),
+        Piece::Table(_) | Piece::Line(..) => None,
+    });
+    desk.headings(&texts.collect::<Vec<_>>().join("\n\n"));
+    let mut positions = Positions::new(&spans, clean_key);
+    let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
+    for piece in pieces {
+        let first = out.doc.blocks.len();
+        match piece {
+            Piece::Text(text) => {
+                let (tables, place) = ((false, &mut merged), (page, height));
+                paragraphs(out, &mut positions, &text, tables, place, desk, boxes)?;
+                for block in &out.doc.blocks[first..] {
+                    tracker.text(&out.doc.content[block.start..block.end]);
+                }
+            }
+            Piece::Line(rect, text) => {
+                let text = match desk.take(&text, Some(rect)) {
+                    None => text,
+                    Some(rest) if rest.trim().is_empty() => continue,
+                    Some(rest) => rest,
+                };
+                tracker.text(&text);
+                out.block(&text, Kind::Text, Source::Page { page }, None)?;
+                bbox(boxes, first, rect, height);
+            }
+            Piece::Table(at) => {
+                let Some(region) = regions.get_mut(at).and_then(Option::take) else {
+                    continue;
+                };
+                let rect = region.bbox;
+                tracker.emit(out, region, page, height)?;
+                for block in first..out.doc.blocks.len() {
+                    bbox(boxes, block, rect, height);
+                }
             }
         }
     }
@@ -949,7 +1032,7 @@ impl Finish {
             compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
         let whole = || better(md)?.lines();
-        let ordered = row_order::recover(spans, md, values, whole);
+        let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
         let view = complete.as_deref().unwrap_or(view);
@@ -1720,7 +1803,8 @@ fn write<'p>(
                 desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(&spans);
-            let mut composed = None;
+            // The text around the grids, as it was painted or as the first view reads it.
+            let (mut composed, mut outer) = (None, None);
             if !regions.is_empty() {
                 let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
                 let ctx = compose::Context {
@@ -1737,7 +1821,15 @@ fn write<'p>(
                 let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
                 let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
                 composed = compose::ruled(&runs, &ctx, &first);
-                let around = loose::Around::of(&regions, &texts, composed.as_deref());
+                if composed.is_none() {
+                    outer = outside::read(pdf, i, &spans, &areas, &first, &desk, notes);
+                }
+                let beside = match (&composed, &outer) {
+                    (Some(parts), _) => loose::tables(parts),
+                    (None, Some((_, pieces))) => pieces.iter().map(loose::rows).sum(),
+                    (None, None) => 0,
+                };
+                let around = loose::Around::of(&regions, &texts, beside);
                 // The first view of such a page is empty. It is asked for only where it can be better.
                 let other = || View::of(pdf, i, false, cell_limit, None, false);
                 if around.loses()
@@ -1871,6 +1963,19 @@ fn write<'p>(
                     regions,
                     &mut tracker,
                     (page, height),
+                    &mut desk,
+                    &mut boxes,
+                )?;
+            } else if let Some(texts) = outer {
+                converted.push(page);
+                let merged = merged::Tables::of(pdf, i);
+                let place = (page, height);
+                outside_page(
+                    out,
+                    texts,
+                    (regions, merged),
+                    &mut tracker,
+                    place,
                     &mut desk,
                     &mut boxes,
                 )?;
@@ -2032,7 +2137,9 @@ fn write<'p>(
         ));
     }
     words.join(&mut out.doc);
+    let divide = wrapped.soft_divides();
     wrapped.join(&mut out.doc);
+    super::pdf_divided::print_soft_hyphens(&mut out.doc, divide);
     titles.settle(&mut out.doc, pdf.tags_name_headings());
     if estimate {
         out.field("ocr_candidates", page_inputs + distinct.len());

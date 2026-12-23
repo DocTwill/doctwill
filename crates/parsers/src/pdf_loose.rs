@@ -4,6 +4,7 @@
 use super::{
     compose::{Body, Part, displayed},
     grow::words,
+    outside::Piece,
     ruled::Region,
 };
 use doctwill_pdf::{geometry::Rect, layout::TextSpan};
@@ -19,25 +20,19 @@ const MAX_PAIRS: usize = 1_000_000;
 pub(super) struct Around {
     /// The words of each row of the grids.
     grids: Vec<Vec<String>>,
-    /// The rows of the tables between them.
+    /// The rows of the tables between the grids.
     beside: usize,
     /// Lines with three values outside all tables.
     lost: usize,
 }
 
 impl Around {
-    /// `texts` are those around the grids, from the top down, and `parts` what was read there.
-    pub fn of(regions: &[Region], texts: &[(Rect, String)], parts: Option<&[Part]>) -> Self {
-        let wide = |row: &&Vec<String>| row.iter().filter(|f| filled(f)).nth(2).is_some();
+    /// `texts` are those around the grids, from the top down.
+    pub fn of(regions: &[Region], texts: &[(Rect, String)], beside: usize) -> Self {
         // The name in the corner of a grid can stand above it as a title elsewhere.
         let grids = regions.iter().flat_map(|r| r.fields.iter().enumerate());
         let grids = (grids.filter(|(_, row)| wide(row)))
             .map(|(n, row)| words(&row[usize::from(n == 0)..].join(" ")));
-        let tables = parts.into_iter().flatten().flat_map(|p| match &p.body {
-            Body::Table(rows, _) => &rows[..],
-            _ => &[],
-        });
-        let beside = tables.filter(wide).count();
         Self {
             grids: grids.collect(),
             beside,
@@ -53,9 +48,7 @@ impl Around {
     /// Whether a view of the whole page is better. It has more rows, says nothing twice, and the words
     /// of each row of the grids stand in one row of its tables.
     pub fn worse(&self, view: &str, spans: &[TextSpan]) -> bool {
-        let wide = |l: &&str| l.split('|').filter(|f| filled(f)).nth(2).is_some();
-        let rows = view.lines().filter(|l| l.trim_start().starts_with('|'));
-        let rows: Vec<HashSet<String>> = (rows.filter(wide))
+        let rows: Vec<HashSet<String>> = shown(view)
             .map(|line| words(line).into_iter().collect())
             .collect();
         let held = |row: &Vec<String>| rows.iter().any(|r| row.iter().all(|w| r.contains(w)));
@@ -64,6 +57,33 @@ impl Around {
             && self.grids.iter().all(held)
             && !twice(spans, view)
     }
+}
+
+/// How many rows the tables have that were painted around the grids.
+pub(super) fn tables(parts: &[Part]) -> usize {
+    let tables = parts.iter().flat_map(|p| match &p.body {
+        Body::Table(rows, _) => &rows[..],
+        _ => &[],
+    });
+    tables.filter(wide).count()
+}
+
+/// The same for a piece of the first view.
+pub(super) fn rows(piece: &Piece) -> usize {
+    match piece {
+        Piece::Text(view) => shown(view).count(),
+        Piece::Table(_) | Piece::Line(..) => 0,
+    }
+}
+
+/// The rows in the tables of a view.
+fn shown(view: &str) -> impl Iterator<Item = &str> {
+    let rows = view.lines().filter(|l| l.trim_start().starts_with('|'));
+    rows.filter(|l| l.split('|').filter(|f| filled(f)).nth(2).is_some())
+}
+
+fn wide(row: &&Vec<String>) -> bool {
+    row.iter().filter(|f| filled(f)).nth(2).is_some()
 }
 
 fn filled(field: &str) -> bool {

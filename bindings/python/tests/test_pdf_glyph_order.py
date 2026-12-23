@@ -218,7 +218,7 @@ def test_a_few_letters_prove_nothing(tmp_path):
     assert any("no Unicode mapping" in w for w in warnings)
 
 
-def by_cid(path, text, cids, *, places=None, draws=None, name=b"Orchid"):
+def by_cid(path, text, cids, *, places=None, draws=None, name=b"Orchid", apart=False):
     """Read a text in a composite font with a TrueType program. `cids` tells the CID of a character, `places` the
     place of a CID in the program, and `draws` the drawing at the place of a character."""
     letters = sorted(set(text) - {" "})
@@ -228,7 +228,8 @@ def by_cid(path, text, cids, *, places=None, draws=None, name=b"Orchid"):
     font = composite(descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap 9 0 R").replace(b"Orchid", name)
     descriptor = b"<</Type/FontDescriptor/FontName/%s/Flags 4/FontFile2 8 0 R>>" % name
     more = {7: descriptor, 8: stream(truetype(glyphs)), 9: stream(table)}
-    return read(path, font, shown(text, cids, 4), more)
+    letters = [shown(c, cids, 4) if c != " " else b"[-300] TJ" for c in text]
+    return read(path, font, b" ".join(letters) if apart else shown(text, cids, 4), more)
 
 
 def mixed(cids):
@@ -343,12 +344,47 @@ def test_signs_and_letters_with_an_accent(tmp_path, name):
 
 
 def test_an_accent_that_leans_the_other_way(tmp_path):
-    text = "The quick brown fox “the é’s” – è"
+    text = "The quick brown fox jumps é è"
     cids = {c: ARIAL.get(c, ord(c) - 29) for c in set(text)}
     found, warnings = by_cid(tmp_path / "accent.pdf", text, cids, draws={"é": "è"})
     assert "é" not in found
     assert found.startswith("The quick brown fox")
     assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+@pytest.mark.parametrize("apart", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The quick brown fox and a légende",
+        "The quick brown fox légende théorie",
+        # What is missing is no part of a word.
+        "The quick brown fox é é é é é é é é",
+        "éThe équick brownéé foxé",
+        # Two torn words, though they are many of so few.
+        "The quick fox éléphant répété",
+    ],
+)
+def test_a_text_with_a_gap_here_and_there(tmp_path, text, apart):
+    found, warnings = with_gaps(tmp_path / "gaps.pdf", text, apart)
+    assert found.split() == text.replace("é", " ").split()
+    assert any(f"Omitted {text.count('é')} glyph" in w for w in warnings)
+
+
+@pytest.mark.parametrize("apart", [False, True])
+def test_a_text_full_of_holes(tmp_path, apart):
+    # Scraps of a text look like words, so nothing of it is given.
+    text = "The quick brown fox éléphant répété régénéré"
+    found, warnings = with_gaps(tmp_path / "holes.pdf", text, apart)
+    assert not found
+    assert any(f"Omitted {len(text.replace(' ', ''))} glyphs" in w for w in warnings)
+
+
+def with_gaps(path, text, apart):
+    """Read a text whose é has the accent of an è, so that nothing proves it. The letters are shown one by one if
+    `apart` is true."""
+    cids = {c: ARIAL.get(c, ord(c) - 29) for c in set(text)}
+    return by_cid(path, text, cids, draws={"é": "è"}, apart=apart)
 
 
 # The place of the first Cyrillic letter in Arial, and one that no font of Windows has. There a single capital could
