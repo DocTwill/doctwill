@@ -1,7 +1,8 @@
 """The text a person sees: the second reference of the text measures (CONDITIONS.md, 16 December 2026).
 
   python -I benchmarks/claims/seen.py refs OUT [--split dev|held|all] [--formats docx pptx ...] [--order WORD] [--jobs 4]
-  python -I benchmarks/claims/seen.py score OUT --refs REFS [REFS ...] --doctwill RUN [--jobs 4]
+  python -I benchmarks/claims/seen.py add OUT --refs REFS [--jobs 4]
+  python -I benchmarks/claims/seen.py score OUT --refs REFS [REFS ...] --doctwill RUN [--jobs 4] [--as-032]
 
 One rule for every format: everything the program shows on the page, slide or sheet, once, as it shows it. The old
 reference (comparison/references.py) stays as it is. Files are read as XML and never run; LibreOffice, which is not
@@ -11,7 +12,9 @@ LibreOffice wrote no file has no reference (the status MissingSheet).
 
 A file's reference is a set of kinds. A main kind counts for every text measure. A kind of its own gets rows of its
 own and is never charged. A neutral kind, text shown only on request or whose visibility the file does not settle, is
-neither rewarded nor charged. Text that nobody sees is in no kind, so a reader that writes it is charged.
+neither rewarded nor charged. An exempt kind names words of the main kinds that are neutral as well (rules 17 and 18 of
+CONDITIONS-040.md), and a kind of halves the words of the main kinds that a reader may join (rule 19); `score --as-032`
+counts without both, as 0.3.2 was counted. Text that nobody sees is in no kind, so a reader that writes it is charged.
 
 - DOCX: main `body` (the paragraphs without hidden text, without text moved away or deleted under tracked changes and
   without the legacy copy of a drawing; a line break or tab parts words, a non-breaking hyphen is a hyphen, white text
@@ -26,7 +29,9 @@ neither rewarded nor charged. Text that nobody sees is in no kind, so a reader t
   not those wholly off the slide and not those that an opaque shape of every slide showing them covers: a rectangle
   with a solid fill without transparency or a JPEG picture; each layout and master once per deck), `charts`,
   `smartart`; neutral `notes`, `comments`, `labels` (the numbers of automatically numbered paragraphs and the slide
-  numbers, which the program makes on each slide), `values`, `alt`. A text typed on several slides counts on each.
+  numbers, which the program makes on each slide), `values`, `alt`; exempt `covered` (the words of `slides` and
+  `charts` in shapes that lie wholly under a later shape of the slide, or in a group wholly off the slide). A text
+  typed on several slides counts on each.
 - XLSX, XLSM: main `cells` (every cell of the sheets, rows and columns shown, a merged range by its first cell, as
   LibreOffice shows it through the number format); of their own `shapes`, `charts` and `controls` (captions of form
   controls); neutral `comments`, `print` (headers and footers of the printed page), `white` (white text without a
@@ -53,12 +58,15 @@ neither rewarded nor charged. Text that nobody sees is in no kind, so a reader t
 - PDF (the rule of a study of lost PDF text, seen_pdf.py): main `text`, the old reference as it stands (pdftotext -layout of
   the benchmark's refs), less `unseen`, the tokens of the words that nobody sees (clipped, invisible, transparent,
   covered, white, outside the crop box, with no glyph, or a second paint of a word over itself). Page numbers,
-  running heads and watermarks are seen. The tokens leave the reference as a multiset, so the seen words have no
-  places and no reading order; a reader that prints words nobody sees is charged for them in words not invented.
+  running heads and watermarks are seen; exempt `copies`, the seen words of the later copies of running heads and feet
+  (seen_pdf.later_copies()); halves `divided`, the words that the end of a line divides, two tokens each
+  (seen_pdf.divided()). The tokens leave the reference as a multiset, so the seen words have no places and no
+  reading order; a reader that prints words nobody sees is charged for them in words not invented.
 
-Writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
+`refs` writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
 OUT/references.csv (file, format, status, the words of each kind, and what was left out by reason; for PDF the
-unseen tokens by reason).
+unseen tokens by reason). `add` takes a folder that `refs` wrote before rules 17 to 19 of CONDITIONS-040.md and writes it
+again with their kinds for its PPTX and PDF files; every other kind and format stays as it is.
 
 `score` measures the recorded output of every reader (benchmark output/) and DocTwill's text (RUN/text, from read.py)
 against these references, every text tokenized by the rescored rule (`every`). Words kept, reading order (trigrams,
@@ -80,8 +88,10 @@ import csv
 import functools
 import hashlib
 import importlib.util
+import io
 import json
 import locale
+import math
 import os
 import posixpath
 import re
@@ -103,6 +113,8 @@ FORMATS = ("docx", "pptx", "xlsx", "xlsm", "html", "pdf")
 DEV = frozenset("0123")
 MAIN, OWN, NEUTRAL = "main", "own", "neutral"
 UNSEEN = "unseen"  # tokens that leave the main kinds: a reader that prints them is charged
+EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-040.md)
+HALVES = "halves"  # tokens of the main kinds, two by two, that a reader may write as one word (rule 19)
 _SHEET = {
     "cells": MAIN,
     "shapes": OWN,
@@ -138,11 +150,17 @@ KINDS = {  # format -> kind -> its role
         "labels": NEUTRAL,
         "values": NEUTRAL,
         "alt": NEUTRAL,
+        "covered": EXEMPT,  # what the main kinds hold of shapes that lie wholly under a later one
     },
     "xlsx": _SHEET,
     "xlsm": _SHEET,
     "html": {"body": MAIN, "title": NEUTRAL, "options": NEUTRAL, "alt": NEUTRAL},
-    "pdf": {"text": MAIN, "unseen": UNSEEN},
+    "pdf": {
+        "text": MAIN,
+        "unseen": UNSEEN,
+        "copies": EXEMPT,  # the later copies of running heads and feet
+        "divided": HALVES,  # the words that the end of a line divides
+    },
 }
 LINE_ORDER = frozenset(
     {"charts"}
@@ -1252,6 +1270,121 @@ def under(shape, views, width, height):
     return all(any(c[0] <= x0 and c[1] <= y0 and c[2] >= x1 and c[3] >= y1 for c in view) for view in views)
 
 
+def drawn(tree, move=(1.0, 0.0, 1.0, 0.0), grouped=False):
+    """The shapes of a slide in the order in which they are drawn, those of its groups one by one: [(shape, move,
+    whether it stands in a group)]. `move` turns a place in the shape's group into one on the slide (x times the first
+    plus the second, y times the third plus the fourth); it is None in a turned group."""
+    for shape in tree:
+        kind = local(shape.tag)
+        if kind in ("AlternateContent", "Choice"):
+            yield from drawn(shape, move, grouped)
+        elif kind in ("sp", "pic", "graphicFrame"):
+            yield shape, move, grouped
+        elif kind == "grpSp":
+            yield from drawn(shape, into_group(own_xfrm(shape), move), True)
+
+
+def into_group(xfrm, move):
+    """The `move` of the shapes of a group from that of the group itself and its xfrm (drawn())."""
+    if xfrm is None or move is None:
+        return move
+    if (xfrm.get("rot") or "0") != "0":
+        return None
+    parts = [xfrm.find("{*}" + k) for k in ("off", "ext", "chOff", "chExt")]
+    if any(part is None for part in parts):
+        return move
+    try:
+        (x, y), (cx, cy), (child_x, child_y), (child_cx, child_cy) = (
+            [float(part.get(k) or 0) for k in names]
+            for part, names in zip(parts, (("x", "y"), ("cx", "cy")) * 2)
+        )
+    except ValueError:
+        return None
+    wide, high = cx / child_cx if child_cx else 1.0, cy / child_cy if child_cy else 1.0
+    return (
+        move[0] * wide,
+        move[0] * (x - child_x * wide) + move[1],
+        move[2] * high,
+        move[2] * (y - child_y * high) + move[3],
+    )
+
+
+def spot(shape, move):
+    """The box of a shape on the slide, through its groups and its own turn, or None where the file does not say."""
+    box = place(shape) if move is not None else None
+    if box is None:
+        return None
+    x0, x1 = (x * move[0] + move[1] for x in box[::2])
+    y0, y1 = (y * move[2] + move[3] for y in box[1::2])
+    try:
+        turn = math.radians(float(own_xfrm(shape).get("rot") or 0) / 60000)
+    except ValueError:
+        return None
+    wide = abs((x1 - x0) * math.cos(turn)) + abs((y1 - y0) * math.sin(turn))
+    high = abs((x1 - x0) * math.sin(turn)) + abs((y1 - y0) * math.cos(turn))
+    return (x0 + x1 - wide) / 2, (y0 + y1 - high) / 2, (x0 + x1 + wide) / 2, (y0 + y1 + high) / 2
+
+
+def hides(shape, z, links, known):
+    """Whether a shape of a slide hides what lies under its box: opaque(), or a picture in another format without one
+    clear pixel (`known`: {picture: whether it has none}). A picture with a colour made clear hides nothing."""
+    blip = shape.find("{*}blipFill/{*}blip") if local(shape.tag) == "pic" else None
+    if blip is not None and any(local(c.tag) in ("alphaModFix", "clrChange") for c in blip):
+        return False
+    if opaque(shape, links):
+        return True
+    if blip is None:
+        return False
+    from PIL import Image
+
+    xfrm, geometry = own_xfrm(shape), shape.find("{*}spPr/{*}prstGeom")
+    if xfrm is None or (xfrm.get("rot") or "0") != "0" or geometry is None or geometry.get("prst") != "rect":
+        return False
+    embed = next((v for k, v in blip.attrib.items() if k.endswith("}embed")), "")
+    target = links.get(embed, ("", ""))[1]
+    if target not in known:
+        try:
+            with Image.open(io.BytesIO(z.read(target))) as picture:
+                known[target] = picture.convert("RGBA").getchannel("A").getextrema()[0] == 255
+        except Exception:  # noqa: BLE001 - a picture that Pillow cannot read hides nothing
+            known[target] = False
+    return known[target]
+
+
+def covered(slide, z, links, width, height, known):
+    """What a slide keeps under its shapes: the lines of the shapes that lie wholly under one later shape that hides
+    them, or in a group wholly off the slide, and the ids of the charts that lie so. It reads the slide as slide_lines()
+    leaves it, so that no line is here that the slide's own do not hold."""
+    tree = slide.find("{*}cSld/{*}spTree")
+    shapes = [
+        (shape, spot(shape, move), grouped)
+        for shape, move, grouped in drawn(tree if tree is not None else [])
+    ]
+    over = [(i, box) for i, (shape, box, _) in enumerate(shapes) if box and hides(shape, z, links, known)]
+    lines, below, open_ = [], set(), set()
+    for i, (shape, box, grouped) in enumerate(shapes):
+        under_it = False
+        if box is not None:
+            x0, y0, x1, y1 = box
+            body = shape.find("{*}txBody/{*}bodyPr")
+            if body is not None and body.get("wrap") == "none" and body.find("{*}spAutoFit") is None:
+                x0, x1 = 0, width  # text that does not wrap may run out of a box that was not fitted to it
+            off = x1 <= 0 or x0 >= width or y1 <= 0 or y0 >= height
+            x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, width), min(y1, height)
+            under_it = (off and grouped) or (
+                x0 < x1
+                and y0 < y1
+                and any(
+                    j > i and c[0] <= x0 + 1 and c[1] <= y0 + 1 and c[2] >= x1 - 1 and c[3] >= y1 - 1
+                    for j, c in over
+                )
+            )
+        charts = {rid(c) for c in shape.iter("{*}chart")} if local(shape.tag) == "graphicFrame" else set()
+        (below if under_it else open_).update(charts)
+        lines += drawing_lines(shape) if under_it else []
+    return lines, below - open_
+
+
 def slide_lines(slide, width, height, kinds):
     tree = slide.find("{*}cSld/{*}spTree")
     if tree is None:
@@ -1299,6 +1432,7 @@ def pptx(z):
     height = int(size.get("cy", 6858000)) if size is not None else 6858000
     links = rels(z, "ppt/presentation.xml")
     layouts, charts, art = [], set(), set()
+    known = {}  # picture -> whether it has no clear pixel
     views = defaultdict(list)  # layout -> the covers of each slide that shows it
     for s in pres.iter("{*}sldId"):
         r = rid(s)
@@ -1313,7 +1447,9 @@ def pptx(z):
         kinds["alt"] += alt_texts(slide, ("{*}cNvPr",))
         slide_links = rels(z, part)
         cover = covers(slide, slide_links)
-        for kind, target in slide_links.values():
+        lines, below = covered(slide, z, slide_links, width, height, known)
+        kinds["covered"] += lines
+        for link, (kind, target) in slide_links.items():
             if target not in z.namelist():
                 continue
             if kind == "slideLayout" and slide.get("showMasterSp") not in OFF:
@@ -1324,6 +1460,7 @@ def pptx(z):
                 lines, numbers = chart_lines(z, target)
                 kinds["charts"] += lines
                 kinds["values"] += numbers
+                kinds["covered"] += lines if link in below else []
             elif kind == "notesSlide":
                 notes = parse(z.read(target))
                 for sp in notes.iter("{*}sp"):
@@ -1846,15 +1983,41 @@ def pdf_places(path, scratch):
 
 
 def pdf(path, reference, scratch):
-    """The kinds of a PDF: the old reference as it stands, and the tokens nobody sees, one word a line; with the
-    unseen tokens by reason."""
-    kinds, left = {"text": [reference], "unseen": []}, Counter()
+    """The kinds of a PDF: the old reference as it stands, the tokens nobody sees, those of the later copies of
+    running heads and feet and the halves of the divided words, one word a line; with the unseen tokens by reason."""
+    kinds, left = {"text": [reference], "unseen": [], "copies": []}, Counter()
+    kinds["divided"] = [" ".join(pair) for pair in seen_pdf().divided(path, words)]
     for page_places in pdf_places(path, scratch):
         for place in page_places:
             if place["unseen"]:
                 kinds["unseen"].append(" ".join(place["unseen"]))
                 left[place["reason"] or "second paint"] += len(place["unseen"])
+            if place["copies"]:
+                kinds["copies"].append(" ".join(place["copies"]))
     return kinds, left
+
+
+def added(path, fmt, kinds, scratch):
+    """The kinds that rules 17 to 19 of CONDITIONS-040.md add to a reference made before them, {kind: text}: nothing else
+    of the reference changes. Of a PDF, Poppler's words alone say it, unless a word of a later copy is also among the
+    unseen ones: then the whole rule of the seen words is run again to tell which copy nobody sees."""
+    more = {}
+    if fmt == "pptx":
+        with zipfile.ZipFile(path) as z:
+            more["covered"] = pptx(z)["covered"]
+    elif fmt == "pdf":
+        rule = seen_pdf()
+        pages = rule.printed(path)
+        if not any(found for _, found, _ in pages) and words(kinds.get("text", "")):
+            raise ValueError("Poppler finds no word in a file whose reference has some")
+        later = rule.later_copies(pages, words)
+        lines = [
+            " ".join(words(found[j][4])) for (_, found, _), again in zip(pages, later) for j in sorted(again)
+        ]
+        if set(words(kinds.get("unseen", ""))) & set(words("\n".join(lines))):
+            lines = [" ".join(w["copies"]) for page in pdf_places(path, scratch) for w in page if w["copies"]]
+        more = {"copies": lines, "divided": [" ".join(pair) for pair in rule.divided(path, words)]}
+    return {k: "\n".join(lines) for k, lines in more.items() if "".join(lines).strip()}
 
 
 def build(job):
@@ -1895,11 +2058,12 @@ def build(job):
 NEIGHBOURS = ("compare", "score", "run", "sources")  # what engines/evaluate.py imports by plain names
 
 
-def words(text):
+def words(text, as_032=False):
     """The words of a text by the tokenizer of the rescored rule (rescore.py, rule `every`): markdown_words of
-    engines/evaluate.py. It imports compare, score, run and sources by their plain names, and other folders of
-    benchmarks/ have modules of those names, which one pytest process may hold already: they are set aside while it
-    loads with its own folders first, and given back after, with sys.path as it was."""
+    engines/evaluate.py; `as_032` takes the marks of HTML that it knew when 0.3.2 was counted. It imports compare,
+    score, run and sources by their plain names, and other folders of benchmarks/ have modules of those names, which
+    one pytest process may hold already: they are set aside while it loads with its own folders first, and given back
+    after, with sys.path as it was."""
     if "claims_evaluate" not in sys.modules:
         held = {n: sys.modules.pop(n) for n in NEIGHBOURS if n in sys.modules}
         path = list(sys.path)
@@ -1915,7 +2079,8 @@ def words(text):
                 sys.modules.pop(n, None)
             sys.modules.update(held)
             sys.path[:] = path
-    return sys.modules["claims_evaluate"].markdown_words(text)
+    evaluate = sys.modules["claims_evaluate"]
+    return evaluate.markdown_words(text, evaluate.TAGS_032 if as_032 else evaluate.TAGS)
 
 
 READERS = ("tika", "xberg", "docling", "markitdown", "pymupdf4llm")
@@ -1942,11 +2107,12 @@ def trigrams(tokens):
     return Counter(zip(tokens, tokens[1:], tokens[2:], strict=False))
 
 
-def measure(tokens, fmt, rendered, lines=None, old=False):
+def measure(tokens, fmt, rendered, lines=None, old=False, as_032=False):
     """The measures of one reader's words against one file's reference, its kinds already in words; `lines` gives
     the words of each line of the kinds in LINE_ORDER, whose trigrams stay within a line. The tokens of an unseen kind
     leave the main kinds, which then have no places and no reading order; `old` keeps them, as the old reference
-    has them."""
+    has them. The tokens of an exempt kind leave the main kinds and are neutral, and a word that a kind of halves
+    knows counts as its two halves; `as_032` does neither, by the rules of 0.3.2."""
     roles = KINDS[fmt]
     main = [t for k, role in roles.items() if role == MAIN for t in tokens.get(k, [])]
     shown = Counter(t for k, role in roles.items() if role in (MAIN, OWN) for t in tokens.get(k, []))
@@ -1957,8 +2123,12 @@ def measure(tokens, fmt, rendered, lines=None, old=False):
         if unseen
         else Counter()
     )
-    whole, found = Counter(main), Counter(rendered)
-    expected, shown = whole - gone, shown - gone
+    free = Counter() if old or as_032 else exempt_tokens(tokens, fmt)
+    neutral += free
+    whole, found = Counter(main) - free, Counter(rendered)
+    expected, shown = whole - gone, shown - free - gone
+    if not (old or as_032):
+        found = halved(found, tokens, fmt, expected)
     grams = Counter()
     for k, role in roles.items():
         if unseen:
@@ -1968,6 +2138,8 @@ def measure(tokens, fmt, rendered, lines=None, old=False):
                 grams.update(trigrams(line))
         elif role == MAIN:
             grams.update(trigrams(tokens.get(k, [])))
+        elif role == EXEMPT and free:
+            grams -= trigrams(tokens.get(k, []))
     numbers = Counter({t: n for t, n in expected.items() if t.isascii() and t.isdigit() and len(t) > 1})
     excused = ((found - shown) & neutral).total()
     reported = found.total() - excused
@@ -2000,23 +2172,45 @@ def measure(tokens, fmt, rendered, lines=None, old=False):
     return row
 
 
+def halved(found, tokens, fmt, expected):
+    """The words of a text, those that it joins over the end of a line counted as their two halves (rule 19 of
+    CONDITIONS-040.md): as often as the pages divide the word, as far as the text lacks a half, and only where it has
+    the joined word more often than the pages show it in one piece. A text with the two halves stays as it is."""
+    found = Counter(found)
+    for halves in (tokens.get(k, []) for k, role in KINDS[fmt].items() if role == HALVES):
+        for (a, b), n in Counter(zip(halves[::2], halves[1::2])).items():
+            lacking = max(expected[a] - found[a], expected[b] - found[b])
+            n = min(n, found[a + b] - expected[a + b], lacking)
+            if n > 0:
+                found[a + b] -= n
+                found[a] += n
+                found[b] += n
+    return found
+
+
+def exempt_tokens(tokens, fmt):
+    """The tokens of the exempt kinds of a file's reference."""
+    return Counter(t for k, role in KINDS[fmt].items() if role == EXEMPT for t in tokens.get(k, []))
+
+
 def score_file(job):
     """Every reader on one file: [row]; none when the reference has no main words, or when nobody sees one of them
     (an empty reference, as for a file without words)."""
-    name, fmt, path, outputs, *first = job
-    old = bool(first and first[0])
+    name, fmt, path, outputs, *options = job
+    old, as_032 = (bool(o) for o in (*options, False, False)[:2])
     reference = json.loads(zlib.decompress(Path(path).read_bytes()))
-    tokens = {k: words(text) for k, text in reference["kinds"].items()}
+    tokens = {k: words(text, as_032) for k, text in reference["kinds"].items()}
     roles = KINDS[fmt]
     if not any(tokens.get(k) for k, role in roles.items() if role == MAIN):
         return []
-    if UNSEEN in roles.values() and not old:
+    if not old:
         main = Counter(t for k, role in roles.items() if role == MAIN for t in tokens.get(k, []))
         gone = Counter(t for k, role in roles.items() if role == UNSEEN for t in tokens.get(k, []))
+        gone += Counter() if as_032 else exempt_tokens(tokens, fmt)
         if not main - gone:
             return []
     lines = {
-        k: [words(line) for line in text.split("\n")]
+        k: [words(line, as_032) for line in text.split("\n")]
         for k, text in reference["kinds"].items()
         if k in LINE_ORDER
     }
@@ -2025,7 +2219,9 @@ def score_file(job):
             "file": name,
             "format": fmt,
             "engine": engine,
-            **measure(tokens, fmt, words(blob(folder, name, digest)) if digest else [], lines, old),
+            **measure(
+                tokens, fmt, words(blob(folder, name, digest), as_032) if digest else [], lines, old, as_032
+            ),
         }
         for engine, (folder, digest) in outputs.items()
     ]
@@ -2134,7 +2330,7 @@ def score(a, data):
                 path = folder / "refs" / (name + ".json.z")
                 rule = "old reference" if a.first and fmt == "pdf" else made[folder]["rule"]
                 references[fmt, rule].append(f"{name}\t{identity.sha256(path)}")
-                jobs.append((name, fmt, path, outputs, a.first))
+                jobs.append((name, fmt, path, outputs, a.first, a.as_032))
     with ProcessPoolExecutor(a.jobs) as pool:
         parts = list(pool.map(score_file, jobs, chunksize=4))
     rows = [row for part in parts for row in part]
@@ -2156,12 +2352,68 @@ def score(a, data):
             for (fmt, rule), lines in sorted(references.items())
         },
         rows="files.csv",
-        checks={"no_reference": dict(missing), "empty_reference": len(jobs) - len(files)},
+        checks={
+            "no_reference": dict(missing),
+            "empty_reference": len(jobs) - len(files),
+            "rules": "0.3.2" if a.as_032 else "0.4.0",
+        },
     )
     print(
         f"{len(files)} files scored, {len(jobs) - len(files)} with an empty reference, {sum(missing.values())} "
         f"without a reference {dict(missing)}"
     )
+
+
+def add_file(job):
+    """One stored reference with the kinds of rules 17 to 19 added(): (file, status, {kind: its words})."""
+    path, fmt, source, target, scratch = job
+    record = json.loads(zlib.decompress(source.read_bytes()))
+    work = Path(tempfile.mkdtemp(dir=scratch))
+    try:
+        more = added(path, fmt, record["kinds"], work)
+    except Exception as exc:  # noqa: BLE001 - the reference stays as it was, and the caller counts it
+        shutil.copyfile(source, target)
+        return path.name, type(exc).__name__, {}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    record["kinds"] |= more
+    target.write_bytes(zlib.compress(json.dumps(record).encode(), 6))
+    return path.name, "ok", {k: len(words(v)) for k, v in more.items()}
+
+
+def add(a, data):
+    """The references of the folder `a.refs` with the kinds of rules 17 to 19 in `a.out`: PPTX and PDF files get them
+    from the files themselves, those of the other formats are copied."""
+    [folder] = a.refs
+    made = made_by(folder)
+    with (folder / "references.csv").open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    (a.out / "refs").mkdir(parents=True)
+    scratch = a.out / "scratch"
+    scratch.mkdir()
+    jobs = []
+    for r in rows:
+        if r["status"] != "ok":
+            continue
+        name = r["file"] + ".json.z"
+        if r["format"] in ("pptx", "pdf"):
+            file = data / "corpus/files" / r["file"]
+            jobs.append((file, r["format"], folder / "refs" / name, a.out / "refs" / name, scratch))
+        else:
+            shutil.copyfile(folder / "refs" / name, a.out / "refs" / name)
+    with ProcessPoolExecutor(a.jobs) as pool:
+        done = {name: (status, counts) for name, status, counts in pool.map(add_file, jobs)}
+    shutil.rmtree(scratch, ignore_errors=True)
+    kinds = sorted(k for f in ("pptx", "pdf") for k, role in KINDS[f].items() if role in (EXEMPT, HALVES))
+    write_csv(
+        a.out / "references.csv",
+        [r | {f"words_{k}": done.get(r["file"], ("", {}))[1].get(k, "") for k in kinds} for r in rows],
+    )
+    status = dict(Counter(status for status, _ in done.values()))
+    (a.out / "refs.json").write_text(json.dumps(made | {"added": {"kinds": kinds, "files": status}}) + "\n")
+    if (folder / "cut.json").exists():
+        shutil.copyfile(folder / "cut.json", a.out / "cut.json")
+    print(f"{len(rows)} references, {len(jobs)} of PPTX and PDF files read again: {status}")
 
 
 def interleaved(rows, word, formats):
@@ -2195,6 +2447,10 @@ def main():
         "format's order (the held-out files before the frozen head)",
     )
     refs.add_argument("--jobs", type=int, default=4)
+    more = sub.add_parser("add", help="the kinds of rules 17 to 19 added to references made before them")
+    more.add_argument("out", type=Path)
+    more.add_argument("--refs", type=Path, nargs=1, required=True, help="a folder written by refs")
+    more.add_argument("--jobs", type=int, default=4)
     scoring = sub.add_parser("score", help="every reader's output against the references")
     scoring.add_argument("out", type=Path)
     scoring.add_argument("--refs", type=Path, nargs="+", required=True, help="folders written by refs")
@@ -2205,6 +2461,11 @@ def main():
         action="store_true",
         help="score PDF against the old reference as it stands, the first version",
     )
+    scoring.add_argument(
+        "--as-032",
+        action="store_true",
+        help="count by the rules of 0.3.2, without rules 16 to 19 of CONDITIONS-040.md",
+    )
     a = p.parse_args()
     if a.command == "refs" and {"xlsx", "xlsm"} & set(a.formats):
         need_locale()
@@ -2212,8 +2473,8 @@ def main():
     from local_data import root
 
     data = root() / "benchmark-0.2.0.dev7"
-    if a.command == "score":
-        return score(a, data)
+    if a.command in ("score", "add"):
+        return score(a, data) if a.command == "score" else add(a, data)
     manifest = [json.loads(s) for s in (data / "corpus/manifest.jsonl").read_text().split("\n") if s.strip()]
     chosen = [
         r
