@@ -1461,6 +1461,8 @@ impl MarkdownOutputConverter {
 
         let mut result = String::new();
         let mut prev_span: Option<&OrderedTextSpan> = None;
+        // Modified by DocTwill: the last words of the line are those of a link.
+        let mut after_link = false;
         let mut current_line = String::new();
         // Track open inline formatting to consolidate adjacent bold/italic spans.
         // When consecutive same-line spans share the same bold or italic style,
@@ -1599,7 +1601,8 @@ impl MarkdownOutputConverter {
                     misnamed = item && named;
                     nothing =
                         named && sections::heads_nothing(&words(&sorted, &places, runs.clone()));
-                    let found = (!item && !items.contains(idx))
+                    let amid = place.amid && current_heading_level.is_none();
+                    let found = (!item && !amid && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
@@ -1618,7 +1621,7 @@ impl MarkdownOutputConverter {
                 // A line that goes on from one that is no title is none either.
                 running = place.running
                     || untitled
-                    || place.on && !parted && current_heading_level.is_none();
+                    || (place.on || place.amid) && !parted && current_heading_level.is_none();
                 turn = if rest { Turn::Sure } else { place.turn };
                 alike = place.alike;
                 second = place.second;
@@ -2563,6 +2566,28 @@ impl MarkdownOutputConverter {
                 let words = linkified.trim_start().len();
                 linkified.drain(..linkified.len() - words);
             }
+            // Modified by DocTwill: programs that write a link as a field of its
+            // own leave a blank between it and the sign that ends the clause, or
+            // the bracket that opens before it. No language has one there.
+            let tight = !blank
+                && !config.output.preserve_layout
+                && match span.link_uri {
+                    Some(_) => current_line.trim_end().ends_with(['(', '[']),
+                    None => {
+                        let line = current_line.trim_end().trim_end_matches('*');
+                        after_link
+                            && line.ends_with(')')
+                            && super::ends_clause(linkified.trim_start())
+                    }
+                };
+            if tight {
+                current_line.truncate(current_line.trim_end().len());
+                let words = linkified.trim_start().len();
+                linkified.drain(..linkified.len() - words);
+            }
+            if !blank {
+                after_link = span.link_uri.is_some();
+            }
             let has_word_char = linkified.chars().any(char::is_alphanumeric);
             let styled = |own: bool, active: bool| match blank {
                 true => active,
@@ -2631,6 +2656,7 @@ impl MarkdownOutputConverter {
                         super::is_reference_marker_boundary(&prev.span, &span.span)
                             || super::leads_a_note(&prev.span, &span.span);
                     if !wrap_closed
+                        && !tight
                         && no_existing_ws
                         && (visual_gap || punct_boundary || marker_boundary)
                     {
@@ -3240,7 +3266,7 @@ fn of_formula(c: char) -> bool {
     );
     let formula = matches!(
         c,
-        '±' | '∀'..='⋿' | '⌈'..='⌋' | '⟦'..='⟯' | '⨀'..='⫿'
+        '±' | '←'..='↔' | '↦' | '⇐'..='⇔' | '∀'..='⋿' | '⌈'..='⌋' | '⟦'..='⟯' | '⨀'..='⫿'
     );
     formula && !adorns
 }
@@ -3254,11 +3280,34 @@ fn around(sorted: &[&OrderedTextSpan], idx: usize) -> std::ops::Range<usize> {
     idx.saturating_sub(MAX_RUNS_OF_FORMULA)..(idx + MAX_RUNS_OF_FORMULA + 1).min(sorted.len())
 }
 
+/// The nearest run on one side of a sign, on its line. The columns of a page are read
+/// one after the other, and a column can begin or end at the "=" of formulas that
+/// stand below each other: the next run on the line is not the next one then.
+fn level(sorted: &[&OrderedTextSpan], idx: usize, step: isize) -> Option<usize> {
+    let sign = &sorted[idx].span;
+    let gap = |at: usize| {
+        let (run, em) = (&sorted[at].span, small_em(sign, &sorted[at].span));
+        let gap = match step < 0 {
+            true => sign.bbox.x - run.bbox.right(),
+            false => run.bbox.x - sign.bbox.right(),
+        };
+        let on_line = run.rotation_degrees == 0.0 && (run.bbox.y - sign.bbox.y).abs() <= em * 0.1;
+        (on_line && (-0.25..=SIGN_REACH).contains(&(gap / em))).then_some(gap)
+    };
+    let runs =
+        around(sorted, idx).filter(|&at| at != idx && !sorted[at].span.text.trim().is_empty());
+    let near = runs.filter_map(|at| Some((gap(at)?, at)));
+    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
+}
+
 /// Whether a sign of formulas that is alone on its line, as the limit of a sum is,
-/// has another one near it. An ornament stands among words.
+/// has another one near it. An ornament stands among words, and the arrows of a
+/// drawing stand among arrows.
 fn in_company(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     around(sorted, idx).any(|at| {
-        let sign = |c: char| of_formula(c) || matches!(c, '=' | '+' | '−' | '×');
+        let sign = |c: char| {
+            matches!(c, '=' | '+' | '−' | '×') || of_formula(c) && !matches!(c, '←'..='⇿')
+        };
         at != idx && sorted[at].span.text.chars().take(256).any(sign)
     })
 }
@@ -3299,6 +3348,9 @@ fn beside_fraction(sorted: &[&OrderedTextSpan], idx: usize, step: isize) -> bool
 fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     let sign = &sorted[idx].span;
     [-1, 1].into_iter().any(|step| {
+        if level(sorted, idx, step).is_some_and(|at| sorted[at].span.text.chars().any(of_formula)) {
+            return true;
+        }
         // Signs that follow each other, as in "= −", have the fraction in common.
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
@@ -3398,15 +3450,21 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         });
         return number && (text.starts_with('%') || in_text(sorted, idx));
     }
+    let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_alphanumeric);
+    let sums = text.chars().all(|c| "=+−×÷<>≤≥".contains(c));
     let word = |step: isize| {
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
-            at = beside(sorted, sign, at, step)?;
-            if sorted[at].span.text.chars().any(char::is_alphanumeric) {
+            let Some(next) = beside(sorted, sign, at, step) else {
+                break;
+            };
+            at = next;
+            if of_word(&at) {
                 return Some(at);
             }
         }
-        None
+        let near = sums.then(|| level(sorted, idx, step)).flatten();
+        near.filter(of_word)
     };
     let (left, right) = (word(-1), word(1));
     if !text
@@ -3993,17 +4051,20 @@ impl<'a> Sizes<'a> {
     }
 
     /// Whether a line has the letters of the text of its page: most of the page is as large and as
-    /// bold, and no paragraph has nearly all of that. So the lines of one look are titles all or
-    /// none. The text of a slide or of a page of a newspaper can be larger than that of the other
+    /// bold, and no short paragraph has nearly all of that. So the lines of one look are titles all
+    /// or none. The text of a slide or of a page of a newspaper can be larger than that of the other
     /// pages, and bold. `run` is one of the line. A font that few letters have sets it apart, unless
     /// it is an italic one, as that of a caption, and so do capitals where the text has small letters.
     fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
         let [all, least] = [f32::INFINITY, LIKE * run.font_size].map(|size| self.up_to(size));
         let alike = self.alike(run.font_size, heavy(run));
-        // The longest of two has less than four fifths of the letters.
-        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares;
-        // Where nothing is larger, the page is a cover if it has few letters or only capitals.
-        let cover = alike.all <= paragraphs::TITLE || alike.large > alike.small;
+        // The longest of two has less than four fifths of the letters. One that has nearly all of
+        // them is a title only if it is as short as one.
+        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares
+            || alike.squares > (paragraphs::TITLE * alike.all) as u64;
+        // Where nothing is larger, the page is a cover if it has few letters or most are capitals. The
+        // letters of many scripts are neither capitals nor small ones.
+        let cover = alike.all <= paragraphs::TITLE || 2 * alike.large > alike.all;
         let more = all > least || !cover;
         // A short form in capitals is a word as any other.
         let capitals = alphabetic(line) > 3

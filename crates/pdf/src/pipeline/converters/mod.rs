@@ -162,6 +162,18 @@ pub(crate) fn base_heading_font_size(spans: &[&OrderedTextSpan], detect_headings
         .min(12.0)
 }
 
+/// Added by DocTwill: `text` starts with a full stop, a comma or a closing
+/// bracket that belongs to the words before it. It is no row of dots, and no
+/// part of a name or a number.
+pub fn ends_clause(text: &str) -> bool {
+    let mut chars = text.chars();
+    let sign = chars.next();
+    let behind = chars.clone().next();
+    matches!(sign, Some('.' | ',' | ')' | ']'))
+        && !behind.is_some_and(char::is_alphanumeric)
+        && !(sign == Some('.') && chars.find(|c| !c.is_whitespace()) == Some('.'))
+}
+
 /// Whether a `/Link` annotation URI is safe to emit as a hyperlink.
 ///
 /// Only well-known navigable schemes are allowed; `javascript:`, `data:`,
