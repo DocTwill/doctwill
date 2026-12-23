@@ -208,6 +208,32 @@ def test_a_frame_drawn_in_segments_can_clip_a_placed_label(tmp_path, outside):
     assert paragraphs(doc) == ["Stations", "Main station"]
 
 
+def test_text_behind_a_drawing_of_a_million_commands_is_read(tmp_path):
+    # A map or a photo in dots easily has more of them.
+    dot = b"q 1 0 0 1 90 90 cm 0 0 m 1 0 l 1 1 l h f Q\n"
+    content = (
+        text(48, 650, b"Harbour")
+        + b"/PlacedPDF BMC\n"
+        + dot * 150_000
+        + b"EMC\n"
+        + text(48, 600, b"Opening hours")
+    )
+    doc = doctwill.load(write_page(tmp_path / "dots.pdf", content))
+    assert paragraphs(doc) == ["Harbour", "Opening hours"]
+    assert not doc.warnings
+
+
+@pytest.mark.parametrize("mark", [b"", b"/PlacedPDF BMC EMC\n"])
+def test_text_behind_the_limit_of_commands_is_told(tmp_path, mark):
+    lines = b"T* " * 1_000_000
+    content = mark + b"BT /F1 12 Tf 48 650 Td (Harbour) Tj " + lines + b"0 -50 Td (Opening hours) Tj ET"
+    doc = doctwill.load(write_page(tmp_path / "lines.pdf", content))
+    assert paragraphs(doc) == ["Harbour"]
+    assert [str(w) for w in doc.warnings] == [
+        "Page 1 has more text commands than the limit allows. Any text behind the limit was left out."
+    ]
+
+
 def test_reusing_a_form_through_two_clips_and_a_hidden_layer(tmp_path):
     form = b"/Type/XObject/Subtype/Form/BBox[0 0 200 180]/Resources<</Font<</F1 5 0 R>>>>"
     objects = {

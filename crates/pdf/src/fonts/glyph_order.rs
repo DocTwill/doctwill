@@ -15,10 +15,11 @@
 //! nearly all glyphs have the edges of the characters that it gives them, and if
 //! their widths go with the widths of common fonts. Without that the glyphs stay
 //! without a character, and so does a glyph that does not fit its own one,
-//! whatever the others prove.
+//! whatever the others prove. Figures and signs must prove their own places.
 use super::character_order::{ascii, Order, ADOBE, WINDOWS};
 use super::cyrillic_run;
 use super::far_glyphs;
+use super::figure_proof::Letters;
 use super::font_dict::{expand_ligature_char, Encoding, FontInfo};
 use super::glyph_likeness::{heights, is_like, is_same, likeness, Likeness};
 use super::shown_glyphs::{shown_glyphs, Numbering, Shown, NUMBERINGS};
@@ -111,6 +112,28 @@ impl Reading {
         }
     }
 
+    /// The letters, and the figures and signs whose places are proven. In a font
+    /// that is sure the letters that do not fit count too.
+    fn settled(self, glyphs: &[Shown], is_sure: bool) -> Vec<(u16, char)> {
+        let letters = Letters {
+            heights: self.heights,
+            likeness: self.likeness,
+        };
+        let is_low = |(_, c): &(u16, char)| *c < 'A';
+        let (mut low, mut text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
+        let (low_misfits, misfits): (Vec<_>, Vec<_>) = self.misfits.into_iter().partition(is_low);
+        low.extend(low_misfits);
+        if is_sure {
+            text.extend(misfits);
+        }
+        let guesses: HashMap<u16, char> = low.into_iter().collect();
+        let low = glyphs
+            .iter()
+            .filter_map(|glyph| Some((*guesses.get(&glyph.key)?, glyph)));
+        text.extend(letters.prove(low.collect()));
+        text
+    }
+
     pub fn rank(&self) -> f32 {
         let alike = self.likeness.map_or(0., |likeness| likeness.alike);
         self.text.len() as f32 - 3. * self.misfits.len() as f32 + alike
@@ -129,6 +152,9 @@ pub(super) struct GlyphOrder {
 
 impl GlyphOrder {
     fn new(font: &FontInfo) -> Option<Self> {
+        if is_pictures(&font.base_font) {
+            return None;
+        }
         let mut glyphs = shown_glyphs(font)?;
         if glyphs.len() < LEAST {
             return None;
@@ -149,7 +175,7 @@ impl GlyphOrder {
                 is_unicode: false,
             });
         };
-        let mut latin: HashMap<u16, char> = best.text.iter().copied().collect();
+        let latin: HashMap<u16, char> = best.text.iter().copied().collect();
         // Two guesses that both hold and differ prove nothing.
         let mut others = proven.flat_map(|(_, _, other)| other.text);
         if others.any(|(key, c)| latin.get(&key).is_some_and(|known| *known != c)) {
@@ -157,29 +183,28 @@ impl GlyphOrder {
         }
         // The place of a glyph says more than its form, which a maker is free to
         // draw. A code of one byte can be put to any use.
+        let (fits, misfits) = (best.text.len(), best.misfits.len());
         let is_sure = numbering != Numbering::Code || font.subtype == "Type0";
-        if is_sure && latin.len() >= 2 * LEAST && 20 * best.misfits.len() <= latin.len() {
-            latin.extend(best.misfits);
-        }
-        // All figures look alike. In a rare order they can stand one place off the
-        // letters, but not if a sign beside them stands right.
-        let is_beside = |c: &char| matches!(c, '!'..='/' | ':' | ';');
-        if !matches!(shift, 0 | WINDOWS | ADOBE) && !latin.values().any(is_beside) {
-            latin.retain(|_, c| !c.is_ascii_digit());
-        }
+        let is_sure = is_sure && fits >= 2 * LEAST && 20 * misfits <= fits;
+        let (heights, likeness) = (best.heights, best.likeness);
         let mut text = run.map_or_else(HashMap::new, |run| run.text);
-        text.extend(latin);
+        text.extend(best.settled(&glyphs, is_sure));
         let far = far_glyphs::Font {
             family: family.filter(|_| shift == WINDOWS),
-            heights: best.heights,
-            likeness: best.likeness,
+            heights,
+            likeness,
             widths: far_glyphs::widths(&glyphs, &text),
         };
         text.extend(far.read(&glyphs, numbering, shift));
-        // The number of the blank is the CID or the byte itself.
+        // The number of the blank is the CID or the byte itself, and it has no ink.
         let is_key = |glyph: &Shown| glyph.numbers[numbering as usize] == Some(glyph.key.into());
         let blank = u16::try_from(32 - shift).ok();
-        let blank = blank.filter(|_| glyphs.iter().all(is_key));
+        let is_blank = |blank: &u16| {
+            glyphs
+                .iter()
+                .all(|glyph| is_key(glyph) && glyph.key != *blank)
+        };
+        let blank = blank.filter(is_blank);
         let is_code = numbering == Numbering::Code && shift == 0 && font.subtype == "Type0";
         Some(Self {
             text,
@@ -233,7 +258,8 @@ fn read_as_a_whole(glyphs: &[Shown], family: Option<Order>) -> Option<Vec<(u16, 
             _ => order.character(number, WINDOWS),
         };
         let reading = Reading::new(glyphs, numbering, &guess)?;
-        reading.is_proven(2, 5, 0.85).then_some(reading.text)
+        let is_proven = reading.is_proven(2, 5, 0.85);
+        is_proven.then(|| reading.settled(glyphs, false))
     });
     readings.next()
 }
@@ -252,7 +278,7 @@ impl FontInfo {
     /// The text of a glyph by its place in a proven order. For use only after
     /// the usual ways and the proof of a blank have failed.
     pub(super) fn text_by_order(&self, code: u32, width: usize) -> Option<String> {
-        if self.tex_slots.is_some() || is_pictures(&self.base_font) {
+        if self.tex_slots.is_some() {
             return None;
         }
         let key = u16::try_from(code).ok()?;

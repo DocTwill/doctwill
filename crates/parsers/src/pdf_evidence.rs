@@ -1,7 +1,7 @@
 //! Recover text on complex pages where layout analysis discarded painted labels.
 //! This path has no dependency on a CLI, the evaluation corpus or a Python parser.
 use super::{
-    pdf::paint,
+    pdf::{links, paint},
     pdf_held::{Prepared, prepare},
     pdf_second::Reader,
 };
@@ -277,20 +277,37 @@ impl Faults {
     }
 }
 
-/// Whether a reading has lost nothing of the printed lines. Then no other one is [better]: it could
+/// The words of a reading as the page shows them, without the marks of tables in HTML and without
+/// the addresses of links.
+fn plain(reading: &str) -> String {
+    TAGS.replace_all(&links::shown(reading), " ").into_owned()
+}
+
+/// What a page loses with its first reading beside the words: each heading, each link and each row
+/// of a table, as much as a word. A single word that is torn or moved, with the pairs on both sides
+/// of it, is never worth the paragraphs of a page.
+fn price(first: &str) -> usize {
+    let marked = |line: &&str| line.trim_start().starts_with(['#', '|']);
+    let lines = first.lines().filter(marked).count();
+    4 + lines + first.matches("<tr").count() + first.matches("](").count()
+}
+
+/// Whether a reading has lost so little of the printed lines that no other one is [better]: it could
 /// only have more letters, and those are said twice or hidden.
 fn whole(spans: &[TextSpan], reading: &str) -> bool {
-    let faults = Faults::of(spans, &TAGS.replace_all(reading, " "));
-    faults.is_some_and(|faults| faults.lost == 0)
+    let faults = Faults::of(spans, &plain(reading));
+    faults.is_some_and(|faults| faults.lost <= price(reading))
 }
 
 /// Whether a second reading of a page is better than the first one.
 ///
 /// The second reader knows no columns, headings, tables or shadows. It has to earn its place: either
 /// the first reading has lost most letters of the page, or the second one keeps more words of the
-/// printed lines, each beside the same next one, and has no more words that the lines do not have.
+/// printed lines, each beside the same next one, than the first one is worth beside its words, and
+/// has no more words that the lines do not have.
 fn better(spans: &[TextSpan], first: &str, second: &str) -> bool {
-    let first = &TAGS.replace_all(first, " ");
+    let price = price(first);
+    let first = &plain(first);
     let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
     if count(first) * 2 < count(second) {
         return true;
@@ -298,7 +315,9 @@ fn better(spans: &[TextSpan], first: &str, second: &str) -> bool {
     let faults = |reading: &str| Faults::of(spans, reading);
     faults(first)
         .zip(faults(second))
-        .is_some_and(|(first, second)| second.lost < first.lost && second.foreign <= first.foreign)
+        .is_some_and(|(first, second)| {
+            second.lost + price < first.lost && second.foreign <= first.foreign
+        })
 }
 
 /// The marks of a table in HTML.
@@ -637,22 +656,44 @@ mod tests {
         // The gap between the columns says nothing about the order.
         assert!(!better(&down, &across) && !better(&across, &down));
         // Words that are torn, joined or said twice, and words that the lines do not have.
-        let torn = down.replace("enough", "en ough");
+        let torn = down.replace("enough", "en ough").replace("wide", "wi de");
         assert!(better(&torn, &across));
         assert!(!better(&down, &across.replace("dry box", "drybox")));
         assert!(!better(
             &torn,
-            &across.replace("tight", "tight hidden words here")
+            &across.replace("tight", "tight with five more hidden words")
         ));
         assert!(!better(&down, &format!("{across}\n{across}")));
         // A table in HTML has the same words.
         let table = format!("<table>\n<tr><td colspan=\"2\">{down}</td></tr>\n</table>");
         assert!(!better(&table, &across));
-        // Nobody asks for another reading of a page that has lost nothing.
+        // A heading, a link and a row of a table are worth a word each, and an address is no word
+        // of the page.
+        let marked = [
+            format!("## {torn}"),
+            torn.replace("tight", "[tight](https://example.org/hives/lid?in=spring)"),
+            format!("| {} |", torn.replace("\n\n", " ")),
+            format!("<table>\n<tr><td>{torn}</td></tr>\n</table>"),
+        ];
+        for (marks, reading) in marked.iter().enumerate() {
+            assert!(better(reading, &across), "{reading}");
+            assert!(!better(&format!("# A\n\n{reading}"), &across), "{marks}");
+        }
+        assert!(better(
+            &format!("# A\n\n{}", marked[0].replace("dry", "d ry")),
+            &across
+        ));
+        assert!(!better(
+            &marked[1],
+            &across.replace("tight", "tight with five more hidden words")
+        ));
+        // Nobody asks for another reading of a page that has lost next to nothing.
         let whole = |text: &str| super::whole(&spans, text);
         assert!(whole(&down) && whole(&across) && whole(&table));
         assert!(!whole(&torn) && !whole(&column(true)));
-        assert!(!whole(&down.replace("Look at it", "Look it at")));
+        assert!(whole(&down.replace("enough", "en ough")));
+        assert!(whole(&down.replace("Look at it", "Look it at")));
+        assert!(!whole(&marked[0]) && whole(&format!("# A\n\n{}", marked[0])));
         // What is left of a page whose reading failed.
         assert!(better("Bees need honey", &across));
         // A page without lines of its own, as one written from right to left.

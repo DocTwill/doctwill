@@ -273,10 +273,28 @@ static VALUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
 ).unwrap()
 });
 
+/// Whether a text may hold one: a sign of money, of a share or of a year, seven
+/// digits, or a dash behind four. The others need no pattern.
+fn may_hold_value(text: &str) -> bool {
+    let mut digits = 0;
+    text.chars().any(|c| {
+        let before = digits;
+        digits = if c.is_ascii_digit() { digits + 1 } else { 0 };
+        match c {
+            '$' | '£' | '€' | '¥' | '%' | '％' | '年' | '\u{F98E}' => true,
+            '-' | '/' => before >= 4,
+            _ => digits >= 7,
+        }
+    })
+}
+
 #[derive(Default)]
 pub struct Values(HashMap<String, usize>);
 impl Values {
     fn collect(&mut self, text: &str) {
+        if !may_hold_value(text) {
+            return;
+        }
         for m in VALUE.find_iter(text) {
             let value = key(m.as_str()).replace('年', "年").replace('％', "%");
             *self.0.entry(value).or_default() += 1;
@@ -396,6 +414,29 @@ mod tests {
             },
             font_size: 10.,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_value_is_asked_for() {
+        for text in [
+            "2024年 3 月 5日",
+            "98\u{F98E}3月5日",
+            "2024-03-05",
+            "on 2024/3/5",
+            "1234567",
+            "x12345678",
+            "$ 5",
+            "£1,200.50",
+            "€3",
+            "¥7",
+            "12 %",
+            "3.5％",
+        ] {
+            assert!(may_hold_value(text) && VALUE.is_match(text), "{text}");
+        }
+        for text in ["", "Table 3", "12-04", "123456", "3.14", "２０２４", "a/b"] {
+            assert!(!may_hold_value(text) && !VALUE.is_match(text), "{text}");
         }
     }
 
