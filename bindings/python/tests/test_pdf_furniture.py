@@ -2017,6 +2017,59 @@ def test_tags_that_call_all_text_of_a_page_its_header_tell_nothing(tmp_path):
     assert furniture(doc) == [(n, "footer", "Harbour Command Handbook") for n in range(2, 7)]
 
 
+@pytest.mark.parametrize("name", ["Harbour report {}", "Harbour report, page {} of 40"])
+def test_a_marked_head_that_ends_with_the_number_of_its_page_leaves(tmp_path, name):
+    # The pages were numbered with others before them, and the sheet has a
+    # number too.
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    for n in range(1, 9):
+        page._code.append("/Artifact <</Attached [/Top] /Type /Pagination>> BDC")
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, 760, name.format(n + 12))
+        page.drawString(300, 30, f"{n + 69} of 159")
+        page._code.append("EMC")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour report") == 1
+    heads = [n for n, _, words in furniture(doc) if words == name.format(n + 12)]
+    assert heads == list(range(2, 9))
+
+
+@pytest.mark.parametrize("lone", [True, False])
+def test_marked_heads_that_differ_only_in_the_number_of_their_part_stay_once(tmp_path, lone):
+    # Their number is one of their words, not that of a page: what is attached
+    # begins where the other one ends.
+    path = tmp_path / "attachments.pdf"
+    page = canvas(path)
+    parts = ["12.2 Attachment 1"] * 2 + ["15.1 Attachment 1"] * 3 + ["15.1 Attachment 2"] * 2
+    for n, part in enumerate(parts, 1):
+        page._code.append("/Artifact <</Attached [/Top] /Type /Pagination>> BDC")
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, 760, f"Item {part}")
+        # The same line on every page, later in two pieces.
+        name = "Harbour Council" if n > 2 else "Harbour Council 15/07/2021"
+        page.drawString(72, 746, name)
+        if n > 2:
+            page.drawString(162, 746, "15/07/2021")
+        if lone:
+            page.drawString(300, 30, f"{n + 69} of 159")
+        page._code.append("EMC")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Item \d+\.\d Attachment \d", doc.content) == [
+        "Item 12.2 Attachment 1",
+        "Item 15.1 Attachment 1",
+        "Item 15.1 Attachment 2",
+    ]
+    assert [n for n, _, words in furniture(doc) if "Attachment" in words] == [2, 4, 5, 7]
+    assert doc.content.count("Harbour Council") == doc.content.count("15/07/2021") == 1
+
+
 @pytest.mark.parametrize("place", ["end", "middle", "item"])
 def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
     path = tmp_path / "gazette.pdf"
