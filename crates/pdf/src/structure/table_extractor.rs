@@ -14,6 +14,7 @@
 //!   - TD: Table data cell
 
 use crate::error::Error;
+use crate::extractors::forms::{EMPTY, TICKED};
 use crate::geometry::Rect;
 use crate::layout::{Color, FontWeight, TextBlock, TextSpan};
 use crate::object::Object;
@@ -452,6 +453,47 @@ impl Table {
     /// Check if table is empty
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+}
+
+/// Modified by DocTwill: forget the marks of the words in the ruled tables of a page where a table with boxes
+/// to tick has a mark that holds words beside it too. A program can mark a whole page as one part, and the
+/// mark of a cell is then that of every word there is. The places of the words tell what such a table holds.
+/// Of other tables often only a part is found, and there the mark tells that the words beside it are its own.
+pub(crate) fn forget_wide_marks(tables: &mut [Table], spans: &[TextSpan]) {
+    /// How far from the lines of a table its words can begin, in points.
+    const NEAR: f32 = 2.0;
+    if tables.is_empty() {
+        return;
+    }
+    let mut marks: HashMap<u32, [f32; 4]> = HashMap::new();
+    for span in spans.iter().filter(|span| !span.text.trim().is_empty()) {
+        let Some(mark) = span.mcid else { continue };
+        let (x, y) = (span.bbox.x, span.bbox.y);
+        let [left, low, right, high] = marks.entry(mark).or_insert([x, y, x, y]);
+        (*left, *right) = (left.min(x), right.max(x));
+        (*low, *high) = (low.min(y), high.max(y));
+    }
+    let is_wide = |table: &Table| {
+        let Some(place) = table.bbox else {
+            return false;
+        };
+        let (end, top) = (place.x + place.width, place.y + place.height);
+        let beside = |[left, low, right, high]: &[f32; 4]| {
+            *left < place.x - NEAR
+                || *right > end + NEAR
+                || *low < place.y - NEAR
+                || *high > top + NEAR
+        };
+        let boxes = |cell: &TableCell| cell.text.contains([EMPTY, TICKED]);
+        let mut own = cells(&table.rows).flat_map(|cell| &cell.mcids);
+        cells(&table.rows).any(boxes) && own.any(|mark| marks.get(mark).is_some_and(beside))
+    };
+    if tables.iter().any(is_wide) {
+        let rows = tables.iter_mut().flat_map(|table| &mut table.rows);
+        for cell in rows.flat_map(|row| &mut row.cells) {
+            cell.mcids.clear();
+        }
     }
 }
 

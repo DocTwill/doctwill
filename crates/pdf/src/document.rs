@@ -19191,6 +19191,7 @@ impl PdfDocument {
             .filter(|t| !looks_like_prose_table(t))
             .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
             .collect();
+        crate::structure::table_extractor::forget_wide_marks(&mut tables, spans);
 
         if raw_count != tables.len() {
             log::debug!(
