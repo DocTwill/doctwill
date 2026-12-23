@@ -249,7 +249,7 @@ impl Signs {
                 continue;
             }
             let name = local(rest);
-            if !TELLING.contains(&name) {
+            if !telling(name) {
                 continue;
             }
             // A part that nobody else reads may hold tags without an end.
@@ -257,15 +257,17 @@ impl Signs {
             let tag = rest.get(..end).unwrap_or_default();
             let empty = tag.ends_with('/');
             let of = |name: &str| {
-                let (_, value) = tag.split_once(name)?;
+                let (_, value) = memchr_iter(b'=', tag.as_bytes())
+                    .filter_map(|at| tag.split_at_checked(at))
+                    .find(|(before, _)| before.trim_end().ends_with(name))?;
                 value.split(['"', '\'']).nth(1)
             };
             match name {
                 // What stands before the text, or beside it, lies under none. All of a head or foot lies
                 // under the text of the page.
-                "anchor" => self.laid |= !body || is_on(of("behindDoc=")),
+                "anchor" => self.laid |= !body || is_on(of("behindDoc")),
                 "background" => {
-                    let white = of("color=") == Some("FFFFFF") && !tag.contains("themeColor=");
+                    let white = of("color") == Some("FFFFFF") && of("themeColor").is_none();
                     self.laid |= !white || !empty;
                 }
                 "framePr" => self.moved = true,
@@ -273,22 +275,22 @@ impl Signs {
                 // Below zero, the text can begin on the head of the page.
                 "pgMar" => {
                     let below = |side| of(side).is_some_and(|size| size.starts_with('-'));
-                    self.moved |= below("top=") || below("bottom=");
+                    self.moved |= below("top") || below("bottom");
                 }
                 // Letters stand out of a line of less than twelve points or less than one line.
                 "spacing" => {
                     let full = |line: &str| line.parse().is_ok_and(|line: i32| line >= 240);
-                    self.moved |= of("line=").is_some_and(|line| !full(line))
-                        && of("lineRule=") != Some("atLeast");
+                    self.moved |= of("line").is_some_and(|line| !full(line))
+                        && of("lineRule") != Some("atLeast");
                 }
-                "position" => self.moved |= of("val=") != Some("0"),
+                "position" => self.moved |= of("val") != Some("0"),
                 "rPr" => run = (!empty).then_some((false, false)),
                 "pPr" => paragraph = !empty,
                 "pPrDefault" | "rPrDefault" => (usual, letters) = (true, true),
                 "style" if sheet => {
-                    let default = of("default=").is_some_and(|on| is_on(Some(on)));
-                    usual = default || of("type=") == Some("table");
-                    letters = default || of("type=") != Some("character");
+                    let default = of("default").is_some_and(|on| is_on(Some(on)));
+                    usual = default || of("type") == Some("table");
+                    letters = default || of("type") != Some("character");
                 }
                 "textOutline" => {
                     let next = rest.get(end + 1..).map(str::trim_start);
@@ -297,31 +299,31 @@ impl Signs {
                 }
                 "textFill" | "glow" | "props3d" => self.drawn = true,
                 "outline" | "shadow" | "emboss" | "imprint" | "effect" => {
-                    let kind = of("val=");
+                    let kind = of("val");
                     self.drawn |= run.is_some() && is_on(kind) && kind != Some("none");
                 }
                 "color" if run.is_some() => {
-                    let number = of("val=").filter(|number| number.len() == 6);
-                    let theme = of("themeColor=");
+                    let number = of("val").filter(|number| number.len() == 6);
+                    let theme = of("themeColor");
                     self.drawn |= number
-                        .is_some_and(|number| !agree(number, theme, tag.contains("themeShade=")));
+                        .is_some_and(|number| !agree(number, theme, of("themeShade").is_some()));
                 }
                 // The names of the theme's colours can stand for others.
-                "clrSchemeMapping" => self.drawn |= of("bg1=") != Some("light1"),
+                "clrSchemeMapping" => self.drawn |= of("bg1") != Some("light1"),
                 "highlight" => {
                     if let Some((lit, _)) = &mut run {
-                        *lit = !matches!(of("val="), Some("white" | "none"));
+                        *lit = !matches!(of("val"), Some("white" | "none"));
                         self.drawn |= *lit && letters;
                     }
                 }
                 "shd" => {
-                    let name = of("fill=").filter(|fill| *fill != "auto");
+                    let name = of("fill").filter(|fill| *fill != "auto");
                     let fill = name.filter(|fill| fill.len() == 6);
-                    let pattern = !matches!(of("val="), None | Some("clear" | "nil"));
-                    let theme = of("themeFill=");
+                    let pattern = !matches!(of("val"), None | Some("clear" | "nil"));
+                    let theme = of("themeFill");
                     // The tree tells a fill by its number alone, and no pattern under a run.
                     let unknown = match fill {
-                        Some(fill) => !agree(fill, theme, tag.contains("themeFillShade=")),
+                        Some(fill) => !agree(fill, theme, of("themeFillShade").is_some()),
                         None => name.is_some() || theme.is_some(),
                     };
                     let filled = pattern || unknown || !fill.is_none_or(pale);
@@ -365,44 +367,47 @@ fn pale(number: &str) -> bool {
     number.as_bytes().chunks(2).all(near)
 }
 
-/// The names of the tags that tell something, those of the older drawings last.
-const TELLING: [&str; 35] = [
-    "rPr",
-    "pPr",
-    "color",
-    "spacing",
-    "shd",
-    "highlight",
-    "position",
-    "anchor",
-    "background",
-    "framePr",
-    "tblpPr",
-    "pgMar",
-    "clrSchemeMapping",
-    "textOutline",
-    "textFill",
-    "glow",
-    "props3d",
-    "outline",
-    "shadow",
-    "emboss",
-    "imprint",
-    "effect",
-    "style",
-    "pPrDefault",
-    "rPrDefault",
-    "shape",
-    "rect",
-    "roundrect",
-    "line",
-    "polyline",
-    "oval",
-    "arc",
-    "curve",
-    "image",
-    "group",
-];
+/// Whether a tag of this name tells something. The names of the older drawings stand last.
+fn telling(name: &str) -> bool {
+    matches!(
+        name,
+        "rPr"
+            | "pPr"
+            | "color"
+            | "spacing"
+            | "shd"
+            | "highlight"
+            | "position"
+            | "anchor"
+            | "background"
+            | "framePr"
+            | "tblpPr"
+            | "pgMar"
+            | "clrSchemeMapping"
+            | "textOutline"
+            | "textFill"
+            | "glow"
+            | "props3d"
+            | "outline"
+            | "shadow"
+            | "emboss"
+            | "imprint"
+            | "effect"
+            | "style"
+            | "pPrDefault"
+            | "rPrDefault"
+            | "shape"
+            | "rect"
+            | "roundrect"
+            | "line"
+            | "polyline"
+            | "oval"
+            | "arc"
+            | "curve"
+            | "image"
+            | "group"
+    )
+}
 
 /// The name of the tag that a text begins with, without its prefix.
 fn local(text: &str) -> &str {
