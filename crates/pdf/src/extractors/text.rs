@@ -2662,6 +2662,10 @@ const INTO_JOINED: f32 = 0.1;
 /// So many blanks behind a letter are no slip of a program.
 const MOST_BLANKS: usize = 64;
 
+/// The hyphen at the end of a line touches the letter before it too. Each program writes another
+/// one of these.
+const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
+
 /// Modified by DocTwill: whether a text of so many letters ends with a joined one. Its letters
 /// have equal parts of its width, or one width in common.
 fn ends_joined(text: &str, count: impl FnOnce() -> usize, widths: &[f32]) -> bool {
@@ -2713,7 +2717,7 @@ fn drop_blanks_over_letters(
         || !next
             .text
             .trim_start_matches(' ')
-            .starts_with(char::is_alphabetic)
+            .starts_with(|c: char| c.is_alphabetic() || HYPHENS.contains(&c))
         || !level(last)
         || !level(next)
     {

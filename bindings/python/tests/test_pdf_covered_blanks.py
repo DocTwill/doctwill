@@ -151,6 +151,24 @@ def test_a_line_whose_words_are_set_one_by_one(tmp_path):
     assert joined(tmp_path / "words.pdf", runs) == " ".join(["aute", "statist", *words])
 
 
+def test_the_hyphen_of_a_line_end_touches_its_letter(tmp_path):
+    """Each syllable ends with a blank that the next one is painted over, and so is the one before the hyphen."""
+    path = tmp_path / "hyphen.pdf"
+    # "A good incom" is 61.14 wide, "pre" 14.45.
+    shown = b"(A good incom ) Tj 61.14 0 Td (pre ) Tj 14.45 0 Td (-) Tj -75.59 -12 Td (hension of it) Tj"
+    write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            4: stream(b"BT /F1 10 Tf 72 700 Td %s ET" % shown),
+            5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        },
+    )
+    assert doctwill.load(path).content.strip() == "A good incomprehension of it"
+
+
 def test_a_glyph_that_stands_for_blanks_and_a_letter(tmp_path):
     """Its one width is not that of the blanks. It begins at the last letter and ends where that one does."""
     assert joined(tmp_path / "one.pdf", [(0, ["a", "fl"]), (6, ["  t"])]).split() == ["afl", "t"]
