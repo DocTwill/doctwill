@@ -401,14 +401,17 @@ impl Page<'_> {
         if memchr::memmem::find(data, b"Do").is_none() {
             return Ok(cost);
         }
-        let local = names(self.update.pdf, owner);
-        let names = if owner.as_dict().is_some_and(|d| d.contains_key("Resources")) {
-            let Some(names) = local.as_ref() else {
-                return Ok(cost);
-            };
-            names
-        } else {
-            inherited
+        // Many forms can share one list of thousands of others. It is looked
+        // at where it stands.
+        let pdf = self.update.pdf;
+        let local = owner.as_dict().and_then(|d| d.get("Resources"));
+        let resources = local.and_then(|local| pdf.held(local).ok());
+        let list = resources.as_ref().and_then(|local| local.as_dict());
+        let list = list.and_then(|local| pdf.held(local.get("XObject")?).ok());
+        let names = match (local, list.as_deref()) {
+            (None, _) => inherited,
+            (Some(_), Some(Object::Dictionary(names))) => names,
+            _ => return Ok(cost),
         };
         if names.is_empty() {
             return Ok(cost);

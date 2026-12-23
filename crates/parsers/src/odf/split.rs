@@ -73,7 +73,7 @@ fn sides(grid: &Layout<'_>) -> Vec<usize> {
         .rows
         .iter()
         .flat_map(|row| &row.cells)
-        .flat_map(|&(start, end, _)| start..=end)
+        .flat_map(|&(start, end, ..)| start..=end)
         .chain(grid.spans.iter().map(|span| span[1] + span[3]))
         .collect();
     sides.sort_unstable();
@@ -152,7 +152,7 @@ impl Copies {
             .enumerate()
             .take(height)
         {
-            for (start, end, text) in cells {
+            for (start, end, text, cell) in cells {
                 for column in start..end {
                     let [tall, wide] = merged.get(&(row, column)).copied().unwrap_or([1, 1]);
                     let (top, left) = (tops[row], side(column));
@@ -161,7 +161,9 @@ impl Copies {
                     if tall > 1 || wide > 1 {
                         self.spans.push([top, left, tall, wide]);
                     }
-                    self.rows[top].cells.push((left, left + 1, text.clone()));
+                    self.rows[top]
+                        .cells
+                        .push((left, left + 1, text.clone(), cell));
                 }
             }
         }
@@ -190,7 +192,7 @@ impl<'a> Layout<'a> {
             .map(|m| [m.row - 1, m.column - 1, m.rowspan, m.colspan])
             .collect();
         let (rows, columns) = std::mem::take(&mut self.hidden);
-        for (start, end, _) in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
+        for (start, end, ..) in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
             (*start, *end) = (columns.index(*start), columns.index(*end));
         }
         for (row, column, _) in &mut self.aside {
@@ -238,7 +240,7 @@ impl<'a> Layout<'a> {
         let repeated: usize = std::iter::once(&*self)
             .chain(parts.iter().map(|part| &part.grid))
             .flat_map(|grid| grid.rows.iter().flat_map(|row| &row.cells))
-            .map(|(start, end, text)| (end - start).saturating_mul(text.len()))
+            .map(|(start, end, text, _)| (end - start).saturating_mul(text.len()))
             .fold(0, usize::saturating_add);
         let fits = size.0.saturating_mul(size.1) <= limits.max_cells
             && repeated <= limits.max_output_bytes;

@@ -3,8 +3,11 @@
 //! A page can draw a form a hundred thousand times (ISO 32000-1, 8.10), and the
 //! form can name thousands of fonts and other forms. They are the same at each
 //! place, so a reader looks them up once.
+use crate::document::PdfDocument;
+use crate::error::Result;
 use crate::object::{Object, ObjectRef};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How many forms are kept. A page draws few that name much.
 const KEPT: usize = 1 << 10;
@@ -22,6 +25,28 @@ impl Key {
         resources
             .as_reference()
             .map_or(Self::Own(form), Self::Shared)
+    }
+}
+
+/// The forms and pictures that resources name. Thousands of forms can share one
+/// list of thousands of them, so it is looked at where it stands.
+#[derive(Debug)]
+pub(crate) struct Names(Arc<Object>);
+
+impl Names {
+    /// An error if an object on the way cannot be read.
+    pub fn of(resources: &Object, doc: &PdfDocument) -> Result<Self> {
+        let resources = doc.held(resources)?;
+        let list = resources.as_dict().and_then(|all| all.get("XObject"));
+        Ok(Self(match list {
+            Some(Object::Reference(id)) => doc.shared_object(*id)?,
+            Some(list) => Arc::new(list.clone()),
+            None => Arc::default(),
+        }))
+    }
+
+    pub fn get(&self, name: &str) -> Option<ObjectRef> {
+        self.0.as_dict()?.get(name)?.as_reference()
     }
 }
 
@@ -51,6 +76,26 @@ impl<T> Scopes<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::tree_tests::from_objects;
+
+    #[test]
+    fn a_list_is_looked_at_where_it_stands() {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Count 0/Kids[]>>",
+            "<</X 9 0 R/Y(no form)>>",
+            "<</XObject 3 0 R>>",
+        ];
+        let doc = from_objects(&objects.map(String::from));
+        let [list, whole] = [3, 4].map(|id| Object::Reference(ObjectRef::new(id, 0)));
+        let within = Object::Dictionary(HashMap::from([("XObject".to_owned(), list)]));
+        let of = |resources| Names::of(resources, &doc).unwrap();
+        let [one, other] = [of(&whole), of(&within)];
+        assert!(Arc::ptr_eq(&one.0, &other.0));
+        assert_eq!(one.get("X"), Some(ObjectRef::new(9, 0)));
+        assert_eq!((one.get("Y"), one.get("Z")), (None, None));
+        assert_eq!(of(&Object::Null).get("X"), None);
+    }
 
     #[test]
     fn forms_with_the_same_resources_share_what_these_name() {

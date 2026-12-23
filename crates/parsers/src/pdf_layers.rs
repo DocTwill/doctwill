@@ -11,7 +11,7 @@ use doctwill_pdf::{
     PdfDocument,
     content::{Operator, parse_content_stream_images_only},
     extractors::images::PdfImageHandle,
-    object::{Object, ObjectRef},
+    object::{Held, Object, ObjectRef},
     optional_content::{
         annotation_is_excluded, compute_default_off_ocgs, resolve_and_check_ocg_excluded,
     },
@@ -51,11 +51,14 @@ impl<'p> Layers<'p> {
             && let Some(entry) = owner.as_dict()?.get("Contents")
             && !matches!(entry, Object::Null)
         {
-            let missing = match resolved(self.pdf, entry) {
+            let missing = match self.pdf.held(entry).ok().as_deref() {
                 Some(Object::Stream { .. }) => false,
                 Some(Object::Array(parts)) => parts.iter().any(|part| {
                     !matches!(part, Object::Null)
-                        && !matches!(resolved(self.pdf, part), Some(Object::Stream { .. }))
+                        && !matches!(
+                            self.pdf.held(part).ok().as_deref(),
+                            Some(Object::Stream { .. })
+                        )
                 }),
                 _ => true,
             };
@@ -131,13 +134,6 @@ fn number(pdf: &PdfDocument, value: Option<&Object>) -> Option<u32> {
     u32::try_from(n).ok().filter(|n| *n > 0)
 }
 
-fn resolved(pdf: &PdfDocument, value: &Object) -> Option<Object> {
-    match value.as_reference() {
-        Some(r) => pdf.load_object(r).ok(),
-        None => Some(value.clone()),
-    }
-}
-
 impl<'p> Walk<'p> {
     fn new(pdf: &'p PdfDocument, off: &'p HashSet<String>) -> Self {
         Self {
@@ -161,11 +157,13 @@ impl<'p> Walk<'p> {
     }
 
     fn operators(&mut self, operators: Vec<Operator>, resources: Option<&Object>, hidden: bool) {
-        let xobjects = resources
+        // Many forms can share one list of thousands of others.
+        let pdf = self.pdf;
+        let list = resources
             .and_then(Object::as_dict)
             .and_then(|r| r.get("XObject"))
-            .and_then(|x| resolved(self.pdf, x))
-            .and_then(|x| x.as_dict().cloned());
+            .and_then(|x| pdf.held(x).ok());
+        let xobjects = list.as_ref().and_then(|x| x.as_dict());
         // Each open marked-content sequence, and whether it hides what it holds.
         let mut marks: Vec<bool> = Vec::new();
         for operator in operators {
@@ -192,7 +190,7 @@ impl<'p> Walk<'p> {
                     if self.checking.is_some() && shut {
                         continue;
                     }
-                    if let Some(xobjects) = &xobjects {
+                    if let Some(xobjects) = xobjects {
                         self.draw(&name, xobjects, resources, shut);
                     }
                 }
@@ -228,8 +226,8 @@ impl<'p> Walk<'p> {
             return;
         };
         let reference = entry.as_reference();
-        let object = resolved(self.pdf, entry);
-        if self.rebuilt && !matches!(object, Some(Object::Stream { .. })) {
+        let object = self.pdf.held(entry).ok();
+        if self.rebuilt && !matches!(object.as_deref(), Some(Object::Stream { .. })) {
             self.omitted = Some("A referenced image or form is missing or is not a stream.");
             return;
         }
@@ -287,14 +285,11 @@ impl<'p> Walk<'p> {
             return;
         }
         // A form without resources of its own uses those of what draws it.
-        let resources = match dict.get("Resources") {
-            Some(own) => match resolved(self.pdf, own) {
-                Some(own) => own,
-                None => return,
-            },
-            None => parent.clone(),
-        };
         let pdf = self.pdf;
+        let own = dict.get("Resources").map(|own| pdf.held(own));
+        let Ok(resources) = own.unwrap_or(Ok(Held::Here(parent))) else {
+            return;
+        };
         let streams = self.streams.get_or_insert_with(|| Update::new(pdf));
         let Some(data) = streams.as_ref().and_then(|s| s.stream(reference)) else {
             return;

@@ -26,6 +26,8 @@ const TITLE_GAP: u32 = 4;
 pub(super) const NAMES: usize = 6;
 pub(super) const TITLE_ROWS: usize = 8;
 const TITLE_BYTES: usize = 300;
+/// The name of a column has at most this many characters.
+const SHORT: usize = 80;
 /// Bytes of the name of a column for which there is room everywhere.
 const LONG: usize = 80;
 
@@ -538,6 +540,7 @@ impl<'a> Reader<'a, '_> {
                 let one = end > first + 1 && first + 1 < lines.len();
                 end = first + usize::from(one && self.names_columns(table, first, first + 1));
             }
+            end = self.above_labels(table, first, end);
         }
         let mut below = None;
         if end == first
@@ -555,6 +558,77 @@ impl<'a> Reader<'a, '_> {
         table.header = first..end;
         table.body = end;
         below
+    }
+
+    /// Where the lines of names end if the label of a group of rows begins in one of them: a cell at
+    /// the left that is merged down past the names, while most cells beside it are not. That line is
+    /// the first one of the group, unless its other cells are names by their look or stand above
+    /// numbers.
+    fn above_labels(&self, table: &Table<'_>, first: usize, end: usize) -> usize {
+        let (lines, left) = (&table.lines, table.columns[0]);
+        if end == first || end >= lines.len() {
+            return end;
+        }
+        let bottom = |cell: &Cell| {
+            let place = (cell.row, cell.column);
+            let merge = table.merges.binary_search_by_key(&place, |m| m.start);
+            merge.map_or(cell.row, |at| table.merges[at].end.0)
+        };
+        let label = |line: &Line<'_>, past: u32| {
+            let key = &line.cells[0];
+            key.column == left && bottom(key) >= past
+        };
+        let past = lines[end].row;
+        let opens = |at: usize| {
+            let rest = &lines[at].cells[1..];
+            let deep = rest.iter().filter(|cell| bottom(cell) >= past).count();
+            label(&lines[at], past)
+                && !rest.is_empty()
+                && 2 * deep <= rest.len()
+                && !self.names_beside(table, at, rest)
+        };
+        // At the top the label is the one of all rows, or that of another group follows.
+        let whole = || {
+            let last = bottom(&lines[first].cells[0]);
+            let more = |line: &Line<'_>| label(line, line.row + 1);
+            lines.last().is_some_and(|line| line.row <= last)
+                || lines[end..].iter().take(SAMPLE).any(more)
+        };
+        match (first..end).find(|&at| opens(at)) {
+            Some(at) if at > first || whole() => at,
+            _ => end,
+        }
+    }
+
+    /// Whether these cells of a line name the columns below although a label of rows stands beside
+    /// them: one is a text above numbers, or they are short, all look unlike the cells below them, and
+    /// no column is without one.
+    fn names_beside(&self, table: &Table<'_>, at: usize, cells: &[Cell]) -> bool {
+        let below = || table.lines[at + 1..].iter().take(SAMPLE);
+        let counts = |cell: &Cell| {
+            let cells = below().filter_map(|line| cell_at(line, cell.column));
+            cells.fold((0, 0, 0), |(numbers, same, all), other| {
+                (
+                    numbers + usize::from(other.kind != Kind::Text),
+                    same + usize::from(self.alike(cell, other)),
+                    all + 1,
+                )
+            })
+        };
+        let over_numbers = |cell: &Cell| {
+            let (numbers, _, all) = counts(cell);
+            cell.kind == Kind::Text && 2 * numbers > all
+        };
+        let marked = |cell: &Cell| {
+            let (_, same, all) = counts(cell);
+            let short = self.sheet.plain(cell).chars().nth(SHORT).is_none();
+            short && self.stands_out(cell) && (all == 0 || 2 * same < all)
+        };
+        let named = |cell: &Cell| {
+            cell.column == table.columns[0] || covered(table, at, at + 1, cell.column).is_some()
+        };
+        cells.iter().any(over_numbers)
+            || cells.iter().all(marked) && below().flat_map(|line| line.cells).all(named)
     }
 
     /// The lines that name columns of values by the rules of `load()`, which know no looks.
@@ -584,7 +658,7 @@ impl<'a> Reader<'a, '_> {
             })
         });
         let merges: Vec<_> = merges.collect();
-        let (_, rows) = header.read(&merges, 0);
+        let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let mut own = table.lines[names.clone()].iter();
         if names.end == table.lines.len() || own.any(|line| self.answers(line)) {
@@ -762,7 +836,7 @@ impl<'a> Reader<'a, '_> {
                 continue;
             };
             named += 1;
-            short &= self.sheet.plain(name).chars().take(81).count() <= 80;
+            short &= self.sheet.plain(name).chars().nth(SHORT).is_none();
             let below: Vec<_> = body.iter().filter_map(|l| cell_at(l, column)).collect();
             if below.is_empty() {
                 continue;
