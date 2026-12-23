@@ -582,3 +582,20 @@ def test_a_bar_can_part_the_number_of_a_section_from_its_title(tmp_path):
     assert headings(page_of(tmp_path / "bars.pdf", parts)) == titles
     parts = [[("12 | Yearbook of boats", True)], TEXT]
     assert headings(page_of(tmp_path / "page.pdf", parts)) == []
+
+
+def test_a_roman_number_can_stand_apart_from_its_title(tmp_path):
+    """Papers of physics leave a wide space there: "II.", "IV." and "A." alike."""
+    path = tmp_path / "roman.pdf"
+    page = canvas(path)
+    y = 740
+    for number, words in (("I.", "BOATS"), ("II.", "NETS AND ROPES"), ("IV.", "LETTERS"), ("A.", "Answers")):
+        page.setFont("Helvetica-Bold", 11)
+        page.drawString(72, y, number)
+        page.drawString(100, y, words)
+        page.setFont("Helvetica", 11)
+        for n, (line, _) in enumerate(TEXT):
+            page.drawString(72, y - 28 - 14 * n, line)
+        y -= 56 + 14 * len(TEXT)
+    page.save()
+    assert headings(path) == ["I. BOATS", "II. NETS AND ROPES", "IV. LETTERS", "A. Answers"]

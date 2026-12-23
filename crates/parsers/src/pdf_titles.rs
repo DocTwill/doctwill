@@ -1441,7 +1441,8 @@ fn alone(
             return None;
         }
         let (mine, others): (Vec<_>, Vec<_>) = line.cells.iter().partition(inside);
-        let named = |c: &&&Cell| letters(&c.text) > 1 || parts == PART;
+        // "IV." can stand apart from the words behind it, as "4." can.
+        let named = |c: &&&Cell| letters(&c.text) > 1 && !roman(&c.text) || parts == PART;
         let words: Vec<_> = mine.iter().filter(named).collect();
         let [words, ref more @ ..] = words[..] else {
             if mine.is_empty() {
@@ -1509,6 +1510,12 @@ fn alone(
         }
     }
     Some(print)
+}
+
+/// Whether words are nothing but a number in Roman figures.
+fn roman(words: &str) -> bool {
+    let number = words.trim().trim_end_matches(['.', ')']);
+    !number.is_empty() && number.bytes().all(|b| b"IVX".contains(&b))
 }
 
 /// Whether a line stands right below another one or beside it, as the title of "Art. 5" can.
