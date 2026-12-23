@@ -347,7 +347,8 @@ impl<'a> Row<'a> {
         let exercise = numbered && self.bare() && exercise(text, self.size, wide, page);
         // Alone at an edge, a number like 2019 is the year of an entry of a
         // list or of the head, unless it is the number of its page.
-        if cue.said || alone(text) && !(year(text, page) && !cue.counts) && !exercise {
+        let odd = !cue.counts && (year(text, page) || margins.odd(text, page));
+        if cue.said || alone(text) && !odd && !exercise {
             // A number that stays the same from page to page stands at an
             // axis or over a column. A page number counts on.
             cue.again = cue.said || cue.counts;
@@ -994,6 +995,24 @@ impl Margins {
     fn page(&self, page: usize) -> Option<&[Mark]> {
         let marks = self.marks.get(page)?;
         Some(marks.get_or_init(|| self.runs.get(page).map_or_else(Vec::new, |r| marks_of(r))))
+    }
+
+    /// A lone number of four digits and more is a measure of a plan or an
+    /// amount, unless it is that of its page or one close by counts on.
+    fn odd(&self, text: &str, page: usize) -> bool {
+        let number = text.trim().parse::<usize>();
+        let Some(number) = number.ok().filter(|&n| n >= 1000 && n != page + 1) else {
+            return false;
+        };
+        let mut around = page.saturating_sub(AROUND)..=page + AROUND;
+        !around.any(|j| {
+            let next = |word: &String| {
+                let steps = word.parse().map(|n: usize| n.abs_diff(number));
+                steps == Ok(page.abs_diff(j))
+            };
+            let marks = self.page(j).filter(|_| j != page).unwrap_or_default();
+            marks.iter().any(|m| m.words.iter().any(next))
+        })
     }
 
     /// Whether a page close by has this lone number in its place, or one that

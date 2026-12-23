@@ -1964,6 +1964,35 @@ def test_the_line_of_a_print_shop_beside_the_page_number_leaves(tmp_path):
     assert sum(".indd" in f[2] for f in furniture(doc)) == 7
 
 
+def test_a_measure_at_the_edge_of_a_plan_is_no_page_number(tmp_path):
+    path = tmp_path / "plans.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        text(page, n)
+        page.setFont("Helvetica", 7)
+        if n in (3, 10):
+            page.drawString(180, 752, "3932")
+        page.drawString(300, 30, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("3932") == 2
+    assert furniture(doc) == [(n, "footer", str(n)) for n in range(1, 13)]
+
+
+def test_the_page_numbers_of_a_thick_volume_leave(tmp_path):
+    path = tmp_path / "volume.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 30, str(3930 + n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == [(n, "footer", str(3930 + n)) for n in range(1, 7)]
+
+
 def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
     path = tmp_path / "gazette.pdf"
     page = canvas(path)
