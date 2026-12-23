@@ -5,6 +5,8 @@ import re
 import doctwill
 import pytest
 from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen.canvas import Canvas
 from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
@@ -465,6 +467,68 @@ def test_a_line_in_the_letters_of_its_page_is_no_heading(tmp_path, font, size):
     assert [line.strip("*") for line in rest] == lines
 
 
+def test_bold_words_go_on_over_the_end_of_a_line(tmp_path):
+    """The second line and the fourth one were titles or paragraphs of their own."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    lines = [
+        ["All of them had read ", "The Mill by the River and the Ice"],
+        ["That Broke in the Night of the Flood", ", as it ends in the"],
+        ["spring with the wheel and the lower floor. In ", "The Larger"],
+        ["One on the Other Bank", " the brothers come home by ship from"],
+        ["the coast, and the stones lie in the garden."],
+    ]
+    for i, line in enumerate(lines):
+        x = LEFT
+        for k, text in enumerate(line):
+            font = "Times-BoldItalic" if (k + i) % 2 and i < 4 else "Times-Italic"
+            canvas.setFont(font, 16)
+            canvas.drawString(x, 700 - 19 * i, text)
+            x += canvas.stringWidth(text, font, 16)
+    canvas.showPage()
+    canvas.setFont(FONT, SIZE)
+    for i, line in enumerate(wrap(canvas, f"{WORDS} {MORE} {LAST}")):
+        canvas.drawString(LEFT, 760 - 13.2 * i, line)
+    canvas.save()
+    first, *_ = blocks(tmp_path)
+    assert first.replace("*", "") == " ".join("".join(line) for line in lines)
+
+
+def test_the_text_right_below_very_large_letters_has_lines_of_its_own(tmp_path):
+    """Its first line stood closer to the title than a raised sign can to its word."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 52)
+    canvas.drawString(LEFT, 700, "THE FERRY")
+    text = wrap(canvas, f"{WORDS} {MORE} {LAST}", size=8)
+    for i, line in enumerate(text):
+        x = LEFT
+        *head, a, b = line.split()
+        for words, font in [(f"{' '.join(head)} ", FONT), (f"{a} {b}", "Times-Bold")][:: (-1) ** i]:
+            canvas.setFont(font, 8)
+            canvas.drawString(x, 682 - 9.6 * i, words)
+            x += canvas.stringWidth(words, font, 8)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title.startswith("#") and title.endswith(" THE FERRY")
+    assert not any(line.startswith("#") for line in rest)
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["read", "painted"])
+def test_a_line_behind_a_comma_is_no_title(tmp_path, below):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(FONT, SIZE)
+    for line in wrap(canvas, f"{WORDS} {MORE}"):
+        canvas.drawString(LEFT, y, line)
+        y -= 13.2
+    thanks = ["We thank all who sent us stones and iron,", "Harbour Office and Ferry Owners"]
+    for i, line in enumerate(thanks):
+        canvas.setFont(*[(FONT, SIZE), ("Times-Bold", 11.7)][i])
+        canvas.drawString(LEFT, y - 20 - 13.2 * i, line)
+    canvas.save()
+    seen = [line for line in blocks(tmp_path) if any(words in line for words in thanks)]
+    assert " ".join(seen).replace("*", "") == " ".join(thanks)
+
+
 @pytest.mark.parametrize(
     "font, title",
     [("Courier", "Results of the Year"), (FONT, "RESULTS OF THE YEAR")],
@@ -489,6 +553,25 @@ def test_a_title_as_large_as_the_text_of_its_page_is_a_heading(tmp_path, font, t
 def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
     lines = [["What the Flood of Last Spring", "Took from the Nine Villages"]]
     assert f"## {' '.join(lines[0])}" in slide(tmp_path, lines).split("\n\n")
+
+
+def test_the_end_of_the_one_paragraph_of_a_page_is_no_heading(tmp_path):
+    """A note in small letters behind it parts the last line from the paragraph."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 760, "Songs of the Evening")
+    text, last, note = f"“{WORDS} {MORE}", "days.”", "(Harbour Book)"
+    lines = [*wrap(canvas, text, font="Helvetica", size=19), last]
+    canvas.setFont("Helvetica", 19)
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT, 710 - 23 * i, line)
+    behind = canvas.stringWidth(f"{last} ", "Helvetica", 19)
+    canvas.setFont("Helvetica", 11)
+    canvas.drawString(LEFT + behind, 733 - 23 * len(lines), note)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title == "# Songs of the Evening"
+    assert " ".join(rest) == f"{text} {last} {note}"
 
 
 def test_the_lines_below_a_larger_title_are_titles_all_or_none(tmp_path):
@@ -525,6 +608,18 @@ def test_the_lines_of_a_page_with_nothing_larger_are_titles_all_or_none(tmp_path
     seen = blocks(tmp_path)
     assert [line.strip("#* ") for line in seen] == lines
     assert {line.startswith("#") for line in seen} == {titles}
+
+
+def test_short_forms_in_a_script_without_capitals_make_no_cover(tmp_path):
+    """The lines of a text in Persian were headings, as the only letters with a case were capitals."""
+    lines = [f"第{i}表に示すように、予測値のRMSEは{i}回目の測定値よりも小さい" for i in range(1, 9)]
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("HeiseiMin-W3", 15)
+    for i, line in enumerate(lines):
+        canvas.drawString(72, 740 - 60 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == lines
 
 
 @pytest.mark.parametrize(
