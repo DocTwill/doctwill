@@ -49,9 +49,9 @@ const MAX_UNITS: usize = 4;
 pub struct Raised(Vec<(usize, Arc<Scripts>)>);
 
 /// Letters of the pages, and where each byte of them stands in the content.
-struct Letters {
-    text: String,
-    places: Vec<usize>,
+pub(crate) struct Letters {
+    pub text: String,
+    pub places: Vec<usize>,
 }
 
 /// A run of the content to put between marks, and the space before it that goes:
@@ -67,7 +67,7 @@ struct Mark {
     cut: (usize, usize),
 }
 
-fn end_of(content: &str, at: usize) -> usize {
+pub(crate) fn end_of(content: &str, at: usize) -> usize {
     at + content[at..].chars().next().map_or(0, char::len_utf8)
 }
 
@@ -107,7 +107,7 @@ fn high(c: char) -> bool {
 }
 
 impl Letters {
-    fn of(content: &str, blocks: &[&Block]) -> Self {
+    pub fn of(content: &str, blocks: &[&Block]) -> Self {
         let mut found = Self {
             text: String::new(),
             places: Vec::new(),
@@ -370,7 +370,7 @@ fn twin(page: &Scripts, run: &Script, at: usize) -> bool {
 }
 
 /// Whether these letters are all that a cell or a line of the content holds.
-fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
+pub(crate) fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
     let before = &content[..found.places[range.start]];
     let before = before.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c));
     let last = found.places[range.end - 1];
