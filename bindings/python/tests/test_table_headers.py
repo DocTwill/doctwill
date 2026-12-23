@@ -730,7 +730,10 @@ def test_a_text_over_more_rows_than_a_header_has_names_no_column(tmp_path, high)
     ]
     assert of_merged(tmp_path, groups[0])[1] == of_merged(tmp_path, groups[0] + groups[1])[1] == []
     names = [("<b>Service</b>", 1, high), ("<b>Goods</b>", 1, high), ("<b>Crates</b>", 1, high)]
-    values = [[(f"{side} ferry", 1, high), ("coal", 1, high), (f"{n}7", 1, high)] for n, side in enumerate("NESW", 1)]
+    values = [
+        [(f"{side} ferry", 1, high), ("coal", 1, high), (f"{n}7", 1, high)]
+        for n, side in enumerate("NESW", 1)
+    ]
     rows = [row for cells in [names, *values] for row in [cells, *([] for _ in range(high - 1))]]
     assert of_merged(tmp_path, rows)[1] == [1]
 
