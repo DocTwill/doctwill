@@ -328,6 +328,31 @@ struct Region<'a> {
     sides: Vec<Side>,
     /// Whether a line of the other side stands beside this one.
     paired: Vec<bool>,
+    /// For each line those among which the ones beside it are.
+    near: Vec<Range<usize>>,
+    /// Whether a line is the marker of an item, once somebody asked.
+    markers: Vec<OnceCell<bool>>,
+}
+
+/// For each line those up to `NEAR` before and after it, without the ones behind which all lines stand higher or lower
+/// than beside it.
+fn near(lines: &[Line]) -> Vec<Range<usize>> {
+    // The lowest line up to each one, and the highest from it on.
+    let mut low: Vec<f32> = lines.iter().map(|l| l.y).collect();
+    let mut high = low.clone();
+    for k in 1..lines.len() {
+        low[k] = low[k].min(low[k - 1]);
+        let k = lines.len() - 1 - k;
+        high[k] = high[k].max(high[k + 1]);
+    }
+    let near = |(k, l): (usize, &Line)| {
+        let reach = BESIDE * l.em;
+        let (from, to) = (k.saturating_sub(NEAR), (k + NEAR).min(lines.len()));
+        let above = (from..k).rev().find(|&j| low[j] - l.y >= reach);
+        let below = (k + 1..to).find(|&j| l.y - high[j] >= reach);
+        above.map_or(from, |j| j + 1)..below.unwrap_or(to)
+    };
+    lines.iter().enumerate().map(near).collect()
 }
 
 impl<'a> Region<'a> {
@@ -371,6 +396,8 @@ impl<'a> Region<'a> {
         let paired = vec![false; lines.len()];
         let mut region = Region {
             all,
+            near: near(&lines),
+            markers: vec![OnceCell::new(); lines.len()],
             lines,
             sides,
             paired,
@@ -401,7 +428,7 @@ impl<'a> Region<'a> {
 
     /// The lines of one side near to the line `k` that stand beside it.
     fn beside(&self, k: usize, side: Side) -> impl Iterator<Item = usize> + '_ {
-        let near = k.saturating_sub(NEAR)..(k + NEAR).min(self.lines.len());
+        let near = self.near[k].clone();
         near.filter(move |&j| self.sides[j] == side && self.lines[k].beside(&self.lines[j]))
     }
 
@@ -465,6 +492,10 @@ impl<'a> Region<'a> {
 
     /// Whether a line is no more than the number, the letter or the sign of an item.
     fn marker(&self, k: usize) -> bool {
+        *self.markers[k].get_or_init(|| self.is_marker(k))
+    }
+
+    fn is_marker(&self, k: usize) -> bool {
         let Some(word) = self.word(k) else {
             return false;
         };
@@ -793,7 +824,7 @@ impl<'a> Region<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cut, Lines};
+    use super::{near, Cut, Line, Lines, NEAR};
     use crate::geometry::Rect;
     use crate::layout::{FontWeight, TextSpan};
     use crate::pipeline::reading_order::{
@@ -842,6 +873,39 @@ mod tests {
 
     fn names(all: &str) -> Vec<String> {
         all.split(' ').map(str::to_owned).collect()
+    }
+
+    /// The lines beside one are those that a look at all lines near to it finds.
+    #[test]
+    fn no_line_beside_another_is_left_out() {
+        let mut seed = 7u64;
+        let mut draw = |of: &[f32]| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            of[(seed >> 8) as usize % of.len()]
+        };
+        for _ in 0..200 {
+            let mut y = 700.0;
+            let line = |_| {
+                y -= draw(&[0.0, 0.3, -2.0, 5.0, 12.0, 30.0]);
+                Line {
+                    x0: 0.0,
+                    x1: 1.0,
+                    ink: 1.0,
+                    y,
+                    em: draw(&[6.0, 10.0, 40.0, 0.0, f32::NAN]),
+                    runs: Vec::new(),
+                }
+            };
+            let lines: Vec<Line> = (0..150).map(line).collect();
+            for (k, near) in near(&lines).into_iter().enumerate() {
+                let beside = |j: &usize| lines[k].beside(&lines[*j]);
+                let all = k.saturating_sub(NEAR)..(k + NEAR).min(lines.len());
+                assert!(near.clone().filter(beside).eq(all.filter(beside)));
+                assert!(near.contains(&k));
+            }
+        }
     }
 
     /// Lines of one column whose second run starts at the same place, as after a change of the font.
