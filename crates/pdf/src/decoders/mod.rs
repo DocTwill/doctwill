@@ -22,6 +22,8 @@ pub(crate) mod ccitt;
 mod dct;
 mod flate;
 mod jbig2;
+mod jpeg_points;
+pub(crate) use jpeg_points::JpegPoints;
 pub(crate) mod jpx;
 mod lzw;
 mod picture_limits;

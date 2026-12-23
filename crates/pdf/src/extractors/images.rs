@@ -25,7 +25,7 @@ pub(crate) fn scan_area(width: u32, height: u32) -> Result<usize> {
     Ok(area as usize)
 }
 mod paint;
-pub(crate) use paint::{colours, fax_rows, soft_mask};
+pub(crate) use paint::{colours, fax_rows, soft_mask, Colours};
 
 /// A PDF image with metadata and pixel data.
 ///
@@ -1062,7 +1062,9 @@ pub fn extract_image_from_xobject_at(
     // its own, fall back to the document's `/OutputIntents` CMYK
     // profile if one exists — the standard PDF/X assumption per
     // ISO 32000-1:2008 §14.11.5.
-    let direct_icc_profile = if matches!(color_space, ColorSpace::ICCBased(_)) {
+    let direct_icc_profile = if !crate::color::has_backend() {
+        None
+    } else if matches!(color_space, ColorSpace::ICCBased(_)) {
         resolve_icc_profile_from_obj(doc, &resolved_color_space)
     } else if color_space == ColorSpace::DeviceCMYK {
         doc.and_then(|d| d.output_intent_cmyk_profile())
@@ -1454,7 +1456,7 @@ pub(crate) fn resolve_icc_profile_from_obj(
     let Object::Array(arr) = cs_obj else {
         return None;
     };
-    if arr.len() < 2 || arr[0].as_name() != Some("ICCBased") {
+    if !crate::color::has_backend() || arr.len() < 2 || arr[0].as_name() != Some("ICCBased") {
         return None;
     }
 
@@ -2005,7 +2007,7 @@ pub fn decode_cmyk_jpeg_to_rgb_with_profile(
     Ok(cmyk_to_rgb_with_transform(&cmyk, transform))
 }
 
-fn cmyk_jpeg_samples(jpeg_data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn cmyk_jpeg_samples(jpeg_data: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg_data));
     let cmyk = decoder
         .decode()

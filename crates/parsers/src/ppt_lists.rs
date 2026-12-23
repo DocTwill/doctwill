@@ -19,7 +19,7 @@ use crate::{
     picture_signs::Picture,
     ppt_charts::Charts,
     ppt_pictures::records,
-    ppt_scene::{self, Stage, Title},
+    ppt_scene::{self, Stage, Title, ground::Grounds},
     ppt_tables::{Listed, Live, SLIDE, read_i32, read_u16, read_u32},
     slide_titles::{Hand, Line},
     symbol_fonts::{self, Font, is_code},
@@ -378,9 +378,21 @@ impl<'a> Text<'a> {
 
     /// Whether this is the text that the shared reader gives.
     fn is(&self, text: &str) -> bool {
-        char::decode_utf16(self.units())
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .eq(text.chars())
+        let (mut signs, mut units) = (text.chars(), self.units());
+        loop {
+            match (signs.next(), units.next()) {
+                (None, None) => return true,
+                (Some(sign), Some(unit)) if u32::from(sign) == u32::from(unit) => {}
+                // One half of a pair
+                (Some(sign), Some(unit @ 0xD800..=0xDFFF)) => {
+                    let units = std::iter::once(unit).chain(units);
+                    return char::decode_utf16(units)
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .eq(std::iter::once(sign).chain(signs));
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Where each run of its paragraphs ends, its level, and whether it bears a bullet. The runs of its
@@ -847,7 +859,7 @@ fn entitle<'a>(
     while title.pop_if(|item| soft(item)).is_some() {}
     if !title.is_empty() {
         out.push(Element::Heading(Heading {
-            level: 1,
+            level: crate::slide_titles::LEVEL,
             content: title,
             ..Heading::default()
         }));
@@ -1010,6 +1022,7 @@ pub(crate) fn apply(
     let numbers = usize::from(read_u16(atom, 32).unwrap_or(1))..;
     let side = |at: usize| read_i32(atom, at).filter(|&side| side > 0).map(f64::from);
     let size = side(0).zip(side(4)).map(|(width, height)| [width, height]);
+    let mut grounds = Grounds::new(live.document, &masters);
     let mut pictures = vec![Vec::new(); deck.slides.len()];
     let sections = deck.slides.iter().zip(&mut ir.sections).zip(&mut pictures);
     for ((entry, number), ((slide, section), pictures)) in
@@ -1037,6 +1050,7 @@ pub(crate) fn apply(
         }
         let own = holds(entry.body).unwrap_or(0);
         let styles = &*styles.entry(own).or_insert_with(|| master_styles(own));
+        let dark = grounds.dark(entry.body, &shapes);
         let stage = Stage {
             shapes: &shapes,
             texts: &found,
@@ -1045,6 +1059,7 @@ pub(crate) fn apply(
             size,
             art,
             styles,
+            dark: &dark,
         };
         let (plan, title) = stage.page();
         let number = number.to_string();
@@ -1167,6 +1182,41 @@ mod tests {
         // The names 1 and 1 are one run. After 3 the next entry for 0 is the one at 16.
         assert_eq!(starts, [1, 2, 2, 4, 17, 18]);
         assert!(text.is("a\rb\rc\rd\re\rf\r"));
+    }
+
+    #[test]
+    fn a_text_is_known_by_all_its_letters() {
+        let wide =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let shows = |chars: &[u8], wide, text: &str| {
+            let own = Text {
+                chars,
+                wide,
+                ..Text::default()
+            };
+            assert_eq!(own.is(text), own.string() == text, "{chars:?} {text:?}");
+            own.is(text)
+        };
+        for text in ["", "a", "Pumps\r1 of 2", "Größe", "ポンプ", "a\u{1F600}b"] {
+            assert!(shows(&wide(text), true, text), "{text}");
+            for other in [
+                "b",
+                "Pumps\r1 of 3",
+                "pumps\r1 of 2",
+                "Grösse",
+                "Gr\u{fffd}ße",
+                "a?b",
+            ] {
+                assert!(!shows(&wide(text), true, other), "{text} {other}");
+            }
+        }
+        // A last byte alone is no letter, and one half of a pair is an unknown one.
+        assert!(shows(&[b'a', 0, b'b'], true, "a"));
+        assert!(shows(&[0x3D, 0xD8, b'b', 0], true, "\u{fffd}b"));
+        assert!(!shows(&[0x61, 0x30], true, "a"));
+        assert!(shows(b"ab", false, "ab"));
+        assert!(shows(b"\xe4b", false, "äb"));
+        assert!(!shows(b"\xe4b", false, "ab"));
     }
 
     #[test]

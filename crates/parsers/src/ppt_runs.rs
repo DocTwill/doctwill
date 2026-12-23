@@ -50,7 +50,7 @@ fn heavy(stream: &[u8], mut room: u64) -> Vec<Text> {
                         if kind == OUTLINE_REFERENCE {
                             *names.entry(body.first_chunk::<4>()).or_default() += 1;
                         } else {
-                            let ends = body.iter().filter(|&&sign| matches!(sign, 10 | 11 | 13));
+                            let ends = memchr::memchr3_iter(10, 11, 13, body);
                             lines = Some(1 + ends.count() as u64);
                             longest = longest.max(lines.filter(|_| outline).unwrap_or(1));
                         }

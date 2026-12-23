@@ -147,15 +147,31 @@ pub(crate) fn may_say(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b, 8]) || is_metafile(bytes)
 }
 
+/// How a picture stands in its document.
+#[derive(Clone, Copy)]
+pub(crate) struct Stand {
+    /// The part of it that shows.
+    pub crop: Option<crate::office_cut::Crop>,
+    /// What lies below it is surely dark, so white letters show without a ground of their own.
+    pub dark: bool,
+}
+
+impl From<Option<crate::office_cut::Crop>> for Stand {
+    fn from(crop: Option<crate::office_cut::Crop>) -> Self {
+        Self { crop, dark: false }
+    }
+}
+
 /// The text that a picture holds itself, for a reader without OCR: only an EMF
 /// or a WMF, compressed or not, says it. Nothing for other pictures, nor for a
 /// metafile that only wraps a bitmap. A crop leaves the words of the part that is left.
 pub(crate) fn said(
     bytes: &[u8],
     limits: &Limits,
-    crop: Option<crate::office_cut::Crop>,
+    stand: impl Into<Stand>,
 ) -> Result<Option<(Format, Said)>> {
     use std::io::Read;
+    let stand = stand.into();
     if bytes.len() > limits.max_media_bytes {
         return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
     }
@@ -176,7 +192,7 @@ pub(crate) fn said(
         Some(kind @ (Format::Emf | Format::Wmf)) if bitmap_in_emf(data).is_none() => kind,
         _ => return Ok(None),
     };
-    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf, crop))
+    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf, stand))
         .unwrap_or_else(|_| Err(invalid("the metafile reader panicked")))?;
     Ok(Some((
         kind,

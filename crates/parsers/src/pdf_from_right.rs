@@ -5,7 +5,7 @@
 //! lines begin at the left then, and so does the first column of its tables. A table can also begin at the
 //! left in such a page, so that the page is read once more as it is. Nothing but the tables is taken from
 //! both readings, and they go only where the view has their words.
-use super::{Body, Context, Group, Part, Plain, Row, compose, grow, paint};
+use super::{Body, Context, Group, Links, Part, Plain, Row, compose, grow, paint};
 use crate::pdf_sheet::{Area, Blank};
 use doctwill_core::titles::{self, Named};
 use doctwill_pdf::{geometry::Rect, layout::TextSpan, reads_from_right};
@@ -49,14 +49,14 @@ pub(super) fn tables(spans: &[TextSpan], ctx: &Context) -> Vec<Part> {
         x1: width - b.x0,
         ..*b
     });
-    // The runs have the blanks between their words.
+    // The runs have the blanks between their words, and a table has no links.
     let seen = Context {
         blanks: &[],
+        links: &Links::default(),
         ..*ctx
     };
     let mirrored = Context {
         regions: &ctx.regions.iter().map(|r| mirror(*r)).collect::<Vec<_>>(),
-        links: &ctx.links.moved(mirror),
         boxes: &boxes.collect::<Vec<_>>(),
         ..seen
     };

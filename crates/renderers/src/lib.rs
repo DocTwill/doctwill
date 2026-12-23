@@ -99,7 +99,10 @@ pub fn table_row<'a>(
 
 mod header;
 mod look;
-pub use header::{Beside, Header, counts_item, names_beside};
+pub use header::{
+    Beside, Head, Header, counts_item, fields_beside, groups_above, heads_above, names_beside,
+    numbers_above,
+};
 pub use look::{Look, Looks, shows};
 
 use doctwill_core::{Document, Error, Merge, Shown, Table, TableStyle, invalid};

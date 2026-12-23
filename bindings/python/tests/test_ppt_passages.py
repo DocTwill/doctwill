@@ -22,8 +22,8 @@ def test_a_title_heads_all_of_its_slide_and_nothing_of_the_next(tmp_path):
     ]
     path.write_bytes(build_deck(slide_shapes=slides[0], more_slides=slides[1:]))
     (item,) = doctwill.ingest(path)
-    texts = ["# Pumps\nA pump lifts water.", "A valve holds it back."]
-    texts.append("# Mills\nA mill grinds corn.\nIts wheel turns slowly.")
+    texts = ["## Pumps\nA pump lifts water.", "A valve holds it back."]
+    texts.append("## Mills\nA mill grinds corn.\nIts wheel turns slowly.")
     assert [chunk["text"] for chunk in item.chunks] == ["\n\n".join(texts)]
     # A passage for each slide.
     (item,) = doctwill.ingest(path, chunk_size=15)

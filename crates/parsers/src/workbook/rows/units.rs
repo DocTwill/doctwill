@@ -45,28 +45,48 @@ impl<'a> Frame<'a> {
         words
     }
 
+    /// The name of a column beside the words to search for.
+    fn sought(&self, i: usize) -> &str {
+        self.sought[i].get_or_init(|| self.book.typed(self.table.name(i, NAME)))
+    }
+
+    /// Whether the words of a row say what a cell holds. They do for labels, and for all that is no
+    /// amount and no error.
+    fn speaks(&self, i: usize, cell: &Cell) -> bool {
+        let amount = match cell.kind {
+            Kind::Error | Kind::Missing => true,
+            _ => is_amount(self.table.sheet.shown(cell), i == 0),
+        };
+        !amount || i == 0 || i < self.table.labels
+    }
+
+    /// The names of the columns that these rows fill, side by side. They are left out where a cell is
+    /// `said`, as its words have the name beside them.
+    fn named(&self, rows: &[Row<'a>], said: impl Fn(usize, &Cell) -> bool) -> String {
+        let mut names = vec![None; self.table.columns.len()];
+        let cells = rows.iter().filter(|row| !row.loose);
+        for &(i, cell) in cells.flat_map(|row| &row.cells) {
+            if names[i] != Some("") && !self.table.sheet.shown(cell).is_empty() {
+                names[i] = Some(if said(i, cell) { "" } else { self.sought(i) });
+            }
+        }
+        let names = names.into_iter().flatten().filter(|name| !name.is_empty());
+        names.collect::<Vec<_>>().join(" | ")
+    }
+
     /// Adds what one cell says, with the name of its column. With `amounts`, the name of a column
     /// stands also where its value does not.
     fn say(&self, words: &mut String, i: usize, cell: &Cell, named: bool, amounts: bool) {
-        let table = self.table;
-        let shown = table.sheet.shown(cell);
-        let amount = match cell.kind {
-            Kind::Error | Kind::Missing => true,
-            _ => is_amount(shown, i == 0),
-        };
-        let speaks = !amount || i == 0 || i < table.labels;
-        let name = if named {
-            self.book.typed(table.name(i, NAME))
-        } else {
-            String::new()
-        };
+        let shown = self.table.sheet.shown(cell);
+        let speaks = self.speaks(i, cell);
+        let name = if named { self.sought(i) } else { "" };
         if shown.is_empty() || !speaks && (!amounts || name.is_empty()) {
             return;
         }
         if !words.is_empty() {
             words.push_str(" | ");
         }
-        words.push_str(&name);
+        words.push_str(name);
         if speaks {
             words.push_str(if name.is_empty() { "" } else { ": " });
             words.push_str(&flat(shown));
@@ -188,7 +208,12 @@ impl<'a> Frame<'a> {
             units = maker.units(text, &self.head, &[(text[place.clone()].to_owned(), place)]);
             lead = None;
         }
-        let end = |open: Open, rows: &[Row<'a>]| {
+        // Where no line above its rows names the columns, a unit says the names of its amounts as well.
+        let end = |mut open: Open, rows: &[Row<'a>]| {
+            if brief.is_none() {
+                let names = self.named(rows, |i, cell| self.speaks(i, cell));
+                maker.name(&mut open, &names);
+            }
             let area = self.area(group, rows[0].row, rows[rows.len() - 1].row);
             Some(Unit {
                 area: Some(area),
@@ -208,6 +233,9 @@ impl<'a> Frame<'a> {
             };
             let cost = [maker.line(&words), row.cost];
             said.push((words, cost));
+        }
+        if self.paired && names != self.names(group) {
+            index = below(&index, &self.named(rows, |_, _| false));
         }
         // The unit at hand and its first row.
         let mut open: Option<(Open, usize)> = None;

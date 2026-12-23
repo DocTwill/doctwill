@@ -9,7 +9,7 @@
 
 use super::{
     compose::{self, Body, Part},
-    links, merged,
+    contents, links, merged,
     paint::{self, Bit, Piece},
     quietly,
     side_by_side::{self, letters},
@@ -1047,7 +1047,9 @@ impl<'a> Columns<'a> {
                 few && gutters[n].width() < gutters[n].em && inside(&lines, n)
             };
             let strong = |n: usize| match &sides[n] {
-                _ if gutters[n].rows.len() < ROWS || choices(&lines, n) => false,
+                _ if gutters[n].rows.len() < ROWS || choices(&lines, n) || labels(&lines, n) => {
+                    false
+                }
                 [a, b] if a.runs() && b.runs() => (!short(n) || level(&lines, n)) && !spaces(n),
                 sides if apart(sides, &lines, n) => true,
                 // A box beside the text, with a list or a poem in it. The names of its paragraphs are none.
@@ -1693,6 +1695,29 @@ fn choices(lines: &[Line], gutter: usize) -> bool {
         count += usize::from(marks.is_some_and(|(last, (next, _))| compose::follows(last, next)));
     }
     2 * count > all
+}
+
+/// Whether the lines on the left of a gutter are the labels of the texts on its right, as "ITEM 1A." and "ITEM 1B." are
+/// in contents: one word that is counted. They can be as long as each other, as the lines of a text are.
+fn labels(lines: &[Line], gutter: usize) -> bool {
+    let (mut all, mut names): (usize, HashMap<String, Vec<usize>>) = Default::default();
+    for line in lines.iter().filter(|line| line.right == Some(gutter)) {
+        all += 1;
+        if line.words > 1 && line.letters <= contents::LABEL {
+            let text: Vec<String> = line.parts.iter().map(Piece::text).collect();
+            let text = text.join(" ");
+            let name = contents::label(&text).filter(|name| !name.is_empty());
+            if let Some(name) = name {
+                names.entry(name.to_owned()).or_default().push(line.row);
+            }
+        }
+    }
+    let Some(own) = names.into_values().find(|rows| 2 * rows.len() > all) else {
+        return false;
+    };
+    let right = lines.iter().filter(|line| line.left == Some(gutter));
+    let right: HashSet<usize> = right.map(|line| line.row).collect();
+    2 * own.iter().filter(|row| right.contains(row)).count() > all
 }
 
 /// The gutters with nothing but the marks of a list, or numbers that are nearer to the text behind them, between them

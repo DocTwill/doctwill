@@ -6,7 +6,9 @@
 use crate::error::Result;
 use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
-use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
+use crate::pipeline::{
+    OrderedTextSpan, ReadingOrderSource, StructRole, TextPipelineConfig, TextSpan,
+};
 use crate::structure::table_extractor::Table;
 use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
@@ -1361,10 +1363,6 @@ impl MarkdownOutputConverter {
                             }
                         }
 
-                        // Apply column-spanning-decimal split (issue 487
-                        // nougat_018): sailing-score cells emitted as a
-                        // single Tj "1.10" with sparse char_widths split
-                        // into two tokens "1 10".
                         let mut processed_text = String::new();
                         crate::document::PdfDocument::push_span_text(&mut processed_text, span);
                         let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
@@ -1538,6 +1536,7 @@ impl MarkdownOutputConverter {
         // monospace (a fixed-pitch / code font). A plain paragraph that is all
         // monospace is a code line; consecutive ones are fused into a fenced
         // block by `fence_monospace_blocks` after rendering.
+        // Modified by DocTwill: and part of a program, as `programs` tells it.
         let mut current_line_all_mono = true;
         // Modified by DocTwill: whether it is a running head, a running foot
         // or a page number, by a tag of the file or by the guess of the
@@ -1601,6 +1600,8 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
+        let programs = super::programs::programs(&sorted, &places);
+        let of_program = |idx: usize| programs.get(idx).is_some_and(|program| *program);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
@@ -2339,7 +2340,9 @@ impl MarkdownOutputConverter {
                     && !is_bullet
                     && !span_is_ordered
                     && levels.beside(&sorted, idx);
-                let parts = soft_break || list_item_changed || section || entry;
+                // Modified by DocTwill: a program ends its lines where they are printed.
+                let coded = !same_line && current_line_all_mono && of_program(idx);
+                let parts = soft_break || list_item_changed || section || entry || coded;
                 // The lines of a title are one, also where a blank stands between them.
                 let ends = column_gap || parts && !(within && current_heading_level == title);
                 if waits {
@@ -2349,6 +2352,10 @@ impl MarkdownOutputConverter {
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
                             push_title(&mut result, &current_line, level);
+                            // Modified by DocTwill: only what stands on its line can be a value of a title.
+                            if same_line && result.ends_with("\n\n") {
+                                result.insert(result.len() - 2, super::BESIDE_SENTINEL);
+                            }
                         } else {
                             push_plain_paragraph(
                                 &mut result,
@@ -2492,11 +2499,8 @@ impl MarkdownOutputConverter {
                 continue;
             }
 
-            // Apply column-spanning-decimal / char_widths-boundary split
-            // (issue 487 nougat_018).  Mirrors `push_span_text` in the text
-            // extractor so sailing-score cells like "1.10" (sparse cw,
-            // really `1` + `10` in adjacent columns) split into two tokens
-            // for markdown output too.
+            // Apply the char_widths-boundary split, as `push_span_text` does
+            // in the text extractor.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
             // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
@@ -2755,7 +2759,8 @@ impl MarkdownOutputConverter {
                 current_line_aside = true;
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
-                current_line_all_mono &= span.span.is_monospace;
+                // Modified by DocTwill: a text can be set in typewriter letters, too.
+                current_line_all_mono &= of_program(idx);
                 current_line_aside &= matches!(
                     span.span.artifact_type,
                     Some(crate::extractors::text::ArtifactType::Pagination(_))
@@ -2817,9 +2822,6 @@ impl MarkdownOutputConverter {
                     if !result.ends_with(' ') && !result.ends_with('\n') {
                         result.push(' ');
                     }
-                    // Apply column-spanning-decimal / char_widths-boundary
-                    // split (issue 487 nougat_018): orphan score spans
-                    // emitted as "25.10" with sparse cw split into "25 10".
                     let mut processed = String::new();
                     crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
                     result.push_str(&processed);
@@ -2891,6 +2893,9 @@ impl MarkdownOutputConverter {
         final_result = super::merge_key_value_pairs(&final_result);
         if final_result.contains(super::ASIDE_SENTINEL) {
             final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        }
+        if final_result.contains(super::BESIDE_SENTINEL) {
+            final_result = final_result.replace(super::BESIDE_SENTINEL, "");
         }
         if final_result.contains(super::STAR_SENTINEL) {
             final_result = final_result.replace(super::STAR_SENTINEL, "*");
@@ -3231,14 +3236,36 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             if apart(&sorted[at].span, run, step) > SENTENCE_REACH {
                 return false;
             }
-            let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
-            if run.text.split_whitespace().any(word) {
+            if has_word(&run.text) {
                 return true;
             }
             at = next;
         }
         false
     })
+}
+
+/// Whether the tags put a sign of money, its number in run `at` and a word into one paragraph, as in the row of a
+/// menu. They stay together then, however wide the gaps between them are.
+fn in_tagged_text(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
+    let tag = |run: &OrderedTextSpan| {
+        run.block_id
+            .filter(|_| run.order_info.source == ReadingOrderSource::StructureTree)
+    };
+    let Some(block) = tag(sorted[idx]) else {
+        return false;
+    };
+    let near = idx.saturating_sub(MAX_RUNS_BETWEEN)..(idx + MAX_RUNS_BETWEEN).min(sorted.len());
+    tag(sorted[at]) == Some(block)
+        && sorted[near]
+            .iter()
+            .any(|run| tag(run) == Some(block) && has_word(&run.span.text))
+}
+
+/// Whether a text has a word of two letters and more.
+fn has_word(text: &str) -> bool {
+    let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+    text.split_whitespace().any(word)
 }
 
 /// A price that touches its sign of money stands closer to it than this.
@@ -3549,7 +3576,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             })
         });
         return number.is_some_and(|at| {
-            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
+            text.starts_with('%')
+                || in_text(sorted, idx)
+                || in_tagged_text(sorted, idx, at)
+                || price_alone(sorted, idx, at)
         });
     }
     let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_letter_or_digit);
