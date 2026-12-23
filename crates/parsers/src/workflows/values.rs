@@ -75,8 +75,14 @@ static ASKS: LazyLock<Regex> = LazyLock::new(|| {
 /// Whether a text speaks of a secret. `compact` is the text without blanks and some signs, which a macro
 /// can put between the parts of a word.
 fn speaks(text: &str, compact: &str) -> bool {
-    let mut found = SECRET.find_iter(compact);
-    found.any(|word| !DOUBT.is_match(word.as_str()) || ALONE.is_match(text))
+    let mut doubt = false;
+    for word in SECRET.find_iter(compact) {
+        doubt = DOUBT.is_match(word.as_str());
+        if !doubt {
+            return true;
+        }
+    }
+    doubt && ALONE.is_match(text)
 }
 
 fn digits(s: &str) -> bool {
