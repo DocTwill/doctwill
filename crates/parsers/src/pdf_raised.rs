@@ -437,9 +437,12 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
     let sign = |c: char| !c.is_alphanumeric();
     let lead = &run.shown[..run.shown.find(|c| !sign(c))?];
     let rest = &run.shown[run.shown.trim_end_matches(sign).len()..];
+    // The marks of an emphasis can stand behind the signs before its words: `that[**12]**`.
+    let starry = run.shown.chars().any(|c| same(c) == '*');
+    let passed = |c: char| unseen(c) || c == '*' && !starry;
     let mut start = gap.end;
     for sign in lead.chars().rev() {
-        let before = content[gap.start..start].trim_end_matches(unseen);
+        let before = content[gap.start..start].trim_end_matches(passed);
         let c = before.chars().next_back()?;
         if same(c) != same(sign) {
             return None;
@@ -449,7 +452,8 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
     let last = end_of(content, found.places[at.end - 1]);
     let mut end = last;
     for sign in rest.chars() {
-        let after = content[end..].trim_start_matches([' ', '\u{a0}', '\u{ad}']);
+        let passed = |c: char| " \u{a0}\u{ad}".contains(c) || c == '*' && !starry;
+        let after = content[end..].trim_start_matches(passed);
         match after.chars().next() {
             Some(c) if same(c) == same(sign) => end = content.len() - after.len() + c.len_utf8(),
             _ => {
@@ -464,7 +468,7 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
         return None;
     }
     let mut cut = (0, 0);
-    if inner.contains('*') && !run.shown.chars().any(|c| same(c) == '*') {
+    if inner.contains('*') && !starry {
         // Slanted or bold signs in it: the marks go around all of an emphasis
         // where they can. One that goes on beside them is cut there.
         let first = gap.start + content[gap.start..start].trim_end_matches('*').len();
@@ -677,6 +681,23 @@ fn title(before: &str, own: &str) -> bool {
     capital && small(own.next()) && small(own.next()) && small(word.next()) && small(word.next())
 }
 
+/// The marks of the emphasis of a run around its signs as well: `[**12]**` as `**[12]**`. Behind a tag
+/// they can stand there, and right behind a letter they could not.
+fn around(text: String) -> String {
+    let edge = |c: char| !c.is_alphanumeric() && !"*\\".contains(c);
+    let words = text.trim_start_matches(edge);
+    let (signs, words) = text.split_at(text.len() - words.len());
+    let (mark, words) = words.split_at(words.len() - words.trim_start_matches('*').len());
+    match words.split_once(mark) {
+        Some((words, end))
+            if !(mark.is_empty() || words.contains('*')) && end.chars().all(edge) =>
+        {
+            format!("{mark}{signs}{words}{end}{mark}")
+        }
+        _ => text,
+    }
+}
+
 /// Write the marks into the content, and move the blocks with it.
 fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
     if marks.is_empty() {
@@ -715,7 +736,7 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
             false => scripts::Script::Lowered,
         };
         let text = text.chars().map(|c| if high(c) { same(c) } else { c });
-        let text: String = text.collect();
+        let text = around(text.collect());
         // `7th`, `No` and the sign of a trade mark are raised by custom alone.
         let word = word_before(&content, first.space.start);
         let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());
@@ -904,6 +925,16 @@ mod tests {
                 "one^[12]^ and two",
                 "one[12] and two",
                 "one<sup>[12]</sup> and two",
+            ),
+            (
+                "one^[12]^ and two",
+                "one[**12]** and two",
+                "one<sup>**[12]**</sup> and two",
+            ),
+            (
+                "one^[12],^of two",
+                "one[*12*],of two",
+                "one<sup>*[12],*</sup>of two",
             ),
             (
                 "about 10^3^ cells",
