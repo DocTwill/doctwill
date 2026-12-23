@@ -734,7 +734,9 @@ impl End {
     /// so far is only a raised mark, e.g. a footnote number, so that `b`
     /// gives it its baseline.
     fn next(&self, b: &Bit) -> Option<bool> {
-        let em = self.em.max(b.em);
+        // The recognised text of a scan gives a dash the size that fits its length.
+        let dash = b.em > 1.3 * self.em && b.text.chars().all(|c| "-–—".contains(c));
+        let em = if dash { self.em } else { self.em.max(b.em) };
         let gap = b.x0 - self.x1;
         let rise = (b.y - self.y) / em;
         if b.axis != self.axis || self.axis == 3 || gap < -0.35 * em || b.x1 < self.x0 {
@@ -2339,6 +2341,19 @@ pub(crate) mod tests {
         // The box of turned type is as high as the text is long.
         span.rotation_degrees = 90.;
         assert_eq!(size(&span), 1.);
+    }
+
+    #[test]
+    fn a_dash_as_large_as_it_is_long_does_not_join_two_columns() {
+        // The recognised text of a scan gives a dash the size that fits its length.
+        let mut dash = run("—", 112., 0., 18., 1);
+        (dash.font_size, dash.bbox.height) = (20., 20.);
+        let word = |x| run("with the", x, 0., 5., 0);
+        assert_eq!(pieces(&[word(60.), dash.clone()]).unwrap().len(), 2);
+        // Close behind a word it belongs to it.
+        dash.bbox.x = 104.;
+        dash.char_x_offsets = vec![104.];
+        assert_eq!(pieces(&[word(60.), dash]).unwrap().len(), 1);
     }
 
     #[test]
