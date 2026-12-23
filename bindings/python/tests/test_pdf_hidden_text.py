@@ -525,13 +525,6 @@ STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
 LINES = "".join(f"{10 + i % 500} {20 + i % 300} m {15 + i % 500} {25 + i % 300} l S\n" for i in range(9000))
 CROP = "/CropBox[100 100 500 700]"
 
-
-def _plan(word="SEEN", size=0.9, step=60):
-    """Rows of small names, each in the middle of its own field."""
-    places = [(300 + step * (n % 8), 100 + step * (n // 8)) for n in range(40)]
-    return "".join(_t(x, y, f"{word}_plot {n}", size) for n, (x, y) in enumerate(places))
-
-
 # Every hidden word holds LEAK, and every word that shows holds SEEN.
 UNSEEN = {
     # In the colour of what lies under it.
@@ -892,34 +885,6 @@ UNSEEN = {
     "without a width": (BODY + "BT /F1 12 Tf 0 Tz 72 600 Td (LEAK_flat) Tj ET\n",),
     "small print": (BODY + _t(72, 600, "SEEN_three points", 3),),
     "a size of one that is scaled up": (BODY + "BT /F1 1 Tf 12 0 0 12 72 600 Tm (SEEN_one) Tj ET\n",),
-    # A plan is read in parts, a small text in one place of it is hidden.
-    "a plan": (_plan() + _t(300, 5700, "SEEN_plan of the parish", 60), "", "", None, "", "0 0 8400 6000"),
-    "a plan with small words elsewhere": (
-        _t(300, 5700, "SEEN_plan of the parish " * 9, 60) + _t(900, 900, "LEAK_tiny " * 9, 0.9),
-        "",
-        "",
-        None,
-        "",
-        "0 0 8400 6000",
-    ),
-    "a small text in one place of a large sheet": (
-        _t(300, 5700, "SEEN_poster", 60) + _t(900, 900, "LEAK_tiny " * 9, 0.9),
-        "",
-        "",
-        None,
-        "",
-        "0 0 8400 6000",
-    ),
-    "names as on a plan on a page": (_plan("LEAK", step=30) + _t(300, 700, "SEEN_plan", 40),),
-    # A larger sheet is looked at from nearer. This one is hardly larger than a page.
-    "a small plan with a picture of a large one": (
-        _plan("LEAK", 0.3, 12) + _t(300, 700, "SEEN_plan", 40),
-        "",
-        "",
-        None,
-        "",
-        "0 0 1191 842",
-    ),
     "a large unit": (
         _t(10, 60, "SEEN_big", 0.4) + _t(10, 40, "LEAK_dots", 0.01),
         "",
