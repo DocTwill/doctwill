@@ -80,7 +80,7 @@ impl RangeEntry {
 #[derive(Clone, Debug)]
 pub struct CMap {
     /// Individual character mappings from bfchar sections
-    chars: HashMap<u32, String>,
+    chars: crate::NumberMap<u32, String>,
     /// In a mixed-width codespace, keep short sources independent of
     /// the two-byte sources containing a leading zero (ISO 32000-1 §9.7.5).
     short: Option<HashMap<u8, String>>,
@@ -431,7 +431,7 @@ impl CMap {
     /// Create a new empty CMap.
     fn new() -> Self {
         CMap {
-            chars: HashMap::new(),
+            chars: Default::default(),
             short: None,
             empty_sources: Default::default(),
             ranges: Vec::new(),

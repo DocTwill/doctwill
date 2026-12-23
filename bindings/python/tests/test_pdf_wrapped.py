@@ -453,6 +453,32 @@ def test_a_second_part_that_is_no_word_belongs_to_the_word_on_the_page_before(tm
     assert "they weigh the decomposition gases again" in out, out
 
 
+@pytest.mark.parametrize("pictures", [1, 7])
+@pytest.mark.parametrize("known", ["The decomposition of the solid needs heat.", "The solid needs heat."])
+def test_pictures_between_two_pages_part_no_word(tmp_path, pictures, known):
+    """The pictures of a page stand behind its text. Only `load()` leaves them out."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    image = pytest.importorskip("PIL.Image")
+    reader = pytest.importorskip("reportlab.lib.utils").ImageReader
+    first = [known, *PROSE, "On the next day they weigh the decompo-"]
+    for lines in (first, ["sition gases again and close the book.", *PROSE]):
+        canvas.setFont("Times-Roman", 11)
+        for i, line in enumerate(lines):
+            canvas.drawString(72, 700 - 13 * i, line)
+        for n in range(pictures):
+            drawing = image.new("RGB", (60, 60), (20 * n, 90, 200))
+            canvas.drawImage(reader(drawing), 72 + 65 * n, 200, 60, 60)
+        canvas.showPage()
+    canvas.save()
+    path = tmp_path / "a.pdf"
+    graph = doctwill.read_layout(path)
+    assert sum(b.kind == "image" for b in graph.blocks) == 2 * pictures
+    passages = [chunk["text"] for item in doctwill.ingest(path) for chunk in item.chunks]
+    for texts in ([doctwill.load(path).content], [b.text for b in graph.blocks], passages):
+        text = " ".join(" ".join(texts).split())
+        assert "they weigh the decomposition gases again" in text and "decompo-" not in text, text
+
+
 def bold(path, lines, top=700, lead=13, size=11):
     """Lines of runs, each a text in bold or not."""
     canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(

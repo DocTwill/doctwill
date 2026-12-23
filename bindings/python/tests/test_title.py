@@ -80,10 +80,11 @@ def test_two_thirds_of_a_stated_title_may_stand_in_any_blocks(monkeypatch):
     ):
         graph = _graph(*(("text", text) for text in texts))
         assert (title(_doc("Water Use Report"), graph) == "Water Use Report") is found, texts
-    # The blocks after those that show the title are not read.
+    # The blocks after those that show the title are not read. A look at a text with a link takes the link out.
     read = []
     monkeypatch.setattr("doctwill._title._plain", lambda text: read.append(text) or text)
-    graph = _graph(("heading", "Water Use Report"), *(("text", f"Line {n}") for n in range(150)))
+    lines = (("text", f"[Line {n}](lines.html)") for n in range(150))
+    graph = _graph(("heading", "Water Use [Report](report.html)"), *lines)
     assert title(_doc("Water Use Report"), graph) == "Water Use Report" and len(read) == 2
 
 

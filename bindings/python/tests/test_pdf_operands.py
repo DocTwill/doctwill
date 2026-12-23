@@ -243,3 +243,32 @@ def test_a_page_with_a_hundred_thousand_different_states_ends_there(tmp_path, ch
     assert not doc.content.split()
     assert any(warning.startswith("Page 1") for warning in map(str, doc.warnings))
     assert doc.metadata["incomplete"]
+
+
+@pytest.mark.parametrize(
+    ("around", "shown"),
+    [
+        (b"/P BMC ", ["Amid"]),
+        (b"/Span<</MCID 1>>BDC ", ["Amid"]),
+        (b"/Span<</ActualText(Amidst)>>BDC ", ["Amidst"]),
+        (b"/OC/Off BDC ", []),
+    ],
+    ids=["plain", "numbered", "replaced", "layer"],
+)
+def test_a_hundred_thousand_marked_sequences_lie_in_each_other(tmp_path, around, shown):
+    # What holds inside each is known without a look at all that are open.
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[7 0 R]/D<</OFF[7 0 R]>>>>>>",
+        7: b"<</Type/OCG/Name(Off)>>",
+    }
+    took = []
+    for deep in (25_000, 100_000):
+        body = text(40, 700, b"Before") + around + b"/P BMC " * deep + text(40, 600, b"Amid")
+        body += b"/P BMC EMC " * deep + b"EMC " * (deep + 1) + text(40, 500, b"Behind")
+        path = page(tmp_path / "nested.pdf", body, objects=objects, resources=b"/Properties<</Off 7 0 R>>")
+        start = time.process_time()
+        doc = doctwill.load(path)
+        took.append(time.process_time() - start)
+        assert doc.content.split() == ["Before", *shown, "Behind"]
+    # Four times as many: not sixteen times as long.
+    assert took[1] < 8 * took[0]

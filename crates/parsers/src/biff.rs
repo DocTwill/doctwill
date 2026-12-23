@@ -101,6 +101,8 @@ impl Metadata {
         }
         let mut result = Metadata::default();
         let mut count = 0usize;
+        // The columns that their records show. The others have the usual width, which can be none.
+        let (mut open, mut bare) = ([false; 256], false);
         loop {
             let (tag, body) = record(bytes, &mut pos)?;
             match tag {
@@ -128,6 +130,13 @@ impl Metadata {
                     }
                     result.hidden_columns.push((first + 1, last.min(255) + 1));
                 }
+                0x007d => {
+                    let (first, last) = (word(body, 0)? as usize, word(body, 2)? as usize);
+                    let columns = open.get_mut(first..=last.min(255));
+                    columns.into_iter().for_each(|columns| columns.fill(true));
+                }
+                // STANDARDWIDTH, behind the cells
+                0x0099 => bare = word(body, 0).is_ok_and(|width| width == 0),
                 // Blank and MulBlank cells can extend a visual header
                 // across columns. They are not extra values or real merges.
                 0x0201 | 0x00be => {
@@ -186,6 +195,11 @@ impl Metadata {
                 }
                 _ => {}
             }
+        }
+        if bare {
+            let others = (1..).zip(open).filter(|(_, open)| !open);
+            let others = others.map(|(column, _)| (column, column));
+            result.hidden_columns.extend(others);
         }
         Ok(Some(result))
     }

@@ -61,7 +61,7 @@ pub struct Caps {
 /// Takes something from the room for what a file repeats: a name in many formulas, a text at many
 /// points of a chart. A few bytes say that it stands there once more, so a small file could fill the
 /// memory. When the room is not enough nothing is left of it: then this and what follows is left out.
-fn spend(room: &mut usize, size: usize) -> bool {
+pub(crate) fn spend(room: &mut usize, size: usize) -> bool {
     let left = room.checked_sub(size);
     *room = left.unwrap_or_default();
     left.is_some()

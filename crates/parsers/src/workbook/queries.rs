@@ -231,8 +231,11 @@ pub(super) fn passages(
                 .or_else(|| connections.mashup_desc.get(&key).map(String::as_str))
                 .and_then(|d| {
                     let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
-                    (!d.is_empty() && !sensitive(&d) && !is_boilerplate_desc(&d, &query.name))
-                        .then(|| clip(&folders::text(&d), DESC_CLIP))
+                    (!d.is_empty()
+                        && !sensitive(&d)
+                        && !commands::tells(&d)
+                        && !is_boilerplate_desc(&d, &query.name))
+                    .then(|| clip(&folders::text(&d), DESC_CLIP))
                 });
 
             let target_str = (!dests.is_empty()).then(|| {
@@ -333,7 +336,7 @@ pub(super) fn passages(
         let mut lines = Vec::new();
         if let Some(desc) = &conn.description {
             let clean = desc.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !clean.is_empty() && !sensitive(&clean) {
+            if !clean.is_empty() && !sensitive(&clean) && !commands::tells(&clean) {
                 lines.push(clip(&folders::text(&clean), DESC_CLIP));
             }
         }
@@ -979,8 +982,7 @@ fn sanitize_m(
         push_once(lost, warned, OMITTED.to_owned());
         return None;
     }
-    let value = body.starts_with(|c: char| c == '"' || c.is_ascii_digit());
-    if parameter(body) && private_parameter(name, body) || value && commands::secret(name) {
+    if parameter(body) && private_parameter(name, body) || commands::is_one(name, body, "m") {
         push_once(lost, warned, PARAM_OMITTED.to_owned());
         return None;
     }

@@ -13,7 +13,7 @@ use crate::{
     PdfDocument,
 };
 use image::{DynamicImage, GrayImage, Rgb, RgbImage};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 type Entries = HashMap<String, Object>;
 
@@ -539,6 +539,56 @@ pub(crate) fn soft_mask(
     plane.alpha(doc, spaces, limit).map(|(image, _)| image)
 }
 
+/// The colours of a picture. A look at some letters asks for few of its pixels, so that they are worked out where
+/// they are asked for.
+pub(crate) struct Colours {
+    /// How many pixels are kept from side to side and from top to bottom.
+    pub size: [u32; 2],
+    kept: Kept,
+}
+
+enum Kept {
+    Rgb(Vec<u8>),
+    /// Samples, and the colours of the rows that were asked for.
+    Rows(Box<Plane>, RefCell<HashMap<u32, Option<Vec<u8>>>>),
+    /// All pixels, of which so many are the ones that are kept.
+    Jpeg(Box<decoders::JpegPoints>, [u32; 2]),
+}
+
+impl Colours {
+    /// The colour of a pixel that is kept.
+    pub fn at(&self, doc: &PdfDocument, x: u32, y: u32) -> Option<[u8; 3]> {
+        let pixel = |pixels: &[u8], at: usize| pixels.as_chunks::<3>().0.get(at).copied();
+        match &self.kept {
+            Kept::Rgb(pixels) => {
+                let at = y as usize * self.size[0] as usize + x as usize;
+                pixel(pixels, at)
+            }
+            Kept::Rows(plane, rows) => {
+                let mut rows = rows.borrow_mut();
+                let row = rows.entry(y).or_insert_with(|| plane.row(doc, y).ok());
+                pixel(row.as_ref()?, x as usize)
+            }
+            Kept::Jpeg(points, all) => {
+                let place = |i: usize, n: u32| middle(n as usize, all[i], self.size[i]) as u32;
+                let [a, b, c, d] = points.at(place(0, x), place(1, y));
+                Some(match points.has_inks() {
+                    true => super::cmyk_pixel_to_rgb(a, b, c, d),
+                    false => [a, b, c],
+                })
+            }
+        }
+    }
+
+    /// What they take in memory, once all of them were asked for.
+    pub fn bytes(&self) -> usize {
+        match &self.kept {
+            Kept::Jpeg(points, _) => points.bytes(),
+            _ => 3 * self.size[0] as usize * self.size[1] as usize,
+        }
+    }
+}
+
 /// The colours of a picture without its masks, with no more pixels than asked for and
 /// at least half as many from side to side, if it has them. Decoding it takes `room`
 /// bytes at most: twice what it holds unpacked, and where a packing gives no samples,
@@ -548,13 +598,14 @@ pub(crate) fn colours(
     id: ObjectRef,
     most: [u32; 2],
     room: usize,
-) -> Result<RgbImage> {
+) -> Result<Colours> {
     let limit = |pixels: usize| Budget {
         pixels: pixels as u64,
         bytes: room,
     };
     let mut plane = Plane::new(doc, doc.load_object(id)?, Some(id), limit(8 * room))?;
-    let inks = plane.space(doc, &Entries::new())?.components();
+    let space = plane.space(doc, &Entries::new())?;
+    let inks = space.components();
     let named = plane.dict.get("ColorSpace").and_then(devicen_ink_count);
     let bits = inks * usize::from(plane.depth);
     let fits = |plane: &Plane, more: usize| {
@@ -577,6 +628,13 @@ pub(crate) fn colours(
                 plane.data = thin(&plane.data, bits, size, [wide, high]).into();
                 plane.dimensions(wide, high);
             }
+            // If it fails, so does each other row.
+            let first = plane.row(doc, 0)?;
+            let rows = RefCell::new(HashMap::from([(0, Some(first))]));
+            return Ok(Colours {
+                size: [wide, high],
+                kept: Kept::Rows(Box::new(plane), rows),
+            });
         }
         // The file itself says how large a picture of some kinds is.
         Some(filter) => {
@@ -585,6 +643,17 @@ pub(crate) fn colours(
             }
             if filter == PdfFilter::JPXDecode {
                 decoders::check_jpx(&plane.data, room as u64 / 4, room as u64)?;
+            }
+            let is_image = plane.dict.get("Subtype").and_then(Object::as_name) == Some("Image");
+            if filter == PdfFilter::DCTDecode && is_image && space != ColorSpace::Indexed {
+                let (wide, high) = (plane.width, plane.height);
+                decoders::raster_limits::check_jpeg(&plane.data, (wide, high))?;
+                let points = decoders::JpegPoints::read(&plane.data, (wide, high), inks == 4, room);
+                if let Some(points) = points {
+                    let size = few([wide, high]);
+                    let kept = Kept::Jpeg(Box::new(points), [wide, high]);
+                    return Ok(Colours { size, kept });
+                }
             }
             let name = Object::Name(format!("{filter:?}"));
             plane.dict.insert("Filter".into(), name);
@@ -597,21 +666,26 @@ pub(crate) fn colours(
     let image = extract_image_from_xobject_at(Some(doc), &object, None, None, Some(most.into()))?;
     drop(object);
     let image = image.to_dynamic_image()?.into_rgb8();
-    let size = [image.width(), image.height()];
-    let [wide, high] = few(size);
-    if size == [wide, high] {
-        return Ok(image);
-    }
-    let kept = thin(image.as_raw(), 24, size, [wide, high]);
-    RgbImage::from_raw(wide, high, kept).ok_or_else(invalid)
+    let all = [image.width(), image.height()];
+    let size = few(all);
+    let kept = Kept::Rgb(match size == all {
+        true => image.into_raw(),
+        false => thin(image.as_raw(), 24, all, size),
+    });
+    Ok(Colours { size, kept })
+}
+
+/// The pixel in the middle of one of `few` equal parts of a row or a column.
+fn middle(part: usize, all: u32, few: u32) -> usize {
+    (2 * part + 1) * all as usize / (2 * few as usize)
 }
 
 /// The pixels in the middle of `few` equal parts of a picture, from side to side and
 /// from top to bottom. Each row of samples begins with a byte.
 fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
     let places = |i: usize| -> Vec<usize> {
-        let (all, few) = (size[i] as usize, few[i] as usize);
-        (0..few).map(|n| (2 * n + 1) * all / (2 * few)).collect()
+        let few = few[i];
+        (0..few as usize).map(|n| middle(n, size[i], few)).collect()
     };
     let row = |count: u32| (count as usize * bits).div_ceil(8);
     let (columns, wide) = (places(0), row(size[0]));
@@ -645,6 +719,19 @@ enum Mask {
 }
 
 impl Plane {
+    /// The colours of a row of samples.
+    fn row(&self, doc: &PdfDocument, y: u32) -> Result<Vec<u8>> {
+        let wide = self.data.len() / self.height as usize;
+        let mut dict = self.dict.clone();
+        dict.insert("Height".into(), Object::Integer(1));
+        let object = Object::Stream {
+            dict,
+            data: self.data.slice(y as usize * wide..(y as usize + 1) * wide),
+        };
+        let image = extract_image_from_xobject_at(Some(doc), &object, None, None, None)?;
+        Ok(image.to_dynamic_image()?.into_rgb8().into_raw())
+    }
+
     fn dimensions(&mut self, w: u32, h: u32) {
         self.dict.insert("Width".into(), Object::Integer(w.into()));
         self.dict.insert("Height".into(), Object::Integer(h.into()));

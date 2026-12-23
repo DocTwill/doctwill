@@ -42,10 +42,27 @@ pub(crate) fn body_len(spans: &[TextSpan]) -> usize {
         .map_or(0, |i| i + 1)
 }
 
+/// A line of a page that is not level.
+#[derive(Clone, Debug)]
+pub struct TurnedLine {
+    /// The hull in the coordinates of the page.
+    pub bbox: Rect,
+    pub text: String,
+    /// The size of its largest letters.
+    pub size: f32,
+    pub degrees: f32,
+}
+
+/// The lines of a stamp or chart, each with its hull.
+pub fn slanted_lines(spans: Vec<TextSpan>) -> Vec<(Rect, String)> {
+    let lines = turned_lines(spans).into_iter();
+    lines.map(|line| (line.bbox, line.text)).collect()
+}
+
 /// Read the lines of a stamp or chart in its own frame. The text matrix
 /// turns the origin, but the advance is already measured along the run.
 /// Keep the hull in page coordinates for citations.
-pub fn slanted_lines(mut spans: Vec<TextSpan>) -> Vec<(Rect, String)> {
+pub fn turned_lines(mut spans: Vec<TextSpan>) -> Vec<TurnedLine> {
     let mut lines = Vec::new();
     // As in order_rotated_blocks, nearly identical directions belong
     // together. Use the first angle in each group as the common frame.
@@ -87,10 +104,13 @@ pub fn slanted_lines(mut spans: Vec<TextSpan>) -> Vec<(Rect, String)> {
                 end = x + s.bbox.width;
             }
             if !text.trim().is_empty() {
-                lines.push((
-                    bounds,
-                    text.split_whitespace().collect::<Vec<_>>().join(" "),
-                ));
+                let sizes = line.iter().map(|(_, _, s)| s.font_size);
+                lines.push(TurnedLine {
+                    bbox: bounds,
+                    text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    size: sizes.fold(0., f32::max),
+                    degrees: group[0].rotation_degrees,
+                });
             }
             rest = below;
         }
