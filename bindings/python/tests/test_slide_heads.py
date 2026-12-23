@@ -89,6 +89,47 @@ def test_two_lines_alike_are_one_heading():
         assert content(HEAD, *boxes) == ["## Water on the island", *said]
 
 
+def test_a_line_behind_a_colon_is_a_heading_of_its_own():
+    # The first line names what comes, and the second one is the heading of its text.
+    own = [bold("Goals:") + bold(name) + line(words) for name, words in zip(NAMES, WORDS)]
+    boxes = [text(place, lines) for place, lines in zip(BELOW, own)]
+    said = [part for name, words in zip(NAMES, WORDS) for part in ("**Goals:**", f"### {name}", words)]
+    assert content(HEAD, *boxes) == ["## Water on the island", *said]
+    # The text below a heading can begin with such a line.
+    more = [bold(name) + line("We say:") + line(words, 1700) for name, words in zip(NAMES, WORDS)]
+    boxes = [text(place, lines) for place, lines in zip(BELOW, more)]
+    said = [part for name, words in zip(NAMES, WORDS) for part in (f"### {name}", "We say:", words)]
+    assert content(HEAD, *boxes) == ["## Water on the island", *said]
+
+
+ROWS = [[f"{words} That is said of the year {2020 + n}." for words in WORDS] for n in range(3)]
+CELLS = [
+    [text((500 + 2800 * n, 2000 + 1300 * at, 2600, 1100), line(words)) for n, words in enumerate(row)]
+    for at, row in enumerate(ROWS)
+]
+
+
+def test_a_table_without_lines_is_read_by_columns():
+    said = [part for n, name in enumerate(NAMES) for part in (f"### {name}", *(row[n] for row in ROWS))]
+    rows = [cell for row in CELLS for cell in row]
+    columns = [cell for n in range(3) for cell in (row[n] for row in CELLS)]
+    for cells in (rows, columns):
+        for shapes in (HEADS + cells, cells + HEADS):
+            assert content(HEAD, *shapes) == ["## Water on the island", *said]
+    # A column can have one cell less.
+    assert content(HEAD, *HEADS, *rows[:-1]) == ["## Water on the island", *said[:-1]]
+
+
+def test_a_table_that_no_order_brings_below_its_headings_has_none():
+    # The headings and the first row are one group, and the other rows are none of it.
+    first = grouped(60, *HEADS, *CELLS[0])
+    said = content(HEAD, first, *CELLS[1], *CELLS[2])
+    assert not [own for own in said if own.startswith("###")]
+    assert sorted(said[1:]) == sorted(
+        [*(f"**{name}**" for name in NAMES), *(own for row in ROWS for own in row)]
+    )
+
+
 def test_a_heading_keeps_its_links_and_what_stands_higher():
     raised = bold("Results").replace(
         "</a:p>", '<a:r><a:rPr sz="1800" b="1" baseline="30000"/><a:t>2</a:t></a:r></a:p>'
@@ -147,6 +188,18 @@ OTHERS = {
         *(text((500, 1300 + 200 * n, 8000, 200), bold(name), number=10 + n) for n, name in enumerate(NAMES)),
         text((500, 2000, 8000, 3000), *map(line, WORDS), number=20),
     ],
+    "marks that somebody typed": lambda: [
+        *(text(place, bold(f"- {name}"), number=10 + n) for n, (place, name) in enumerate(zip(TOPS, NAMES))),
+        *TEXTS,
+    ],
+    "names above numbers": lambda: [
+        *HEADS,
+        *(
+            text(place, line("12.4 / 40.7 / 31 / 5 / 18.2 / 6"), number=20 + n)
+            for n, place in enumerate(BELOW)
+        ),
+        text((500, 4800, 8000, 1600), line(" ".join(WORDS)), number=50),
+    ],
     "far above the text": lambda: [
         *HEADS,
         *(text((left, 4000, wide, 2500), line(words)) for (left, _, wide, _), words in zip(BELOW, WORDS)),
@@ -176,6 +229,11 @@ def test_a_slide_of_a_hundred_thousand_headings_is_read_in_time():
     said = content(HEAD, text(WIDE, *lines))
     assert time.perf_counter() - start < 30
     assert said[1:3] == ["### Part 0", "It rains on the hills."] and len(said) == 200_001
+    # The same with lines alike that each end with a colon.
+    lines = [bold(f"Part {n}:") for n in range(100_000)]
+    start = time.perf_counter()
+    said = content(HEAD, text(WIDE, *lines, line(" ".join(WORDS))))
+    assert time.perf_counter() - start < 30 and len(said) == 100_002
 
 
 def grouped(number, *shapes):

@@ -12,7 +12,8 @@ use super::{
 };
 use doctwill_core::{Merge, Shown, is_currency};
 use doctwill_pdf::{geometry::Rect, pipeline::converters::written, structure::TableShape};
-use std::{collections::HashMap, ops::Range};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// Dots, points or strokes in a row from here on are a leader.
 const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
@@ -224,12 +225,24 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         .map(|(r, _)| r.cells[0].x0)
         .fold(f32::MAX, f32::min);
     // A text that begins in a column of values goes on with one of them, and so does a text behind a
-    // colon that stands right before this column. Dots stand between a label and its values.
+    // colon that stands right before this column. Dots stand between a label and its values. The first
+    // words of a paragraph can stand apart from the others, which then go on over the values.
     let long = |c: &Cell| c.length() > PROSE && !leads(c);
     let before = |c: &Cell| c.x0 - left < edge - c.x0;
+    let words = |l: &Piece| {
+        let count = |kind: fn(char) -> bool| {
+            let letters = l.bits.iter().flat_map(|b| b.text.chars());
+            letters.filter(|c| kind(*c)).count()
+        };
+        count(|_| true) > PROSE && count(char::is_alphabetic) > count(char::is_numeric)
+    };
     let prose = |r: &Row| match &r.cells[..] {
         [text] => long(text) && text.x0 < edge,
-        [sign, text] => long(text) && before(sign) && enumerator(&cell_text(sign)),
+        [first, text] if long(text) => {
+            let sign = before(first) && enumerator(&cell_text(first));
+            let near = text.x0 - first.x1 < 2. * em(r);
+            sign || near && text.lines.iter().any(words) && text.x0 < edge && text.x1 > edge
+        }
         _ => false,
     };
     let over = |r: &Row| r.cells.last().is_some_and(|c| c.x1 > edge);
@@ -248,15 +261,27 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     if rows[first..=last].iter().filter(told).count() * 3 >= values().count() {
         return 0..rows.len();
     }
+    // The last line of a paragraph can be short. It stands nearer to the others than to the names.
+    let rest = |n: usize| {
+        let far = |n: usize| rows[n].low() - rows[n + 1].low();
+        n > 0 && rows[n].cells.len() == 1 && far(n - 1) < 0.8 * far(n)
+    };
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if !head && (title(row) || tail(row)) || prose(row) && (!head || over(row)) {
+        if !head && (title(row) || tail(row) || from == n && rest(n))
+            || prose(row) && (!head || over(row))
+        {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);
         }
     }
-    let end = rows[last + 1..].iter().position(prose);
+    // A note below the values can be short. Its sign stands in the column of the labels, which has no
+    // signs like it.
+    let signs = |r: &Row| enumerator(&cell_text(&r.cells[0]));
+    let listed = || values().filter(|(r, _)| signs(r)).count() * 2 > values().count();
+    let note = |r: &Row| r.cells.len() == 2 && r.cells[1].x0 < edge && signs(r) && !listed();
+    let end = (rows[last + 1..].iter()).position(|r| prose(r) || note(r));
     from..end.map_or(rows.len(), |n| last + 1 + n)
 }
 
@@ -264,8 +289,15 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
 /// as those of pages, of formulas and of items do.
 pub(super) fn counts(rows: &[Vec<String>]) -> bool {
     let mut last = 0;
+    // The number of an entry, as in "2.1:", can stand in a field of its own before the title.
+    let entry = |f: &String| {
+        let own = f.trim_end_matches(['.', ')', ':']);
+        let figures = |c: char| c.is_ascii_digit() || c == '.';
+        own.len() < f.len() && !own.is_empty() && own.chars().all(figures)
+    };
     rows.iter().all(|row| {
-        let mut values = row.iter().skip(1).filter(|f| !f.is_empty() && value(f));
+        let own = |f: &&String| !f.is_empty() && value(f) && !entry(f);
+        let mut values = row.iter().skip(1).filter(own);
         let Some(only) = values.next() else {
             return true;
         };
@@ -505,7 +537,7 @@ pub(super) fn pipes(rows: &[Vec<String>]) -> String {
             out.push_str("| ");
             for (n, word) in field.split_whitespace().enumerate() {
                 out.push_str(if n > 0 { " " } else { "" });
-                out.push_str(&word.replace('\\', "\\\\").replace('|', "\\|"));
+                out.push_str(&word.replace('|', "\\|"));
             }
             out.push(' ');
         }
@@ -576,9 +608,31 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
+/// Whether two rows of a table, each of them one text over all columns, are a paragraph in some lines:
+/// the words of a line go on from the end of the first text to the beginning of the second one.
+fn torn(rows: &[Vec<String>], merges: &[Merge], lines: &[Line]) -> bool {
+    let columns = rows.first().map_or(0, Vec::len);
+    let over = merges.iter().filter(|m| m.colspan == columns);
+    let text = |m: &Merge| Some((m.row, words(rows.get(m.row.checked_sub(1)?)?.first()?)));
+    let texts: HashMap<usize, Vec<String>> = over.filter_map(text).collect();
+    let seam = |(row, a): (&usize, &'_ Vec<String>)| {
+        let b = texts.get(&(row + 1))?;
+        Some([a.iter().rev().nth(1)?, a.last()?, b.first()?, b.get(1)?].map(String::clone))
+    };
+    let seams: HashSet<[String; 4]> = texts.iter().filter_map(seam).collect();
+    let texts = lines.iter().filter(|l| l.kind == Kind::Text);
+    let mut runs = texts.flat_map(|l| l.words.windows(4));
+    !seams.is_empty() && runs.any(|w| seams.contains(w))
+}
+
 /// A view with tables of values in the place of the lines that hold their words, or of a worse table
-/// with these words, and the shapes of these tables.
-pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
+/// with these words, and the shapes of these tables. A heading that the page is `tagged` with is no row,
+/// and a paragraph is not two of them.
+pub(super) fn place(
+    view: &str,
+    tables: &[Part],
+    tagged: bool,
+) -> Option<(String, Vec<TableShape>)> {
     let tables = tables.iter().filter_map(|table| match &table.body {
         Body::Table(rows, merges) if holds(rows) => Some((&rows[..], &merges[..])),
         _ => None,
@@ -597,7 +651,8 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         // row by row.
         rows = line.starts_with('|') && (rows || ahead.clone().next().is_some_and(rule));
         ahead.next();
-        let kind = if code || fence || line.starts_with('<') {
+        let kept = line.starts_with('<') || tagged && line.starts_with('#');
+        let kind = if code || fence || kept {
             Kind::Taken
         } else if rows {
             Kind::Row
@@ -614,7 +669,10 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         row.is_some_and(|row| row.iter().filter(|f| !f.trim().is_empty()).count() > 1)
     };
     let covers = |n: usize| merges[n].iter().any(|m| m.rowspan > 1 || beside(n, m));
-    let found = reading.take(&tables, covers);
+    let mut found = reading.take(&tables, covers);
+    found.retain(|(range, n)| {
+        !tagged || !torn(tables[*n], merges[*n], &reading.lines[range.clone()])
+    });
     let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
     let shapes = shapes.collect();
     let found = found
@@ -691,7 +749,7 @@ mod tests {
     #[test]
     fn a_table_takes_the_place_of_its_own_lines() {
         let view = "The fleet grew.\n\n2019 2018\nBoats ........ 1,204 988\n**Crews ........** 77 —\n\nAll boats are blue.";
-        let (text, shapes) = place(view, &[table(&FLEET)]).unwrap();
+        let (text, shapes) = place(view, &[table(&FLEET)], false).unwrap();
         assert_eq!(
             text,
             "The fleet grew.\n\n\n|  | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n\
@@ -703,9 +761,63 @@ mod tests {
     #[test]
     fn a_table_stays_away_if_other_words_stand_between_its_rows() {
         let torn = "2019 2018\nBoats ........ 1,204 988\nAll boats are blue.\nCrews ........ 77 —";
-        assert!(place(torn, &[table(&FLEET)]).is_none());
+        assert!(place(torn, &[table(&FLEET)], false).is_none());
         let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
-        assert!(place(has, &[table(&FLEET)]).is_none());
+        assert!(place(has, &[table(&FLEET)], false).is_none());
+    }
+
+    #[test]
+    fn contents_with_the_numbers_of_their_entries_in_a_field_are_no_table_of_values() {
+        let contents = |sign: &str| {
+            let [one, two] = ["1.1", "1.2"].map(|number| number.to_owned() + sign);
+            owned(&[
+                &["1", "", "The harbour", "", "4"],
+                &["", &one, "Boats of the lake", "4", ""],
+                &["", &two, "Duties of the crew", "5", ""],
+                &["2", "", "The town", "", "7"],
+            ])
+        };
+        for sign in [":", ".", ")"] {
+            assert!(!holds(&contents(sign)), "{sign}");
+        }
+        // A value with a sign behind it is still one.
+        assert!(holds(&owned(&[
+            &["Boats", "4 kg.", "12"],
+            &["Crews", "5 kg.", "14"],
+        ])));
+    }
+
+    #[test]
+    fn a_heading_of_the_tags_is_no_row() {
+        let view = "2019 2018\nBoats ........ 1,204 988\n## Crews ........ 77 —";
+        assert!(place(view, &[table(&FLEET)], false).is_some());
+        assert!(place(view, &[table(&FLEET)], true).is_none());
+    }
+
+    #[test]
+    fn a_paragraph_of_the_tags_is_not_two_rows() {
+        let view = "Quay 4 758 6134\nWe lend boats and nets to anybody who asks for them in the harbour.\nPier 9 758 6574";
+        let rows: [&[&str]; 4] = [
+            &["Quay 4", "758 6134"],
+            &["We lend boats and nets to anybody", ""],
+            &["who asks for them in the harbour.", ""],
+            &["Pier 9", "758 6574"],
+        ];
+        let over = |row| Merge {
+            row,
+            column: 1,
+            rowspan: 1,
+            colspan: 2,
+        };
+        let part = |merges| Part {
+            rect: Rect::default(),
+            body: Body::Table(owned(&rows), merges),
+        };
+        let paragraph = || part(vec![over(2), over(3)]);
+        assert!(place(view, &[paragraph()], false).is_some());
+        assert!(place(view, &[paragraph()], true).is_none());
+        // A text of two lines in the first column belongs to its row.
+        assert!(place(view, &[part(vec![])], true).is_some());
     }
 
     #[test]
@@ -720,7 +832,7 @@ mod tests {
             let text =
                 |rows: &[&[&str]]| rows.iter().map(|r| r.concat() + "\n\n").collect::<String>();
             let text = [&text(above), view, &text(below)].concat();
-            place(&text, &[table(&[above, &rows[..], below].concat())]).is_some()
+            place(&text, &[table(&[above, &rows[..], below].concat())], false).is_some()
         };
         assert!(!taken(
             &[],

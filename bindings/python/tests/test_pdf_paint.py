@@ -475,6 +475,62 @@ def test_complete_tags_keep_their_order(tmp_path):
     assert sorted(LINES, key=text.index) == [LINES[n] for n in order]
 
 
+def tagged_fields(path, heading):
+    """A table whose fields are tagged as paragraphs, and the label of its second group as `heading`."""
+    # So close to each other that the page has no gutter, which would make the tags give up their order.
+    columns = [60, 84, 112, 140, 168, 196, 224]
+    rows = [["", "M", "SE", "", "Std. Error", "", "Std. Error"]]
+    rows += [
+        [f"Pier {n}", f"4.{n}669", f".{n}7888", f"-.{n}57", ".124", f"1.{n}86", ".247"] for n in range(1, 5)
+    ]
+    rows += [["Moles"]]
+    rows += [
+        [f"Mole {n}", f"3.{n}297", f".{n}2836", f"-1.{n}09", ".124", f"2.{n}15", ".247"] for n in range(1, 5)
+    ]
+    fields = [(60, 740, "Height of the water at the piers, with its error", "P")]
+    # The names of two groups stand over their columns, each above a rule as wide as these.
+    fields += [(156, 718, "Morning", "P"), (212, 718, "Evening", "P")]
+    for r, row in enumerate(rows):
+        for x, text in zip(columns, row, strict=False):
+            if text:
+                fields.append((x, 710 - 8 * r, text, heading if text == "Moles" else "P"))
+    fields.append((60, 610, "The office measured it on every day of the week", "P"))
+    content = b"140 716 54 0.3 re f 196 716 54 0.3 re f\n" + b"".join(
+        b"/%s<</MCID %d>>BDC BT /F 6 Tf %d %d Td (%s) Tj ET EMC\n" % (tag.encode(), n, x, y, text.encode())
+        for n, (x, y, text, tag) in enumerate(fields)
+    )
+    first = 8
+    kids = b" ".join(b"%d 0 R" % (first + n) for n in range(len(fields)))
+    write(
+        path,
+        [
+            b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/MarkInfo<</Marked true>>>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+            b"<</Length %d>>stream\n%sendstream" % (len(content), content),
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+            b"<</Type/StructTreeRoot/K 7 0 R>>",
+            b"<</Type/StructElem/S/Document/P 6 0 R/K[%s]>>" % kids,
+            *(
+                b"<</Type/StructElem/S/%s/P 7 0 R/Pg 3 0 R/K %d>>" % (tag.encode(), n)
+                for n, (*_, tag) in enumerate(fields)
+            ),
+        ],
+    )
+    return doctwill.load(path)
+
+
+def test_a_table_whose_fields_are_tagged_as_paragraphs_is_a_table(tmp_path):
+    text = tagged_fields(tmp_path / "fields.pdf", "P").content
+    assert '<th colspan="2">Morning</th><th colspan="2">Evening</th></tr>' in text
+    assert "<td>Pier 2</td><td>4.2669</td><td>.27888</td><td>-.257</td><td>.124</td>" in text
+
+
+def test_a_table_takes_no_heading_of_the_tags(tmp_path):
+    text = tagged_fields(tmp_path / "heading.pdf", "H2").content
+    assert "## Moles\n" in text
+
+
 def test_suspect_tags_leave_the_order_to_the_page(tmp_path):
     order = list(reversed(range(len(LINES))))
     path = tagged(tmp_path / "suspect.pdf", order, mark=b"/Marked true/Suspects true")

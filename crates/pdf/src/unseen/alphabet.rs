@@ -187,11 +187,14 @@ impl Alphabet {
         // signs alone tell nothing.
         let unknown = sum(Found::Nothing);
         let few = unknown <= FEW || unknown * 4 <= sum(Found::Own);
+        // Most letters of a Chinese page come only once. They are read, unless those
+        // that come again have other shapes than their own.
+        let own = sum(Found::Own) >= 2 * sum(Found::Other);
         for (found, row, told) in &mut rows {
             let known = row.known_by(&key);
             let signs = || row.letters.iter().all(|letter| letter.sign);
             let read = match found {
-                Found::Nothing if !known => few || signs(),
+                Found::Nothing if !known => few || signs() || own && row.is_apart(),
                 found => known || *found == Found::Own,
             };
             if read {
@@ -515,6 +518,24 @@ impl Row {
             (count[letter.own], count[letter.id]) = ([0; 2], [0; 2]);
         }
         told
+    }
+
+    /// Whether the text is of a script with so many letters that few come again, and
+    /// each of them has a shape of its own. Boxes and bars look like each other.
+    fn is_apart(&self) -> bool {
+        let letters = self.letters.iter().zip(&self.pairs);
+        let letters: Vec<_> = letters
+            .filter(|(letter, _)| letter.drawn && !letter.sign)
+            .collect();
+        let many = letters.iter().filter(|(letter, _)| letter.parts).count();
+        let mut shapes: Vec<_> = letters
+            .iter()
+            .filter_map(|(_, pair)| pair.map(|pair| self.shapes[pair].1))
+            .collect();
+        shapes.sort_unstable();
+        shapes.dedup();
+        let near = self.shapes.len().abs_diff(self.letters.len()) * 4 <= self.letters.len();
+        many * 2 > letters.len() && shapes.len() == letters.len() && near
     }
 
     /// Whether three of four letters lie at shapes that stand for them. Then the

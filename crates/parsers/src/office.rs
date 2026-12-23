@@ -67,6 +67,7 @@ mod scene;
 mod silent;
 #[path = "office_slides.rs"]
 mod slides;
+pub(crate) use slides::diagram_lines;
 #[path = "office_strings.rs"]
 mod strings;
 #[path = "office_symbols.rs"]
@@ -751,7 +752,7 @@ fn read(
     let mut ir = outline.unwrap_or_else(|| document.tree());
     let styled = match (document.one().as_docx(), &mut labels) {
         (Some(doc), _) => unstyled::Styled::of(doc, &ir.sections),
-        (_, Some(labels)) => unstyled::Styled::old(labels.heads()),
+        (_, Some(labels)) => unstyled::Styled::old(labels.styles()),
         _ => unstyled::Styled::default(),
     };
     if let Some(doc) = document.one().as_docx() {
@@ -916,7 +917,7 @@ fn read(
             // The shared reader gives the title of a slide the level of the deck.
             for element in &mut section.elements {
                 if let Element::Heading(title) = element {
-                    title.level = crate::slide_titles::LEVEL;
+                    title.level = title.level.max(crate::slide_titles::LEVEL);
                 }
             }
             // Each picture is named by its place among those of its slide.

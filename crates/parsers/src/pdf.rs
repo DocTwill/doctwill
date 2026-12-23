@@ -1211,7 +1211,10 @@ impl Finish {
         // it can run the entries of contents together.
         let tagged = tagged || pdf.follows_tags(i);
         let better = |view: &str, by_rows: bool| {
-            if tagged && !contents::shown(view) {
+            // Many files tag the fields of a table as paragraphs: such a table is taken as it was painted.
+            let kept = tagged && pdf.tags_tables(i);
+            let asks = || contents::shown(view) || !kept && columns::has_values(spans);
+            if tagged && !asks() {
                 return None;
             }
             let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
@@ -1220,6 +1223,7 @@ impl Finish {
             let pages = || pdf.page_count().unwrap_or(0);
             let view = (view, listed, tagged, by_rows);
             compose::recover(&spans, view, &marks, &links, values, geometry, &pages)
+                .filter(|page| !kept || matches!(page, compose::Better::Page(_)))
         };
         let second = OnceCell::new();
         let whole = || match tagged {
@@ -1273,7 +1277,7 @@ impl Finish {
     }
 
     /// The lines of the page and the rows of its tables, for the text that it was made of.
-    fn view(&self, md: &str) -> String {
+    fn view(&self, md: &str, tagged: bool) -> String {
         let (lines, tables) = match &self.painted {
             Some(page @ compose::Better::Page(_)) => (page.lines(), &[][..]),
             Some(compose::Better::View(led, tables)) => (led.clone(), &tables[..]),
@@ -1281,7 +1285,7 @@ impl Finish {
         };
         let view = lines.or_else(|| self.text.clone());
         let view = view.unwrap_or_else(|| md.to_owned());
-        grow::place(&view, tables).map_or(view, |(view, _)| view)
+        grow::place(&view, tables, tagged).map_or(view, |(view, _)| view)
     }
 
     /// The steps for the text that `write` has if it needs no second reading.
@@ -2109,7 +2113,7 @@ fn write<'p>(
                     let geometry = (height, sheet.as_ref());
                     let last = Finish::of(pdf, i, &spans, view, &settled.values, geometry, notes)
                         .with(&regions);
-                    let view = last.view(&settled.text);
+                    let view = last.view(&settled.text, pdf.follows_tags(i));
                     if settled.regions.is_empty() && around.worse(&view, &texts, &spans) {
                         if settled.restored {
                             restored.push(page);
@@ -2185,7 +2189,8 @@ fn write<'p>(
                     .then(|| entire::place(view, &md, &mut tables, &more))
                     .flatten();
                 let (named, mut shapes) = named.unzip();
-                let grown = grow::place(named.as_deref().unwrap_or(view), &tables);
+                let tags = tagged || pdf.follows_tags(i);
+                let grown = grow::place(named.as_deref().unwrap_or(view), &tables, tags);
                 let grown = grown.map(|(grown, more)| {
                     shapes.get_or_insert_default().extend(more);
                     grown

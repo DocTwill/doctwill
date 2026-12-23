@@ -665,25 +665,19 @@ impl<'a> Scene<'a> {
             Some(spot?.sides)
         });
         let shows: Vec<[f64; 4]> = shows.collect();
-        let mut heads = texts.heads(shapes, title, &shows, size[1]);
-        let pair =
-            |head: &slide_heads::Head| Some((texts.from[head.text].0, texts.from[head.names?].0));
-        let pairs: Vec<(usize, usize)> = heads.iter().filter_map(pair).collect();
+        let heads = texts.heads(shapes, title, &shows, size[1]);
         let look = (&*spots, &gone, &texts, title);
-        let mut order = self.order(package, xml, shapes, look, &pairs, size);
-        if !pairs.is_empty() {
-            // A heading apart from its text would name the wrong one.
-            let read = order.as_ref().map(slide_order::flat);
-            let read = read.unwrap_or_else(|| (0..shapes.len()).collect());
-            let says = |at: &usize| texts.seen(*at).is_some();
-            let read: Vec<usize> = read.into_iter().filter(says).collect();
-            let next: BTreeSet<(usize, usize)> = read
-                .iter()
-                .copied()
-                .zip(read.iter().copied().skip(1))
-                .collect();
-            heads.retain(|head| pair(head).is_none_or(|pair| next.contains(&pair)));
-        }
+        let (mut order, heads) = slide_heads::settle(
+            &texts.all,
+            |text| texts.from[text].0,
+            heads,
+            |pairs| {
+                let order = self.order(package, xml, shapes, look, pairs, size);
+                let read = order.as_ref().map(slide_order::flat);
+                let read = read.unwrap_or_else(|| (0..shapes.len()).collect());
+                (order, read)
+            },
+        );
         let title = title.or_else(|| {
             let read = order.iter().flat_map(Order::values).flatten().copied();
             let shown = |at: &usize| shapes[*at].titled() && !gone.contains(at);

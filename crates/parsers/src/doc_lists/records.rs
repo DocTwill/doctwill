@@ -43,7 +43,8 @@ pub(super) struct Props {
     vanish: Option<u8>,
     special: Option<bool>,
     binary: Option<bool>,
-    location: Option<u32>,
+    /// Where its picture stands. Of a paragraph of Word 6 and 95 the number of the look of its mark.
+    pub location: Option<u32>,
     character_style: Option<u16>,
     deleted: Option<bool>,
     /// 1 for raised text, 2 for lowered text.
@@ -69,10 +70,14 @@ pub(super) struct Props {
     pub title: bool,
     /// The style is Word's own for the names of tables and pictures.
     pub caption: bool,
+    /// The style is one of Word's own for headings, not one that is made from them.
+    pub heading: bool,
     /// Where the lines stand: 1 is the middle.
     pub place: Option<u8>,
     pub removed: bool,
     pub title_page: bool,
+    /// Where the mark of the paragraph stands in the stream.
+    pub mark: u32,
 }
 
 impl Props {
@@ -510,6 +515,7 @@ pub(super) fn styles(
                 props.outline = props.outline.or(level);
                 props.title = sti == 62;
                 props.caption = sti == 34;
+                props.heading = (1..=9).contains(&sti);
                 start += 2 + n.next_multiple_of(2);
             }
             if kind & 15 == 2 || word(style, 4)? & 15 > 1 {
@@ -554,10 +560,15 @@ pub(super) struct Runs(pub Vec<(u32, u32, Props)>);
 
 /// The pages of properties that a PlcfBte names, `None` for one that the stream does not hold.
 pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Option<&'a [u8]>> {
+    page_places(index).map(|at| doc.get(at?..)?.get(..512))
+}
+
+/// Where these pages stand in the stream.
+pub(super) fn page_places(index: &[u8]) -> impl Iterator<Item = Option<usize>> {
     let count = index.len().saturating_sub(4) / 8;
     (0..count).map(move |i| {
         let page = (long(index, (count + 1 + i) * 4)? & 0x3fffff) as usize;
-        doc.get(page.checked_mul(512)?..)?.get(..512)
+        page.checked_mul(512)
     })
 }
 
@@ -570,9 +581,14 @@ fn place(runs: usize, i: usize, para: bool) -> usize {
 /// What a page says about its run `i`, the properties of a paragraph behind the number of its style.
 /// Empty where it says nothing.
 pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
+    page.get(record_place(page, i, para)?)
+}
+
+/// Where that stands on the page.
+pub(super) fn record_place(page: &[u8], i: usize, para: bool) -> Option<Range<usize>> {
     let offset = *page.get(place(page[511].into(), i, para))? as usize * 2;
     if offset == 0 {
-        return Some(&[]);
+        return Some(0..0);
     }
     let mut record = page.get(offset..511)?;
     let mut len = take(&mut record, 1)?[0] as usize;
@@ -585,7 +601,8 @@ pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
             len * 2 - 1
         };
     }
-    take(&mut record, len)
+    let start = 511 - record.len();
+    (len <= record.len()).then_some(start..start + len)
 }
 
 impl Runs {
@@ -674,12 +691,14 @@ impl Runs {
     }
 
     pub fn at(&self, fc: u32) -> Props {
+        self.run(fc).1
+    }
+
+    /// The same with the end of the run, if there is one.
+    pub fn run(&self, fc: u32) -> (Option<u32>, Props) {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
-        self.0
-            .get(i)
-            .filter(|&&(start, _, _)| start <= fc)
-            .map(|r| r.2)
-            .unwrap_or_default()
+        let run = self.0.get(i).filter(|&&(start, _, _)| start <= fc);
+        run.map(|run| (Some(run.1), run.2)).unwrap_or_default()
     }
 }
 
@@ -1051,6 +1070,8 @@ pub(super) fn paragraphs(
                 props.inherit(direct);
                 props.table = direct.table;
                 let style = extra.style.or(direct.style).unwrap_or_default();
+                props.style = Some(style);
+                props.mark = fc;
                 props.inherit(Props::styled(&styles, style));
                 for (anchor, pos, piece, state) in pending.drain(..) {
                     let run = chars.at(pos).resolve(piece, props, &styles);
