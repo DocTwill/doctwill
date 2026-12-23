@@ -306,7 +306,7 @@ pub(super) fn annotate(node: Element, words: &mut Words, begin: usize) {
         }
         return;
     }
-    if words.links
+    if (words.links || words.addresses)
         && link(tag)
         && let Some(url) = attribute(node, &["href", "url", "target"])
         && ["http://", "https://", "ftp://", "mailto:"]
@@ -316,8 +316,12 @@ pub(super) fn annotate(node: Element, words: &mut Words, begin: usize) {
     {
         let label = words.text[begin..].trim();
         if !label.is_empty() && !url.ends_with(label) {
-            words.text.insert_str(begin, &marks::own("["));
-            marks::put(&mut words.text, &format!("]({url})"));
+            if words.addresses {
+                words.link(begin, url);
+            } else {
+                words.text.insert_str(begin, &marks::own("["));
+                marks::put(&mut words.text, &format!("]({url})"));
+            }
         }
     }
     for unit in ["unit", "units", "uom", "unitCode", "currency", "currencyID"] {
