@@ -9,7 +9,7 @@ use crate::{
     spreadsheet::address,
     threads::{self, Crew},
 };
-use doctwill_core::{scripts, shorter_names};
+use doctwill_core::{scripts, shorter_names, sought_names};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -790,6 +790,18 @@ impl<'m> Maker<'m> {
         let own: Vec<_> = names.split(" | ").collect();
         let fits = |names: &[String]| self.count(&names.join(" | ")) <= room;
         Some(shorter_names(&own, fits)?.join(" | "))
+    }
+
+    /// Adds names of columns to what is searched, in the room that the words of a unit leave.
+    pub fn name(&self, open: &mut Open, names: &str) {
+        let own: Vec<_> = names.split(" | ").collect();
+        let room = self.unit.saturating_sub(open.used[0] + 1);
+        let fits = |names: &[String]| self.tally.fits(&names.join(" | "), room);
+        let names = sought_names(&own, fits).unwrap_or_default().join(" | ");
+        if !open.text.is_empty() && !names.is_empty() {
+            open.text.push('\n');
+        }
+        open.text.push_str(&names);
     }
 
     /// The names above a stretch as far as there is room, the nearest ones first. Those of the

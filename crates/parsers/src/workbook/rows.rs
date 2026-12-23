@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     iter, mem,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 mod beside;
@@ -344,6 +344,8 @@ struct Frame<'a> {
     /// What the name of each column takes of the limit, and the name of the sheet.
     costs: Vec<usize>,
     cost: usize,
+    /// The names of the columns as they stand with the words to search for, each made once.
+    sought: Vec<OnceLock<String>>,
     /// Whether each value has the name of its column.
     paired: bool,
     /// The merged values that stand in each of their columns.
@@ -434,6 +436,7 @@ pub(super) fn passages<'a, 'm>(
             .map(|i| maker.count(&book.untagged(table.name(i, NAME))) + 1)
             .collect(),
         cost: maker.count(name),
+        sought: vec![OnceLock::new(); table.columns.len()],
         paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
         placed: match table.headers().is_empty() {
             true if is_grid(table) => Some(0),

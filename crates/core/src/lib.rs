@@ -26,7 +26,7 @@ pub mod signs;
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::{brief_names, end_name, shorter_names};
+pub use names::{brief_names, end_name, shorter_names, sought_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
