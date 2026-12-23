@@ -42,6 +42,8 @@ ODD = {
     "string before an array": (shown("(LEAK) [(SEEN_word)] TJ"),),
     "next line": (shown("(LEAK) (SEEN_word) '"),),
     "next line with spacing": (shown('0 0 (LEAK) (SEEN_word) "'),),
+    "places": (shown("2000 2000 0 0 Td (SEEN_word) Tj"),),
+    "matrices": (shown("1 0 0 1 2000 2000 1 0 0 1 72 600 Tm (SEEN_word) Tj"),),
 }
 
 
