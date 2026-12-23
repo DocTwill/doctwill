@@ -1320,6 +1320,8 @@ struct Walk<'d> {
     off: usize,
     /// Lines that may be letters, if they are asked for. Then no text is noted.
     traced: Option<Traced>,
+    /// The place and the number of the strokes of each path that can be seen, if this is asked for.
+    strokes: Option<Vec<(Area, usize)>>,
     /// Comparisons that are left, and the place of what is painted after them.
     patience: Cell<usize>,
     unclear: Area,
@@ -1361,6 +1363,7 @@ impl<'d> Walk<'d> {
             last: None,
             off: 0,
             traced: None,
+            strokes: None,
             patience: Cell::new(PATIENCE),
             unclear: Area::NONE,
         }
@@ -1596,6 +1599,11 @@ impl<'d> Walk<'d> {
         };
         let marks = state.marks();
         if self.off == 0 {
+            let seen = self.strokes.is_some() && (fills || strokes);
+            let seen = seen.then(|| {
+                let marks = &marks[usize::from(!fills)..=usize::from(strokes)];
+                self.strokes_seen(path, marks, state)
+            });
             if self.traced.is_some() && (fills || strokes) && state.letters.is_empty() {
                 let lines = outline(path, &matrix);
                 let marks = marks.map(|mark| state.mix(mark));
@@ -1622,6 +1630,9 @@ impl<'d> Walk<'d> {
                 if let Some(line) = straight(path, &matrix) {
                     self.hatch(line, width, marks[1], state);
                 }
+            }
+            if let (Some(all), Some(Some(new))) = (&mut self.strokes, seen) {
+                all.push(new);
             }
             self.painted();
         }
@@ -1809,6 +1820,7 @@ impl<'d> Walk<'d> {
 
     /// Take away the points of earlier text that a paint covers.
     fn hide(&mut self, paint: &Paint) {
+        self.hide_strokes(paint);
         self.note_runs();
         let mut under: Vec<usize> = Vec::new();
         for (cell, _) in cells(self.page, paint.area) {
@@ -2309,6 +2321,9 @@ impl<'d> Walk<'d> {
         let (Some(dict), Some(content)) = (form.as_dict(), form_content(doc, form, id)) else {
             return;
         };
+        if self.strokes.is_some() && !self.may(content.len()) {
+            return;
+        }
         if let Some(own) = matrix(doc, form) {
             inner.matrix = own.multiply(&inner.matrix);
         }
