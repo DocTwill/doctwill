@@ -27,6 +27,17 @@ pub(super) fn entry(pieces: &[&Piece]) -> bool {
             .1
 }
 
+/// Where the next entry begins in a line that holds those of two columns, side by side.
+pub(super) fn beside(pieces: &[&Piece]) -> Option<usize> {
+    let named = |rest: &[&Piece]| rest[0].text().contains(char::is_alphabetic);
+    let ends = |end: &usize| {
+        let (own, rest) = pieces.split_at(*end);
+        named(rest) && entry(own) && entry(rest)
+    };
+    // Most lines end with a word.
+    entry(pieces).then(|| (1..pieces.len()).find(ends))?
+}
+
 /// The title and the value of a line that is one entry.
 pub(super) fn parts(pieces: &[&Piece]) -> Option<(String, String)> {
     let bits = pieces.iter().flat_map(|p| &p.bits);

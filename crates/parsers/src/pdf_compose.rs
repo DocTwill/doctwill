@@ -237,7 +237,12 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
         let from = out.len();
         let level = r.top() - r.low() < 0.4 * r.em();
         if level {
-            out.push(Line::new(r.cells.iter().flat_map(|c| &c.lines).collect()));
+            let mut pieces: Vec<&Piece> = r.cells.iter().flat_map(|c| &c.lines).collect();
+            while let Some(end) = contents::beside(&pieces) {
+                let rest = pieces.split_off(end);
+                out.push(Line::new(std::mem::replace(&mut pieces, rest)));
+            }
+            out.push(Line::new(pieces));
         } else {
             let mut cells = &r.cells[..];
             // The sign of an item or the number of a section stands beside the first line of its text.
@@ -3057,6 +3062,22 @@ pub(super) mod tests {
         assert_eq!(reading(&page(0), &view.join("\n\n")), Some(9));
         view.swap(7, 8);
         assert_eq!(reading(&page(0), &view.join("\n\n")), None);
+    }
+
+    #[test]
+    fn entries_of_two_columns_share_no_line() {
+        let row = |y: f32, at: usize, second: &str| {
+            [
+                run("The Mill .......... 9", 72., y, 5., at),
+                run(second, 240., y, 5., at + 1),
+            ]
+        };
+        let mut spans = row(700., 0, "The Flood .......... 27").to_vec();
+        let texts = bodies(&spans).1;
+        assert_eq!(texts, ["The Mill .......... 9", "The Flood .......... 27"]);
+        // The second value of a row of amounts has no title.
+        spans = row(700., 0, ".......... 27").to_vec();
+        assert_eq!(bodies(&spans).1.len(), 1);
     }
 
     #[test]
