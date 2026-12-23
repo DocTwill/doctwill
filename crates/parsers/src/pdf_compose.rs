@@ -1498,7 +1498,8 @@ fn compose<'a>(
             first += 1;
             continue;
         }
-        let groups = columns::headed(weave::rows(paint::groups(pieces)));
+        let groups = gaps::beside(paint::groups(pieces), &composer.page);
+        let groups = columns::headed(weave::rows(groups));
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
         }

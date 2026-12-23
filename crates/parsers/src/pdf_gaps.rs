@@ -1,14 +1,15 @@
 //! Contents without leaders: only a gap stands between the title of an entry and the number of its
 //! page. Their rows look like those of a table, and are lines all the same.
-use super::{clean_key, contents, paint};
+use super::{apart::goes_on, clean_key, contents, paint};
 use crate::pdf_sheet::Area;
 use doctwill_pdf::{
     layout::TextSpan,
     pipeline::converters::{brief, depth, number, written},
 };
-use paint::{Bit, Cell, Piece, Row};
+use paint::{Bit, Cell, Group, Piece, Row};
 use std::{
     cell::{Cell as Known, OnceCell},
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     ops::Range,
     sync::LazyLock,
@@ -30,6 +31,10 @@ const LINES: usize = 12;
 /// Places of the same number on a page that are looked at, and words on its line.
 const ALIKE: usize = 8;
 const LEVEL: usize = 512;
+/// The widest gap between a number and the title behind it, in the size of its type.
+const FRONT: f32 = 3.;
+/// One line in so many can be no title.
+const PROSE: usize = 4;
 /// Groups of rows of one page that are compared with all that the page draws.
 const LOOKS: usize = 64;
 
@@ -357,6 +362,161 @@ fn lists(
     }
     page.doubt.set(page.doubt.get() || few);
     None
+}
+
+/// The only field of a row, if it is short.
+fn field(row: &Row) -> String {
+    match &row.cells[..] {
+        [cell] if cell.lines.len() == 1 && cell.length() <= 12 => paint::cell_text(cell),
+        _ => String::new(),
+    }
+}
+
+/// Whether some rows are only the numbers of pages, which the producer has painted as a column of
+/// their own.
+fn column(rows: &[Row], page: &Page) -> bool {
+    let (mut order, mut odd) = (contents::Order::default(), 0);
+    for row in rows {
+        match paged(&field(row)) {
+            Some((part, value)) => order.add(part, value, false),
+            None => odd += 1,
+        }
+        if odd > 1 + rows.len() / ODD {
+            return false;
+        }
+    }
+    page.lists(&order)
+}
+
+/// A line that stands before a column of numbers.
+struct Before {
+    y: f32,
+    x1: f32,
+    /// Its group, its row there, and its place in its field.
+    at: (usize, usize, usize),
+    /// Whether that is the last field of the row.
+    last: bool,
+}
+
+/// Puts such numbers behind the titles on whose baselines they stand.
+pub(super) fn beside<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'a>> {
+    let columns = (0..groups.len()).filter(|&at| column(&groups[at].rows, page));
+    let columns: Vec<usize> = columns.take(COLUMNS).collect();
+    let end = columns.iter().map(|&at| groups[at].x0);
+    let end = end.fold(f32::MIN, f32::max);
+    for at in columns {
+        let (axis, left) = (groups[at].axis, groups[at].x0);
+        // The name of the contents can stand above the numbers.
+        let numbers = groups[at]
+            .rows
+            .iter()
+            .filter(|row| paged(&field(row)).is_some());
+        let numbers: Vec<&Cell> = numbers.map(|row| &row.cells[0]).collect();
+        if numbers.is_empty() {
+            continue;
+        }
+        let least = |all: &mut dyn Iterator<Item = f32>| all.fold(f32::MAX, f32::min);
+        let most = |all: &mut dyn Iterator<Item = f32>| all.fold(f32::MIN, f32::max);
+        let from = least(&mut numbers.iter().map(|c| c.x0));
+        let right = most(&mut numbers.iter().map(|c| c.x1));
+        let low = least(&mut numbers.iter().map(|c| c.low()));
+        let top = most(&mut numbers.iter().map(|c| c.top()));
+        let mut lines: Vec<Before> = Vec::new();
+        // The words that begin right behind the last column, and how many lines stand between the
+        // numbers of this one.
+        let (mut behind, mut within): (Vec<&Piece>, usize) = (Vec::new(), 0);
+        for (g, group) in groups.iter().enumerate() {
+            if group.axis != axis || g == at {
+                continue;
+            }
+            for (r, row) in group.rows.iter().enumerate() {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    let last = c + 1 == row.cells.len();
+                    for (i, l) in cell.lines.iter().enumerate() {
+                        let inside = l.x0 < right && l.x1 > from && low < l.y && l.y < top;
+                        within += usize::from(inside);
+                        if last && left >= end && (-0.3..FRONT).contains(&((l.x0 - right) / l.em)) {
+                            behind.push(l);
+                        }
+                        if l.x1 < left + 0.3 * l.em {
+                            let (y, x1, at) = (l.y, l.x1, (g, r, i));
+                            lines.push(Before { y, x1, at, last });
+                        }
+                    }
+                }
+            }
+        }
+        // Numbers above or below their titles have words between them.
+        if within * PROSE > numbers.len() {
+            continue;
+        }
+        lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let mut taken = HashSet::new();
+        let place = |number: &Row| {
+            let (y, em) = (number.top(), number.em());
+            let from = lines.partition_point(|l| l.y < y - 0.35 * em);
+            let level = lines[from..].iter().take(LOOKS);
+            let level = level.take_while(|l| l.y < y + 0.35 * em);
+            let line = level.max_by(|a, b| a.x1.total_cmp(&b.x1))?;
+            (line.last && taken.insert(line.at)).then_some(line.at)
+        };
+        let rows = &groups[at].rows;
+        let places: Vec<Option<(usize, usize, usize)>> = rows.iter().map(place).collect();
+        let lost = places.iter().filter(|p| p.is_none()).count();
+        if lost > 1 + places.len() / ODD {
+            continue;
+        }
+        // Lines of a text have no numbers. Those in front of their titles belong to these.
+        let text = |&(g, r, i): &(usize, usize, usize)| {
+            let line = groups[g].rows[r]
+                .cells
+                .last()
+                .map(|cell| cell.lines[i].text());
+            line.is_some_and(|line| goes_on(&line))
+        };
+        let texts = places.iter().flatten().filter(|at| text(at)).count();
+        let ahead = numbers.iter().filter_map(|c| {
+            let level = |l: &&&Piece| (l.y - c.top()).abs() < 0.35 * c.em();
+            behind.iter().find(level)
+        });
+        let titles = ahead.filter(|title| !goes_on(&title.text())).count();
+        if texts > 1 && texts * PROSE > places.len() || titles * 2 >= numbers.len() {
+            continue;
+        }
+        let rows = std::mem::take(&mut groups[at].rows);
+        let (mut found, mut own) = (Vec::new(), Vec::new());
+        for (number, place) in rows.into_iter().zip(places) {
+            match place {
+                Some(place) => found.push((place, number)),
+                None => own.push(number),
+            }
+        }
+        groups[at].rows = own;
+        // From the last one on, so that the places of the others stay.
+        found.sort_by_key(|(place, _)| Reverse(*place));
+        for ((g, r, line), number) in found {
+            let group = &mut groups[g];
+            group.x1 = number.cells.iter().map(|c| c.x1).fold(group.x1, f32::max);
+            let row = &mut group.rows[r];
+            // The lines of one field can be entries as well.
+            let below = match row.cells.last_mut() {
+                Some(cell) if line > 0 => cell.lines.split_off(line),
+                _ => Vec::new(),
+            };
+            if below.is_empty() {
+                row.cells.extend(number.cells);
+                continue;
+            }
+            if let Some(cell) = row.cells.pop() {
+                row.cells.push(Cell::of(cell.lines));
+            }
+            let mut cells = vec![Cell::of(below)];
+            cells.extend(number.cells);
+            group.rows.insert(r + 1, Row { cells });
+        }
+    }
+    groups.retain(|group| !group.rows.is_empty());
+    groups
 }
 
 /// An entry: the lines of its title, and the number of its page if it has one.

@@ -303,6 +303,50 @@ def test_titles_below_each_other_that_lead_to_no_number_stay_apart(tmp_path):
     assert found[1:] == [entries[0], *below, *entries[1:]]
 
 
+@pytest.mark.parametrize("name", ["Contents", "Contents 2015", None])
+def test_numbers_painted_as_a_column_of_their_own_go_behind_their_titles(tmp_path, name):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    if name:
+        canvas.drawString(LEFT, 760, name)
+    # Two lines for each title: only the first one has a number beside it.
+    authors = [f"by the Miller of {title}" for title in reversed(TITLES)]
+    for i, (title, author) in enumerate(zip(TITLES, authors)):
+        canvas.drawString(LEFT, 730 - 36 * i, title)
+        canvas.drawString(LEFT, 717 - 36 * i, author)
+    for i, page in enumerate(PAGES):
+        canvas.drawRightString(RIGHT, 730 - 36 * i, str(page))
+    for _ in range(40):
+        canvas.showPage()
+    canvas.save()
+    whole = [f"{title} {author}" for title, author in zip(TITLES, authors)]
+    want = [name] * bool(name) + lines(whole, PAGES)
+    assert blocks(doctwill.load(tmp_path / "a.pdf")) == want
+
+
+def test_such_numbers_stand_beside_the_lines_of_a_field_too(tmp_path):
+    """The parts of a book with their numbers, and below each of them the titles in the same field."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawString(LEFT + 40, 760, "Contents")
+    want, places, y = [], [], 730
+    for i, part in enumerate(["Letters", "Laws", "Building", "Trade"]):
+        canvas.drawString(LEFT, y, f"{i + 1})")
+        titles = [part, *(f"- {title}" for title in TITLES[2 * i : 2 * i + 2])]
+        for j, title in enumerate(titles):
+            canvas.drawString(LEFT + 30, y, title)
+            places.append((y, 4 + 5 * i + j))
+            want.append(f"{i + 1}) {title}\t{4 + 5 * i}" if j == 0 else f"{title}\t{4 + 5 * i + j}")
+            y -= 14
+        y -= 14
+    canvas.drawRightString(RIGHT, 745, "Page")
+    for y, number in places:
+        canvas.drawRightString(RIGHT, y, str(number))
+    canvas.save()
+    found = [line for line in doctwill.load(tmp_path / "a.pdf").content.splitlines() if "\t" in line]
+    assert found == want
+
+
 def together(titles, numbers):
     """Entries that one tag holds: a tab before each number, and the next line below."""
     width = RIGHT - LEFT
@@ -388,3 +432,60 @@ def test_a_number_above_its_title_is_none_of_the_title_before_it(tmp_path):
     canvas.save()
     found = blocks(doctwill.load(tmp_path / "a.pdf"))
     assert found == ["# Contents", *(x for title, page in zip(TITLES[:6], PAGES) for x in (f"**{page}**", title))]
+
+
+@pytest.mark.parametrize("numbers_first", [False, True])
+def test_numbers_below_their_titles_are_none_of_the_column_before(tmp_path, numbers_first):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 16)
+    canvas.drawString(LEFT, 740, "Contents")
+    canvas.setFont(FONT, 9)
+    known = dict(zip([*TITLES, "The Dam", "The Brook"], (6, 9, 10, 11, 12, 14, 17, 18, 20, 22, 25, 27)))
+    titles, numbers = [], []
+    for i, (title, page) in enumerate(known.items()):
+        # Each column begins half a step lower, so its numbers stand on the lines of other titles.
+        x, y = LEFT + 170 * (i // 4), 700 - 22 * (i % 4) - 11 * (i // 4)
+        titles.append((x, y, title))
+        numbers.append((x, y - 11, str(page)))
+    for part in (numbers, titles) if numbers_first else (titles, numbers):
+        for place in part:
+            canvas.drawString(*place)
+    for _ in range(30):
+        canvas.showPage()
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content
+    lines = [line.split("\t") for line in text.splitlines()]
+    assert not [line for line in lines if len(line) > 1 and str(known.get(line[0])) != line[1]]
+    assert all(title in text for title in known)
+
+
+@pytest.mark.parametrize("numbers_first", [False, True])
+def test_numbers_in_front_of_titles_are_none_of_a_text_beside_them(tmp_path, numbers_first):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    text = [
+        "The mill stands where the",
+        "river leaves the forest and",
+        "turns a wheel of oak that",
+        "was built by the father of",
+        "the miller. In dry summers",
+        "it stands still for weeks.",
+    ]
+    canvas.setFont("Times-Bold", 14)
+    canvas.drawString(270, 740, "Contents")
+    canvas.setFont(FONT, 11)
+
+    def numbers():
+        for i, page in enumerate(PAGES[:6]):
+            canvas.drawRightString(290, 700 - 12 * i, str(page))
+
+    if numbers_first:
+        numbers()
+    for x, lines in ((300, TITLES[:6]), (72, text)):
+        for i, line in enumerate(lines):
+            canvas.drawString(x, 700 - 12 * i, line)
+    if not numbers_first:
+        numbers()
+    canvas.save()
+    content = doctwill.load(tmp_path / "a.pdf").content
+    assert " ".join(text) in content
+    assert "\t" not in content
