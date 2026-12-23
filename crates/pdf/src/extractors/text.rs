@@ -4030,6 +4030,9 @@ struct Inside {
     artifact_type: Option<usize>,
 }
 
+/// How many marks are followed into each other. Text deeper than that counts to the last one that is.
+const OPEN_MARKS: usize = 10_000;
+
 /// A form can paint using the font already selected by its caller. Retain
 /// the allocation identity without keeping an unused font program alive.
 #[derive(Debug, Clone)]
@@ -4207,6 +4210,8 @@ pub struct TextExtractor<'doc> {
     /// Tracks nested marked content tags to enable artifact filtering.
     /// When content is marked as `/Artifact`, it should be excluded from text extraction.
     marked_content_stack: Vec<MarkedContentContext>,
+    /// How many marks are open above [`OPEN_MARKS`].
+    deeper_marks: usize,
     /// True once a `/ReversedChars` marked-content sequence (ISO 32000-1
     /// §14.8.2.3.3) has been seen on this page. Such producers draw RTL glyphs
     /// individually with explicit positioning and mark real word boundaries with
@@ -4392,6 +4397,7 @@ impl<'doc> TextExtractor<'doc> {
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
+            deeper_marks: 0,
             saw_reversed_chars: false,
             reversed_chars_runs: HashSet::new(),
             inside_artifact: false, // Track artifact state
@@ -5546,10 +5552,11 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// Every such filter is evaluated against interpreted state that the
     /// text-only parser's >256 KB prescan route does not deliver: it keeps
-    /// only `BT..ET`/`Do` regions and discards everything between them.
+    /// only `BT..ET`/`Do` regions and the marks that are open there, and
+    /// discards everything else between them.
     /// Ink filtering needs the colour operators (`cs`, `rg`, `g`, `k`); layer
-    /// exclusion needs the `BDC`/`EMC` pairs that carry optional-content
-    /// membership. Both must therefore take the full parser.
+    /// exclusion must hold for a damaged stream too, whose `BDC`/`EMC` pairs
+    /// two scans may count differently. Both therefore take the full parser.
     ///
     /// This is one predicate rather than a condition per filter because the
     /// list had already been forgotten once: the gate tested inks alone, so
@@ -10020,6 +10027,10 @@ impl<'doc> TextExtractor<'doc> {
                 // order, tree-scope ActualText suppression,
                 // table-cell membership).
                 self.flush_tj_span_buffer()?;
+                if self.marked_content_stack.len() >= OPEN_MARKS {
+                    self.deeper_marks += 1;
+                    return Ok(());
+                }
                 if tag == "ReversedChars" {
                     self.saw_reversed_chars = true;
                 }
@@ -10047,6 +10058,10 @@ impl<'doc> TextExtractor<'doc> {
                 // See `BeginMarkedContent` for the rationale; same
                 // reasoning applies to BDC.
                 self.flush_tj_span_buffer()?;
+                if self.marked_content_stack.len() >= OPEN_MARKS {
+                    self.deeper_marks += 1;
+                    return Ok(());
+                }
                 // BDC can have properties including MCID, artifact indicators, ActualText, and expansion
                 // Properties can be an inline dictionary or a name referencing /Properties resource
                 let mut actual_text = None;
@@ -10141,6 +10156,10 @@ impl<'doc> TextExtractor<'doc> {
                 // attribute to its enclosing scope. Blanking
                 // `current_mcid` here would orphan that `Tj`'s span
                 // (MAJOR-1 regression #...).
+                if self.deeper_marks > 0 {
+                    self.deeper_marks -= 1;
+                    return Ok(());
+                }
                 if !self.marked_content_stack.is_empty() {
                     self.marked_content_stack.pop();
                     self.update_artifact_state();
