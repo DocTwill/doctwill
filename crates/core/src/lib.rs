@@ -9,6 +9,8 @@ pub mod emphasis;
 pub mod marks;
 mod names;
 #[doc(hidden)]
+pub mod parts;
+#[doc(hidden)]
 pub mod plain;
 mod quiet;
 #[doc(hidden)]
