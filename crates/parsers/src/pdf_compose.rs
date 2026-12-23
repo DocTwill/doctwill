@@ -3313,12 +3313,19 @@ fn weigh(
         let better = turned::better(&parts, &before, &page);
         let text = (better.as_ref())
             .and_then(|order| turned::reordered(view, &parts, &order.places, evidence.body));
-        if let Some(text) = text.filter(|text| text != view) {
+        let text = text.filter(|text| text != view);
+        // Items that count up tell the order better than any place.
+        let against = better.is_some()
+            && match &text {
+                Some(text) => turned::tears_items(view, text),
+                None => turned::tears_items(view, &text_of(&parts)),
+            };
+        if let Some(text) = text.filter(|_| !against) {
             let titled = titles_first(&text, &parts);
             return tables(parts, titled.or(Some(text)));
         }
         // The view cannot be brought into that order: the page as it was painted has it, if nothing else is worse.
-        let painted = better.is_some_and(|order| order.painted);
+        let painted = better.is_some_and(|order| order.painted) && !against;
         if !painted || turned::shattered(&parts, &before) || !whole() {
             let titled = titles_first(view, &parts);
             return tables(parts, titled);

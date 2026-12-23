@@ -922,6 +922,41 @@ fn falls(text: &str) -> usize {
     falls.count()
 }
 
+/// The items of a text that begin a line, and how many of them have the next number or letter after the one
+/// before them, as "(b)" behind "(a)".
+fn items(text: &str) -> (usize, usize) {
+    /// The kind of an item, digits or letters and the signs around them, and its place in the count.
+    fn item(line: &str) -> Option<((bool, bool, char), u32)> {
+        let line = line.trim_start_matches(['#', '*', '-', ' ']);
+        let (open, line) = match line.strip_prefix('(') {
+            Some(line) => (true, line),
+            None => (false, line),
+        };
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let letter = line.chars().next().filter(char::is_ascii_lowercase);
+        let (number, rest) = match (digits, letter) {
+            (1..=3, _) => (line[..digits].parse().ok()?, &line[digits..]),
+            (0, Some(letter)) => (u32::from(letter), &line[1..]),
+            _ => return None,
+        };
+        let close = rest.chars().next().filter(|c| ".)".contains(*c))?;
+        let ends = !rest[1..].starts_with(char::is_alphanumeric);
+        ends.then_some(((digits == 0, open, close), number))
+    }
+    let items: Vec<_> = text.lines().filter_map(item).collect();
+    let next = items
+        .windows(2)
+        .filter(|two| two[0].0 == two[1].0 && two[1].1 == two[0].1 + 1);
+    (items.len(), next.count())
+}
+
+/// Whether another reading of a page has the items of its view, but fewer of them behind the one before:
+/// it goes from one side to the other between two texts that count alike, as those in two languages do.
+pub(super) fn tears_items(view: &str, other: &str) -> bool {
+    let ((all, follow), (found, still)) = (items(view), items(other));
+    still < follow && found * 10 >= all * 9
+}
+
 /// Whether the numbers of the items count up by one all over a page as it was painted, but not in its view,
 /// which has the same ones: the steps of a manual, beside each other below their pictures.
 fn counts_up(painted: &str, view: &str) -> bool {
@@ -1495,6 +1530,27 @@ mod tests {
                     goes_on: true
                 }
             ]
+        );
+        // The notes of a report in two languages, which have the same numbers.
+        let notes = |order: &[&str]| {
+            let lines = order
+                .iter()
+                .map(|sign| format!("{sign} The shares are held by a firm"));
+            lines.collect::<Vec<_>>().join("\n\n")
+        };
+        let one = ["4.", "(a)", "(b)", "(c)", "5.", "6."];
+        let view = notes(&[one, one].concat());
+        assert_eq!(items(&view), (12, 6));
+        let rows: Vec<&str> = one.iter().flat_map(|sign| [*sign, *sign]).collect();
+        assert_eq!(items(&notes(&rows)), (12, 3));
+        assert!(tears_items(&view, &notes(&rows)));
+        assert!(!tears_items(&notes(&rows), &view) && !tears_items(&view, &view));
+        // The numbers of the lines stand before the items there, and hide them.
+        let lines = view.replace("4.", "540 4.").replace('(', "541 (");
+        assert!(!tears_items(&view, &lines));
+        assert_eq!(
+            items("3.5 metres\n\ne.g. this\n\n1999. A year\n\n- b) two"),
+            (1, 0)
         );
         // The steps of a manual below their pictures, two in each row.
         let steps = |order: [u16; 4]| {
