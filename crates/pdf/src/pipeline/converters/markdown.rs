@@ -1268,6 +1268,7 @@ impl MarkdownOutputConverter {
         body: f32,
         own: impl Fn(&str, &TextSpan) -> bool,
         in_row: impl Fn(usize) -> bool,
+        labelled: impl Fn(usize) -> bool,
     ) -> Option<u8> {
         let span = &spans[at].span;
         let (run, line) = match sections::beside(spans, at) {
@@ -1283,10 +1284,12 @@ impl MarkdownOutputConverter {
             None => (span, Cow::Borrowed(span.text.as_str())),
         };
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
-            // Bold words before others in the letters of the text are a label, and so is the number
-            // of an article: the first page of a law can have most of its letters in small print.
-            let label =
-                |words: &TextSpan| own(&words.text, words) || lists::bold_article(spans, at);
+            // Bold words before others in the letters of the text are a label if that text runs on, and so
+            // is the number of an article: the first page of a law can have most of its letters in small
+            // print.
+            let label = |words: &TextSpan| {
+                own(&words.text, words) && labelled(at) || lists::bold_article(spans, at)
+            };
             if lists::beside_bold(spans, at).is_some_and(label) {
                 return None;
             }
@@ -1678,6 +1681,11 @@ impl MarkdownOutputConverter {
             let rows = bold_rows.get_or_init(|| sections::bold_rows(&sorted));
             rows.contains(&run)
         };
+        let labels = std::cell::OnceCell::new();
+        let labelled = |run: usize| {
+            let labels = labels.get_or_init(|| sections::labels(&sorted));
+            labels.contains(&run)
+        };
 
         for (idx, span) in sorted.iter().enumerate() {
             // The first run of a line can be left out below.
@@ -2063,7 +2071,7 @@ impl MarkdownOutputConverter {
                 Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
-                    self.printed_level(&sorted, idx, base_font_size, own, in_row)
+                    self.printed_level(&sorted, idx, base_font_size, own, in_row, labelled)
                 }
                 _ => None,
             };

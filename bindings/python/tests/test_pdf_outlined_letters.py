@@ -163,3 +163,11 @@ def test_a_bold_line_above_the_text_stays_a_heading(tmp_path):
         tmp_path, b"BT 72 700 Td 16 TL /B 13 Tf (Article 5) Tj ( The harbour) Tj /F 13 Tf %s ET" % lines
     )
     assert "# Article 5 The harbour\n" in content
+
+
+@pytest.mark.parametrize("bold", [b"/B 13 Tf", b"/F 13 Tf 2 Tr 0.37 w"], ids=["font", "outline"])
+def test_a_title_in_two_weights_stays_a_heading(tmp_path, bold):
+    """It has no text behind it that goes on, no stop and no colon."""
+    title = b"BT 72 700 Td 16 TL %s (Harbour rules) Tj 0 Tr /F 13 Tf ( for all boats) Tj T* " % bold
+    lines = b" ".join(b"T* (%s) Tj" % line.strip().encode() for line in CLAUSE * 3)
+    assert "# Harbour rules for all boats\n" in page(tmp_path, title + lines + b" ET")
