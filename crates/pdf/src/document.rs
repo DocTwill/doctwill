@@ -14647,10 +14647,57 @@ impl PdfDocument {
     fn sidebar_body_reading_order(
         spans: &[crate::layout::TextSpan],
     ) -> Option<Vec<crate::layout::TextSpan>> {
-        use crate::utils::safe_float_cmp;
         if spans.len() < 30 {
             return None;
         }
+        Self::sidebar_beside(spans, Some(&mut None))
+    }
+
+    /// The order of the first page of a paper that has its side column beside the abstract alone, and the
+    /// text below them in columns. A white band over the whole width parts the two. What stands above it
+    /// is read as a page of its own, with the side column last, and the text behind it. None for every
+    /// other page.
+    fn beside_abstract(spans: &[crate::layout::TextSpan]) -> Option<Vec<crate::layout::TextSpan>> {
+        if spans.len() < 30 {
+            return None;
+        }
+        // The place of the first line of a further column.
+        let mut text = None;
+        if Self::sidebar_beside(spans, Some(&mut text)).is_some() {
+            return None;
+        }
+        let y = text?;
+        let mut rows: Vec<(f32, f32)> = (spans.iter())
+            .filter(|s| s.rotation_degrees == 0.0 && !s.text.trim().is_empty())
+            .map(|s| (s.bbox.y, s.font_size))
+            .collect();
+        rows.sort_by(|a, b| crate::utils::safe_float_cmp(a.1, b.1));
+        let em = rows.get(rows.len() / 2)?.1;
+        rows.sort_by(|a, b| crate::utils::safe_float_cmp(b.0, a.0));
+        // The first column can begin with a title above that line. From there on up to the band one line
+        // follows the other.
+        let line = rows.iter().position(|row| row.0 <= y)?;
+        let apart = |at: &usize| rows[at - 1].0 - rows[*at].0 > 2.0 * em;
+        let first = (1..=line).rev().find(apart)?;
+        let band = (rows[first - 1].0 + rows[first].0) / 2.0;
+        let above = |s: &&crate::layout::TextSpan| s.rotation_degrees == 0.0 && s.bbox.y > band;
+        let upper: Vec<_> = spans.iter().filter(above).cloned().collect();
+        let mut out = Self::sidebar_beside(&upper, None)?;
+        let mut lower: Vec<_> = spans.iter().filter(|s| !above(s)).cloned().collect();
+        if !Self::reorder_two_column_prose(&mut lower) {
+            lower = Self::in_columns(lower)?;
+        }
+        out.extend(lower);
+        Some(out)
+    }
+
+    /// The order of a page with a side column. `text` becomes the place of the first line of a further
+    /// column, if the page has one. Without it these are the runs above the columns of the text.
+    fn sidebar_beside(
+        spans: &[crate::layout::TextSpan],
+        text: Option<&mut Option<f32>>,
+    ) -> Option<Vec<crate::layout::TextSpan>> {
+        use crate::utils::safe_float_cmp;
         // Text that runs up the page, as on a strip at its edge, says nothing about
         // its columns.
         let upright = || spans.iter().filter(|s| s.rotation_degrees == 0.0);
@@ -14666,21 +14713,31 @@ impl PdfDocument {
 
         // Cluster spans into baseline lines (top→bottom). The baseline and not the
         // upper edge, which is lower for the small number behind a name.
+        let in_lines = |mut order: Vec<usize>| {
+            order.sort_by(|&a, &b| {
+                safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y)
+                    .then_with(|| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()))
+            });
+            let mut lines: Vec<Vec<usize>> = Vec::new();
+            for &i in &order {
+                let s = &spans[i];
+                let h = s.bbox.height.abs().max(1.0);
+                // Two runs on one baseline are on one line, however small the second one is.
+                let below = |at: usize| spans[at].bbox.y - s.bbox.y;
+                match lines.last_mut() {
+                    Some(line)
+                        if below(line[0]) <= h * 0.6 || below(line[line.len() - 1]) <= 0.05 =>
+                    {
+                        line.push(i)
+                    }
+                    _ => lines.push(vec![i]),
+                }
+            }
+            lines
+        };
         let mut order: Vec<usize> = (0..spans.len()).collect();
         order.retain(|&i| spans[i].rotation_degrees == 0.0);
-        order.sort_by(|&a, &b| {
-            safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y)
-                .then_with(|| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()))
-        });
-        let mut lines: Vec<Vec<usize>> = Vec::new();
-        for &i in &order {
-            let s = &spans[i];
-            let h = s.bbox.height.abs().max(1.0);
-            match lines.last_mut() {
-                Some(line) if spans[line[0]].bbox.y - s.bbox.y <= h * 0.6 => line.push(i),
-                _ => lines.push(vec![i]),
-            }
-        }
+        let lines = in_lines(order);
         if lines.len() < 12 {
             return None;
         }
@@ -14722,11 +14779,30 @@ impl PdfDocument {
             (runs, parts)
         };
 
+        const BIN: f32 = 5.0;
+        // The first line of a column. A line above it can begin near its edge by chance, but none of
+        // the next two begins at the same place then.
+        let first = |rows: &[Vec<Part>], edge: f32| {
+            let near = edge - 1.0..=edge + BIN + 1.0;
+            let begins = |row: &Vec<Part>| row.iter().map(|p| p.left).find(|x| near.contains(x));
+            let starts = (rows.iter().enumerate()).filter_map(|(at, row)| Some((at, begins(row)?)));
+            let starts: Vec<(usize, f32)> = starts.collect();
+            let goes_on = |&at: &usize| {
+                let same = |next: &(usize, f32)| (next.1 - starts[at].1).abs() <= 2.0;
+                starts[at + 1..].iter().take(2).any(same)
+            };
+            let found = (0..starts.len()).find(goes_on);
+            found.map(|at| starts[at].0)
+        };
+        let height_of = |edge: f32| {
+            let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 0.75).1).collect();
+            first(&rows, edge).map(|at| spans[lines[at][0]].bbox.y)
+        };
+
         // Find the body-column left edge: the most common start of a part that sits
         // well right of the page left margin (excludes the sidebar/title cluster
         // anchored at x_min). A start with a part left of it counts twice: below the
         // side column the text can begin further left. The gutter is just left of it.
-        const BIN: f32 = 5.0;
         let nbins = ((width / BIN).ceil() as usize).clamp(1, 4096);
         let mut hist = vec![(0usize, 0usize); nbins];
         for line in &lines {
@@ -14745,6 +14821,9 @@ impl PdfDocument {
         // Gutter must be left-of-centre (a narrow sidebar, not a centred 2-col).
         let gutter = body_left - width * 0.02;
         if !(gutter > x_min + width * 0.12 && gutter < x_min + width * 0.45) {
+            if let Some(text) = text.filter(|_| gutter >= x_min + width * 0.45) {
+                *text = height_of(body_left);
+            }
             return None;
         }
         // The edge of its next column, if the body has columns of its own.
@@ -14755,14 +14834,17 @@ impl PdfDocument {
         let later = later.max_by_key(|(_, bin)| bin.1);
         let next = later.filter(|(_, bin)| bin.1 * 4 > weight);
         let next = next.map(|(at, _)| x_min + at as f32 * BIN);
+        let above_columns = text.is_none();
+        let next = text.and_then(|text| {
+            *text = next.and_then(height_of);
+            next
+        });
 
         // The lines above a column: those above the first one that begins at its edge,
         // and the last of them that goes on into it with no more space than between words.
         let head = |rows: &[Vec<Part>], edge: f32| {
-            let begins = |part: &Part| (edge - 1.0..=edge + BIN + 1.0).contains(&part.left);
             let across = |part: &Part| part.left < edge - width * 0.02 && part.right > edge;
-            let above = rows.iter().position(|row| row.iter().any(begins));
-            let above = above.unwrap_or(rows.len());
+            let above = first(rows, edge).unwrap_or(rows.len());
             let last = rows[..above].iter().rposition(|row| row.iter().any(across));
             (above, last.map_or(0, |last| last + 1))
         };
@@ -14772,6 +14854,11 @@ impl PdfDocument {
         // the last line of its paragraph, below it.
         let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 1.3).1).collect();
         let (above, mut title) = head(&rows, body_left);
+        // Beside an abstract alone the column has only what stands beside the abstract and the title. The
+        // name of the journal above them comes first.
+        if above_columns {
+            title = above;
+        }
         let goes_on = |at: usize| {
             let first = |at: usize| rows[at].first();
             let step = spans[lines[at - 1][0]].bbox.y - spans[lines[at][0]].bbox.y;
@@ -14907,7 +14994,17 @@ impl PdfDocument {
             let above: std::collections::HashSet<usize> = lines.copied().collect();
             (band, below) = band.into_iter().partition(|i| above.contains(i));
         }
-        let mut out = in_rows(band);
+        let mut out = if above_columns {
+            // The mark of an author can stand high behind a picture, and the title can have more runs
+            // than the names: a row of its own would take the names behind it.
+            let mut lines = in_lines(band);
+            let left = |i: usize| spans[i].bbox.left();
+            (lines.iter_mut())
+                .for_each(|line| line.sort_by(|&a, &b| safe_float_cmp(left(a), left(b))));
+            lines.iter().flatten().map(|&i| spans[i].clone()).collect()
+        } else {
+            in_rows(band)
+        };
         out.extend(Self::in_columns(
             below.iter().map(|&i| spans[i].clone()).collect(),
         )?);
@@ -19304,15 +19401,21 @@ impl PdfDocument {
         self.to_markdown_inner(page_index, &options, spans, Some(Vec::new()), false)
     }
 
+    /// Whether the `spans` of a page stand in three or more columns.
+    pub fn has_columns(spans: &[TextSpan]) -> bool {
+        Self::many_column_gutters(spans).is_some()
+    }
+
     /// The same for a page whose `spans` stand in three or more columns, read
-    /// one after the other. None for every other page.
+    /// one after the other, or for a first page with its side column beside the
+    /// abstract alone. None for every other page.
     pub fn columns_markdown(
         &self,
         page_index: usize,
         options: &crate::converters::ConversionOptions,
         spans: &[TextSpan],
     ) -> Result<Option<String>> {
-        if Self::many_column_gutters(spans).is_none() {
+        if !Self::has_columns(spans) && Self::beside_abstract(spans).is_none() {
             return Ok(None);
         }
         let _sink = self.sink_scope();
@@ -19389,6 +19492,12 @@ impl PdfDocument {
         let gutter = many_columns.then(|| Self::many_column_gutters(&spans));
         let prose_reordered = if let Some(gutter) = gutter.flatten() {
             Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter));
+            true
+        } else if let Some(ordered) = many_columns
+            .then(|| Self::beside_abstract(&spans))
+            .flatten()
+        {
+            spans = ordered;
             true
         } else {
             Self::reorder_two_column_prose(&mut spans)

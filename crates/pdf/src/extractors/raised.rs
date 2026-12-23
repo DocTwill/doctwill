@@ -1294,9 +1294,18 @@ mod tests {
             span.font_size = if i.is_multiple_of(2) { 10.0 } else { 7.0 };
             span
         };
-        let spans: Vec<TextSpan> = (0..MAX_RUNS).map(many).collect();
-        let start = std::time::Instant::now();
-        find(&spans, &HashMap::new());
-        assert!(start.elapsed().as_secs() < 5);
+        // One page against four with a quarter of its runs: a look at all runs for each run would take
+        // four times as long. The shortest of three says least about what else the machine does.
+        let time = |runs: usize, pages: usize| {
+            let spans: Vec<TextSpan> = (0..runs).map(many).collect();
+            let once = |_| {
+                let start = std::time::Instant::now();
+                (0..pages).for_each(|_| drop(find(&spans, &HashMap::new())));
+                start.elapsed()
+            };
+            (0..3).map(once).min().unwrap()
+        };
+        let (one, four) = (time(MAX_RUNS, 1), time(MAX_RUNS / 4, 4));
+        assert!(one < 2 * four, "{one:?} for one page, {four:?} for four");
     }
 }
