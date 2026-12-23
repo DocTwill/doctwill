@@ -125,7 +125,8 @@ def named(path, words, table=None):
     and its number there; the table of the font, if it has one, says something for each number."""
     signs = sorted({w for w in words if isinstance(w, tuple)}, key=lambda sign: sign[1])
     differences = b" ".join(b"%d/%s" % (code, name.encode()) for name, code in signs)
-    pairs = b"".join(b"<%02X> <%04X>\n" % (code, ord((table or chr)(code))) for _, code in signs)
+    shown = {code: (table or chr)(code).encode("utf-16-be").hex().encode() for _, code in signs}
+    pairs = b"".join(b"<%02X> <%s>\n" % pair for pair in shown.items())
     cmap = b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
     cmap += b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(signs), pairs)
     line, x = b"", 72
@@ -183,6 +184,15 @@ def test_a_table_that_was_written_from_the_numbers_of_the_glyphs(tmp_path):
     # A sign or a letter that looks like the one of the name is what the file means.
     words = ["a ", ("minus", 0), " b ", ("bardbl", 107), " c"]
     assert "a - b ∥ c" in named(tmp_path, words, lambda code: {0: "-", 107: "∥"}[code])
+
+
+def test_letters_that_are_joined_are_read_by_the_name_of_their_glyph(tmp_path):
+    words = ["the e", ("ff", 11), "ect of a ", ("fi", 12), "eld at ", ("T_h", 13), "e o", ("ffi", 14)]
+    wrong = {11: "↵", 12: "f", 13: "5", 14: "\xa0"}
+    assert "the effect of a field at The office" in named(tmp_path, [*words, "ce"], wrong.get)
+    # The same letters in another form are what the file means.
+    words = ["a ", ("fi", 12), "eld at the o", ("ffi", 14), "ce"]
+    assert "a field at the oFFIce" in named(tmp_path, words, {12: "ﬁ", 14: "FFI"}.get)
 
 
 def test_a_transpose_stands_raised(tmp_path):
