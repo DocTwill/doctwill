@@ -5,6 +5,7 @@ mod table;
 mod text;
 mod unstyled;
 use super::Plan;
+use crate::office::fields;
 use crate::services::Session;
 use above::Head;
 use doctwill_core::{
@@ -18,6 +19,8 @@ use unstyled::{Lines, Pieces, Shown};
 
 /// Groups inside of each other. Word writes about twenty.
 const MAX_DEPTH: usize = 10_000;
+/// How deep fields can lie in the code of a button or an equation that shows their results.
+const MAX_INNER: usize = 8;
 /// Tables inside of each other, the same limit as for other markup.
 const MAX_TABLES: usize = 24;
 /// Entries of the table of colors. Word writes a few dozen.
@@ -236,6 +239,15 @@ impl ShapeProps {
 #[derive(Default)]
 struct Field {
     instruction: String,
+    /// Its code without what is hidden and with what the fields in it show, and where the first of them
+    /// stands.
+    code: String,
+    inner: Option<usize>,
+    /// The same of its result, for a field in the code of another one.
+    result: Option<String>,
+    /// How deep the fields lie whose results are in these texts.
+    depth: usize,
+    veiled: bool,
     place: Place,
     shown: bool,
     /// The state of a check box or the chosen entry of a list.
@@ -1104,6 +1116,15 @@ impl Reader<'_> {
             Place::Instruction => {
                 if let Some(field) = self.fields.last_mut() {
                     field.instruction.push_str(text);
+                    if look.hidden || look.deleted {
+                        field.veiled |= !text.trim().is_empty();
+                    } else {
+                        field
+                            .result
+                            .as_mut()
+                            .unwrap_or(&mut field.code)
+                            .push_str(text);
+                    }
                 }
             }
             Place::Form => {
@@ -1837,6 +1858,12 @@ impl Reader<'_> {
             }
             "field" => {
                 self.state.end = End::Field;
+                if place == Place::Instruction
+                    && let Some(outer) = self.fields.last_mut()
+                    && outer.result.is_none()
+                {
+                    outer.inner.get_or_insert(outer.code.len());
+                }
                 self.fields.push(Field {
                     place,
                     ..Field::default()
@@ -1865,6 +1892,8 @@ impl Reader<'_> {
                         Some(links.len() - 1)
                     });
                     self.state.look.link = link.or(self.state.look.link);
+                } else {
+                    field.result.get_or_insert_default();
                 }
                 field.place
             }
@@ -2096,6 +2125,31 @@ impl Reader<'_> {
                     }
                     _ => String::new(),
                 }
+            }
+            _ if !field.shown => {
+                // The text of buttons and equations stands in their code.
+                let shown = match (field.result, field.inner) {
+                    (Some(result), _) if !result.trim().is_empty() => Some(result),
+                    (_, Some(inner)) => fields::format_outer_field(&field.code, inner),
+                    _ => fields::format_visible_field(&field.code, true),
+                };
+                if field.place == Place::Instruction {
+                    // It is part of the text of a button or an equation around this one.
+                    if let Some(outer) = self.fields.last_mut() {
+                        outer.veiled |= field.veiled;
+                        outer.depth = outer.depth.max(field.depth + 1);
+                        if let Some(shown) = shown.filter(|_| field.depth < MAX_INNER) {
+                            let into = outer.result.as_mut().unwrap_or(&mut outer.code);
+                            into.push_str(&shown);
+                        }
+                    }
+                    return;
+                }
+                let Some(shown) = shown else {
+                    return;
+                };
+                self.hidden += usize::from(field.veiled);
+                shown
             }
             _ => return,
         };

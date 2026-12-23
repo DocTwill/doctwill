@@ -811,6 +811,27 @@ def test_text_boxes_of_the_headers_of_a_word_97_file(tmp_path):
     assert not doc.warnings
 
 
+def test_a_text_of_two_boxes_of_the_headers_of_a_word_97_file(tmp_path):
+    """LibreOffice writes the header a second time for the first page, also where that is not in use, and gives the box
+    in it the text of the box in the first one."""
+    both = {}
+
+    def once(number, text):
+        # The shape in the header of the first page has a text of its own here. It gets that of the other box.
+        return shape(number, both.setdefault("text", text))
+
+    path = tmp_path / "headers.doc"
+    header = [("SEEN 1", b""), box("SEEN 2", record=once)]
+    path.write_bytes(boxed([("SEEN 3.\r", b"")], header, [("LEAK", b""), box("LEAK", record=once)]))
+    doc = checked(path, ["SEEN 1", "SEEN 2", "SEEN 3"])
+    assert not doc.warnings
+    # A box that Word hides keeps the text out, also where another one has it.
+    both.clear()
+    header = [("SEEN 1", b""), box("LEAK", record=once), box("LEAK", record=lambda n, t: shape(n, 1, HIDE))]
+    path.write_bytes(boxed([("SEEN 3.\r", b"")], header, [("LEAK", b""), box("LEAK", record=once)]))
+    checked(path, ["SEEN 1", "SEEN 3"], 2)
+
+
 def damaged(file, pair, *values):
     """The file with other values where the file information block names a part of the table stream."""
     at = file.index(struct.pack("<HH", 0xA5EC, 0x00C1)) + pair
