@@ -28,6 +28,7 @@ mod glyph_likeness;
 mod glyph_order;
 pub(crate) mod ink;
 pub(crate) mod known_texts;
+mod letter_size;
 mod outline_edges;
 mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
@@ -41,6 +42,7 @@ mod shown_glyphs;
 mod strokes;
 pub mod symbol_fonts;
 mod tex;
+pub(crate) mod torn_text;
 /// TrueType font CMap parsing for glyph-to-character mapping.
 pub mod truetype_cmap;
 

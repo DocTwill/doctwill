@@ -7,6 +7,7 @@
 //! columns and tables.
 use crate::cache::MutexExt;
 use crate::document::PdfDocument;
+use crate::error::Error;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::object::{Object, ObjectRef};
@@ -50,6 +51,8 @@ pub const TICKED: char = '☒';
 pub const EMPTY: char = '☐';
 /// The name of the font of what a field shows.
 pub(crate) const FIELD_FONT: &str = "FormField";
+/// The same for words that somebody typed onto a page that has no field there.
+const NOTE_FONT: &str = "TypedNote";
 /// The marked content of a field: a number above those that a file gives, and its object.
 pub(crate) const FIELD_CONTENT: u32 = 1 << 30;
 /// The degrees, counter-clockwise, by which a page that is painted turned was set upright. Its
@@ -67,7 +70,7 @@ pub(crate) const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
 /// something without any word.
-fn is_box(c: char) -> bool {
+pub(crate) fn is_box(c: char) -> bool {
     matches!(
         c,
         '☐'..='☒' | '❏'..='❒' | '□' | '▢' | '◻' | '⬜' | '⊠' | '⌧' | '🗷' | '🗹' | '⮽'
@@ -205,9 +208,40 @@ fn part_lines(marks: &mut [Mark], line_of: impl Fn(&Mark) -> Option<f32>) {
     }
 }
 
-/// Whether a run is what a field shows.
+/// Whether a run is what a field shows, or words that somebody typed onto the page.
 pub fn is_field(run: &TextSpan) -> bool {
-    run.font_name == FIELD_FONT
+    run.font_name == FIELD_FONT || is_note(run)
+}
+
+/// Whether a run is words that somebody typed onto a page that has no field there.
+pub fn is_note(run: &TextSpan) -> bool {
+    run.font_name == NOTE_FONT
+}
+
+/// Take the fields and notes out that stand above and below all words of the page itself. They are in
+/// none of its columns and say nothing about them.
+pub(crate) fn take_outside(spans: &mut Vec<TextSpan>) -> [Vec<TextSpan>; 2] {
+    if !spans.iter().any(is_field) {
+        return Default::default();
+    }
+    let level = |s: &TextSpan| s.rotation_degrees == 0.0;
+    let own = |s: &&TextSpan| {
+        !is_field(s) && level(s) && s.artifact_type.is_none() && !s.text.trim().is_empty()
+    };
+    let (low, high) = spans
+        .iter()
+        .filter(own)
+        .fold((f32::MAX, f32::MIN), |(low, high), s| {
+            (low.min(s.bbox.y), high.max(s.bbox.y + s.bbox.height))
+        });
+    if low > high {
+        return Default::default();
+    }
+    let outside = |s: &TextSpan| is_field(s) && level(s);
+    let above = spans.extract_if(.., |s| outside(s) && s.bbox.y >= high);
+    let above = above.collect();
+    let below = spans.extract_if(.., |s| outside(s) && s.bbox.y + s.bbox.height <= low);
+    [above, below.collect()]
 }
 
 /// Whether a word is a box to tick and nothing else.
@@ -223,7 +257,7 @@ pub(crate) fn is_lone_box(word: &str) -> bool {
 /// The runs that a line of a form has around its fields, a letter apart at most. A label and what
 /// is written behind it are read together, and so is a sentence with fields in it.
 pub(crate) fn with_labels(spans: &[TextSpan]) -> Vec<Vec<usize>> {
-    let is_field = |s: &TextSpan| s.font_name == FIELD_FONT && s.rotation_degrees == 0.0;
+    let is_field = |s: &TextSpan| is_field(s) && s.rotation_degrees == 0.0;
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, pair) in spans.windows(2).enumerate() {
         let (a, b) = (&pair[0], &pair[1]);
@@ -411,6 +445,7 @@ impl PdfDocument {
         note: &Dict,
         place: &Rect,
         looks: &mut usize,
+        hidden: &mut usize,
     ) -> Vec<(Rect, Words)> {
         let lines = self.painted_runs(page, note, place, looks);
         if lines.len() > MAX_TYPED {
@@ -422,6 +457,7 @@ impl PdfDocument {
         let text = text.filter(|text| !text.trim().is_empty());
         let same = text.as_ref().map(|text| take_value(&mut lines, text));
         // Whoever looks at the page reads the letters of the look, whatever the note says besides.
+        let other = same == Some(Match::Other);
         let own = same.is_none_or(|same| same != Match::Unread);
         // Each line at its own place, like the printed ones around it.
         let words: Vec<_> = if own {
@@ -440,23 +476,31 @@ impl PdfDocument {
             let (low, high) = (words.last - 0.8 * size, words.middle + 0.5 * size);
             Some((Rect::from_points(left, low, right, high), words))
         };
-        words.into_iter().filter_map(placed).collect()
+        let words = Vec::from_iter(words.into_iter().filter_map(placed));
+        *hidden += usize::from(other && !words.is_empty());
+        words
     }
 
     /// What somebody who looks at the page reads of a note or a stamp with the given text, and whether
     /// the letters are those of that text. A note without a look of its own gets one from the viewer.
+    /// Nothing comes back, and `hidden` counts it, if the page shows nothing that can be the text.
     pub(crate) fn text_of_note(
         &self,
         page: usize,
         note: &Dict,
         text: Option<String>,
         looks: &mut usize,
+        hidden: &mut usize,
     ) -> Option<(String, bool)> {
         let look = note.get("AP").and_then(|looks| {
             let looks = self.resolve_object(looks).ok()?;
             looks.as_dict()?.get("N").cloned()
         });
-        if look.is_none() {
+        let missing = |look: &Object| {
+            let look = self.resolve_object(look);
+            matches!(look, Ok(Object::Null) | Err(Error::ObjectNotFound(..)))
+        };
+        if look.is_none_or(|look| missing(&look)) {
             return text.map(|text| (text, true));
         }
         let place = self.numbers(note.get("Rect")?)?;
@@ -465,14 +509,27 @@ impl PdfDocument {
         };
         let place = Rect::from_points(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
         let mut lines = self.painted_lines(page, note, &place, looks);
-        let painted = look::in_one_piece(lines.clone())?.text;
+        let Some(painted) = look::in_one_piece(lines.clone()).map(|words| words.text) else {
+            let text = text?;
+            if self.shows_text(page, note, &place, &text, looks) {
+                return Some((text, true));
+            }
+            *hidden += 1;
+            return None;
+        };
         let Some(text) = text else {
             return Some((painted, false));
         };
         let letters = painted.chars().filter(|c| !c.is_whitespace()).count();
         Some(match take_value(&mut lines, &text) {
             Match::Unread => (text, true),
-            Match::Other => (painted, false),
+            Match::Other => {
+                // What a stamp says besides is a remark on it.
+                let kind = note.get("Subtype").and_then(Object::as_name);
+                let typed = kind.is_some_and(|kind| kind.eq_ignore_ascii_case("freetext"));
+                *hidden += usize::from(typed);
+                (painted, false)
+            }
             // The rest of the text did not fit.
             Match::Same => {
                 let mut ends = text.char_indices().filter(|(_, c)| !c.is_whitespace());
@@ -480,6 +537,33 @@ impl PdfDocument {
                 (text[..end].trim_end().to_owned(), true)
             }
         })
+    }
+
+    /// Whether the look of a note shows its text, though no line of letters is read from it.
+    fn shows_text(
+        &self,
+        page: usize,
+        note: &Dict,
+        place: &Rect,
+        text: &str,
+        looks: &mut usize,
+    ) -> bool {
+        let (x, y) = (place.x, place.y);
+        let place = [x, y, x + place.width, y + place.height];
+        let read = self.appearance_runs(page, note, looks);
+        let runs = read.map(|(runs, _)| runs).unwrap_or_default();
+        let letters = |text: &str| Vec::from_iter(text.chars().filter(|c| !c.is_whitespace()));
+        let (across, down): (Vec<_>, Vec<_>) = runs.iter().partition(|run| run.wmode == 0);
+        if across.iter().any(|run| !letters(&run.text).is_empty()) {
+            // They lie outside of the note, or are too small.
+            return false;
+        }
+        // Letters below each other are no line.
+        let down = Vec::from_iter(down.iter().flat_map(|run| letters(&run.text)));
+        match down.is_empty() {
+            true => self.draws_words(note, place, looks),
+            false => down == letters(text),
+        }
     }
 
     /// What the fields in the margins of a page show, for the search for its running lines.
@@ -545,7 +629,8 @@ impl PdfDocument {
                 return None;
             }
             if typed {
-                let words = self.typed(page, widget, &place, &mut looks).into_iter();
+                let words = self.typed(page, widget, &place, &mut looks, &mut hidden);
+                let words = words.into_iter();
                 let field = |(place, words)| Field {
                     place,
                     content: None,
@@ -568,16 +653,20 @@ impl PdfDocument {
             self.without_fields.lock_or_recover().insert(page);
         }
         if hidden > 0 {
-            self.hidden_fields.lock_or_recover().insert(page, hidden);
+            // Not every call asks for all of them.
+            let mut pages = self.hidden_fields.lock_or_recover();
+            let known = pages.entry(page).or_default();
+            *known = hidden.max(*known);
         }
         fields
     }
 
-    /// How many fields of a page hold a value or a tick that a viewer does not show. They are known
-    /// once the page is read.
+    /// How many fields of a page hold a value or a tick that a viewer does not show, and how many
+    /// typed notes a text. They are known once the page is read.
     pub fn hidden_fields(&self, page: usize) -> usize {
-        let hidden = self.hidden_fields.lock_or_recover();
-        hidden.get(&page).copied().unwrap_or(0)
+        let hidden = [&self.hidden_fields, &self.hidden_notes];
+        let hidden = hidden.map(|pages| pages.lock_or_recover().get(&page).copied());
+        hidden.into_iter().flatten().sum()
     }
 
     /// Whether somebody wrote something into a field, chose an entry of it or ticked it.

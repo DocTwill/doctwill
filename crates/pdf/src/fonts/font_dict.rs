@@ -632,6 +632,7 @@ pub struct FontInfo {
     blank_memo: std::sync::OnceLock<Option<f32>>,
     /// What its glyphs show of their text, for [`Self::ink`].
     pub(crate) known_ink: std::sync::Arc<super::ink::KnownInk>,
+    pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2226,6 +2227,7 @@ impl FontInfo {
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
             known_ink: Default::default(),
+            letter_scale_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -3728,7 +3730,7 @@ impl FontInfo {
     /// Adobe Core-14 AFM widths for any Unicode character reachable via
     /// WinAnsiEncoding, MacRomanEncoding, StandardEncoding, PDFDocEncoding,
     /// or `/Encoding /Differences` (ISO 32000-1:2008 §9.6.2.2, Annex D).
-    fn std14_unicode_width(
+    pub(super) fn std14_unicode_width(
         &self,
         std14: Std14Flags,
         is_times: bool,
@@ -5021,6 +5023,7 @@ impl FontInfo {
             .or_else(|| self.blank_for_width(char_code, width))
             .or_else(|| self.text_by_order(char_code, width))
             .map(|s| normalize_cjk_radical_forms(&s))
+            .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
@@ -5695,6 +5698,19 @@ fn normalize_cjk_radical_forms(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Added by DocTwill: a glyph is one sign, also where the file names it by all kinds
+/// of hyphen: `<41> <002D 00AD 2010 2011>`, as the printing system of a Mac writes it.
+fn one_hyphen(text: String) -> String {
+    let kinds: Vec<char> = text.chars().take(5).collect();
+    let hyphen = |c: &char| matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}');
+    let once = (1..kinds.len()).all(|n| !kinds[..n].contains(&kinds[n]));
+    if kinds.len() > 1 && once && kinds.iter().all(hyphen) {
+        "-".into()
+    } else {
+        text
+    }
 }
 
 pub(super) fn program_name(

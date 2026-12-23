@@ -38,6 +38,45 @@ fn html(rows: &[&[&str]]) -> String {
 }
 
 #[test]
+fn a_question_goes_with_its_answers_or_is_said_again_above_the_rest_of_them() {
+    let doc = load(
+        "a.html",
+        &format!(
+            "<table>{}</table>",
+            html(&[
+                &["No", "Key", "Text"],
+                &["1.", "Who paints the shed?*2"],
+                &["", "A", "Anna"],
+                &["", "B", "Bela"],
+                &["2.", "Who counts the ropes?*2"],
+                &["", "A", "Carl"],
+                &["", "B", "Dora"],
+                &["", "C", "Emil"],
+                &["", "D", "Finn"],
+            ])
+        ),
+    );
+    let names = "No | Key | Text";
+    let ask = |n: usize, text: &str| format!("| {n}. | {text} | {text} |");
+    let second = ask(2, "Who counts the ropes?");
+    let first = ask(1, "Who paints the shed?") + "\n|  | A | Anna |\n|  | B | Bela |";
+    let rest = "|  | A | Carl |\n|  | B | Dora |\n|  | C | Emil |\n|  | D | Finn |";
+    // The second question has room below the first one, and its answers have not.
+    let cut = passages(&doc, 135, 135, 0).unwrap();
+    let texts: Vec<_> = cut.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            format!("{names}\n{first}"),
+            format!("{names}\n{second}\n{rest}")
+        ]
+    );
+    // The next passage cites the question that it took along.
+    let blocks = |at: usize| cut[at].block_ids.len();
+    assert_eq!((blocks(0), blocks(1)), (4, 5));
+}
+
+#[test]
 fn each_passage_names_the_table_the_columns_and_the_labels_above() {
     let rows = html(&[
         &["Region", "City", "2023", "2024"],
@@ -68,8 +107,8 @@ fn each_passage_names_the_table_the_columns_and_the_labels_above() {
             // The row leaves out both labels that stand above it. An empty cell tells the second
             // one from a title as wide as the table.
             format!("{names}\n| Europe |\n| North |  |\n|  | Bergen | 2.5 | 4 |"),
-            // A sum without a label belongs to no city.
-            format!("{names}\n| Europe |\n|  |  | 15.0 | 18 |\n| Asia |"),
+            // A sum without a label belongs to no city. The next title goes with its rows.
+            format!("{names}\n| Europe |\n|  |  | 15.0 | 18 |"),
             format!("{names}\n| Asia |\n| East | Osaka | 7.5 | 9 |"),
         ]
     );
@@ -88,8 +127,8 @@ fn each_passage_names_the_table_the_columns_and_the_labels_above() {
         [
             vec!["1", "2", "3", "4"],
             vec!["5"],
-            vec!["6", "7"],
-            vec!["8"]
+            vec!["6"],
+            vec!["7", "8"]
         ]
     );
     assert_eq!(

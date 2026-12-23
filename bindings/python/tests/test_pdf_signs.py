@@ -117,6 +117,29 @@ def test_equal_words_with_different_signs_are_not_mixed_up(tmp_path: Path):
     assert "10 – 20" not in text[: text.index("10", text.index("10") + 1)]
 
 
+@pytest.mark.parametrize("value", ["89 %", "89%", "$ 120", "€ 120", "£120"])
+def test_a_value_in_a_sentence_leaves_the_paragraph_whole(tmp_path: Path, value):
+    """The loss of its sign called for a reading of the page that has no paragraphs."""
+    lines = [
+        "The committee compared the results of all groups once more and",
+        f"found that {value} of the first sum was spent in the second year",
+        "of the study, as the members of the board had asked in spring.",
+    ]
+    path = document(tmp_path / "a.pdf", lines, signs="$€£%")
+    assert " ".join(lines) in doctwill.load(path).content
+
+
+def test_a_share_in_a_drawing_leaves_the_paragraphs_whole(tmp_path: Path):
+    lines = [
+        "The committee compared the results of all groups once more and",
+        "found that most of the first sum was spent in the second year",
+        "of the study, as the members of the board had asked in spring.",
+    ]
+    path = document(tmp_path / "a.pdf", [*lines, "", "", "17%", "", ""], signs="$€£%")
+    text = doctwill.load(path).content
+    assert " ".join(lines) in text and "17%" in text
+
+
 BRACKETS = "{}()[]<>=*|—"
 
 

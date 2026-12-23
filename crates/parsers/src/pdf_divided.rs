@@ -153,25 +153,81 @@ pub(super) fn known(compounds: &BTreeSet<String>, word: &str) -> bool {
 }
 
 /// Take these ranges of bytes out of the text, and move the blocks with it.
-/// The ranges do not overlap, and none crosses the edge of a block.
-pub(super) fn cut(doc: &mut Document, mut cuts: Vec<Range<usize>>) {
-    if cuts.is_empty() {
+pub(super) fn cut(doc: &mut Document, cuts: Vec<Range<usize>>) {
+    replace(doc, cuts.into_iter().map(|cut| (cut, "")).collect());
+}
+
+/// Write other words for these ranges of bytes of the text, and move the blocks with
+/// it. The ranges do not overlap, and none crosses the edge of a block.
+pub(super) fn replace(doc: &mut Document, mut edits: Vec<(Range<usize>, &str)>) {
+    if edits.is_empty() {
         return;
     }
-    cuts.sort_by_key(|cut| cut.start);
-    cuts.dedup();
+    edits.sort_by_key(|(at, _)| at.start);
+    edits.dedup();
     let text = std::mem::take(&mut doc.content);
-    let (mut at, mut sum, mut gone) = (0, 0, vec![0]);
-    for cut in &cuts {
-        doc.content.push_str(&text[at..cut.start]);
-        at = cut.end;
-        sum += cut.len();
-        gone.push(sum);
+    let (mut from, mut moved) = (0, vec![0]);
+    for (at, new) in &edits {
+        doc.content.push_str(&text[from..at.start]);
+        doc.content.push_str(new);
+        from = at.end;
+        moved.push(doc.content.len() as isize - from as isize);
     }
-    doc.content.push_str(&text[at..]);
+    doc.content.push_str(&text[from..]);
     for block in &mut doc.blocks {
         for edge in [&mut block.start, &mut block.end] {
-            *edge -= gone[cuts.partition_point(|cut| cut.start < *edge)];
+            let by = moved[edits.partition_point(|(at, _)| at.start < *edge)];
+            *edge = edge.saturating_add_signed(by);
+        }
+    }
+}
+
+const SOFT: char = '\u{ad}';
+
+fn two_letters(mut text: impl Iterator<Item = char>) -> bool {
+    let mut letter = || text.next().is_some_and(char::is_alphabetic);
+    letter() && letter()
+}
+
+/// The soft hyphens inside a word: two letters on each side, the next one small.
+fn in_words(text: &str) -> Vec<Range<usize>> {
+    let all = text.match_indices(SOFT);
+    all.map(|(at, _)| at..at + SOFT.len_utf8())
+        .filter(|at| {
+            let (before, after) = (&text[..at.start], &text[at.end..]);
+            after.starts_with(char::is_lowercase)
+                && two_letters(after.chars())
+                && two_letters(before.chars().rev())
+        })
+        .collect()
+}
+
+/// A soft hyphen that joins no word was printed, so it is a hyphen: at the end of a
+/// line whose next line is not the rest of the word, and inside "603\u{ad}862". Where
+/// the soft ones `divide` words, one inside a word is taken out.
+pub(super) fn print_soft_hyphens(doc: &mut Document, divide: bool) {
+    if divide {
+        let places = in_words(&doc.content);
+        cut(doc, places);
+    }
+    let places: Vec<usize> = doc.content.match_indices(SOFT).map(|(at, _)| at).collect();
+    if !places.is_empty() {
+        doc.content = doc.content.replace(SOFT, "-");
+    }
+    // Each place before an edge is one byte shorter now.
+    for block in doc.blocks.iter_mut().filter(|_| !places.is_empty()) {
+        for edge in [&mut block.start, &mut block.end] {
+            *edge -= places.partition_point(|at| at < edge) * (SOFT.len_utf8() - 1);
+        }
+    }
+    for table in &mut doc.tables {
+        let cells = table.cells.iter_mut().flatten().map(|cell| &mut cell.text);
+        let texts = table.headers.iter_mut().chain(cells);
+        for text in texts.filter(|text| text.contains(SOFT)) {
+            for at in in_words(text).into_iter().rev().filter(|_| divide) {
+                text.replace_range(at, "");
+            }
+            *text = text.replace(SOFT, "-");
         }
     }
 }

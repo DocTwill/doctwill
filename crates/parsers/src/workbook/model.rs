@@ -54,7 +54,8 @@ pub(crate) struct Formula {
     pub array_end: Option<(u32, u32)>,
     at: u32,
     len: u32,
-    /// The same for all copies of a formula, from the time when the sheets are read.
+    /// The same for all copies of a formula, from the time when the sheets are read. Before that, the
+    /// number of the template whose copies have the same one, or 0.
     pub(super) mark: [u32; 2],
 }
 
@@ -396,21 +397,28 @@ impl Book {
 
     /// `array_end` is the last cell that an array formula fills. Where a merged area hides the first
     /// one, the result shows further on, and that can be outside of what the formula fills.
-    pub fn formula(&mut self, row: u32, column: u32, text: &str, array_end: Option<(u32, u32)>) {
+    pub fn formula(
+        &mut self,
+        (row, column): (u32, u32),
+        text: &str,
+        array_end: Option<(u32, u32)>,
+        template: u32,
+    ) {
         let array_end = array_end.map(|end| match row <= end.0 && column <= end.1 {
             true => end,
             false => (row, column),
         });
         let text = folders::formula(text.trim_start_matches('='));
         // The cell keeps its sign of a formula without the text.
-        let text = match self.code_left.checked_sub(text.len()) {
+        let (text, template) = match self.code_left.checked_sub(text.len()) {
             Some(left) => {
                 self.code_left = left;
-                &*text
+                let whole = matches!(text, Cow::Borrowed(_));
+                (&*text, if whole { template } else { 0 })
             }
             None => {
                 self.dropped += 1;
-                ""
+                ("", 0)
             }
         };
         let sheet = self.open();
@@ -420,7 +428,7 @@ impl Book {
             array_end,
             at: sheet.code.len() as u32,
             len: text.len() as u32,
-            mark: [0; 2],
+            mark: [template, 0],
         });
         sheet.code.push_str(text);
     }
@@ -552,9 +560,18 @@ impl Book {
     pub fn close(&mut self, hidden: HashMap<String, Hidden>, from_1904: bool) {
         let marks = Marks::default();
         for sheet in &mut self.sheets {
+            let mut templates: Vec<Option<[u32; 2]>> = Vec::new();
             for formula in &mut sheet.formulas {
                 let text = &sheet.code[formula.at as usize..][..formula.len as usize];
-                formula.mark = marks.of(text, (formula.row, formula.column));
+                let mark = || marks.of(text, (formula.row, formula.column));
+                let template = formula.mark[0] as usize;
+                if template >= templates.len() {
+                    templates.resize(template + 1, None);
+                }
+                formula.mark = match template {
+                    0 => mark(),
+                    template => *templates[template].get_or_insert_with(mark),
+                };
             }
             sheet.merged.sort_unstable_by_key(|m| (m.start, m.end));
             if hidden
@@ -622,7 +639,7 @@ mod tests {
                 places.swap(0, 1);
             }
             for (i, &(row, column)) in places.iter().enumerate() {
-                book.formula(row, column, &format!("={i}"), None);
+                book.formula((row, column), &format!("={i}"), None, 0);
             }
             book.close(HashMap::new(), false);
             let sheet = &book.sheets[0];
