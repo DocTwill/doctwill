@@ -11787,7 +11787,8 @@ impl PdfDocument {
             // Two operands must not silently become a single number. In
             // a run of signs, leave the original spacing alone.
             if span.text.chars().any(char::is_alphanumeric) {
-                span.text = span.text.trim_matches('\u{fffd}').replace('\u{fffd}', " ");
+                trim_unmapped(span);
+                span.text = span.text.replace('\u{fffd}', " ");
             } else {
                 span.text.retain(|c| c != '\u{fffd}');
             }
@@ -20794,6 +20795,31 @@ mod own_subtype_tests {
             Some("Form")
         );
     }
+}
+
+/// Take the glyphs without a letter off both ends of a run, and their room as well: the word
+/// beside them does not touch the letters of this run.
+///
+/// Modified by DocTwill: this function is new.
+fn trim_unmapped(span: &mut crate::layout::TextSpan) {
+    let missing = |c: &char| *c == '\u{fffd}';
+    let count = span.text.chars().count();
+    let front = span.text.chars().take_while(missing).count();
+    let back = span.text.chars().rev().take_while(missing).count();
+    span.text = span.text.trim_matches('\u{fffd}').to_owned();
+    let level = span.rotation_degrees == 0. && span.wmode == 0 && !span.mirrored;
+    let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+    if !level || span.char_widths.len() != count || span.text.contains(backwards) {
+        return;
+    }
+    let behind: f32 = span.char_widths.drain(count - back..).sum();
+    let before: f32 = span.char_widths.drain(..front).sum();
+    if span.char_x_offsets.len() == count {
+        span.char_x_offsets.truncate(count - back);
+        span.char_x_offsets.drain(..front);
+    }
+    span.bbox.x += before;
+    span.bbox.width -= before + behind;
 }
 
 /// Extract the /Root reference from a trailer dictionary.
