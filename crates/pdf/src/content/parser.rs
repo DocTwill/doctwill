@@ -692,7 +692,7 @@ pub fn parse_content_stream_text_only(data: &[u8]) -> Result<Vec<Operator>> {
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, &literals.pictures) {
+                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
                         Ok((rest2, _)) => input = rest2,
                         Err(_) => input = rest,
                     }
@@ -1704,7 +1704,7 @@ where
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, &literals.pictures) {
+                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
                         Ok((rest2, _)) => input = rest2,
                         Err(_) => input = rest,
                     }
@@ -1868,7 +1868,7 @@ where
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, &literals.pictures) {
+                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
                         Ok((rest2, _)) => input = rest2,
                         Err(_) => input = rest,
                     }
@@ -1979,7 +1979,7 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, &literals.pictures) {
+                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
                         Ok((rest2, op)) => {
                             operators.push(op);
                             input = rest2;
@@ -2118,7 +2118,7 @@ fn parse_operator_with_operands<'a>(
             // Special handling for inline images (BI...ID...EI sequence)
             if op_name == "BI" {
                 // Parse inline image: BI <dict entries> ID <binary data> EI
-                return parse_inline_image(rest, pictures);
+                return parse_inline_image(rest, operand, pictures);
             }
 
             let op = build_operator(op_name, operands);
@@ -2628,6 +2628,7 @@ fn get_array(operands: &[Object], index: usize) -> Option<&Vec<Object>> {
 /// - Followed by whitespace or end of stream
 fn parse_inline_image<'a>(
     input: &'a [u8],
+    mut operand: impl FnMut(&'a [u8]) -> IResult<&'a [u8], Object>,
     pictures: &InlinePictures,
 ) -> IResult<&'a [u8], Operator> {
     let mut dict = HashMap::new();
@@ -2656,7 +2657,7 @@ fn parse_inline_image<'a>(
         }
 
         // Parse a key (name object, often abbreviated)
-        let (inp, key_obj) = parse_object(remaining)?;
+        let (inp, key_obj) = operand(remaining)?;
         remaining = inp;
 
         // Skip whitespace after key
@@ -2664,7 +2665,7 @@ fn parse_inline_image<'a>(
         remaining = inp;
 
         // Parse the corresponding value
-        let (inp, value_obj) = parse_object(remaining)?;
+        let (inp, value_obj) = operand(remaining)?;
         remaining = inp;
 
         // Add to dictionary
@@ -3079,8 +3080,10 @@ impl LiteralRecovery {
         }
     }
 
-    fn operand<'a>(&mut self, input: &'a [u8]) -> IResult<&'a [u8], Object> {
-        if self.broken(input) || self.known(input) {
+    fn operand<'a>(&self, input: &'a [u8]) -> IResult<&'a [u8], Object> {
+        // The marks stand at the opener, also where a comment is before it.
+        let at = crate::lexer::skip_ws(input);
+        if self.broken(at) || self.known(at) {
             return Err(nom::Err::Error(nom::error::Error::new(
                 input,
                 nom::error::ErrorKind::Tag,
