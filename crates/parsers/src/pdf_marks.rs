@@ -665,6 +665,8 @@ fn shown(text: &str) -> (Vec<char>, Vec<Star>) {
 struct Gaps {
     /// The text, and its rows of stars there.
     all: Vec<(usize, Vec<usize>)>,
+    /// How many stars these are.
+    stars: Vec<usize>,
     /// The letters before and after each.
     beside: Vec<(Vec<char>, Vec<char>)>,
 }
@@ -681,10 +683,14 @@ impl Gaps {
                     if let Some((_, pieces)) = self.all.last_mut() {
                         pieces.push(at);
                     }
+                    if let Some(stars) = self.stars.last_mut() {
+                        *stars += range.len();
+                    }
                 }
                 Sort::Stars(_) => {
                     let near = before.len().saturating_sub(FAR);
                     self.all.push((i, vec![at]));
+                    self.stars.push(range.len());
                     self.beside.push((before[near..].to_vec(), Vec::new()));
                     fresh = false;
                 }
@@ -736,15 +742,20 @@ impl Gaps {
             both.entry((before, after)).or_default().push_back(gap);
         }
         let mut found = Vec::new();
-        // Two runs can have stars between the same letters.
-        type Used = (Vec<bool>, Vec<Option<usize>>);
+        // Two runs can have stars between the same letters, as many as the text has there: those of the next
+        // paragraph can have none of their own before them.
+        type Used = (Vec<bool>, Vec<Option<(usize, usize)>>);
         let mut used: Used = (vec![false; stars.len()], vec![None; self.all.len()]);
         let mut take = |used: &mut Used, n: usize, places: Option<&mut VecDeque<usize>>| {
             let Some(places) = places else {
                 return;
             };
             let star = &stars[n];
-            let free = |gap: &usize| used.1[*gap].is_none_or(|at| at == star.at);
+            let count: usize = star.rows.iter().map(|row| row.count).sum();
+            let free = |gap: &usize| {
+                let room = |(at, taken)| at == star.at && taken + count <= self.stars[*gap];
+                used.1[*gap].is_none_or(room)
+            };
             while places.front().is_some_and(|gap| !free(gap)) {
                 places.pop_front();
             }
@@ -760,7 +771,8 @@ impl Gaps {
                 .take(PLACES)
                 .max_by_key(|&gap| (alike(gap), std::cmp::Reverse(gap)));
             if let Some(gap) = best {
-                (used.0[n], used.1[gap]) = (true, Some(star.at));
+                let taken = used.1[gap].map_or(0, |(_, taken)| taken);
+                (used.0[n], used.1[gap]) = (true, Some((star.at, taken + count)));
                 found.push((gap, n));
             }
         };
@@ -1393,6 +1405,15 @@ mod tests {
             "One way (*) *Ann Lee",
         ];
         assert_eq!(blocks(&page(&runs, &texts, false)), texts);
+        // The second star is a run of its own.
+        assert_eq!(
+            blocks(&page(
+                &["In the old book*", "*", " Compare the ", "new", " one"],
+                &["In the old book*", "* Compare the **new** one"],
+                false
+            )),
+            ["In the old book*", "\\* Compare the **new** one"]
+        );
         let read =
             |runs: &[&str], text: &str| blocks(&page(runs, &["Before", text], false))[1].to_owned();
         let runs = ["(15) = (12)*(13)*(14)", "Total"];
