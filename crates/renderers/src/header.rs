@@ -879,8 +879,16 @@ impl<'a> Lines<'a> {
             return 0..0;
         }
         let mut top = head;
-        // Names that reach down can leave a row between that has nothing of its own.
-        let empty = |row: usize| self.own(row).is_empty() && !lines[row].is_empty();
+        // Names that reach down can leave a row between that has nothing of its own, or only a text at
+        // the left.
+        let empty = |row: usize| match self.own(row)[..] {
+            [] => !lines[row].is_empty(),
+            [only] => {
+                let tall = lines[row].iter().filter(|cell| cell.top < row);
+                only.column == 0 && !only.spans() && tall.filter(|cell| cell.spans()).count() > 1
+            }
+            _ => false,
+        };
         // An empty row can part the groups from their names.
         let above = |top: usize| {
             let row = (0..top).rev().find(|&row| !empty(row))?;

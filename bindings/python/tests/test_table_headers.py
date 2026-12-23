@@ -639,6 +639,15 @@ def test_a_merged_group_ends_with_its_cell(tmp_path):
     assert plain == (["Yard", *boats, *ropes], [1, 2])
 
 
+def test_a_text_at_the_left_beside_groups_that_reach_down_does_not_part_them_from_their_names(tmp_path):
+    groups = ["", ("Boats", 2, 2), ("Ropes", 2, 2)]
+    names = ["", "Sign", "Price", "Sign", "Price"]
+    rows = [[f"Yard {n}", *(f"{n}{c}" for c in range(4))] for n in range(5)]
+    found = of_merged(tmp_path, [groups, ["Report of May"], names, *rows])
+    boats, ropes = ["Boats / Sign", "Boats / Price"], ["Ropes / Sign", "Ropes / Price"]
+    assert found == (["Report of May", *boats, *ropes], [1, 2, 3])
+
+
 def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
     """Without the year there would be two totals. The price of all is only one."""
     groups = [("Yard", 1, 2), ("2023", 2, 1), "", ("2024", 2, 1), "", ""]
