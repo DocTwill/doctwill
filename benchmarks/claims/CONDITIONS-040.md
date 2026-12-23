@@ -332,3 +332,49 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       reader gives.
     - **DXF** stays without such a sentence. Xberg and MarkItDown hand out the raw file there, and that answers some
       questions.
+21. **A second search for set F.** *Written on 23 December 2026, 22:57, after the scores of set F with the first search
+    were known, for every reader, and before any request of the second one was built.* The question test of these rules
+    finds its passages with a small encoder of 256 numbers a passage and hands the model three passages of at most 1,600
+    characters. That is no longer how such a search is built, and it holds the scores of all readers down: in at
+    least 354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three
+    passages. So the questions of set F are asked a second time, with the search below. The first result stays as it is,
+    the two stand side by side, and every text says from which search a number comes.
+    - **What was known.** We knew every score of set F with the first search when we chose this one, so the choice to
+      ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder raises
+      every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had been
+      asked the questions of set F with the passages of the first search, for `ingest()` and Tika: for `ingest()` over
+      all files it answered 312 of 719 right, Qwen3.8 Flash Next 310. **No setting of the new search was tried on set
+      F.** Each one is common practice or the default on the model's own page. The programs were tried on 100 questions
+      of set D.
+    - **What stays:** the 1,218 questions, the seven rows, the texts of the measurement of 0.4.0 (no file is read
+      again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all 7,205
+      files), the instruction to the answering model, and the grader.
+    - **Vectors:** harrier-oss-v1-0.6b of Microsoft (MIT licence, March 2026; commit `f9b9dc8d`), as its page says: its
+      instruction for searches in front of a question, nothing in front of a passage, the last token, all 1,024 numbers.
+      We chose it from public tables: 69.0 on the multilingual MTEB v2, by its own page. A larger encoder
+      (Qwen3-Embedding-8B) had been named first; it would have read the 2.2 billion tokens of the index for about 70
+      hours on a rented card. That was the only reason to leave it: the two were not compared on any question.
+    - **Words:** BM25 (k1 1.2, b 0.75) over the same passages, with the word counts of the reader's whole index; words
+      in lower case, runs of Chinese, Japanese, Thai, Lao, Khmer and Burmese as pairs of characters.
+    - **Together:** the first 100 of each list by reciprocal rank fusion (k 60).
+    - **Order:** Qwen3-Reranker-4B (commit `22e68366`) reads the first 50 of that list with the question, as its page
+      says. Its order comes first, then the rest of the list in the order of the fusion.
+    - **What the model gets:** the first passages in that order until 16,000 characters are full, however many they are;
+      the last one is cut where they end. The point of this rule is the same amount of text for every reader. **Beside a
+      fixed number of passages it helps `ingest()`,** whose passages are shorter than windows (1,033 characters on
+      average against 1,216 to 1,495): with ten passages for everybody it would have got a third less text than the
+      others.
+    - **For `ingest()`** a unit is searched and reranked by its `text`, and the model gets its `excerpt`, as the
+      documentation tells users. For the other rows the window is both. A passage over 8,192 tokens is read in parts and
+      counts with the best one, for the encoder and for the reranker.
+    - **Blanks.** A run of blanks becomes one blank and a run of four or more dashes becomes three, for every reader, in
+      what is searched and in what the model gets. **This helps Docling and nobody else:** it draws its tables to an
+      even width, and 79 % of the characters of its passages are such runs, against 0 to 3 % for the others. Without
+      this rule they would have filled its 16,000 characters. The first search has no such rule.
+    - **The answering model** is gemini-4-hydrogen (thinking level "high") in place of Qwen3.8 Flash Next. It is a
+      service of Google and not a model that one can load, and its temperature is fixed at 1.0, so a second run gives
+      other letters. Equal requests are asked once.
+    - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
+      are not ours alone, those of the others on our own machine only. The requests to the answering model hold the
+      question and the passages, nothing else.
+    - **The result is published whatever it is,** for all seven rows and both ways.
