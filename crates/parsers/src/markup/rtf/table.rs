@@ -193,6 +193,7 @@ impl Table {
             above = current;
             plan.rows.push(values);
         }
+        plan.ends = ends;
         Ok(Some(plan))
     }
 }

@@ -14,9 +14,9 @@ import doctwill
 import pytest
 from test_hidden_pictures import compound_file, hidden, padded, ppt_holder, ppt_record, shown
 from test_hidden_pictures import read as recognized
-from test_old_workbooks import BOF, EOF, FORMAT, STOCK, book, drawn, places, rows, text
 from test_metafile_text import box as filled
 from test_metafile_text import emf, font, run
+from test_old_workbooks import BOF, EOF, FORMAT, STOCK, book, drawn, places, rows, text
 from test_ppt_outline import CLEAR, chars, header, shape
 from test_xls_charts import hidden_column, hidden_row, prices, trend, words
 from test_xls_shapes import box

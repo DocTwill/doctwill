@@ -266,24 +266,33 @@ fn list<'a>(owner: Option<Node<'a, '_>>) -> Result<List<'a>> {
 /// `room`.
 fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&'s str>) -> String {
     let mut text = String::new();
+    // The run of the last look, whether that raises or lowers it, and the symbol fonts that it
+    // names for letters and for signs. A look stands before the texts of its run, which can be too
+    // many for each of them to search the run.
+    let mut last = None;
     for node in rich.descendants() {
         if text.len() > room {
             break;
         }
         match node.tag_name().name() {
             "p" | "br" => text.push(' '),
+            "rPr" => {
+                let font = |name| Font::named(child(node, name)?.attribute("typeface")?);
+                let fonts = [font("latin"), font("sym")];
+                last = node.parent().map(|run| (run, raised(node), fonts));
+            }
             "t" => {
                 let run = node.parent();
                 let field = run.filter(|p| p.tag_name().name() == "fld");
                 let value = field.and_then(|f| resolve(f.attribute("type")?));
                 let words = value.or(node.text()).unwrap_or("");
-                let look = run.and_then(|run| child(run, "rPr"));
-                let font = |name| Font::named(child(look?, name)?.attribute("typeface")?);
-                let words = match [font("latin"), font("sym")] {
+                let look = last.filter(|(of, ..)| run == Some(*of));
+                let (_, script, fonts) = look.unwrap_or((node, None, [None; 2]));
+                let words = match fonts {
                     [None, None] => Cow::Borrowed(words),
                     [letters, signs] => symbol_fonts::drawn(words, letters, signs).into(),
                 };
-                match look.and_then(raised).filter(|_| !words.trim().is_empty()) {
+                match script.filter(|_| !words.trim().is_empty()) {
                     Some(script) => text.push_str(&script.mark(&words)),
                     None => text.push_str(&words),
                 }
