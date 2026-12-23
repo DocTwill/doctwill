@@ -12,7 +12,8 @@ use super::{
 };
 use doctwill_core::{Merge, Shown, is_currency};
 use doctwill_pdf::{geometry::Rect, pipeline::converters::written, structure::TableShape};
-use std::{collections::HashMap, ops::Range};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// Dots, points or strokes in a row from here on are a leader.
 const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
@@ -586,8 +587,26 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
+/// Whether two rows of a table, each of them one text over all columns, are a paragraph in some lines:
+/// the words of a line go on from the end of the first text to the beginning of the second one.
+fn torn(rows: &[Vec<String>], merges: &[Merge], lines: &[Line]) -> bool {
+    let columns = rows.first().map_or(0, Vec::len);
+    let over = merges.iter().filter(|m| m.colspan == columns);
+    let text = |m: &Merge| Some((m.row, words(rows.get(m.row.checked_sub(1)?)?.first()?)));
+    let texts: HashMap<usize, Vec<String>> = over.filter_map(text).collect();
+    let seam = |(row, a): (&usize, &'_ Vec<String>)| {
+        let b = texts.get(&(row + 1))?;
+        Some([a.iter().rev().nth(1)?, a.last()?, b.first()?, b.get(1)?].map(String::clone))
+    };
+    let seams: HashSet<[String; 4]> = texts.iter().filter_map(seam).collect();
+    let texts = lines.iter().filter(|l| l.kind == Kind::Text);
+    let mut runs = texts.flat_map(|l| l.words.windows(4));
+    !seams.is_empty() && runs.any(|w| seams.contains(w))
+}
+
 /// A view with tables of values in the place of the lines that hold their words, or of a worse table
-/// with these words, and the shapes of these tables. A heading that the page is `tagged` with is no row.
+/// with these words, and the shapes of these tables. A heading that the page is `tagged` with is no row,
+/// and a paragraph is not two of them.
 pub(super) fn place(
     view: &str,
     tables: &[Part],
@@ -629,7 +648,10 @@ pub(super) fn place(
         row.is_some_and(|row| row.iter().filter(|f| !f.trim().is_empty()).count() > 1)
     };
     let covers = |n: usize| merges[n].iter().any(|m| m.rowspan > 1 || beside(n, m));
-    let found = reading.take(&tables, covers);
+    let mut found = reading.take(&tables, covers);
+    found.retain(|(range, n)| {
+        !tagged || !torn(tables[*n], merges[*n], &reading.lines[range.clone()])
+    });
     let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
     let shapes = shapes.collect();
     let found = found
@@ -749,6 +771,32 @@ mod tests {
         let view = "2019 2018\nBoats ........ 1,204 988\n## Crews ........ 77 —";
         assert!(place(view, &[table(&FLEET)], false).is_some());
         assert!(place(view, &[table(&FLEET)], true).is_none());
+    }
+
+    #[test]
+    fn a_paragraph_of_the_tags_is_not_two_rows() {
+        let view = "Quay 4 758 6134\nWe lend boats and nets to anybody who asks for them in the harbour.\nPier 9 758 6574";
+        let rows: [&[&str]; 4] = [
+            &["Quay 4", "758 6134"],
+            &["We lend boats and nets to anybody", ""],
+            &["who asks for them in the harbour.", ""],
+            &["Pier 9", "758 6574"],
+        ];
+        let over = |row| Merge {
+            row,
+            column: 1,
+            rowspan: 1,
+            colspan: 2,
+        };
+        let part = |merges| Part {
+            rect: Rect::default(),
+            body: Body::Table(owned(&rows), merges),
+        };
+        let paragraph = || part(vec![over(2), over(3)]);
+        assert!(place(view, &[paragraph()], false).is_some());
+        assert!(place(view, &[paragraph()], true).is_none());
+        // A text of two lines in the first column belongs to its row.
+        assert!(place(view, &[part(vec![])], true).is_some());
     }
 
     #[test]
