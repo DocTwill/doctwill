@@ -2438,9 +2438,16 @@ impl Furniture {
         let blanks = |r: &Row| r.whole() && r.cells(true).nth(1).is_some();
         let parted = |next: &Row| blanks(next) || after(next).is_some_and(blanks);
         let piece = |r: &Row| r.whole() && !(blanks(r) && after(r).is_some_and(parted));
-        let full = |r: &Row| {
+        let line = |r: &Row| {
             let wide = 2. * r.rect.width >= visible.width;
-            wide && (r.size - body).abs() <= 0.15 * body && piece(r) && text(r)
+            wide && (r.size - body).abs() <= 0.15 * body && piece(r)
+        };
+        let full = |r: &Row| line(r) && text(r);
+        // A paragraph that all letters or notices of a file have is no running head: a line of it is as long as those
+        // of the text, or stands right below one that is.
+        let paragraph = |r: &Row| {
+            let above = |a: &&Row| line(a) && a.y > r.y && a.y - r.y <= APART * LEADING * r.size;
+            line(r) || rows.iter().any(|a| above(&a))
         };
         let head = |r: &Row| (top - r.y) / height;
         // Two full lines are no rows of a table, so that a line with parts over them has no names of columns.
@@ -2467,7 +2474,11 @@ impl Furniture {
                     && everywhere(r)
                     && text(next)
                 || !piece(r) && lines(next) && most(r, true)
-                || piece(r) && everywhere(r) && text(next) && !margins.labels(next, page)
+                || piece(r)
+                    && everywhere(r)
+                    && !paragraph(r)
+                    && text(next)
+                    && !margins.labels(next, page)
         };
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
