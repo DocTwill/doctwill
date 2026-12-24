@@ -1,5 +1,19 @@
 # Migrating to DocTwill
 
+## Changes since 0.4.1
+
+Rebuild your index if it holds workbooks: passages or search units change in three of four Excel files with macros, in one of four without, and in XLS files with formulas. In Word, PowerPoint and PDF files they change in 3 of 100 or fewer. In code, look at these points:
+
+- **Warnings of Python.** `load()`, `load_bytes()` and `convert()` give a `DocumentWarning` for a workbook whose formulas, macros or queries the output leaves out. A program that turns warnings into errors (`python -W error`) stops there. `warnings.filterwarnings("ignore", category=doctwill.DocumentWarning)` switches it off, and `--quiet` does so on the command line, where the note stands on standard error. `doc.warnings` and the status stay as they were.
+- **Pages whose letters are pictures.** Of a PDF that draws its lines behind masks, as Word 365 does, the lines that can be told for certain are read, where all of them were left out. Such a file can be `partial` where it was `needs_ocr`. If your program sends files to OCR by their status, let it look for `OCR may be required` in the warnings as well.
+- **Files inside a file** that are not read are named in `doc.warnings`, and the metadata has `embedded_package_count` and `embedded_package_types`. The status does not change by it.
+- **Formulas of XLS files** stand in JSON and XML and have passages of the category `program`, as those of XLSX. A file with a formula that cannot be decoded, or that has no stored result, is `partial`.
+- **Metadata has four more lists,** `links`, `bookmarks`, `form_fields` and `pictures`, where the file has such things. JSON grows by them.
+- **Accounts of macros** say `if this branch is taken` where a step is not certain, and how many steps they leave out. Code that matches their wording may need a change.
+- **Rust.** `TableStyle` has one more variant, `CompactHtml`, so an exhaustive `match` needs it.
+
+Details: [0.5.0 in the changelog](../CHANGELOG.md#050-25-december-2026).
+
 ## Changes since 0.4.0
 
 Your index stays as it is. If you read pictures with OpenAI, Anthropic, Gemini or Vertex AI, look at these points:
