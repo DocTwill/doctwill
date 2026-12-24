@@ -74,6 +74,16 @@ below. Where they say 0.4.0 of what is measured, they now mean 0.5.0; their date
       beside those of the others, brought to the scale of the run of 23 December block by block by the time of `load()`
       of 0.4.0, as rule 24 does it for Tika; the sums as measured are published, too. If not, only the ratio of 0.5.0 to
       0.4.0 is given.
+    - *Entry of 25 December, 05:24: how the controls came out.* **Time:** 0.4.0 and 0.5.0 read all 424 blocks side by
+      side on 32 machines, from 04:39 to 04:57. 22 of the 23 checks hold: 0.996 for `load()` and 0.999 for `ingest()`
+      over the five formats, 1.002 for Tika. One does not: `ingest()` of 0.4.0 took 1.073 of its earlier time on DWG,
+      and the limit is 1.07. So no second of 0.5.0 stands beside another reader, and no value of its memory; times and
+      memory beside the others stay those of 0.4.0, and the ratio of 0.5.0 to 0.4.0 is given. No block was read again.
+      **The answering model:** it passes. Of the 2,000 requests 1,332 were right with the stored replies and 1,330 are
+      right with the repeats, −0.10 points (−0.67 to +0.48); 1,576 of the repeats are the stored replies letter for
+      letter. As a grader the machine gave 99 of 100 stored verdicts again. So the 2,064 new requests of 0.5.0 are asked
+      of it now. Known at this hour: the counts of words, merged cells, metadata and warnings, the ratio of the times,
+      and the recall of the search; no reply to a new request.
     - **When a lead may be said: as before,** by the rules 11, 13, 15, 22, 24 and 27. The other readers' values are the
       stored ones. A lead over all questions still has to show the same sign on set F alone, though set F is no longer
       blind. A lead of another reader is said as soon as its rule allows it. A lead of DocTwill that 0.4.0 had and 0.5.0
