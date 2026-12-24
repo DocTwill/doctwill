@@ -10,6 +10,8 @@ mod jpeg_ls;
 mod legacy;
 mod light;
 mod modern;
+#[cfg(target_family = "wasm")]
+pub(crate) use modern::avif_size;
 mod opaque;
 mod patches;
 pub(crate) mod png;
@@ -362,6 +364,10 @@ fn uncovered(im: &mut DynamicImage) {
 /// ordinary Rust thread, or the 512 KiB of some systems. Who called us decides how much is there, so the
 /// work gets a thread with room.
 fn roomy<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    // A browser starts no thread. How much stack there is was set when the program was linked.
+    if cfg!(target_family = "wasm") {
+        return quietly(work).unwrap_or_else(|_| Err(invalid("the decoder panicked")));
+    }
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(16 << 20);
         let thread = thread.spawn_scoped(scope, || quietly(work))?;

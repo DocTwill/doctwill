@@ -526,7 +526,119 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       every block again, one after the other. The ratio of Tika to DocTwill is counted within this run. Where the
       seconds of all readers stand side by side, those of Tika are brought to the scale of the first run by the time that
       `load()` took for the same block in both; the sums as measured are published, too.
+    - **Files that hold private data.** *Entered at 12:06, before a time or a score of 4.3.0 existed.* 218 of the public
+      files are on our lists of files left out: private data of people, an address that names a person or holds a key,
+      spam and copied books. They are read on our own machine alone. Words, merged cells and failures count them as
+      before. Time and memory are counted without them, for every reader. The questions had left them out already (rule
+      21).
+    - **Settings.** Tika is read with the defaults of its library, as 3.3.1 was. Its command line program turns on more
+      (macros, inline images, earlier states of a PDF, deleted text of Word files) and says itself that this is not the
+      default.
+    - **Names of pictures are no words.** *Entered at 12:10, before a score of 4.3.0 existed.* Tika 4 writes a picture as
+      `![](embedded:image4.png)`, Xberg and MarkItDown as `![](Picture2.jpg)`. Our programs took off addresses with
+      http, https and mailto alone, so such names counted as words that the file does not have. From now on the address
+      of a picture counts for no reader. The words really there of Xberg and MarkItDown are counted again by this rule
+      and rise; the results page gives the numbers before and after. In the index for the questions the names of 4.3.0
+      are taken off as well. Those of Xberg and MarkItDown stay in theirs, because their questions are not asked again;
+      the results page says so.
+    - **Three habits more.** *Entered at 12:24, before a score of 4.3.0 existed.* We looked for other things that a reader
+      writes by habit and that our count takes for words of the file. (1) The marks `<u>` and `<mark>`, also written as
+      `\<u\>`, are marks of HTML like those of rule 16 and count for no reader; Xberg, MarkItDown and PyMuPDF4LLM write
+      them. (2) The words in the brackets of a picture, `![Picture 4](…)`, count neither for nor against a reader,
+      whether the author wrote them as a description or the program took the name of the shape. (3) `NaN` and `Unnamed: 3`
+      in the tables of MarkItDown stay as they are: they are text that its user gets, and the results page says that they
+      hold its share down. Where a number changes, the results page gives it before and after.
+    - **Files inside a file.** *Decided at 13:02, after the words of 4.3.0 had been counted and seen by those who count.*
+      Tika also reads files that lie inside a document, Excel files in slide decks above all, and our count took their
+      words for words that are not there. They are in the file. So the words and names of inner files count neither for nor
+      against a reader. We take them out of the file and read them without Tika, down to three levels. The addition helps
+      Tika. `load()` and `ingest()` do not read files inside a file.
+    - **What stands in the file but not on its pages.** *Decided at 13:52, after the numbers of all readers had been seen,
+      and before the new ones were counted.* We looked at the words that count as not there, for every reader, in 400
+      public files of each format. Many are habits of writing and no faults, ours included. So these count neither for nor
+      against any reader, too: names of pictures in every form, addresses of links, bookmarks, names and values of form
+      fields, notes pinned to a PDF page, names of sheets, numbers of pages and footnotes, and the labels that a reader
+      sets above notes, charts and error values. All but the labels are taken from the file itself, without any of the
+      readers. It helps Tika (addresses and bookmarks in PDF, names of pictures on slides), DocTwill ("Notes" above the
+      notes in 27 % of the decks for `ingest()`, labels of charts in 7 %, names of sheets), and MarkItDown, Docling and
+      Xberg (labels of notes and charts, names of sheets and of places inside a Word file).
+    - **What still counts against its reader:** `NaN`, `None` and `Unnamed` where nothing stands; the title of a section
+      that `ingest()` repeats in each passage, and its own sentences on conditional formats and hidden cells; values that
+      Docling repeats in each merged cell; dates written another way than Excel shows them; page headers of Excel as raw
+      codes, by Tika. The results page gives every number that changes before and after.
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
+    - **What came of the merged cells.** *Entered at 12:37, after the count.* Far more of them did not come: Tika 4.3.0
+      keeps no more merged cells than 3.3.1. Of the pairs of rule 15 its XHTML keeps 0.0 % in PDF, 0.6 in DOCX, 0.7 in
+      PPTX, 2.0 in XLSX and 0.4 in XLSM, and its Markdown the same, but for 0.3 in XLSM. We looked for the reason: in
+      1,200 files with merged cells (400 each of DOCX, PPTX and XLSX) the XHTML has not one `colspan` or `rowspan`, so
+      nothing says which cells a merged one covers. What came of the right answers is entered when they are graded.
+      *Added at 13:36:* the zero for PDF is that of the files of rule 15 alone. In none of its 552 PDF files does Tika
+      write a table. In other PDF files its Markdown does write tables as HTML with `colspan` or `rowspan`: in 482 of
+      29,957 public ones, with 18,127 merged cells, and in two PPT files. How right those are, nobody has counted. So no
+      text says that Tika keeps no merged cells in PDF.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
       sets the first and the second search side by side.
+25. **The marks of tables stay in the text that is searched.** *Written on 24 December 2026, 13:38, after every result
+    of rule 24 was known, and before a request of this rule was built.* The question test took all marks of HTML off a
+    reader's Markdown before it cut the passages, in both searches. `load()` writes a table with merged cells as HTML,
+    with `rowspan` and `colspan`, because Markdown has no merged cells. So the search and the answering model got the
+    words of such a table without a mark between the cells, and nothing said which cells were merged. None of the 11,986
+    requests of `load()` in the second search held a mark of a table. A user who hands the text of `load()` to a model
+    does not take them off. So the questions are asked again wherever a request changes.
+    - **What changes:** `table`, `thead`, `tbody`, `tr`, `th` and `td`, opening and closing, with all that stands in them,
+      stay in every reader's text as the reader wrote them, in what is searched and in what the model gets. Every other
+      mark of HTML leaves as before, and so do the addresses of links.
+    - **What stays:** the texts, the questions, the cutter, the search, the 8,000 characters, the models, the graders, and
+      the conditions for a lead (rules 22 to 24). The cutter and BM25 take the letters and digits in a mark for words, as
+      in any text. So a table in HTML fills more passages and more of the room than before, and nothing makes up for it.
+    - **Who gains, and what we knew.** We found this when we looked for the reason why `load()` fell behind Tika's Markdown
+      on merged cells. So the makers of DocTwill wrote this rule with all results known, because the old one hurt
+      DocTwill. It can help `load()`, which writes such tables in 3,653 of its 8,950 texts of the index, and Tika 4.3.0's
+      Markdown, which does so in 245 of 8,712, nearly all of them PDF. It can also hurt them: for the median table of set
+      F's questions on merged cells `load()` needs 4,000 characters with the marks and 1,800 without; Tika's Markdown
+      needs 2,900. We do not know which way it goes. No set is blind for this rule, not even set F.
+    - **Who is asked again:** every reader whose text holds such marks, on all six sets and in both ways: `load()`, Tika's
+      Markdown, also with macros on, and for ten texts Xberg, Docling and MarkItDown (one, one and eight; those of
+      MarkItDown are XML files that it hands out as they are). A request that stays the same letter for letter keeps its
+      reply and its verdicts. `ingest()` was never cleaned and shows its tables with bars, so nothing changes for it, nor
+      for PyMuPDF4LLM and Tika's plain text, which have no such marks.
+    - **The new numbers take the place of the old ones, whatever they say.** The results page gives both and says that
+      this rule came after the results. No second form is tried beside it.
+    - **For the questions alone.** The words found and really there and the merged cells are counted as before.
+26. **Nothing is taken off a reader's text.** *Written on 24 December 2026, 14:30, after every result of the rules 21 to
+    24 was known, and before a request of this rule was built.* The owner of DocTwill decided at 14:20: taking the marks
+    off has to go completely, because it is no reasonable process. Whoever uses a reader puts its text into the index as
+    it comes. This rule takes the place of rule 25, which left the marks of tables in the text and took the others off.
+    The replies under rule 25 had just been graded then. Nobody had read a number of them, and its table is not
+    published.
+    - **What changes:** the text of every reader goes into the search and to the answering model exactly as the reader
+      gives it, not one character changed. No mark of HTML leaves it and no address of a link or a picture, `&amp;`
+      stays `&amp;`, and no sign is rewritten in the form NFKC. Runs of blanks and dashes are no longer shortened
+      either. So for the second search rule 16 no longer holds, nor what the rules 21 and 24 say on blanks and on the
+      addresses of pictures. Tika's Markdown, its plain text and `ingest()` are treated like all others.
+    - **What stays:** the files, the questions, the cutter (a window begins with its first word, holds 256 and loses the
+      blanks behind its last), the passages of `ingest()`, the search, the shared text that stands in a request once,
+      the 8,000 characters, the models, the graders, and the conditions for a lead (rules 22 to 24). BM25 reads its
+      words in NFKC and lower case, and every model has a tokenizer of its own. That happens inside them and is the same
+      for all readers.
+    - **What is too long for a model** is treated alike for all readers, as since rule 21: the encoder and the reranker
+      read a text of more than 8,192 tokens in parts, none of it is left out, and its best part counts. The answering
+      model gets the passages in their order until 8,000 characters are full, and the last one is cut there. Such
+      passages exist, because the cutter counts words and not characters. The longest is one of `load()`'s own,
+      4,369,880 characters: a table with next to nothing in it, from a PDF file. Of Docling's 722,344 passages 61,073
+      are longer than 8,000 characters. There are addresses of 19,270 characters, too. All this stays in, because a user
+      has it, too.
+    - **Who gains, and what we knew.** All results with the old texts were known, and no set is blind for this rule, not
+      even set F. We do not know whom it helps. We know from the texts whom it can hurt. Docling draws its tables to an
+      even width: 79 % of the characters of its passages were runs of blanks and dashes before rule 21 shortened them,
+      against 0 to 3 % for the others, so they fill its 8,000 characters again. `load()` writes tables with merged cells
+      as HTML, and such a table takes 2.6 times the room with its marks (median over 24,583 tables: 890 characters and
+      342). Tika's Markdown and Xberg write long addresses of pictures and links.
+    - **Who is asked again:** every reader, on all six sets and in both ways, wherever a request changes. A request that
+      stays the same letter for letter keeps its reply and its verdicts. Rule 25 says that `ingest()` was never cleaned.
+      That is true for marks and addresses, but its blanks and dashes were shortened like everybody's. So 383,684 of its
+      1,865,311 passages change, too, and it is asked again like the others.
+    - **The new numbers take the place of those of rule 24, whatever they say.** The results page gives both and says
+      that this rule came after the results. No second form is tried beside it.
+    - **For the questions alone.** The words found and really there and the merged cells are counted as before.

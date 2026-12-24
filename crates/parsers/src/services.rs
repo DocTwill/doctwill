@@ -9,6 +9,7 @@ pub(crate) mod reading;
 pub(crate) mod together;
 use crate::{
     digest::Digest,
+    programs::ChildExt,
     workbook::{Count, Measure},
 };
 use bytes::Bytes;
@@ -27,7 +28,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use wait_timeout::ChildExt;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 #[serde(default)]

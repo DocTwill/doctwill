@@ -1,0 +1,37 @@
+{
+  "name": "doctwill-web",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Reads PDF, Office, CAD and Power BI files into Markdown, passages and JSON, in a browser or in Node",
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DocTwill/doctwill.git",
+    "directory": "bindings/web"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./doctwill.d.ts",
+      "node": "./node.js",
+      "default": "./doctwill.js"
+    },
+    "./background.js": {
+      "types": "./background.d.ts",
+      "default": "./background.js"
+    },
+    "./worker.js": "./worker.js",
+    "./doctwill.wasm": "./doctwill.wasm"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts",
+    "doctwill.wasm",
+    "README.md",
+    "LICENSE-*",
+    "THIRD-PARTY-NOTICES.txt"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}

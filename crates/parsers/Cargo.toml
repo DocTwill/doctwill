@@ -54,7 +54,6 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 tiny-skia = "0.12"
 base64 = "0.22"
 tempfile = "3"
-wait-timeout = "0.2"
 bytes = "1"
 libc = "0.2"
 regex.workspace = true
@@ -67,7 +66,11 @@ chardetng = "1"
 codepage = "0.1.3"
 oem_cp = "2.1"
 heic-rs = { version = "0.1.5",default-features = false,features=["std"] }
-avif-decode = { version = "=1.0.1", default-features=false }
 pdf-extract = "=0.12.1"
 unicode-normalization = "0.1.26"
 acadrust = { version = "=0.6.9", default-features = false, features = ["serde"] }
+
+# A browser starts no other program, and the decoder of AVIF is written in C for processors.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+avif-decode = { version = "=1.0.1", default-features = false }
+wait-timeout = "0.2"

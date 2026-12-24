@@ -232,7 +232,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq nasm
           python -m pip install maturin==1.16.0 twine
-          cargo package --workspace --exclude doctwill-python --locked --no-verify
+          cargo package --workspace --exclude doctwill-python --exclude doctwill-web --locked --no-verify
           maturin sdist --out dist
           python -I scripts/check_distribution.py "$(python -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" --folder dist
           twine check --strict dist/*
@@ -363,7 +363,7 @@ jobs:
           sudo apt-get install -y -qq nasm
       - name: cargo publish --dry-run of all eight crates
         run: |
-          cargo publish --workspace --exclude doctwill-python --dry-run --locked
+          cargo publish --workspace --exclude doctwill-python --exclude doctwill-web --dry-run --locked
           echo "All eight crates were packaged and verified by cargo publish --dry-run, in a job without any secret." >> "$GITHUB_STEP_SUMMARY"
       - name: Where this version already stands (read only)
         env:
