@@ -1,8 +1,10 @@
 # Right or wrong, question by question
 
-Every share of right answers on the [results page](../../../docs/results.md), but for the control with twice the text,
-can be counted again from these files, one for each set. A row stands for one question, one reader and one way of
-searching. This does it, with Python alone:
+No page counts these rows any more; the [results page](../../../docs/results.md) counts those of
+[graded-0.4.0-tika430](../graded-0.4.0-tika430/README.md). These stood behind it on the morning of 24 December 2026,
+with Apache Tika 3.3.1 and with marks of HTML and addresses taken off the texts ([rules 24 and
+26](../../claims/CONDITIONS-040.md)). There is one file for each set, and a row stands for one question, one reader and
+one way of searching. This counts the shares of that morning again, with Python alone:
 
 ```sh
 python benchmarks/questions/graded-0.4.0-search2/shares.py                # all questions together, then every set
@@ -13,9 +15,9 @@ python benchmarks/questions/graded-0.4.0-search2/shares.py --first        # the 
 ```
 
 **The search.** How the passages were found stands in [rule 21](../../claims/CONDITIONS-040.md). The same questions had
-been asked once before, with a simpler search; its rows are in [graded-0.4.0](../graded-0.4.0/README.md), and the
-results page shows both side by side. Not here are the 50 questions that we do not publish and the questions about files
-that our [lists](../README.md#what-is-not-here) leave out. Those files were not searched either, for any reader.
+been asked once before, with a simpler search; its rows are in [graded-0.4.0](../graded-0.4.0/README.md). Not here are
+the 50 questions that we do not publish and the questions about files that our [lists](../README.md#what-is-not-here)
+leave out. Those files were not searched either, for any reader.
 
 **The graders.** Three language models read every reply, each on its own: Jev 1.16 of TypeSafe, Gemini 4 Hydrogen of
 Google and Qwen3.8 Flash Next. A reply counts as right when two of them call it right ([rule
