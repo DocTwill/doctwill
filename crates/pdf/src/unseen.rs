@@ -218,10 +218,11 @@ impl PdfDocument {
             walk.hide_finely();
             walk
         };
-        let walk = read(None);
+        let mut walk = read(None);
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
-        let scanned: Vec<_> = scanned.collect();
+        let mut scanned: Vec<_> = scanned.collect();
+        walk.masked_letters(&mut scanned);
         // Letters that no picture shows may be drawn as lines, and so may others.
         let unread = scanned.iter().flatten().any(|read| read.contains(&false));
         let asked = unread || walk.runs.iter().any(|run| walk.veiled(run));
