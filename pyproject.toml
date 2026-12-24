@@ -27,6 +27,9 @@ Issues = "https://github.com/DocTwill/doctwill/issues"
 Documentation = "https://github.com/DocTwill/doctwill#convert-any-document"
 Changelog = "https://github.com/DocTwill/doctwill/releases"
 
+[project.scripts]
+doctwill = "doctwill._command:main"
+
 [tool.maturin]
 manifest-path = "bindings/python/Cargo.toml"
 python-source = "bindings/python/python"
