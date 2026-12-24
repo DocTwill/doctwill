@@ -405,6 +405,7 @@ mod tests {
                 under: None,
                 sure: false,
                 doubt: false,
+                opening: false,
                 parts: Vec::new(),
                 first: None,
                 part: false,

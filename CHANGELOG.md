@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF page titles that count up alongside the pages stay with their text when their type or the end of the page shows an independent section. [#99](https://github.com/DocTwill/doctwill/issues/99)
 - The PDF reader joins complete grids of matching image tiles before OCR and image extraction. It keeps the original pixel order, clips and page rotation. [#51](https://github.com/DocTwill/doctwill/issues/51)
 - PDF tables keep a tightly wrapped label or column name together and separate aligned records whose numeric columns use dashes for different missing values. [#137](https://github.com/DocTwill/doctwill/issues/137)
 - Worksheet passages now offer `packet.model_text` and optional `model_text` in converted chunks. Short external destinations follow the cited values within the token budget. Search text and offsets stay unchanged. [#294](https://github.com/DocTwill/doctwill/issues/294)
