@@ -522,6 +522,70 @@ fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// Bound one figure while its table or picture still has a slot. The normal handlers
+/// keep the text, emphasis and visibility of its caption. A group of several objects
+/// or further prose gives no unambiguous pair.
+fn figure(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let mut result = handlers.fallback(el)?;
+    if !result.content.contains(['\0', '\u{1}']) {
+        return Some(result);
+    }
+    let nodes = el.node.children();
+    let mut tags = nodes.iter().filter(|node| node.tag_name().is_some());
+    let (Some(first), Some(last), None) = (tags.next(), tags.next(), tags.next()) else {
+        return Some(result);
+    };
+    // A link, paragraph or other wrapper can hold the object itself. The blocks
+    // written below still have to be exactly one table or one picture reading.
+    let (side, caption) = match (first.tag_name(), last.tag_name()) {
+        (Some("figcaption"), Some("figcaption")) => return Some(result),
+        (Some("figcaption"), _) => ("above", Node::Html(first)),
+        (_, Some("figcaption")) => ("below", Node::Html(last)),
+        _ => return Some(result),
+    };
+    // An empty caption must not annex a note from inside the wrapper.
+    if !caption.hidden()
+        && caption
+            .value(&mut Vec::new())
+            .is_ok_and(|s| !s.trim().is_empty())
+        && !nodes
+            .iter()
+            .any(|node| node.text().is_some_and(|s| !s.trim().is_empty()))
+    {
+        result.content = format!("\0{side}\0{}\0end\0", result.content);
+    }
+    Some(result)
+}
+
+/// A figure's only other block must be the caption. Give it the same element as its
+/// table or picture, just as for the caption written inside a table.
+fn caption(out: &mut Builder, first: usize, above: bool) {
+    let end = out.doc.blocks.len();
+    if end < first + 2 {
+        return;
+    }
+    let (title, shown) = if above {
+        (first, first + 1..end)
+    } else {
+        (end - 1, first..end - 1)
+    };
+    if out.doc.blocks[title].kind != Kind::Text {
+        return;
+    }
+    let blocks = &out.doc.blocks[shown.clone()];
+    let picture = blocks[0].reading.is_some()
+        && blocks
+            .iter()
+            .all(|block| block.reading == blocks[0].reading);
+    let table = out.doc.tables.last().is_some_and(|t| {
+        t.start_block == shown.start && t.end_block == shown.end && t.parent_cell.is_none()
+    });
+    if picture || table {
+        out.doc.blocks[title].source = blocks[0].source.clone();
+        out.doc.blocks[title].kind = Kind::Caption;
+    }
+}
+
 /// The converter of a reader, which raises and lowers the text of elements of the tags `lifted`, and
 /// passes over those of the tags `skipped` that nothing on the page being read can show.
 fn converter(
@@ -540,6 +604,7 @@ fn converter(
     let mut builder = elements::register(HtmlToMarkdown::builder())
         // Nothing here runs scripts, so the text for that case applies.
         .scripting_enabled(false)
+        .add_handler(vec!["figure"], figure)
         .add_handler(vec!["img"], move |handlers: &dyn Handlers, el: &Element| {
             let picture = match &found {
                 Some(found) => slot(found, handlers, el),
@@ -767,6 +832,7 @@ impl Page {
         }
         let text = std::mem::take(&mut self.text);
         let mut pieces = text.split('\0');
+        let mut figure = None;
         while let Some(part) = pieces.next() {
             // Picture slots exist only when OCR reads; then U+0001 is nothing else.
             let shown: Vec<&str> = match session {
@@ -822,6 +888,19 @@ impl Page {
                 }
             }
             if let Some(slot) = pieces.next() {
+                match slot {
+                    "above" | "below" => {
+                        figure = Some((out.doc.blocks.len(), slot == "above"));
+                        continue;
+                    }
+                    "end" => {
+                        if let Some((first, above)) = figure.take() {
+                            caption(out, first, above);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 let i = slot.parse::<usize>().map_err(invalid)?;
                 let table = self
                     .tables

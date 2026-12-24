@@ -114,7 +114,7 @@ impl Titles {
         let rest = kinds.map(|named| Some((named, false)));
         for round in std::iter::once(None).chain(sides).chain(rest) {
             let pairs = match round {
-                None => row.certain(),
+                None => row.certain(doc),
                 Some((named, true)) => row.pairs(named, &taken),
                 Some((named, false)) => row.left(named, &taken),
             };
@@ -359,9 +359,19 @@ impl Row<'_> {
     }
 
     /// The titles that are part of a table or stand in one paragraph with a picture or a chart.
-    fn certain(&self) -> Vec<(usize, usize)> {
+    fn certain(&self, doc: &Document) -> Vec<(usize, usize)> {
         let pair = |at: usize| {
             let (one, next) = (&self.places[at - 1], &self.places[at]);
+            // A Markdown caption immediately below a table belongs to that grid,
+            // even between two grids in a document whose numbered captions stand above.
+            if matches!(one.part, Part::Table(_) | Part::Frame(_))
+                && matches!(next.part, Part::Title(_))
+                && doc.metadata.format == doctwill_core::Format::Md
+                && let Some(text) = doc.plain_text(next.block?)
+                && doctwill_core::titles::table_caption(&text)
+            {
+                return Some((at, at - 1));
+            }
             let (a, b) = (one.element?, next.element?);
             match (one.part, next.part) {
                 // The shared reader puts a picture behind its own paragraph.

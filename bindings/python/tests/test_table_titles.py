@@ -430,3 +430,88 @@ def test_a_slide_does_not_say_what_stands_above(tmp_path):
     [result] = doctwill.ingest(path)
     [text] = [chunk["text"] for chunk in result.chunks if "Alba" in chunk["text"]]
     assert f"{NORTH}\n| Alba" in text and f"{NORTH} Nobody" not in text
+
+
+def boats(town, rows):
+    return [["Town", "Boats"], *([f"{town} {n}", str(31 + n)] for n in range(rows))]
+
+
+def figure_table(rows, title, above):
+    body = grid(rows, "<tr>{}</tr>", "<td>{}</td>")
+    caption = f"<figcaption>{title}</figcaption>"
+    table = f"<table>{body}</table>"
+    return f"<figure>{caption + table if above else table + caption}</figure>"
+
+
+@pytest.mark.parametrize("label", ["Table: ", ": ", "table: "])
+def test_markdown_table_captions_below_the_grid_reach_every_passage(tmp_path, label):
+    north, south = label + "Ships by harbour", label + "Ships by year"
+    file = md(boats("Alba", 62), north, boats("Brest", 62), south)
+    assert titles(tmp_path, file) == {"Alba": north, "Brest": south}
+    path = tmp_path / file[0]
+    (item,) = doctwill.ingest(path, chunk_size=96)
+    converted = doctwill.convert(path, to="chunks", size=96)
+    assert [p["text"] for p in item.chunks] == [p["text"] for p in converted]
+    for town, own, other in [("Alba", north, south), ("Brest", south, north)]:
+        pieces = [p for p in item.chunks if f"| {town} " in p["text"]]
+        assert len(pieces) > 2
+        assert all(p["text"].startswith(own + "\n|") and other not in p["text"] for p in pieces)
+        assert all(p["text"].count(own) == 1 for p in pieces)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "Table:contents",
+        ": ",
+        "    Table: in code",
+        "ordinary notes",
+        "~~~\nTable: sample\n~~~",
+        "<!--\n: hidden\n-->",
+        TEXT + "\n\n: too late",
+    ],
+)
+def test_only_an_explicit_adjacent_line_is_a_markdown_caption(tmp_path, suffix):
+    assert titles(tmp_path, md(ALBA, suffix)) == {"Alba": None}
+
+
+def test_each_figure_has_its_own_caption_even_on_opposite_sides(tmp_path):
+    north = figure_table(boats("Alba", 65), "North <b>bay</b>", False)
+    south = figure_table(boats("Brest", 65), "South bay", True)
+    name, data = "b.html", f"<html><body>{north}{south}</body></html>".encode()
+    assert titles(tmp_path, (name, data)) == {"Alba": "North **bay**", "Brest": "South bay"}
+    path = tmp_path / name
+    doc = doctwill.load(path)
+    assert doc.content.index("Alba 64") < doc.content.index("North") < doc.content.index("Brest 0")
+    (item,) = doctwill.ingest(path, chunk_size=96)
+    for town, own, other in [("Alba", "North **bay**", "South bay"), ("Brest", "South bay", "North **bay**")]:
+        pieces = [p for p in item.chunks if f"| {town} " in p["text"]]
+        assert len(pieces) > 2 and all(p["text"].startswith(own + "\n|") for p in pieces)
+        assert all(other not in p["text"] and p["text"].count(own) == 1 for p in pieces)
+
+
+def test_html_does_not_use_a_hidden_or_unrelated_caption(tmp_path):
+    rows = grid(ALBA, "<tr>{}</tr>", "<td>{}</td>")
+    for tail in [
+        "<figcaption hidden>secret</figcaption>",
+        "</figure><figure><figcaption>Another bay</figcaption>",
+    ]:
+        data = f"<html><body><figure><table>{rows}</table>{tail}</figure></body></html>".encode()
+        assert titles(tmp_path, ("b.html", data)) == {"Alba": None}
+        assert "secret" not in doctwill.load(tmp_path / "b.html").content
+    own = f"<figure><table><caption>Register</caption>{rows}</table><figcaption>General note</figcaption></figure>"
+    assert titles(tmp_path, ("b.html", own.encode())) == {"Alba": "Register"}
+
+
+def test_a_caption_of_several_tables_is_not_attached_to_just_one(tmp_path):
+    body = "".join(f"<table>{grid(rows, '<tr>{}</tr>', '<td>{}</td>')}</table>" for rows in [ALBA, BREST])
+    data = f"<figure><div>{body}</div><figcaption>All the boats</figcaption></figure>".encode()
+    assert titles(tmp_path, ("c.html", data)) == {"Alba": None, "Brest": None}
+
+
+@pytest.mark.parametrize("inside", ["", "<span hidden>Not shown</span>"])
+def test_an_empty_figure_caption_does_not_take_text_from_the_table_wrapper(tmp_path, inside):
+    body = grid(ALBA, "<tr>{}</tr>", "<td>{}</td>")
+    wrapper = f"<div><table>{body}</table><p>Independent note.</p></div>"
+    data = f"<figure>{wrapper}<figcaption>{inside}</figcaption></figure>".encode()
+    assert titles(tmp_path, ("c.html", data)) == {"Alba": None}

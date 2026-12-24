@@ -15,16 +15,26 @@ pub fn mark(doc: &mut Document) {
     if !shown || !matches!(doc.metadata.format, Eml | Html | Md | Odt | Rtf | Txt) {
         return;
     }
+    // Only the next line or the first paragraph after a grid can caption it.
+    let below_table = |at: usize| {
+        let Some(before) = at.checked_sub(1).map(|i| &doc.blocks[i]) else {
+            return false;
+        };
+        matches!(before.kind, Kind::TableHeader | Kind::TableRow)
+            && matches!((&before.source, &doc.blocks[at].source),
+                (Source::Lines { last, .. }, Source::Lines { first, .. }) if *first <= last + 2)
+    };
+    let markdown = doc.metadata.format == Md;
     let is_title = |at: &usize| {
         let block = &doc.blocks[*at];
         block.kind == Kind::Text
             && !matches!(block.source, Source::Header { .. } | Source::Footer { .. })
             && doc.plain_text(*at).is_some_and(|text| {
                 !text.contains('\n')
-                    && titles::title(&text).is_some_and(|(named, _)| named != Named::Text)
+                    && (titles::title(&text).is_some_and(|(named, _)| named != Named::Text)
+                        || markdown && below_table(*at) && titles::table_caption(&text))
             })
     };
-    let markdown = doc.metadata.format == Md;
     let mut comments = Comments::new(if markdown { &doc.content } else { "" });
     let mut shown = |at: &usize| {
         let block = &doc.blocks[*at];
