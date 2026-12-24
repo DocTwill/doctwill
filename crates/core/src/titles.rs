@@ -370,6 +370,21 @@ pub fn caption(text: &str) -> bool {
     captioned(text).is_some()
 }
 
+/// The unnumbered caption of a Markdown table. A colon needs a space and a title
+/// after it. Four leading spaces or a tab instead make an indented code block.
+pub fn table_caption(line: &str) -> bool {
+    if line.starts_with("    ") || line.trim_start_matches(' ').starts_with('\t') {
+        return false;
+    }
+    let Some((label, words)) = line.trim_start().split_once(':') else {
+        return false;
+    };
+    (label.is_empty() || label.eq_ignore_ascii_case("table"))
+        && words.starts_with(char::is_whitespace)
+        && words.contains(char::is_alphanumeric)
+        && !words.contains("<!--")
+}
+
 /// Whether a line has the number of a picture or a table and nothing else, so that the words of the
 /// caption stand below it.
 pub fn caption_number(text: &str) -> bool {

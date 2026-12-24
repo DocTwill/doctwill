@@ -608,3 +608,17 @@ def test_a_figure_of_a_pdf_page_has_its_printed_caption_and_its_place(tmp_path, 
         cited = [entry for entry in packet["evidence"] if entry.get("reading") == n - 1]
         assert cited and all(entry["page"] == n for entry in cited)
         assert all(entry["bbox_pt"] == [72.0, 272.0, 372.0, 392.0] for entry in cited)
+
+
+@pytest.mark.parametrize("above", [True, False])
+@pytest.mark.parametrize("wrapper", ["{}", "<p>{}</p>"])
+def test_an_unnumbered_html_figure_caption_stays_with_the_reading(tmp_path, above, wrapper):
+    caption = "<figcaption>Seasonal reading at the pier</figcaption>"
+    picture = wrapper.format(shot())
+    inside = caption + picture if above else picture + caption
+    data = f"<html><body><p>Before.</p><figure>{inside}</figure><p>After.</p></body></html>".encode()
+    chunks = ingest(tmp_path, "html", data, figure(92), size=300)
+    shown = of_figures(chunks)
+    assert len(shown) > 2
+    assert all(p["text"].count("Seasonal reading at the pier") == 1 for p in shown)
+    assert not any("Seasonal reading" in p["text"] for p in chunks if "figures" not in p)
