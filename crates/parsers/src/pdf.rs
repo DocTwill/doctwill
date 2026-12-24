@@ -102,6 +102,8 @@ pub(super) mod several;
 mod side_by_side;
 #[path = "pdf_stacks.rs"]
 mod stacks;
+#[path = "pdf_tiles.rs"]
+mod tiles;
 #[path = "pdf_titled.rs"]
 mod titled;
 #[path = "pdf_turned.rs"]
@@ -2165,8 +2167,12 @@ fn write<'p>(
             if page_ocr {
                 page_inputs += 1;
             } else {
-                for pic in &pictures {
-                    if pic.width < 48
+                let grids = tiles::grids(&pictures, out.limits.max_pixels.min(32_000_000));
+                page_inputs += grids.len();
+                let tiles: HashSet<_> = grids.into_iter().flat_map(|g| g.cells).collect();
+                for (index, pic) in pictures.iter().enumerate() {
+                    if tiles.contains(&index)
+                        || pic.width < 48
                         || (pic.height >= 12
                             && (pic.height < 20
                                 || u64::from(pic.width) * u64::from(pic.height) < 4096))
@@ -2920,7 +2926,7 @@ fn place_pictures(
         }
         read_from = next.map(|rect| (end, rect));
     };
-    while let Some((range, split)) = groups.pop_front() {
+    while let Some((range, split, columns)) = groups.pop_front() {
         let group = &pictures[range.clone()];
         stand(out, group.iter().map(|h| h.bbox).reduce(|a, b| a.union(&b)));
         let pic = &group[0];
@@ -2939,7 +2945,7 @@ fn place_pictures(
                 continue;
             }
             let direction = pictures::direction(pic, rotation, undo);
-            let key = pictures::group_key(group, direction, &paint);
+            let key = pictures::group_key(group, columns, direction, &paint);
             if let Some(key) = &key
                 && session.came(out, key, source)?
             {
@@ -2952,7 +2958,7 @@ fn place_pictures(
                 if retry {
                     return Ok(None);
                 }
-                pictures::assemble(group, &paint, out.limits, mask_work, small)
+                pictures::assemble(group, columns, &paint, out.limits, mask_work, small)
             });
             if !retry && split.is_none() && matches!(result, Ok(Ok(None))) {
                 // Even joined, these bands are below the OCR size floor.
@@ -2968,7 +2974,7 @@ fn place_pictures(
                 // placement path, which also handles hidden ink and repeats.
                 let drawing = split.unwrap_or(range.start);
                 for i in range.rev() {
-                    groups.push_front((i..i + 1, Some(drawing)));
+                    groups.push_front((i..i + 1, Some(drawing), 1));
                 }
             }
             continue;
