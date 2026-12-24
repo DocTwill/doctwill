@@ -587,6 +587,34 @@ pub(crate) struct Tagged<'a> {
     pub last_page: u32,
 }
 
+impl Tagged<'_> {
+    /// A frame around text or a table with rows only on other pages
+    /// leaves this page eligible for ordinary table detection.
+    pub(crate) fn has_grid(&self, page: u32) -> bool {
+        table_rows(self.elem)
+            .any(|(row, _)| row_cells(row).nth(1).is_some() && element_has_page_content(row, page))
+    }
+
+    /// Tags can point to a cover page on which none of the table is printed.
+    /// Look for a cell with words on this page before expanding any spans.
+    /// A single heading is enough for a form with many empty rows.
+    pub(crate) fn has_text(&self, page: u32, written: &std::collections::HashSet<u32>) -> bool {
+        if written.is_empty() {
+            return false;
+        }
+        let mut marks = Vec::new();
+        table_rows(self.elem)
+            .flat_map(|(row, _)| row_cells(row))
+            .any(|cell| {
+                marks.clear();
+                collect_mcids(cell, &mut 0, &mut marks);
+                marks
+                    .iter()
+                    .any(|(id, at, _)| *at == page && written.contains(id))
+            })
+    }
+}
+
 impl TableIndex {
     pub(crate) fn new(tree: &crate::structure::StructTreeRoot) -> Self {
         let mut index = Self::default();
