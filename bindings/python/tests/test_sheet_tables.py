@@ -467,6 +467,31 @@ def test_groups_below_blank_rows_have_the_names_of_the_header_above(tmp_path, ma
         assert f"{label} | {values[0]} | {values[1]}" in text, text
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm", "ods"])
+@pytest.mark.parametrize("value", [53, 2022])
+def test_a_title_between_names_and_values_keeps_the_names(tmp_path, kind, value):
+    path = tmp_path / f"t.{kind}"
+    make = ods if kind == "ods" else book
+    names = ["Site", "Opened", "Closed"]
+    rows = {
+        1: names,
+        3: ["(a) Northern region"],
+        5: ["Dock", value, value + 5],
+        6: ["Mill", value + 3, value + 4],
+    }
+    first, title, last = make(path, rows).tables
+    assert first["headers"] == names and "header_table" not in title
+    assert (last["headers"], last["header_rows"], last.get("header_table")) == (names, [], 0)
+    (item,) = doctwill.ingest(path)
+    assert any("Site | Opened | Closed" in c["text"] and "Dock" in c["text"] for c in item.chunks)
+
+
+@pytest.mark.parametrize("between", [12, 2022, dt.date(2024, 8, 4)])
+def test_an_isolated_value_is_not_a_title_between_names_and_numbers(tmp_path, between):
+    rows = {1: ["Site", "Rent", "Fuel"], 3: [between], 5: ["Dock", 18, 21], 6: ["Mill", 23, 11]}
+    assert "header_table" not in book(tmp_path / "t.xlsx", rows).tables[-1]
+
+
 def test_names_reach_only_rows_that_fit_them(tmp_path):
     header, data = ["Agency", "Granted", "Refused"], {2: ["Seeds", 5, 6], 3: ["Soil", 7, 9]}
 
@@ -1239,3 +1264,104 @@ def test_a_section_of_the_same_table_keeps_its_names(tmp_path):
     }
     doc = book(tmp_path / "t.xlsx", rows)
     assert doc.tables[0]["header_rows"] == [1] and doc.tables[0]["headers"] == names
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm"])
+@pytest.mark.parametrize("label_first", [True, False])
+def test_two_unstyled_columns_keep_a_shared_header_across_groups(tmp_path, kind, label_first):
+    rows = {
+        1: ["Site", "Volume"],
+        2: ["Mill", 53],
+        3: ["Dock", 19],
+        7: ["Bridge", 22],
+        8: ["Ferry", 36],
+        13: ["Park", 31],
+        14: ["Field", 12],
+    }
+    if not label_first:
+        rows = {r: v[::-1] for r, v in rows.items()}
+    path = tmp_path / f"groups.{kind}"
+    doc = book(path, rows)
+    assert len(doc.tables) == 3 and all(t["headers"] == rows[1] for t in doc.tables)
+    (item,) = doctwill.ingest(path)
+    areas = {e["table"]: e.get("header_rows") for p in item.chunks for e in p["evidence"] if "table" in e}
+    assert areas == {"A1:B3": [1], "A7:B8": [1], "A13:B14": [1]}
+    text = "\n".join(c["text"] for c in item.chunks)
+    assert text.count(" | ".join(rows[1])) == 3
+    assert all(" | ".join(map(str, row)) in text for row in rows.values())
+
+
+@pytest.mark.parametrize("first", [["Site:", "Dock"], ["Region", "West"]])
+def test_another_form_below_a_pair_does_not_supply_evidence_of_column_names(tmp_path, first):
+    rows = {
+        1: first,
+        2: ["Rent", 28],
+        3: ["Fuel", 16],
+        7: ["Office", "East"],
+        8: ["Cost", 85],
+        9: ["Share", 17],
+    }
+    path = tmp_path / "pairs.xlsx"
+    book(path, rows)
+    (item,) = doctwill.ingest(path)
+    text = "\n".join(c["text"] for c in item.chunks)
+    assert "Rent: 28" in text and "Fuel: 16" in text and "Cost: 85" in text
+
+
+@pytest.mark.parametrize("empty", [1, 2, 3])
+def test_empty_middle_columns_do_not_shorten_the_span_of_a_continuation(tmp_path, empty):
+    names = ["Gauge", *(f"Trial {i}" for i in range(empty)), "Average"]
+    rows = {
+        1: names,
+        2: ["A", *range(21, 22 + empty)],
+        3: ["B", *range(41, 42 + empty)],
+        7: ["C", *[None] * empty, 73],
+        8: ["D", *[None] * empty, 81],
+    }
+    path = tmp_path / "sparse.xlsx"
+    first, last = book(path, rows).tables
+    assert (first["headers"], last["header_table"]) == (names, 0)
+    (item,) = doctwill.ingest(path)
+    text = "\n".join(c["text"] for c in item.chunks)
+    assert "Gauge | Average\nC | 73\nD | 81" in text
+    fields = {
+        cell["cell"]: cell.get("field") for c in item.chunks for cell in c.get("data", {}).get("cells", [])
+    }
+    assert fields[writer.utility.xl_rowcol_to_cell(6, empty + 1)] == "Average"
+
+
+def test_a_narrower_table_that_ends_inside_the_previous_header_keeps_its_own_values(tmp_path):
+    path = tmp_path / "narrow.xlsx"
+    rows = {
+        1: ["Gauge", "Low", "High", "Mean"],
+        2: ["A", 2, 6, 4],
+        3: ["B", 3, 7, 5],
+        7: ["C", None, 13],
+        8: ["D", None, 16],
+    }
+    assert "header_table" not in book(path, rows).tables[-1]
+    (item,) = doctwill.ingest(path)
+    assert all(
+        not e.get("header_rows") for c in item.chunks for e in c["evidence"] if e.get("table") == "A7:C8"
+    )
+
+
+@pytest.mark.parametrize(
+    "below",
+    [
+        {7: ["Rate", None, 24]},
+        {7: ["East", None, 52], 8: [None, None, 7]},
+        {7: ["Cost:", None, 34], 8: ["Rate:", None, 7]},
+    ],
+)
+def test_matching_edges_alone_do_not_make_a_sparse_form_a_continuation(tmp_path, below):
+    rows = {1: ["Station", "Usage", "Amount"], 2: ["North", 3, 6], 3: ["South", 4, 7]}
+    path = tmp_path / "fields.xlsx"
+    book(path, rows | below)
+    (item,) = doctwill.ingest(path)
+    assert not any(
+        e.get("header_rows") == [1]
+        for c in item.chunks
+        for e in c["evidence"]
+        if e.get("table", "").startswith("A7:")
+    )
