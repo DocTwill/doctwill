@@ -28,7 +28,7 @@ doctwill report.pdf                  # the command comes with it; or without an 
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Website](https://www.doctwill.com) · [Guides and FAQ](https://www.doctwill.com/docs) · [Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.4.1) · [Changes](docs/migration.md)
+[Website](https://www.doctwill.com) · [Guides and FAQ](https://www.doctwill.com/docs) · [Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.5.0) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -79,7 +79,7 @@ per file, use `doctwill.ingest("inbox")`.
 
 ## Excel workbooks, with what they do
 
-The passages of an XLSX or XLSM file hold its cells, and also its formulas and its macros in words, without running
+The passages of an XLSX, XLSM or XLS file hold its cells, and also its formulas and its macros in words, without running
 anything. They are in the passages, from `ingest()` or `convert(path, to="chunks")`, and not in the default Markdown of
 `convert()`, which shows the cells. Of the [example workbook](examples/make_examples.py),
 `for chunk in doctwill.convert("plant.xlsm", to="chunks"): print(chunk["text"])` prints, among its passages:
@@ -363,7 +363,7 @@ XLS, PPT and PPS too, without LibreOffice or Microsoft Office.
 | PDF | Text in reading order, headings, lists, tables with and without lines, forms with their boxes and values, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request; formulas as LaTeX on request ([Formulas](docs/formulas.md)) |
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
 | PPTX, PPT, PPS, ODP | Slides in the order in which one reads them, with the headings of their parts, tables, grouped shapes; charts of PPTX, PPT and PPS as tables of the values that the file stores for them, while one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
-| XLSX, XLSM, XLS, ODS, Gnumeric, SLK, DIF | Visible sheets, table regions, shown number formats, text boxes, diagrams; charts of XLSX, XLSM and XLS as tables of the values that the file stores for them, of ODS not at all ([Charts](docs/tables.md#charts)); formulas, conditional formatting, Power Query and macros of XLSX and XLSM, and VBA macros of XLS |
+| XLSX, XLSM, XLS, ODS, Gnumeric, SLK, DIF | Visible sheets, table regions, shown number formats, text boxes, diagrams; charts of XLSX, XLSM and XLS as tables of the values that the file stores for them, of ODS not at all ([Charts](docs/tables.md#charts)); formulas and macros of XLSX, XLSM and XLS; conditional formatting and Power Query of XLSX and XLSM |
 | PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
@@ -409,7 +409,7 @@ It can do what the Python calls can do: [all options](docs/convert.md#command-li
 the name of a service behind `--ocr` or `--video`, and one line says before the first request how many pictures go where.
 
 The same command exists as a program of its own that needs no Python. The
-[0.4.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.4.1) includes it for Linux (x86-64 and ARM64), macOS
+[0.5.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.5.0) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source).

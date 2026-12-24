@@ -48,7 +48,7 @@ The equivalent CLI command is `doctwill report.xlsx --include-table-cells -f jso
 - Dates show in the format of their cell. The names of months and weekdays come in English, and years in the common era, whatever the language of the format. Where the file does not prove how a date looks, it shows in ISO 8601 order, as in `2024-01-15`: under the short date of Excel, which follows the country of the reader, and under a format with an era or with letters that are no code, such as `TT.MM.JJJJ`.
 - A negative number that only colour marks on the sheet keeps its minus, because colour does not reach the text. A format whose negative section marks the sign itself, with a minus, brackets or other words or symbols than the section of positive numbers (`100.00 Cr`, `▼5.0%`), shows as written.
 
-For XLSX and XLSM, [worksheet formula packets](ingestion.md#formulas-of-a-worksheet) explain calculations. Row packets keep the visible values, including cached results. A cached result can be missing or out of date.
+For XLSX, XLSM and XLS, [worksheet formula packets](ingestion.md#formulas-of-a-worksheet) explain calculations. Row packets keep the visible values, including cached results. A cached result can be missing or out of date.
 
 ## Charts
 

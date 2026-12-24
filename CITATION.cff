@@ -9,8 +9,8 @@ type: software
 authors:
   - name: The DocTwill project
     website: https://www.doctwill.com
-version: 0.4.1
-date-released: 2026-12-24
+version: 0.5.0
+date-released: 2026-12-25
 license:
   - MIT
   - Apache-2.0
