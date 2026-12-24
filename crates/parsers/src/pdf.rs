@@ -732,9 +732,8 @@ fn paragraphs(
             Kind::Text
         };
         let first = out.doc.blocks.len();
-        let contents = (kind == Kind::Table)
-            .then(|| gaps::table(&merged::fields(paragraph), known))
-            .flatten();
+        let rows = (kind == Kind::Table).then(|| merged::fields(paragraph));
+        let contents = rows.as_deref().and_then(|rows| gaps::table(rows, known));
         let mut places = Vec::new();
         if let Some(lines) = contents {
             merged.pass(paragraph);
@@ -742,7 +741,7 @@ fn paragraphs(
             for line in lines {
                 out.block(&line, Kind::Text, Source::Page { page }, None)?;
             }
-        } else if kind != Kind::Table || !merged.draw(out, paragraph, page, printed)? {
+        } else if !merged.draw(out, rows, page, printed)? {
             let parted = (kind == Kind::Table)
                 .then(|| printed.text(paragraph))
                 .flatten();

@@ -46,22 +46,27 @@ impl Tables {
         }
     }
 
-    /// Draws a pipe table with its merged cells. `false` if it has none.
+    /// Draws a pipe table when its tags or the alignment of pairs reveal its columns.
     pub fn draw(
         &mut self,
         out: &mut Builder,
-        text: &str,
+        rows: Option<Vec<Vec<String>>>,
         page: usize,
         printed: &Printed,
     ) -> Result<bool> {
-        if self.0.is_empty() {
-            return Ok(false);
-        }
-        let mut rows = fields(text);
-        let Some((mut merges, header)) = self.take(&rows) else {
+        let Some(mut rows) = rows else {
             return Ok(false);
         };
-        printed.part(&mut rows, &mut merges);
+        let (mut merges, header) = if let Some((mut merges, header)) = self.take(&rows) {
+            printed.part(&mut rows, &mut merges);
+            (merges, header)
+        } else {
+            let mut merges = vec![];
+            if !printed.paired(&mut rows, &mut merges) {
+                return Ok(false);
+            }
+            (merges, 0)
+        };
         let source = Source::Page { page };
         let all = rows.len();
         if let Some(caption) = titled::lift(&mut rows, &mut merges) {

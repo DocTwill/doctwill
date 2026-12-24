@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF tables separate closely spaced counts from shares and prices when both values line up down the column. Their shared heading still covers both columns. [#15](https://github.com/DocTwill/doctwill/issues/15)
 - Word, RTF and OpenDocument readers keep signatures and contents entries with dot leaders as text, preserving the headings of the sections that follow. [#177](https://github.com/DocTwill/doctwill/issues/177)
 - PDF headings such as `1.Design` and `1.2.Results` keep the same levels as headings with a space after the number. [#93](https://github.com/DocTwill/doctwill/issues/93)
 - When an unreadable PDF page uses a Type 3 font without a Unicode map, the OCR warning explains why the drawings did not yield letters. [#205](https://github.com/DocTwill/doctwill/issues/205)
