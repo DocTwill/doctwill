@@ -84,6 +84,16 @@ below. Where they say 0.4.0 of what is measured, they now mean 0.5.0; their date
       letter. As a grader the machine gave 99 of 100 stored verdicts again. So the 2,064 new requests of 0.5.0 are asked
       of it now. Known at this hour: the counts of words, merged cells, metadata and warnings, the ratio of the times,
       and the recall of the search; no reply to a new request.
+    - *Entry of 25 December, 05:46: three public benchmarks made by others.* 0.5.0 also goes through olmOCR-bench,
+      opendataloader-bench and ParseBench 2, with `load()`, as 0.4.0 did, by [their own
+      rules](../independent/PUBLIC-BENCHMARKS-RULES.md). Whoever leads this work asked for it at 05:42, for one reason: so
+      that the pages name two versions no more often than they must. Known at that hour: the counts of words, merged cells,
+      metadata and warnings, the ratio of the times, the recall of the search, and how the controls came out. The accuracy
+      was not known. Of these three benchmarks the scores of 0.4.0 and of the other readers were known, and none of 0.5.0.
+      The other readers keep their stored scores. 0.4.0 goes through the same steps on the same machine first, and its
+      published scores have to come out again. Then 0.5.0 reads every file once and is scored once, and the pages show
+      its scores, better or worse. Microsoft's questions on Office files are not asked again and stay those of 0.4.0.
+      Times and memory stay those of 0.4.0, as said above.
     - **When a lead may be said: as before,** by the rules 11, 13, 15, 22, 24 and 27. The other readers' values are the
       stored ones. A lead over all questions still has to show the same sign on set F alone, though set F is no longer
       blind. A lead of another reader is said as soon as its rule allows it. A lead of DocTwill that 0.4.0 had and 0.5.0
