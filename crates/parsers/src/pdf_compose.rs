@@ -2879,10 +2879,11 @@ fn compose_as<'a>(
             first += 1;
             continue;
         }
-        let groups = match plain.ordered {
+        let mut ordinary = |pieces| match plain.ordered {
             true => gaps::beside(from_right::titled(paint::groups(pieces)), &composer.page),
             false => scattered::groups(pieces, &mut composer.page),
         };
+        let groups = stacks::timetables(&pieces, &mut ordinary).unwrap_or_else(|| ordinary(pieces));
         let groups = gaps::ahead(groups, &composer.page);
         let groups = arrange::spread(arrange::threaded(groups));
         let (groups, covers) = weave::rows(groups, !plain.apart);

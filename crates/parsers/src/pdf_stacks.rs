@@ -7,7 +7,7 @@
 use super::{
     columns::worth,
     grow::{label, value},
-    paint::{Joint, Piece},
+    paint::{Cell, Group, Joint, Piece, Row},
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -1338,6 +1338,150 @@ pub(super) fn paired<'a>(
         Some(piece)
     });
     (pieces.collect(), true)
+}
+
+/// Separate rows of times whose columns were painted in turn, with the
+/// labels of the services printed in a strip before or after them.
+pub(super) fn timetables<'a>(
+    pieces: &[Piece<'a>],
+    mut ordinary: impl FnMut(Vec<Piece<'a>>) -> Vec<Group<'a>>,
+) -> Option<Vec<Group<'a>>> {
+    let clock = |p: &Piece| {
+        if !p.level() || !p.bits.iter().any(|b| b.text.contains(':')) {
+            return false;
+        }
+        let text = p.text();
+        let Some((hour, minute)) = text.split_once(':') else {
+            return false;
+        };
+        (1..=2).contains(&hour.len())
+            && minute.len() == 2
+            && hour
+                .bytes()
+                .chain(minute.bytes())
+                .all(|b| b.is_ascii_digit())
+            && minute.as_bytes()[0] < b'6'
+    };
+    let mut groups = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while at < pieces.len() {
+        if !clock(&pieces[at]) {
+            at += 1;
+            continue;
+        }
+        let from = at;
+        while at < pieces.len() && clock(&pieces[at]) {
+            at += 1;
+        }
+        if at - from < 8 {
+            continue;
+        }
+        if let Some((range, group)) = timetable(pieces, start, from..at) {
+            if start < range.start {
+                groups.extend(ordinary(pieces[start..range.start].to_vec()));
+            }
+            groups.push(group);
+            start = range.end;
+            at = start;
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    if start < pieces.len() {
+        groups.extend(ordinary(pieces[start..].to_vec()));
+    }
+    Some(groups)
+}
+
+fn timetable<'a>(
+    pieces: &[Piece<'a>],
+    start: usize,
+    times: Range<usize>,
+) -> Option<(Range<usize>, Group<'a>)> {
+    let mut sorted: Vec<_> = pieces[times.clone()].iter().collect();
+    sorted.sort_by(|a, b| b.y.total_cmp(&a.y));
+    let em = sorted[0].em;
+    let mut rows = Vec::new();
+    for line in sorted.chunk_by_mut(|a, b| a.y - b.y < LEVEL * em) {
+        line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        if !(2..=COLUMNS).contains(&line.len())
+            || line.windows(2).any(|p| p[1].x0 - p[0].x1 < 0.6 * em)
+        {
+            return None;
+        }
+        let cells = line.iter().map(|&p| Cell::of(vec![p.clone()])).collect();
+        rows.push(Row { cells });
+    }
+    let first = &rows.first()?.cells;
+    if rows.len() < 4
+        || rows.iter().any(|row| {
+            row.cells.len() != first.len()
+                || row
+                    .cells
+                    .iter()
+                    .zip(first)
+                    .any(|(a, b)| !aligned(&a.lines[0], &b.lines[0]))
+        })
+    {
+        return None;
+    }
+    let step = rows
+        .windows(2)
+        .map(|r| r[0].top() - r[1].top())
+        .fold(f32::MAX, f32::min);
+    if !(0.75 * em..3.3 * em).contains(&step) {
+        return None;
+    }
+    let mut blocks = Vec::new();
+    let mut offset = 0;
+    for block in rows.chunk_by(|a, b| a.top() - b.top() < 1.5 * step) {
+        if block.len() < 2
+            || block
+                .windows(2)
+                .any(|r| r[0].top() - r[1].top() > 1.2 * step)
+        {
+            return None;
+        }
+        let mid = (block[0].top() + block.last()?.top()) / 2.;
+        blocks.push((offset, block.len(), mid));
+        offset += block.len();
+    }
+    if blocks.len() < 2 {
+        return None;
+    }
+    let labels = |range: Range<usize>| {
+        let labels = pieces.get(range.clone())?;
+        let x = labels.first()?.x0;
+        for (label, (_, _, mid)) in labels.iter().zip(&blocks) {
+            if !label.level()
+                || (label.x0 - x).abs() > LEVEL * em
+                || label.x1 > first[0].x0 - em
+                || (label.y - mid).abs() > LEVEL * em
+                || !label.text().contains(char::is_alphabetic)
+            {
+                return None;
+            }
+        }
+        Some(range)
+    };
+    let before = times
+        .start
+        .checked_sub(blocks.len())
+        .filter(|&i| i >= start)
+        .and_then(|i| labels(i..times.start));
+    let after = labels(times.end..times.end + blocks.len());
+    let names = match (before, after) {
+        (Some(labels), None) | (None, Some(labels)) => labels,
+        _ => return None,
+    };
+    for (p, (row, count, _)) in pieces[names.clone()].iter().zip(blocks) {
+        let mut cell = Cell::of(vec![p.clone()]);
+        cell.rows = count;
+        rows[row].cells.insert(0, cell);
+    }
+    let range = names.start.min(times.start)..names.end.max(times.end);
+    Some((range, Group::of(0, rows)))
 }
 
 #[cfg(test)]
