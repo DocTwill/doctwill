@@ -129,3 +129,44 @@ def test_a_label_at_the_left_reaches_each_table_it_spans(tmp_path, last, value, 
     assert titles == ([value] if shared else [])
     if shared:
         assert rows == ["Crew | Age", "Emma | 41", "Sam | 29"]
+
+
+def cards(titles, second=("Crew", "Age")):
+    cells = {}
+    for n, title in enumerate(titles):
+        start = n * 9 + 1
+        cells[f"A{start}"] = [title]
+        cells[f"A{start + 1}"] = ["Gear", "Length"]
+        cells[f"A{start + 2}"] = ["Mast", 8 + n]
+        cells[f"A{start + 3}"] = ["Line", 25 + n]
+        cells[f"A{start + 5}"] = ["Crew", "Age"] if not n else list(second)
+        cells[f"A{start + 6}"] = ["Clare", 34 + n]
+        cells[f"A{start + 7}"] = ["Jules", 42 + n]
+    return cells
+
+
+@pytest.mark.parametrize("merged", [True, False])
+@pytest.mark.parametrize("styled", [True, False])
+def test_a_repeating_layout_gives_each_table_the_title_of_its_own_card(tmp_path, merged, styled):
+    titles = ["Ada", "Barca", "Cove"]
+    cells = cards(titles)
+    areas = {f"A{n}:B{n}": cells.pop(f"A{n}")[0] for n in (1, 10, 19)} if merged else {}
+    bold = {"A2", "A6", "A11", "A15", "A20", "A24"} if styled else set()
+    found = blocks(tmp_path, cells, areas, bold=bold)
+    for n, title in enumerate(titles):
+        for top in (3 + n * 9, 7 + n * 9):
+            assert found[f"A{top if styled else top - 1}:B{top + 1}"][0] == [title]
+
+
+def test_an_unrelated_table_below_the_cards_does_not_inherit_their_titles(tmp_path):
+    cells = cards(["Ada", "Barca"])
+    cells |= {"A19": ["Dues", "Rate"], "A20": ["Winter", 41], "A21": ["Summer", 65]}
+    found = blocks(tmp_path, cells, bold={"A2", "A6", "A11", "A15", "A19"})
+    assert found["A16:B17"][0] == ["Barca"]
+    assert found["A20:B21"][0] == []
+
+
+def test_titles_of_tables_do_not_become_card_titles_by_position_alone(tmp_path):
+    cells = cards(["Ada", "Barca"], second=("Dues", "Rate"))
+    assert blocks(tmp_path, cells)["A15:B17"][0] == []
+    assert blocks(tmp_path, cards(["Ada", "Barca"]), bold={"A10"})["A15:B17"][0] == []

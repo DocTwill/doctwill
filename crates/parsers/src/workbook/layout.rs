@@ -396,6 +396,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
     found.extend(waiting);
     pass_names(&mut found);
     reader.pass_title(&mut found);
+    reader.pass_cards(&mut found);
     reader.pass_labels(&mut found);
     found
 }
@@ -517,6 +518,72 @@ impl<'a> Reader<'a, '_> {
             let half = left + (right - left).div_ceil(2);
             let over = title.iter().copied().filter(|cell| cell.column <= half);
             table.over = over.collect();
+        }
+    }
+
+    /// Two titles with the same look can be titles of separate cards. Require the same
+    /// sequence of different tables below both before carrying either title down. Compare
+    /// the words themselves even where a small unstyled table reads as pairs of fields.
+    fn pass_cards(&self, tables: &mut [Table<'a>]) {
+        if tables.len() < 4 {
+            return;
+        }
+        let mut starts: Vec<_> = (0..tables.len())
+            .filter(|&i| !tables[i].titles.is_empty())
+            .collect();
+        starts.push(tables.len());
+        let line = |i: usize| tables[i].lines.iter().find(|line| line.cells.len() > 1);
+        let same = |i, j| {
+            let (Some(a), Some(b)) = (line(i), line(j)) else {
+                return false;
+            };
+            a.cells.len() == b.cells.len()
+                && a.cells.iter().zip(b.cells).all(|(a, b)| {
+                    a.column == b.column
+                        && is_label(a)
+                        && is_label(b)
+                        && self.sheet.plain(a) == self.sheet.plain(b)
+                })
+        };
+        let follows = |i: usize| {
+            let last = tables[i - 1].lines.last().unwrap().row;
+            let next = tables[i].lines[0].row;
+            last < next && next - last <= TITLE_GAP
+        };
+        let mut give = Vec::new();
+        for group in starts.windows(3) {
+            let (a, b, end) = (group[0], group[1], group[2]);
+            if b - a < 2 || end - b < 2 {
+                continue;
+            }
+            let (left, right) = (
+                *tables[a].titles.last().unwrap(),
+                *tables[b].titles.last().unwrap(),
+            );
+            if left.kind != Kind::Text
+                || right.kind != Kind::Text
+                || self.look(left) != self.look(right)
+                || left.column != right.column
+                || self.sheet.plain(left) == self.sheet.plain(right)
+                || [left, right]
+                    .iter()
+                    .any(|cell| self.sheet.plain(cell).len() > TITLE_BYTES)
+                || !same(a, b)
+                || same(a, a + 1)
+            {
+                continue;
+            }
+            for (i, j) in (a + 1..b).zip(b + 1..end) {
+                if !follows(i) || !follows(j) || !same(i, j) {
+                    break;
+                }
+                give.extend([(i, left), (j, right)]);
+            }
+        }
+        for (i, title) in give {
+            if tables[i].titles.is_empty() {
+                tables[i].titles.push(title);
+            }
         }
     }
 
