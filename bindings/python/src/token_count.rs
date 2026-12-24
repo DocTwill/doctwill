@@ -156,35 +156,39 @@ impl Counter {
         Self::default()
     }
 
-    fn __call__(&mut self, py: Python<'_>, text: &str) -> usize {
-        py.detach(|| self.known(text).unwrap_or_else(|| self.tokens(text)))
+    fn __call__(&mut self, py: Python<'_>, text: &str) -> PyResult<usize> {
+        crate::stream::text(py, text, || {
+            self.known(text).unwrap_or_else(|| self.tokens(text))
+        })
     }
 
     /// Whether the text fits.
-    fn proves_fit(&mut self, py: Python<'_>, text: &str, limit: usize) -> bool {
+    fn proves_fit(&mut self, py: Python<'_>, text: &str, limit: usize) -> PyResult<bool> {
         self.fits(py, text, limit)
     }
 
-    fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> bool {
-        py.detach(|| self.within(text, limit))
+    fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> PyResult<bool> {
+        crate::stream::text(py, text, || self.within(text, limit))
     }
 
     /// Whether the JSON of a packet fits. Nothing where only the Python encoder can write it.
-    fn fits_json(&mut self, packet: &Bound<'_, PyDict>, limit: usize) -> Option<bool> {
+    fn fits_json(&mut self, packet: &Bound<'_, PyDict>, limit: usize) -> PyResult<Option<bool>> {
         if !self.long && json_size::_fits_bytes(packet, limit) {
-            return Some(true);
+            return Ok(Some(true));
         }
         let mut text = std::mem::take(&mut self.json);
         if json_size::packet(packet, &mut text).is_none() {
             self.keep(text);
-            return None;
+            return Ok(None);
         }
-        Some(packet.py().detach(|| self.json_within(text, limit)))
+        Ok(Some(crate::stream::detach(packet.py(), || {
+            self.json_within(text, limit)
+        })?))
     }
 
     /// The tokens of each line of a text, and one for each line break.
-    fn lines(&mut self, py: Python<'_>, text: &str) -> usize {
-        py.detach(|| {
+    fn lines(&mut self, py: Python<'_>, text: &str) -> PyResult<usize> {
+        crate::stream::text(py, text, || {
             text.split('\n')
                 .map(|line| 1 + self.line(line))
                 .sum::<usize>()

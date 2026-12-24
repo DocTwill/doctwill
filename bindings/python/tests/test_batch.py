@@ -340,3 +340,60 @@ def test_unchanged_error_receipts(tmp_path, monkeypatch):
             ["notes.xyz is not in a format DocTwill reads."],
         )
         assert bad.status == "failed" and good.output == "good"
+
+
+@pytest.mark.parametrize("entry", ["load", "bytes", "ingest", "convert", "chunks"])
+def test_exit_waits_for_a_direct_native_reader_to_reattach(tmp_path, entry):
+    """The callback is still in native work when shutdown starts.
+
+    Exit handlers run in reverse order. The observer registered before
+    importing DocTwill must see the callback return before teardown.
+    """
+    path = _image(tmp_path / "exit.png")
+    code = """
+import atexit, os, sys, threading, time
+
+entered = threading.Event()
+release = threading.Event()
+returned = threading.Event()
+
+def observe():
+    os.write(1, b"joined" if returned.is_set() else b"unfinished")
+
+atexit.register(observe)
+import doctwill
+atexit.register(release.set)
+
+class Reader:
+    def recognize(self, picture, neighbors):
+        entered.set()
+        assert release.wait(5)
+        time.sleep(0.05)
+        returned.set()
+        return "finished"
+
+def read():
+    path, api = sys.argv[1:]
+    if api == "load":
+        doctwill.load(path, ocr=Reader())
+    elif api == "bytes":
+        with open(path, "rb") as source:
+            doctwill.load_bytes(path, source.read(), ocr=Reader())
+    elif api == "ingest":
+        list(doctwill.ingest(path, ocr=Reader()))
+    else:
+        doctwill.convert(path, to="chunks" if api == "chunks" else "markdown", ocr=Reader())
+
+threading.Thread(target=read, daemon=True).start()
+assert entered.wait(5)
+sys.exit(0)
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(path), entry],
+        check=False,
+        timeout=15,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b"joined"
+    assert result.stderr == b""

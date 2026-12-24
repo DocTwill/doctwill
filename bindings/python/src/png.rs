@@ -75,13 +75,13 @@ pub(super) fn convert<'py>(
         .transpose()?;
     let pages = if let Ok(bytes) = source.cast::<PyBytes>() {
         let data = bytes.as_bytes();
-        py.detach(|| loader.to_png_bytes(data, dpi))
+        crate::stream::detach(py, || loader.to_png_bytes(data, dpi))?
     } else {
         match source.extract::<PathBuf>() {
-            Ok(path) => py.detach(|| loader.to_png(path, dpi)),
+            Ok(path) => crate::stream::detach(py, || loader.to_png(path, dpi))?,
             Err(e) if e.is_instance_of::<PyTypeError>(py) => {
                 let data = stream(source, loader.options.limits.max_input_bytes)?;
-                py.detach(move || loader.to_png_bytes(data, dpi))
+                crate::stream::detach(py, move || loader.to_png_bytes(data, dpi))?
             }
             Err(e) if e.is_instance_of::<PyException>(py) => {
                 return Err(DocumentError::new_err(format!("Could not read path: {e}")));

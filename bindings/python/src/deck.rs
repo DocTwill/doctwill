@@ -329,7 +329,7 @@ impl Archive {
     fn new(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Self> {
         let raw = data.as_bytes();
         let owned = Data::Python(data.extract()?);
-        py.detach(|| Self::open(owned, raw))
+        crate::stream::detach(py, || Self::open(owned, raw))?
             .ok_or_else(|| PyValueError::new_err("Use the original ZIP reader"))
     }
 
@@ -348,10 +348,12 @@ impl Archive {
         py: Python<'py>,
         name: &str,
         limit: u64,
-    ) -> Option<Bound<'py, PyBytes>> {
-        let at = self.index(name)?;
-        let bytes = py.detach(|| self.read(at, limit))?;
-        Some(PyBytes::new(py, &bytes))
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let Some(at) = self.index(name) else {
+            return Ok(None);
+        };
+        let bytes = crate::stream::detach(py, || self.read(at, limit))?;
+        Ok(bytes.map(|bytes| PyBytes::new(py, &bytes)))
     }
 
     /// The size of an XML part, and the part without what the slide graph never looks at. Nothing
@@ -361,35 +363,37 @@ impl Archive {
         py: Python<'py>,
         name: &str,
         limit: u64,
-    ) -> Option<(usize, Bound<'py, PyBytes>)> {
-        let at = self.index(name)?;
-        let (size, kept) = py.detach(|| {
+    ) -> PyResult<Option<(usize, Bound<'py, PyBytes>)>> {
+        let Some(at) = self.index(name) else {
+            return Ok(None);
+        };
+        let result = crate::stream::detach(py, || {
             let bytes = self.read(at, limit)?;
             Some((bytes.len(), super::outline::outline(&bytes)?))
         })?;
-        Some((size, PyBytes::new(py, &kept)))
+        Ok(result.map(|(size, kept)| (size, PyBytes::new(py, &kept))))
     }
 
     /// The size of a slide, layout or master, whether it shows, and its shapes. Nothing if a parser
     /// has to see the part.
-    fn read_shapes(&mut self, py: Python<'_>, name: &str, limit: u64) -> Option<Shapes> {
-        py.detach(|| match self.known(name, limit) {
+    fn read_shapes(&mut self, py: Python<'_>, name: &str, limit: u64) -> PyResult<Option<Shapes>> {
+        crate::stream::detach(py, || match self.known(name, limit) {
             Some(Ready::Shapes(shapes)) => Some(shapes),
             _ => self.shapes(name, limit),
         })
     }
 
     /// The size of the main part, and the links to the slides. Nothing if a parser has to see it.
-    fn read_slides(&mut self, py: Python<'_>, name: &str, limit: u64) -> Option<Slides> {
-        py.detach(|| match self.known(name, limit) {
+    fn read_slides(&mut self, py: Python<'_>, name: &str, limit: u64) -> PyResult<Option<Slides>> {
+        crate::stream::detach(py, || match self.known(name, limit) {
             Some(Ready::Slides(slides)) => Some(slides),
             _ => self.slides(name, limit),
         })
     }
 
     /// The size of a list of links, and the links. Nothing if a parser has to see the list.
-    fn read_links(&mut self, py: Python<'_>, name: &str, limit: u64) -> Option<Links> {
-        py.detach(|| match self.known(name, limit) {
+    fn read_links(&mut self, py: Python<'_>, name: &str, limit: u64) -> PyResult<Option<Links>> {
+        crate::stream::detach(py, || match self.known(name, limit) {
             Some(Ready::Links(links)) => Some(links),
             _ => self.links(name, limit),
         })

@@ -3,7 +3,10 @@
 //! daemon thread keep a batch alive past the end of the program.
 use super::exception;
 use doctwill::{Batch, BatchItem, Result};
-use pyo3::{exceptions::PyRuntimeError, prelude::*};
+use pyo3::{
+    exceptions::{PyRuntimeError, PySystemExit},
+    prelude::*,
+};
 use std::process;
 use std::{
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
@@ -45,44 +48,60 @@ struct Registry {
 // Python owns one registry per process. A child must never access a lock
 // inherited from a vanished thread, even to clear the list.
 #[pyclass(frozen)]
-struct Shutdown {
+struct Shutdown(Arc<State>);
+
+struct State {
     registry: Mutex<Registry>,
     joined: Condvar,
+}
+
+thread_local! {
+    // Tokenizers and worksheet readers can detach for every line. Avoid
+    // importing the extension again for each one. A thread owns neither
+    // the Python module nor the lifetime of its shutdown state.
+    static LOCAL: std::cell::RefCell<Weak<State>> = const { std::cell::RefCell::new(Weak::new()) };
 }
 
 #[cfg(unix)]
 #[pyfunction]
 fn reset(py: Python<'_>) -> PyResult<()> {
+    LOCAL.set(Weak::new());
     py.import("doctwill._native")?
         .setattr("_shutdown", Shutdown::new())
 }
 
 impl Shutdown {
     fn new() -> Self {
-        Self {
+        Self(Arc::new(State {
             registry: Mutex::new(Registry {
                 open: Some(Vec::new()),
                 detached: 0,
             }),
             joined: Condvar::new(),
-        }
+        }))
     }
 
-    fn current(py: Python<'_>) -> PyResult<Py<Self>> {
-        Ok(py
+    fn current(py: Python<'_>) -> PyResult<Arc<State>> {
+        if let Ok(Some(state)) = LOCAL.try_with(|slot| slot.borrow().upgrade()) {
+            return Ok(state);
+        }
+        let guard: Py<Self> = py
             .import("doctwill._native")?
             .getattr("_shutdown")?
-            .extract()?)
+            .extract()?;
+        let state = &guard.get().0;
+        let _ = LOCAL.try_with(|slot| slot.replace(Arc::downgrade(state)));
+        Ok(state.clone())
     }
 }
 
 // A daemon consumer can still be returning from py.detach when the last
 // worker has exited. Wait for it to reacquire Python too. CPython 3.10–3.12
 // otherwise calls pthread_exit inside the Rust frame during finalization.
-struct Attached<'a>(&'a Shutdown);
+struct Attached<'a>(&'a State);
 
 impl<'a> Attached<'a> {
-    fn enter(shutdown: &'a Shutdown) -> Option<Self> {
+    fn enter(shutdown: &'a State) -> Option<Self> {
         let mut registry = shutdown
             .registry
             .lock()
@@ -107,10 +126,40 @@ impl Drop for Attached<'_> {
     }
 }
 
+/// Enter while the calling thread still holds Python, and leave only once it has
+/// reacquired Python. Waiting just for native work is too short: CPython can
+/// otherwise terminate a daemon inside PyEval_RestoreThread. The exit hook
+/// releases the GIL while it waits, including for calls outside a batch.
+pub(super) fn detach<T: Send>(py: Python<'_>, task: impl FnOnce() -> T + Send) -> PyResult<T> {
+    let shutdown = Shutdown::current(py)?;
+    let _active = Attached::enter(&shutdown).ok_or_else(exiting)?;
+    Ok(py.detach(task))
+}
+
+/// Tiny token counts and plain-text projections do no I/O and call no
+/// Python code. Keep the interpreter lock for these short computations
+/// instead of crossing the detach boundary for each word of a table.
+pub(super) fn text<T: Send>(
+    py: Python<'_>,
+    value: &str,
+    work: impl FnOnce() -> T + Send,
+) -> PyResult<T> {
+    if value.len() <= 128 {
+        Ok(work())
+    } else {
+        detach(py, work)
+    }
+}
+
+// A daemon may loop back into the reader while the exit hook is joining
+// the preceding call. This is a normal thread exit, not a document error.
+fn exiting() -> PyErr {
+    PySystemExit::new_err(())
+}
+
 #[pyfunction]
 fn close_batches(py: Python<'_>) -> PyResult<()> {
     let shutdown = Shutdown::current(py)?;
-    let shutdown = shutdown.get();
     let open: Vec<_> = shutdown
         .registry
         .lock()
@@ -160,7 +209,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 pub(super) struct Stream<T: Send> {
     reader: Option<Arc<Reader<T>>>,
-    shutdown: Py<Shutdown>,
+    shutdown: Arc<State>,
     owner: u32,
 }
 
@@ -170,9 +219,8 @@ impl<T: Send + 'static> Stream<T> {
         make: impl FnOnce() -> Result<Batch<T>> + Send,
     ) -> PyResult<Self> {
         let shutdown = Shutdown::current(py)?;
-        let state = shutdown.get();
-        let _active =
-            Attached::enter(state).ok_or_else(|| PyRuntimeError::new_err("Python is exiting"))?;
+        let state = &*shutdown;
+        let _active = Attached::enter(state).ok_or_else(exiting)?;
         let reader = py.detach(move || {
             // Publish atomically with starting the threads. No reader can
             // appear between taking the exit list and the final join.
@@ -180,10 +228,7 @@ impl<T: Send + 'static> Stream<T> {
                 .registry
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let list = registry
-                .open
-                .as_mut()
-                .ok_or_else(|| PyRuntimeError::new_err("Python is exiting"))?;
+            let list = registry.open.as_mut().ok_or_else(exiting)?;
             let reader = Arc::new(Mutex::new(Some(make().map_err(exception)?)));
             list.retain(|weak| weak.strong_count() != 0);
             list.push(Arc::downgrade(&(reader.clone() as Arc<dyn Close>)));
@@ -199,7 +244,7 @@ impl<T: Send + 'static> Stream<T> {
 
     pub(super) fn close(&self, py: Python<'_>) {
         if self.owner == process::id()
-            && let Some(_active) = Attached::enter(self.shutdown.get())
+            && let Some(_active) = Attached::enter(&self.shutdown)
         {
             let reader = self.reader.as_ref().unwrap();
             update(reader, Batch::cancel);
@@ -216,7 +261,7 @@ impl<T: Send + 'static> Stream<T> {
         let reader = self.reader.as_ref().unwrap();
         update(reader, |batch| batch.outside(false));
         loop {
-            let Some(_active) = Attached::enter(self.shutdown.get()) else {
+            let Some(_active) = Attached::enter(&self.shutdown) else {
                 return Ok(None);
             };
             let item = py.detach(|| {
@@ -255,7 +300,7 @@ impl<T: Send> Drop for Stream<T> {
         // Both explicit close and the exit hook have already joined in
         // the common case. An early break may leave a callback running.
         if !reader.try_lock().is_ok_and(|reader| reader.is_none())
-            && let Some(_active) = Attached::enter(self.shutdown.get())
+            && let Some(_active) = Attached::enter(&self.shutdown)
         {
             update(&reader, Batch::cancel);
             Python::try_attach(|py| py.detach(|| reader.close()));
