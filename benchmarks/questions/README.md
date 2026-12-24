@@ -1,20 +1,21 @@
 # The questions of the benchmark
 
 DocTwill and five other readers were asked these questions about real files ([results](../../docs/results.md);
-[right or wrong, question by question](graded-0.4.0-search2/README.md)). Here are the questions, their answers and the
+[right or wrong, question by question](graded-0.4.0-tika430/README.md)). Here are the questions, their answers and the
 list of the files, so that anybody can repeat the test or take it with another reader.
 
-| Set | Its files | Questions | The file answers | On files | Asked | Files searched | For DocTwill 0.4.0 |
+| Set | Its files | Questions | The file answers | On files | Asked | Files searched | While 0.4.0 was made |
 |---|---|---:|---:|---:|---:|---:|---|
-| `a` | from the benchmark's own collection, 22 formats | 1,271 | 1,154 | 365 | 1,271 | 6,661 | not blind |
-| `b` | collected for this test, in 29 languages | 600 | 541 | 200 | 591 | 6,773 | not blind |
-| `c` | drawn by lot from public collections, first draw | 984 | 886 | 393 | 920 | 7,123 | not blind |
-| `d` | second draw | 1,108 | 1,024 | 408 | 1,044 | 7,130 | not blind |
-| `e` | third draw | 1,096 | 1,004 | 391 | 1,014 | 7,125 | not blind |
-| `f` | fourth draw | 1,218 | 1,126 | 411 | 1,153 | 7,108 | **blind** |
+| `a` | from the benchmark's own collection, 22 formats | 1,271 | 1,154 | 365 | 1,271 | 6,661 | known |
+| `b` | collected for this test, in 29 languages | 600 | 541 | 200 | 591 | 6,773 | known |
+| `c` | drawn by lot from public collections, first draw | 984 | 886 | 393 | 920 | 7,123 | known |
+| `d` | second draw | 1,108 | 1,024 | 408 | 1,044 | 7,130 | known |
+| `e` | third draw | 1,096 | 1,004 | 391 | 1,014 | 7,125 | known |
+| `f` | fourth draw | 1,218 | 1,126 | 411 | 1,153 | 7,108 | **unseen** |
 
-Only set F is blind. The other five were known, and partly used, while the reader was being developed. The rules:
-[CONDITIONS-040.md](../claims/CONDITIONS-040.md).
+Nobody who worked on the reader knew set F until the code was final. The other five were known, and partly used, while
+it was being developed. No set is blind for the final [rules](../claims/CONDITIONS-040.md), because some of them were
+settled when results were known.
 
 The answers of a set were searched in the files of [`files.jsonl`](files.jsonl), the benchmark's own collection of
 6,605, and in those of the set's own list. Not searched, and not asked about, are the 250 files that these lists leave
@@ -91,14 +92,13 @@ TypeSafe, Gemini 4 Hydrogen of Google and Qwen3.8 Flash Next. What they are aske
 [three_graders.py](../answers/three_graders.py). Jev needs a key of TypeSafe in `TYPESAFE_API_KEY`, Hydrogen a login at
 Google Cloud and a project in `GOOGLE_CLOUD_PROJECT`, Qwen a server of your own. Without them,
 `score.py out --search new` runs the fixed program that graded before them, after a look at its hash. It refuses many
-right replies, so hold its shares against `graded-0.4.0-search2/shares.py b --grader=program` and not against our pages.
+right replies, and no number of our pages comes from it.
 
 `score.py` counts every question once. In Excel with macros, and where one maker made more than a fifth of a format's
 files, `shares.py` counts each maker of the set once, so there the two differ a little.
 
-All questions had been asked once before with a simpler search, a small encoder and three passages for each question.
-Its rows are in [graded-0.4.0](graded-0.4.0/README.md). `ask.py` without `--search new` still searches so; it needs
-`model2vec==0.13.0`, `numpy==2.5.5` and, as `--encoder`,
+`ask.py` without `--search new` uses a simpler search, a small encoder and three passages for each question; the rows in
+[graded-0.4.0](graded-0.4.0/README.md) were made so. It needs `model2vec==0.13.0`, `numpy==2.5.5` and, as `--encoder`,
 [potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M) at commit
 `73908c3438cf03b6a01bcb9611d62b23d0726f08`.
 
@@ -132,8 +132,8 @@ frozen sets, one tarball each, and of the lists here:
   [the rules of 0.3.2](../claims/CONDITIONS-032.md).
 - Set `f`: tarball `74cbe90f333b2d3d931ab51659bf88e40562a85bc217b197c1c711bc31d5ce55`, `f/questions.jsonl`
   `36e80de8fdd34883646b8b90b43c4622d3cb75451c554364c2c701cf189f8aa2`, `f/answers.jsonl`
-  `e846416f1ec4e1fd1e41ffb659e49d45666a2256f43336eebff4dba2d268e39e`. All of its 1,218 questions were graded with the
-  first search, 1,153 of them with the second.
+  `e846416f1ec4e1fd1e41ffb659e49d45666a2256f43336eebff4dba2d268e39e`. Of its 1,218 questions 1,153 were asked;
+  the other 65 are about files that these lists leave out.
 
 ## Licence
 

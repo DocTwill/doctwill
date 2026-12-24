@@ -2,7 +2,8 @@
 
 The rules of [CONDITIONS-032.md](CONDITIONS-032.md) hold, with the changes below. Where they say 0.3.2 they now mean
 0.4.0, but for their dated entries and results, which tell what was. Each change says when it was written and what was
-known then. Nothing here changes a number of 0.3.2.
+known then. Nothing here changes a number of 0.3.2. What the public texts of 0.4.0 said before a change of these rules
+on 24 December stands in [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md).
 
 **What was known before.** *Rules 1 to 12 and 14 were written on 23 December 2026, between 08:00 and 08:30.* All results
 of 0.3.2 were final. Several unreleased states of the next version had been tried on known files, and this **rehearsal**
@@ -307,7 +308,9 @@ that fits, in the order of the cells; read twice, all 5,586 workbooks gave the s
 rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results page gives the words found or the words
 really there, it gives the value by the rules of 0.3.2 as well, for every reader. The model answers once, from windows
 cut by rule 16. The search without the model is run both ways, and the page says in how many questions its result
-changes.
+changes. *Changed on 24 December, 15:07:* the public texts give the present results alone (rule 24). The results page
+gives the words without rules 17, 18 and 19, the three that help DocTwill, for every reader. The values by the rules of
+0.3.2 and the count of the search stand in [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md).
 
 **What is called clear.** *Written on 23 December 2026, 16:00, before anything of 0.4.0 was scored.* A lead is called clear,
 or beyond the measuring error, only if the nearer end of its interval lies at least a twentieth of the interval's width
@@ -345,7 +348,9 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     in at least 354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three
     passages. So the questions of all six sets are asked a second time, with the search below. When all of it is graded,
     the second result takes the place of the first in the README, on the web page and in the report. The first stays in
-    the repository with its rows, and the results page gives both.
+    the repository with its rows, and the results page gives both. *Changed on 24 December, 15:05:* the fixed program
+    alone graded the first search, and by rule 26 it gives no number on any page any more. So the first result stands in
+    its [rows](../questions/graded-0.4.0) alone.
     - **What was known.** We knew every score of every set with the first search when we chose this one, so the choice
       to ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder
       raises every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had
@@ -406,7 +411,8 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       third engine agreed with the first in 193. So the two results differ by the search and, much less, by the engine.
     - **A control on the budget.** *Entered at 23:40.* Set F is asked once more with 16,000 characters in place of
       8,000, from the same order of passages, for all rows and both ways. It says how much each reader gains from more
-      text and whether the order of the readers changes. It replaces no number.
+      text and whether the order of the readers changes. It replaces no number. *Added on 24 December, 14:40:* it stands
+      in [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md).
     - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
       are not ours alone, those of the others on our own machine only. The answering model runs on rented servers of our
       own set-up, as in the first search.
@@ -538,16 +544,18 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       `![](embedded:image4.png)`, Xberg and MarkItDown as `![](Picture2.jpg)`. Our programs took off addresses with
       http, https and mailto alone, so such names counted as words that the file does not have. From now on the address
       of a picture counts for no reader. The words really there of Xberg and MarkItDown are counted again by this rule
-      and rise; the results page gives the numbers before and after. In the index for the questions the names of 4.3.0
-      are taken off as well. Those of Xberg and MarkItDown stay in theirs, because their questions are not asked again;
-      the results page says so.
+      and rise; the results page gives the numbers before and after (*changed at 14:40:* they stand in
+      [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md)). In the index for the questions the names of 4.3.0 are taken off as
+      well. Those of Xberg and MarkItDown stay in theirs, because their questions are not asked again; the results page
+      says so.
     - **Three habits more.** *Entered at 12:24, before a score of 4.3.0 existed.* We looked for other things that a reader
       writes by habit and that our count takes for words of the file. (1) The marks `<u>` and `<mark>`, also written as
       `\<u\>`, are marks of HTML like those of rule 16 and count for no reader; Xberg, MarkItDown and PyMuPDF4LLM write
       them. (2) The words in the brackets of a picture, `![Picture 4](…)`, count neither for nor against a reader,
       whether the author wrote them as a description or the program took the name of the shape. (3) `NaN` and `Unnamed: 3`
       in the tables of MarkItDown stay as they are: they are text that its user gets, and the results page says that they
-      hold its share down. Where a number changes, the results page gives it before and after.
+      hold its share down. Where a number changes, the results page gives it before and after (*changed at 14:40:* it
+      stands in [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md)).
     - **Files inside a file.** *Decided at 13:02, after the words of 4.3.0 had been counted and seen by those who count.*
       Tika also reads files that lie inside a document, Excel files in slide decks above all, and our count took their
       words for words that are not there. They are in the file. So the words and names of inner files count neither for nor
@@ -565,7 +573,8 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **What still counts against its reader:** `NaN`, `None` and `Unnamed` where nothing stands; the title of a section
       that `ingest()` repeats in each passage, and its own sentences on conditional formats and hidden cells; values that
       Docling repeats in each merged cell; dates written another way than Excel shows them; page headers of Excel as raw
-      codes, by Tika. The results page gives every number that changes before and after.
+      codes, by Tika. The results page gives every number that changes before and after (*changed at 14:40:* they stand
+      in [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md)).
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
     - **What came of the merged cells.** *Entered at 12:37, after the count.* Far more of them did not come: Tika 4.3.0
@@ -577,8 +586,11 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       write a table. In other PDF files its Markdown does write tables as HTML with `colspan` or `rowspan`: in 482 of
       29,957 public ones, with 18,127 merged cells, and in two PPT files. How right those are, nobody has counted. So no
       text says that Tika keeps no merged cells in PDF.
-    - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
-      sets the first and the second search side by side.
+    - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one
+      that sets the first and the second search side by side. *Changed at 14:40:* the owner of DocTwill decided that the
+      README, the results page, the web page and the report give the present results alone and do not tell how a number
+      was reached earlier. So what stood there before, with 3.3.1, stands in [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md),
+      and only this page of rules links to it.
 25. **The marks of tables stay in the text that is searched.** *Written on 24 December 2026, 13:38, after every result
     of rule 24 was known, and before a request of this rule was built.* The question test took all marks of HTML off a
     reader's Markdown before it cut the passages, in both searches. `load()` writes a table with merged cells as HTML,
@@ -657,13 +669,17 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       That is true for marks and addresses, but its blanks and dashes were shortened like everybody's. So 383,684 of its
       1,865,311 passages change, too, and it is asked again like the others.
     - **The new numbers take the place of those of rule 24, whatever they say.** The results page gives both and says
-      that this rule came after the results. No second form is tried beside it.
+      that this rule came after the results. *Changed at 14:40:* both stand in
+      [BEFORE-AND-AFTER.md](BEFORE-AND-AFTER.md), with those of the morning, and it says so there. No second form is
+      tried beside it.
     - **For the questions alone.** The words found and really there and the merged cells are counted as before.
     - **The grades come from the three models alone.** *Entered at 14:52.* The owner decided at 14:46: two of three
       decide, and a lead still needs each of the three alone. The fixed program gives no number any more, on no page and
       in no condition for a lead. So what rule 22 says about its numbers beside those of the models no longer holds. Its
-      verdicts on the first search, which no model graded, stay in the files of that measurement. How often the three
-      agree is given as a number: the share of replies that all three grade alike, and the kappa of Fleiss.
+      verdicts on the first search, which no model graded, stay in the files of that measurement. *Added at 15:42:* one
+      place keeps numbers of it, the [changelog](../../CHANGELOG.md) of 0.4.0, which compares 0.4.0 with 0.3.2 by the
+      first search, because 0.3.2 was not measured with the second. How often the three agree is given as a number: the
+      share of replies that all three grade alike, and the kappa of Fleiss.
     - **The graders' program** waits in another way since 14:33 when a service says that its limit is reached: 1, 2, 4
       ... 128 seconds, then 128 each time, without an end. What the graders are asked, and how a verdict is made from
       their answers, is that of rule 22. Its SHA-256 is now

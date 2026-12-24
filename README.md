@@ -118,14 +118,15 @@ sheets, rows, columns and values stay out of the text; the document counts the h
 columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
 In the measurement, 454 questions ask about the formulas and macros of workbooks, from 168 makers. Each share is the
-mean over these makers, not a share of the questions. Given the right file, `ingest()` answered 61.6 % right, Tika with
-its extraction of macros switched on 61.8 % and Tika as installed 17.2 %; searching all files, `ingest()` answered 58.7
-% and Tika as installed 17.7 %. Tika with macros on was asked 323 of the 454 questions; the difference is counted on
-these. The gap between `ingest()` and Tika with macros on may be chance; `ingest()` is ahead of Tika as installed beyond
-the measuring error with each of the [three models that graded the answers](docs/results.md#each-grader-on-its-own),
-given the right file and searching all files. In every other measurement Tika ran as installed, with its extraction of
-macros off; switched on, it prints their source and names 261 of the 267 procedures in the workbooks checked, and
-`ingest()` names 260.
+mean over these makers, not a share of the questions. Given the right file, accuracy is 62.0 % with `ingest()`, 63.6 %
+with Tika and its extraction of macros switched on, and 19.7 % with Tika as installed; searching all files, it is 59.5 %
+with `ingest()` and 19.8 % with Tika as installed. As plain text Tika gets 63.7 % with macros on and 19.2 % as
+installed, 19.4 % searching all files. Tika with macros on was asked 323 of the 454 questions; the difference is counted
+on these. Tika with macros on answers more of them than `ingest()`, but the gap may be chance; `ingest()` is ahead of
+Tika as installed beyond the measuring error with each of the [three models that graded the
+answers](docs/results.md#each-grader-on-its-own), given the right file and searching all files. In every other
+measurement Tika ran as installed, with its extraction of macros off; switched on, it prints their source and names 261
+of the 267 procedures in the workbooks checked, and `ingest()` names 260.
 
 ## CAD drawings, without CAD software
 
@@ -153,143 +154,164 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 ## How does it compare?
 
 - Six readers, the same files. `load()` gives a file's text, `ingest()` passages for search. PyMuPDF4LLM is made for PDF.
-- **Words found:** of the words that a person sees, how many the reader gives. **Words really there:** of the words that it gives, how many
-  a person sees. **[Merged cells](docs/results.md#merged-cells):** of the values under a heading merged across columns, or beside a label
-  merged down rows, how many the output still ties to it. A heading followed by empty cells does not count; an arrow (← ↑) that `ingest()`
-  writes in such a cell counts as the text it points to. This test is not blind. All are averages over files; OCR was off. Four rules on
-  what counts as a word are new, and all of them help DocTwill; the [results page](docs/results.md) gives the shares by the old rules too.
-- **Right answers:** to 3,625 questions, 627 to 824 for each format, from what a [search](docs/results.md#answers-to-questions) finds in
-  the reader's text: in *all files*, or only in the *right file*. With all files it finds the right one for 94.5 to 97.1 % of the
-  questions. *Clear* is a lead beyond the measuring error with [each of the three graders](docs/results.md#each-grader-on-its-own); a lead
-  of ours must show on the one set that was not known, too.
-- **Time:** added up over the 75,516 of 81,852 files that gave every reader text within 300 s, read one after the other, without a GPU;
+- **Recall:** the share of the words on the page that the reader gives. **Precision:** the share of its words that stand on the page.
+  **F1:** one number for both; it is low when either is low. **[Merged cells](docs/results.md#merged-cells):** whether the output still
+  ties a value to the heading merged across columns above it, or to the label merged down rows beside it, as F1. A heading followed by
+  empty cells does not count; an arrow (← ↑) that `ingest()` writes in such a cell counts as the text it points to. This test is not blind.
+  All are averages over files; OCR was off. What counts as a word follows our own rules, which are the same for every reader; three of the
+  five help DocTwill most, and the [results page](docs/results.md) gives the numbers without these three.
+- **Accuracy:** the share of the questions that a language model answers right from the reader's text. 3,625 questions, 627 to 824 for each
+  format; a [search](docs/results.md#answers-to-questions) finds the passages in *all files*, or only in the *right file*. *Recall of the
+  right file* is the share of the questions for which the search over all files hands the model text of the right file. *Clear* is a lead
+  beyond the measuring error with [each of the three graders](docs/results.md#each-grader-on-its-own); a lead of ours must show on the one
+  set that was not known, too, and one over Tika against its plain text as well.
+- **Time:** added up over the 75,336 of 81,655 files that gave every reader text within 300 s, read one after the other, without a GPU;
   `load()` = 1. **Failed:** error, time-out or crash. A file of which a reader gave only a part counts as read, for every reader.
-- Bold is the best value of a column, not a proven lead; right answers have none. † reads the layout of PDF pages with a trained model.
+- Bold is the best value of a column, not a proven lead; accuracy has none. † reads the layout of PDF pages with a trained model.
 
 ### PDF
 
-| Reader | Words found | Words really there | Merged cells, 552 tables | Right answers, all files | Right answers, right file | Time | Failed, of 30,000 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 97.7 % | **98.1 %** | 86.0 % | 80.3 % | 81.6 % | **1.0×** | **30** |
-| DocTwill `ingest()` | 97.6 % | 97.3 % | 86.2 % | 81.8 % | 81.1 % | 1.3× | **30** |
-| Tika | **98.0 %** | 93.2 % | 0.0 % | 80.2 % | 80.7 % | 1.7× | 43 |
-| Xberg | 97.2 % | 96.7 % | 14.3 % | 77.7 % | 78.8 % | 3.1× | 41 |
-| MarkItDown | 95.3 % | 93.9 % | 10.5 % | 77.3 % | 78.0 % | 37× | 240 |
-| Docling † | 92.5 % | 96.6 % | **86.5 %** | 76.3 % | 77.6 % | 533× | 130 |
-| PyMuPDF4LLM † | 95.5 % | 96.2 % | 5.4 % | 77.5 % | 77.5 % | 80× | 645 |
+| Reader | Recall | Precision | F1 | Merged cells, F1, 552 tables | Accuracy, all files | Accuracy, right file | Time | Failed, of 30,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 97.7 % | **98.1 %** | **97.5 %** | 86.9 % | 80.8 % | 81.7 % | **1.0×** | **30** |
+| DocTwill `ingest()` | 97.6 % | 97.3 % | 97.1 % | 87.0 % | 81.6 % | 81.6 % | 1.3× | **30** |
+| Tika | **98.1 %** | 95.5 % | 96.0 % | 0.0 % | 80.1 % | 81.1 % | 1.8× | 43 |
+| Xberg | 97.2 % | 96.7 % | 96.3 % | 15.6 % | 76.6 % | 77.2 % | 3.1× | 41 |
+| MarkItDown | 95.3 % | 93.9 % | 93.4 % | 12.1 % | 77.6 % | 77.3 % | 37× | 240 |
+| Docling † | 92.5 % | 96.7 % | 92.9 % | **87.7 %** | 73.5 % | 73.8 % | 534× | 130 |
+| PyMuPDF4LLM † | 95.5 % | 97.1 % | 94.6 % | 6.2 % | 77.8 % | 78.3 % | 80× | 645 |
 
-Words are counted on 26,351 PDFs (almost all others are scans or have no words), merged cells on tables cut out of scientific papers; Tika
-writes no tables for a PDF. PyMuPDF4LLM and Xberg mark merged cells of a PDF only when asked for tables as HTML or as data; then they keep
-50.6 % and 33.4 %. On merged cells Docling is first, but not surely ahead of DocTwill; it is also first when empty cells are read as part
-of the heading before them. By the earlier rule, which does not know the arrow, `ingest()` keeps 83.0 %. Most right answers: `ingest()`
-over all files, `load()` in the right file. Neither lead is clear. DocTwill is behind Docling on page layout (41.3 against 47.4 on
-[olmOCR-bench](docs/results.md#layout-of-pdf-pages-olmocr-bench)) and behind Tika on the words of a PDF: Tika gives more on 12,143 files,
-`load()` on 3,809. On two [public PDF benchmarks made by others](benchmarks/independent/PUBLIC-BENCHMARKS.md), DocTwill is level with
-Docling, without a model, and behind PyMuPDF4LLM on one.
+DocTwill is behind Docling on page layout (41.3 against 47.4 on [olmOCR-bench](docs/results.md#layout-of-pdf-pages-olmocr-bench)) and
+behind Tika on recall: Tika gives more of the words on 12,210 files, `load()` on 3,649. Without our three rules that help DocTwill most,
+recall on PDF is 98.1 % with Tika, 96.2 % with Xberg and 96.1 % with `load()`, and F1 is 96.6 % with `load()` and 96.3 % with Tika's plain
+text. On two [public PDF benchmarks made by others](benchmarks/independent/PUBLIC-BENCHMARKS.md), DocTwill is level with Docling, without a
+model, and behind PyMuPDF4LLM on one. Words are counted on 26,351 PDFs (almost all others are scans or have no words), merged cells on
+tables cut out of scientific papers; in these PDFs Tika writes no table. PyMuPDF4LLM and Xberg mark merged cells of a PDF only when asked
+for tables as HTML or as data; then their F1 is 53.5 % and 34.8 %. On merged cells Docling is first, but not surely ahead of DocTwill; it
+is also first when empty cells are read as part of the heading before them. Where an arrow does not count as the text it points to, the F1
+of `ingest()` on merged cells is 84.0 %. Highest accuracy: `ingest()` over all files, `load()` in the right file. Neither lead is clear.
 
 ### Word
 
-| Reader | Words found | Words really there | Merged cells, 2,417 files | Right answers, all files | Right answers, right file | Time | Failed, of 20,000 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **99.96 %** | **99.6 %** | **99.6 %** | 96.3 % | 95.9 % | **1.0×** | **0** |
-| DocTwill `ingest()` | 99.93 % | 98.4 % | 97.6 % | 95.1 % | 93.8 % | 1.6× | **0** |
-| Tika | 99.88 % | 97.4 % | 0.6 % | 95.9 % | 94.3 % | 4.4× | 40 |
-| Xberg | 98.0 % | 97.8 % | 0.1 % | 94.4 % | 93.9 % | 1.3× | 76 |
-| MarkItDown | 98.2 % | 97.5 % | 1.0 % | 94.6 % | 93.6 % | 54× | 51 |
-| Docling † | 97.8 % | 93.2 % | 97.6 % | 93.0 % | 92.7 % | 206× | 79 |
+| Reader | Recall | Precision | F1 | Merged cells, F1, 2,417 files | Accuracy, all files | Accuracy, right file | Time | Failed, of 20,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | **99.96 %** | 99.7 % | **99.8 %** | **99.6 %** | 95.5 % | 94.7 % | **1.0×** | **0** |
+| DocTwill `ingest()` | 99.93 % | 98.6 % | 99.2 % | 97.9 % | 95.4 % | 94.7 % | 1.6× | **0** |
+| Tika | 99.94 % | 98.3 % | 98.9 % | 0.7 % | 94.7 % | 93.9 % | 2.9× | **0** |
+| Xberg | 98.0 % | **99.8 %** | 98.7 % | 0.1 % | 93.9 % | 93.8 % | 1.3× | 76 |
+| MarkItDown | 98.2 % | 99.6 % | 98.7 % | 1.0 % | 94.9 % | 94.1 % | 54× | 51 |
+| Docling † | 97.8 % | 93.2 % | 94.0 % | 97.7 % | 90.4 % | 89.8 % | 206× | 79 |
 
-`load()` leads on merged cells; Docling's tables as data come close (99.1 %). By the earlier rule, `ingest()` keeps 75.2 %. Most right
-answers: `load()` over all files and in the right file. Clear: in the right file.
+Xberg and MarkItDown are ahead of `ingest()` on precision. On precision the difference of Xberg to `load()` may be chance. Tika's plain
+text is ahead of `ingest()` on recall. `load()` leads on merged cells; Docling's tables as data come close (99.2 %). On the 90 [questions
+about merged cells](docs/results.md#questions-about-merged-cells) Tika's plain text is ahead of `load()` beyond the measuring error, 75
+right against 66 in the right file (not with each of the three graders), 73 right against 63 over all files. Where arrows do not count, the
+F1 of `ingest()` on merged cells is 77.8 %. Highest accuracy: `load()` over all files, `load()` and `ingest()` in the right file. Tika's
+plain text has the same accuracy over all files (95.5 %). Neither lead is clear.
 
 ### PowerPoint
 
-| Reader | Words found | Words really there | Merged cells, 505 files | Right answers, all files | Right answers, right file | Time | Failed, of 9,452 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **99.7 %** | 97.8 % | **99.99 %** | 88.2 % | 87.8 % | 1.0× | 7 |
-| DocTwill `ingest()` | 99.0 % | 97.1 % | 99.1 % | 91.7 % | 90.8 % | 1.8× | 7 |
-| Tika | 99.6 % | 84.7 % | 0.7 % | 91.5 % | 91.5 % | 12× | 9 |
-| Xberg | 99.1 % | 87.0 % | 0.4 % | 87.5 % | 87.3 % | **0.9×** | **5** |
-| MarkItDown | 97.2 % | 86.5 % | 0.4 % | 89.4 % | 90.0 % | 12× | 34 |
-| Docling † | 96.0 % | **98.6 %** | 98.6 % | 87.2 % | 86.6 % | 322× | 35 |
+| Reader | Recall | Precision | F1 | Merged cells, F1, 505 files | Accuracy, all files | Accuracy, right file | Time | Failed, of 9,452 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 99.7 % | 98.4 % | **98.8 %** | **99.99 %** | 87.9 % | 88.5 % | 1.0× | 7 |
+| DocTwill `ingest()` | 99.0 % | 98.1 % | 98.3 % | 99.2 % | 92.4 % | 92.7 % | 1.8× | 7 |
+| Tika | **99.8 %** | 95.1 % | 96.7 % | 0.8 % | 92.1 % | 92.3 % | 6.9× | 7 |
+| Xberg | 99.1 % | 98.6 % | 98.6 % | 0.5 % | 87.0 % | 87.3 % | **0.9×** | **5** |
+| MarkItDown | 97.1 % | **98.9 %** | 97.4 % | 0.5 % | 90.6 % | 90.9 % | 12× | 34 |
+| Docling † | 96.0 % | 98.8 % | 96.7 % | 98.7 % | 86.3 % | 86.3 % | 322× | 35 |
 
-By the earlier rules `load()` and Tika find the most words: 99.6 %. `load()` leads on merged cells. By the earlier rule, `ingest()` keeps
-89.6 %. Most right answers: `ingest()` over all files, Tika in the right file. Neither lead is clear. `load()` is clearly behind Tika over
-all files and in the right file. Xberg is quicker and fails least; Docling leads on words really there.
+Xberg is quicker and fails least; MarkItDown leads on precision. Docling is ahead of `ingest()` on precision. On precision the difference
+of Docling and Xberg to `load()` is not clear. On precision the difference of Xberg to `ingest()` is not clear. Tika's plain text is ahead
+of `load()` on recall. Tika is ahead of `ingest()` on recall. On recall the difference of Xberg to `ingest()` may be chance. On F1 the
+difference of Xberg to `ingest()` is not clear. On accuracy `load()` is clearly behind Tika over all files and in the right file. `load()`
+leads on merged cells. On the questions about them Tika's plain text is ahead of `load()`, see [Word](#word). Where arrows do not count,
+the F1 of `ingest()` on merged cells is 90.8 %. Highest accuracy: `ingest()` over all files and in the right file. Neither lead is clear.
 
 ### Excel
 
-| Reader | Words found | Words really there | Merged cells, 4,577 files | Right answers, all files | Right answers, right file | Time | Failed, of 15,000 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **99.5 %** | **97.2 %** | **99.0 %** | 85.1 % | 86.0 % | **1.0×** | **2** |
-| DocTwill `ingest()` | **99.5 %** | 92.5 % | 80.6 % | 85.6 % | 86.1 % | 2.4× | **2** |
-| Tika | 99.2 % | 90.3 % | 2.0 % | 83.3 % | 85.4 % | 5.1× | 5 |
-| Xberg | 92.6 % | 90.3 % | 1.9 % | 83.1 % | 85.6 % | 4.8× | 29 |
-| MarkItDown | 92.6 % | 68.7 % | 1.9 % | 78.0 % | 82.3 % | 76× | 349 |
-| Docling † | 94.3 % | 75.3 % | 94.4 % | 79.7 % | 83.7 % | 79× | 295 |
+| Reader | Recall | Precision | F1 | Merged cells, F1, 4,577 files | Accuracy, all files | Accuracy, right file | Time | Failed, of 15,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | **99.5 %** | **98.5 %** | **98.8 %** | **99.2 %** | 81.0 % | 83.6 % | **1.0×** | **2** |
+| DocTwill `ingest()` | **99.5 %** | 93.7 % | 95.9 % | 82.6 % | 86.3 % | 87.7 % | 2.4× | **2** |
+| Tika | 99.3 % | 93.3 % | 94.8 % | 2.3 % | 84.0 % | 86.7 % | 4.9× | 5 |
+| Xberg | 92.6 % | 91.5 % | 90.0 % | 2.1 % | 81.1 % | 84.7 % | 4.8× | 29 |
+| MarkItDown | 92.6 % | 69.6 % | 75.2 % | 2.1 % | 77.1 % | 81.0 % | 76× | 349 |
+| Docling † | 94.3 % | 75.4 % | 79.0 % | 94.7 % | 66.9 % | 70.1 % | 79× | 295 |
 
-`load()` leads on merged cells, `ingest()` is behind Docling. By the earlier rule, `ingest()` keeps 73.4 %. Most right answers: `ingest()`
-over all files and in the right file. Neither lead is clear.
+`load()` leads on merged cells, `ingest()` is behind Docling. On the questions about them Tika's plain text is ahead of `load()`, see
+[Word](#word). Where arrows do not count, the F1 of `ingest()` on merged cells is 76.3 %. Highest accuracy: `ingest()` over all files and
+in the right file. Neither lead is clear.
 
 ### Excel with macros
 
-| Reader | Words found | Words really there | Merged cells, 3,345 files | Right answers, all files | Right answers, right file | Time | Failed, of 7,400 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **98.5 %** | **94.3 %** | **99.0 %** | 80.9 % | 84.3 % | **1.0×** | **0** |
-| DocTwill `ingest()` | **98.5 %** | 84.0 % | 74.7 % | 81.1 % | 86.9 % | 4.8× | **0** |
-| Tika | 98.2 % | 63.4 % | 0.4 % | 77.1 % | 80.1 % | 5.7× | 9 |
-| Xberg | 89.7 % | 65.7 % | 0.1 % | 71.8 % | 76.0 % | 5.5× | 40 |
-| MarkItDown | 88.7 % | 35.2 % | 0.1 % | 64.7 % | 72.1 % | 98× | 406 |
-| Docling † | 93.2 % | 55.4 % | 93.0 % | 70.4 % | 75.0 % | 92× | 185 |
+| Reader | Recall | Precision | F1 | Merged cells, F1, 3,345 files | Accuracy, all files | Accuracy, right file | Time | Failed, of 7,400 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | **98.5 %** | **95.6 %** | **96.5 %** | **99.3 %** | 75.5 % | 83.0 % | **1.0×** | **0** |
+| DocTwill `ingest()` | **98.5 %** | 85.1 % | 90.1 % | 78.0 % | 80.5 % | 85.2 % | 4.8× | **0** |
+| Tika | 98.2 % | 66.3 % | 72.1 % | 0.7 % | 77.5 % | 83.4 % | 5.4× | 2 |
+| Xberg | 89.7 % | 66.7 % | 68.6 % | 0.2 % | 70.8 % | 74.3 % | 5.5× | 40 |
+| MarkItDown | 88.7 % | 35.6 % | 43.2 % | 0.2 % | 63.5 % | 71.1 % | 98× | 406 |
+| Docling † | 93.2 % | 55.7 % | 62.3 % | 93.9 % | 62.7 % | 66.3 % | 92× | 185 |
 
-`load()` leads on merged cells, `ingest()` is behind Docling. By the earlier rule, `ingest()` keeps 65.6 %. Most right answers: `ingest()`
-over all files and in the right file. Neither lead is clear. `load()` is clearly ahead of every other reader over all files and in the
-right file.
+`load()` leads on merged cells, `ingest()` is behind Docling. On the questions about them Tika's plain text is ahead of `load()`, see
+[Word](#word). Where arrows do not count, the F1 of `ingest()` on merged cells is 70.1 %. Highest accuracy: `ingest()` over all files and
+in the right file. Neither lead is clear.
 
 ### The five formats together
 
-| Reader | Right answers, all files | Right answers, right file | Time | [Memory on 75,516 files, MiB: median / highest](docs/results.md#the-five-formats-together) | Failed, per 10,000 files | No visible word, per 10,000 files |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 86.2 % | 87.1 % | **1.0×** | **148** / **947** | **5** | **11** |
-| DocTwill `ingest()` | 87.0 % | 87.7 % | 1.9× | 200 / 1,985 | **5** | **11** |
-| Tika | 85.6 % | 86.4 % | 3.6× | 731 / 4,643 | 13 | 12 |
-| Xberg | 82.9 % | 84.3 % | 3.2× | 224 / 4,000 | 23 | 24 |
-| MarkItDown | 80.8 % | 83.2 % | 49× | 263 / 2,665 | 132 | 131 |
-| Docling † | 81.3 % | 83.1 % | 373× | 1,180 / 5,915 | 88 | 120 |
+| Reader | Recall of the right file | Accuracy, all files | Accuracy, right file | Time | [Memory on 75,336 files, MiB: median / highest](docs/results.md#the-five-formats-together) | Failed, per 10,000 files | No visible word, per 10,000 files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 96.6 % | 84.2 % | 86.3 % | **1.0×** | **148** / **947** | **5** | **11** |
+| DocTwill `ingest()` | 97.2 % | 87.2 % | 88.4 % | 1.9× | 200 / 1,985 | **5** | **11** |
+| Tika | 97.2 % | 85.7 % | 87.5 % | 3.1× | 692 / 8,010 | 7 | **11** |
+| Xberg | 95.9 % | 81.9 % | 83.5 % | 3.2× | 224 / 4,000 | 23 | 25 |
+| MarkItDown | 94.5 % | 80.7 % | 82.9 % | 49× | 263 / 2,665 | 132 | 132 |
+| Docling † | 93.8 % | 76.0 % | 77.3 % | 373× | 1,180 / 5,915 | 88 | 120 |
 
-- On the files that both read, `load()` takes 29 % of Tika's time and `ingest()` is quicker than Tika too; Xberg is quicker than `ingest()`
-  on Word and PowerPoint. Against Tika, `load()` needs 20 % of the memory (median) and has fewer failures and fewer files without a visible
-  word.
-- `ingest()` gives 1.5 points more right answers than the best other reader, Tika, over all files and 1.3 more in the right file; both gaps
-  are beyond the measuring error with each of the three graders. Leads in single formats are a first look.
+- On the F1 of the text `load()` is ahead of every other reader beyond the measuring error on Excel and Excel with macros; on PDF `load()`
+  has the highest mean, but Tika, Tika's plain text and MarkItDown are better on more files. On Word and PowerPoint we claim no lead of
+  ours on words: their reference was repaired when results were known.
+- On the files that both read, `load()` takes a third of Tika's time and `ingest()` is quicker than Tika too, but not clearly on Excel with
+  macros; Xberg is quicker than `ingest()` on Word and PowerPoint. Against Tika, `load()` needs 21 % of the memory (median) and has fewer
+  failures.
+- Tika gives Markdown by default, and the tables count that. Its plain text has an accuracy of 85.9 % over all files and 86.7 % in the
+  right file, and takes 2.8 times as long as `load()`. It has the highest recall in Word (99.97 %) and PowerPoint (99.86 %).
+- On accuracy `load()` is clearly behind Tika, 84.2 % against 85.7 % over all files. The accuracy of `ingest()` is 1.5 points higher than
+  that of the best other reader, Tika, over all files, but not clearly more than its plain text, so we claim no lead, and 0.9 higher in the
+  right file, which may be chance. The model gets 8,000 characters as the reader wrote them: of `load()`'s 12.9 % are marks of HTML, nearly
+  all of tables, of Docling's 40.7 % are blanks and dashes that draw its tables. So their numbers may say less about how well they read
+  than about the room that their tables take. That is likely, and not proved. Leads in single formats are a first look.
 
 ### Drawings (DWG and DXF)
 
 | Reader | DWG: files with text, of 4,473 | DWG: right answers, right file, of 320 | DXF: files with text, of 4,796 | DXF: right answers, right file, of 281 |
 | --- | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **4,454** | 271 | **4,793** | 183 |
-| DocTwill `ingest()` | **4,454** | 271 | **4,793** | 182 |
-| Tika | 196 | 0 | 55 | 25 |
-| Xberg | 1 | 0 | 4,768 | 134 |
-| MarkItDown | 7 | 0 | 4,110 | 109 |
+| DocTwill `load()` | **4,454** | 266 | **4,793** | 185 |
+| DocTwill `ingest()` | **4,454** | 264 | **4,793** | 185 |
+| Tika | 199 | 0 | 55 | 27 |
+| Xberg | 1 | 0 | 4,768 | 135 |
+| MarkItDown | 7 | 0 | 4,110 | 106 |
 | Docling † | 1 | 0 | 0 | 0 |
 
-Of the six readers, only DocTwill reads DWG files: it gives text from 4,454 of 4,473. Tika gives a few words from 196. Of 320 questions
-about them, `ingest()` answers 271 with the right file, the other readers none. Xberg and MarkItDown hand out a DXF file as it stands, as
-raw text. Files with text: the reader did not fail and gave at least 20 characters. [All counts](docs/results.md#drawings-dwg-and-dxf).
+Of the six readers, only DocTwill reads DWG files: it gives text from 4,454 of 4,473. Tika gives a few words from 199 (as plain text from
+196). Of 320 questions about them, `ingest()` answers 264 with the right file, the other readers none. Xberg and MarkItDown hand out a DXF
+file as it stands, as raw text. Files with text: the reader did not fail and gave at least 20 characters. [All
+counts](docs/results.md#drawings-dwg-and-dxf).
 
 ### Before you trust these numbers
 
 - We made this benchmark ourselves. AI agents (Claude), not people, wrote and checked the questions; one open model (Qwen3.8 Flash Next)
   answered from what one and the same search found in each reader's text, and three models, this one among them, graded the answers: two of
-  three decide. All questions are [published](benchmarks/questions).
-- Most of the questions were known, and partly used, while DocTwill was being developed. On the one set that was not, `ingest()` gives the
-  most right answers over all files (87.2 %, Tika 86.4 %, not clear) and `load()` in the right file (87.3 %, Tika 85.8 %, not clear) ([each
-  set](docs/results.md#each-set-on-its-own)). [The rules for this version](benchmarks/claims/CONDITIONS-040.md) were written before its
-  first score, but the search and who grades were chosen after scores with an older search were known; every change to them and every
-  exception is dated there. About half of the public files, and the score on olmOCR-bench, were also used during development.
-- Measured: DocTwill 0.4.0, as `pip install` gives it, Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, PyMuPDF4LLM 2.2 and Docling
-  2.159.0 (made for a GPU, run without one). Newer versions were out and not measured: Tika 4, since August 2026 (now 4.3.0), PyMuPDF4LLM
-  2.3 and Docling 2.159.2. [All settings and counts](docs/results.md).
+  three decide. All questions are [published](benchmarks/questions), and recall, precision and accuracy can be counted again from one row
+  for each [file](benchmarks/words) and each [question](benchmarks/questions/graded-0.4.0-tika430).
+- Most of the questions were known, and partly used, while DocTwill was being developed. On the one set that was not, `ingest()` has the
+  highest accuracy over all files (88.4 %, Tika 85.3 %, not clear) and in the right file (88.3 %, Tika 86.1 %, not clear) ([each
+  set](docs/results.md#each-set-on-its-own)). No set of questions is blind for the final [rules](benchmarks/claims/CONDITIONS-040.md),
+  because some of them were settled when results were known; every change is dated there. About half of the public files, and the score on
+  olmOCR-bench, were also used during development. Our reference for slides lacks tables and charts that somebody pasted in as vector
+  pictures ([what they change](docs/results.md#the-readmes-numbers-pdf-and-office-files-only)).
+- Measured: DocTwill 0.4.0, Apache Tika 4.3.0, Xberg 1.5.5, MarkItDown 0.1.10, PyMuPDF4LLM 2.2 and Docling 2.159.0 (made for a GPU, run
+  without one). Newer versions were out and not measured: PyMuPDF4LLM 2.3 and Docling 2.159.2. [All settings and counts](docs/results.md).
 
 ## What happens with broken files?
 
@@ -319,6 +341,10 @@ XLS, PPT and PPS too, without LibreOffice or Microsoft Office.
 | HTML, XML, EML | Sections, tables, lists, links; mail with a list of its attachments |
 | TXT, Markdown | Lines, headings, code |
 | PNG, JPEG, TIFF, GIF, BMP, WebP, HEIC, AVIF and more | Text through OCR, on request |
+
+A document that lies inside a PDF or an Office file, such as a workbook in a slide deck, is not read; Tika reads such documents
+by default. For a PDF the result lists their names, and for DOCX, DOC, ODT, ODP and ODS it says that something was left out
+([metadata](docs/ingestion.md)).
 
 ## Images, scans, video and audio
 

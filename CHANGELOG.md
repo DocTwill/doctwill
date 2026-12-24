@@ -218,11 +218,11 @@ The same files, questions, programs and answering model for both versions; what 
 - **Of the words that DocTwill gives, a person sees** 0.4 to 0.5 points more in PowerPoint files, and 0.2 to 0.3 points fewer in PDFs and in the passages of Excel files. In Word files no share moved by more than 0.1 points.
 - **Failed files, of 81,852 PDF and Office files:** 39 with each call, after 49 with `load()` and 56 with `ingest()`.
 
-**Time and memory** (the public files that both versions read, one version after the other on the same machine; all files of a format together)
+**Time and memory** (the public files that both versions read, without the 218 that our lists of questions leave out, one version after the other on the same machine; all files of a format together)
 
 | Time of 0.4.0 where 0.3.2 takes 100 | PDF | Word | PowerPoint | Excel | Excel with macros | PPT | DOC | XLS | DWG | DXF |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `load()` | 60 | 91 | 50 | 52 | 44 | 82 | 100 | 103 | 106 | 105 |
+| `load()` | 60 | 91 | 50 | 52 | 44 | 81 | 100 | 103 | 106 | 105 |
 | `ingest()` | 64 | 96 | 55 | 58 | 69 | 91 | 104 | 105 | 102 | 100 |
 
 - **Over the first five formats together `load()` takes 43 % less time and `ingest()` 36 % less.** Most of it comes from reading PDFs and larger Office files on up to four threads: the processor works 9 and 4 % less, and on PDFs 4 and 2 % more.
