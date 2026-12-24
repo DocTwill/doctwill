@@ -386,7 +386,7 @@ The requests go to the provider and to nobody else, also where a variable such a
 
 ### Connections
 
-- **Certificates** are checked by the system on macOS and Windows, and with the certificates of the system on Linux. `SSL_CERT_FILE` names a file of your own, for example for a company that inspects traffic. The check cannot be switched off.
+- **Certificates** are checked by the system on macOS and Windows, and with the certificates of the system on Linux. `SSL_CERT_FILE` names a file of your own, for example for a company that inspects traffic. On Linux it takes the place of those of the system, as with other programs; on macOS and Windows it is added to them. The check cannot be switched off.
 - **Proxies** come from `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, with a name and a password if need be. SOCKS proxies are not supported. This machine is never asked for through a proxy. The Python package also takes the proxy from the settings of macOS and Windows. The command line program takes the variables alone.
 - **Redirects** are not followed, because the key and the pictures would go along. The error names the host that the server points to.
 - **Time.** `timeout` is the most time in seconds for one request, from the connection to the last byte of the answer, 600 by default. A connection has to stand within 10 seconds.
@@ -416,11 +416,43 @@ The `reason` of a failed reading is a sentence such as `api.openai.com answered 
 
 You can also pass a chat model that you have made yourself with LangChain: `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with [the fields of a reading](#what-a-model-says-beside-the-text) and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
 
+### In Rust
+
+The same agent is in the crate behind the feature `hosted-ocr`. Without it the crate has no network code.
+
+~~~toml
+[dependencies]
+doctwill = { version = "0.4.1", features = ["hosted-ocr"] }
+serde_json = "1"
+~~~
+
+~~~rust
+use std::sync::Arc;
+
+fn main() -> doctwill::Result<()> {
+    // The settings have the names of this page. The key comes from OPENAI_API_KEY.
+    let mut settings = serde_json::Map::new();
+    settings.insert("max_tokens".into(), 4096.into());
+    let agent = doctwill::HostedOcr::new("openai", Some("gpt-6.3-astra"), settings)?;
+
+    let mut loader = doctwill::Loader::default();
+    loader.services.ocr = Some(Arc::new(agent));
+    let doc = loader.load("scan.pdf")?;
+    for reading in &doc.readings {
+        println!("{:?} {:?}", reading.status, reading.reason);
+    }
+    Ok(())
+}
+~~~
+
+The Vertex routes take an access token as `api_key` there, because only the Python package signs in at Google.
+
 ### Tried with real services
 
 - **All six routes,** 15 December 2026: each read two made-up pages at the real service, through LangChain, which DocTwill used up to version 0.4.0. [What came out](../benchmarks/realworld/providers.md)
 - **The agent of today against that one:** 901 cases with the same settings, pictures and answers on a server on the same machine. The requests are the same field by field, except where a fault was repaired; the changelog of 0.4.1 names these places.
 - **`openai`, `anthropic` and `gemini`,** 24 December 2026: the agent of today at their real addresses with a made-up key, from Linux, Windows and macOS. The connection, the certificate and the sentence for a refused key are right.
+- **`openai-compatible`,** 24 December 2026: the agent of today read five made-up pictures with `gpt-6.3-astra` behind such a server, four pages of a PDF through Python and one picture through the command line program. All 58 words that could be read in them were right. The font of one page had no umlauts and drew boxes in their place; the model marked these four words and said what it took them for. A wrong key gave its sentence.
 - Everything else of Anthropic, Gemini and Vertex AI was tried with servers on the same machine that answer like theirs.
 
 ### What gets sent
