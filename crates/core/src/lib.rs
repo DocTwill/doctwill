@@ -354,6 +354,8 @@ pub enum TableStyle {
     MinimalHtml,
     StyledHtml,
     MarkdownGrid,
+    /// HTML rows with implicit closing tags for cells. Row boundaries stay explicit.
+    CompactHtml,
 }
 impl std::str::FromStr for TableStyle {
     type Err = Error;
@@ -361,6 +363,7 @@ impl std::str::FromStr for TableStyle {
         match s.to_ascii_lowercase().as_str() {
             "minimal_html" => Ok(Self::MinimalHtml),
             "styled_html" => Ok(Self::StyledHtml),
+            "compact_html" => Ok(Self::CompactHtml),
             "markdown_grid" => Ok(Self::MarkdownGrid),
             _ => Err(Error::Option(format!("unknown table style {s}"))),
         }

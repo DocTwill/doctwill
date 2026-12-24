@@ -652,6 +652,7 @@ def convert(
     extract_images: bool = False,
     readings: dict[str, str | dict[str, Any]] | None = None,
     math: Math = "text",
+    table_style: str = "minimal_html",
     limits: Mapping[str, int] | None = None,
 ) -> str: ...
 @overload
@@ -685,6 +686,7 @@ def convert(
     extract_images=False,
     readings=None,
     math="text",
+    table_style="minimal_html",
     limits=None,
 ):
     """Convert one local path, byte string or binary stream.
@@ -714,6 +716,10 @@ def convert(
     writes LaTeX between dollar signs where the reader is sure of a formula.
     The default is the text of the page, as in every other output.
 
+    table_style selects how Markdown (including the content in JSON) shows
+    merged cells. "compact_html" omits closing cell tags. The default
+    "minimal_html" writes both tags. Row and column spans stay the same.
+
     limits changes reading limits by the names that Loader gives them, for
     example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
 
@@ -728,6 +734,8 @@ def convert(
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
     _structured(output, include_macro_source, extract_images)
+    if table_style != "minimal_html" and output not in ("markdown", "json"):
+        raise ValueError("table_style needs to='markdown' or to='json'")
     limits = _limits(limits)
     # The OCR setting means what it means for Loader; a wrong one stops here, before any reading.
     loader = Loader(
@@ -740,6 +748,7 @@ def convert(
         extract_images=extract_images,
         readings=readings,
         math=_math(math, output),
+        table_style=table_style,
         **limits,
     )
     name, path, data = _source(source)
@@ -853,6 +862,7 @@ def convert_all(
     extract_images=False,
     readings=None,
     math="text",
+    table_style="minimal_html",
     limits=None,
 ) -> Iterator[Converted]:
     """Yield one Converted result per input in order, with options as for convert().
@@ -869,6 +879,8 @@ def convert_all(
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
     _structured(output, include_macro_source, extract_images)
+    if table_style != "minimal_html" and output not in ("markdown", "json"):
+        raise ValueError("table_style needs to='markdown' or to='json'")
     limits = _limits(limits)
     loader = Loader(
         **_OPTIONS.get(output, {}),
@@ -880,6 +892,7 @@ def convert_all(
         extract_images=extract_images,
         readings=readings,
         math=_math(math, output),
+        table_style=table_style,
         **limits,
     )
     workers = _workers(ocr, workers, video)

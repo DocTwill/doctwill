@@ -82,10 +82,13 @@ pub fn settle(doc: &mut Document) {
 /// The texts of the cells of a row, with the marks of [`scripts`] for its tags.
 fn cells(row: &str) -> Vec<String> {
     let cells: Vec<String> = match row.split_once("<tr>") {
-        Some((_, row)) => {
-            let cells = row.split("</t").filter_map(|cell| cell.split_once("<t"));
-            let texts = cells.filter_map(|(_, cell)| cell.split_once('>'));
-            texts.map(|(_, text)| text.to_owned()).collect()
+        Some((_, mut row)) => {
+            let mut cells = Vec::new();
+            while let Some((_, text, rest)) = doctwill_core::plain::html_cell(row) {
+                cells.push(text.to_owned());
+                row = rest;
+            }
+            cells
         }
         None => {
             let line = row.lines().find(|line| line.starts_with('|'));
@@ -238,6 +241,17 @@ mod tests {
         assert_eq!(doc.tables[0].headers[0], "Size, 1 1/2");
         let first: Vec<&str> = values(&doc).into_iter().step_by(2).collect();
         assert_eq!(first, ["Size, 1 1/2", "19 10/20 x 7", "2 3/4", "31/12"]);
+    }
+
+    #[test]
+    fn a_script_in_a_merged_heading_stays_in_its_cell_with_implicit_end_tags() {
+        let brief = r#"<tr><th>Site<th colspan="2">Area, km<sup>2</sup><th>Units</tr>"#;
+        let full =
+            r#"<tr><th>Site</th><th colspan="2">Area, km<sup>2</sup></th><th>Units</th></tr>"#;
+        let fields = cells(brief);
+        assert_eq!(fields, cells(full));
+        assert_eq!(fields.len(), 3);
+        assert_eq!(scripts::plain(&fields[1]), "Area, km²");
     }
 
     #[test]

@@ -15,6 +15,32 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+/// Read one cell of a row written by DocTwill, returning its attributes,
+/// escaped text and the rest of the row. A cell ends at its explicit end
+/// tag, the next cell or the row end. Inline markup can include line
+/// breaks and scripts, but a literal table tag in a value is escaped.
+pub fn html_cell(row: &str) -> Option<(&str, &str, &str)> {
+    let (tag, end) = if let Some(tag) = row.strip_prefix("<td") {
+        (tag, "</td>")
+    } else {
+        (row.strip_prefix("<th")?, "</th>")
+    };
+    let (attributes, body) = tag.split_once('>')?;
+    if !attributes.is_empty() && !attributes.starts_with(' ') {
+        return None;
+    }
+    for (at, _) in body.match_indices('<') {
+        let (text, after) = body.split_at(at);
+        if let Some(rest) = after.strip_prefix(end) {
+            return Some((attributes, text, rest));
+        }
+        if after.starts_with("<td") || after.starts_with("<th") || after.starts_with("</tr>") {
+            return Some((attributes, text, after));
+        }
+    }
+    None
+}
+
 impl Builder {
     /// Says that the last block was written with the escapes of Markdown.
     pub fn escaped(&mut self) {
