@@ -24,8 +24,8 @@ from test_convert import workbook
 from test_media_files import movie_deck, recording, tone
 from test_ocr_objects import scan
 from test_ocr_reading import page, scanned
-from test_office_text import deck, shape
 from test_ocr_together import docx
+from test_office_text import deck, shape
 from test_without_text import TEXT, pdf
 
 ROOT = Path(__file__).resolve().parents[3]

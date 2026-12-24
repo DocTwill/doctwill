@@ -650,12 +650,11 @@ class Service:
             raise Stop("OCR with openai-compatible needs --ocr-url, normally with /v1 at the end.")
         names = KEYS.get(provider, ())
         # A server on this machine mostly has no key. Then none is sent.
-        if url and key is None:
-            if names or not _near(url):
-                raise Stop(
-                    f"OCR at the address of --ocr-url needs --ocr-key-env, the variable with the key of that server"
-                    f"{f': the one in {names[0]} is not sent there' if names else ''}."
-                )
+        if url and key is None and (names or not _near(url)):
+            raise Stop(
+                f"OCR at the address of --ocr-url needs --ocr-key-env, the variable with the key of that server"
+                f"{f': the one in {names[0]} is not sent there' if names else ''}."
+            )
         if names and key is None and not any(os.getenv(name, "").strip() for name in names):
             raise Stop(
                 f"OCR with {self.label} needs a key: set {' or '.join(names)}, or name another variable with "
@@ -1241,11 +1240,11 @@ class Run:
             say(f"doctwill: {self.failed} of {self.files} files could not be read.")
 
     def _unread(self, name, error):
-        if isinstance(error, UnsupportedFormatError):
-            # The file managers of three systems leave these behind.
-            if name.rpartition("/")[2] in (".DS_Store", "Thumbs.db", "desktop.ini"):
-                self.files -= 1
-                return
+        # The file managers of three systems leave these behind.
+        left_behind = name.rpartition("/")[2] in (".DS_Store", "Thumbs.db", "desktop.ini")
+        if left_behind and isinstance(error, UnsupportedFormatError):
+            self.files -= 1
+            return
         self.failed += 1
         say(f"doctwill: {name}: {sentence(error)}")
 
@@ -1263,9 +1262,9 @@ class Run:
             self.png()
         elif self.format == "batch":
             self.batch()
-        elif self.to in ("chunks", "passages") or (self.many and self.to and self.target_given()):
-            self.all()
-        elif self.many and self.shape == "markdown" and self.target_given():
+        elif self.to in ("chunks", "passages") or (
+            self.many and self.target_given() and (self.to or self.format == "markdown")
+        ):
             self.all()
         elif os.path.isdir(self.path):
             raise Stop(
