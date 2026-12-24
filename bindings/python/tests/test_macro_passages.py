@@ -1088,9 +1088,24 @@ def test_an_overview_keeps_omitted_counts_after_a_long_action(tmp_path):
     )
     file.write_bytes(macro_book(project(code), controls=vml(buttons)))
     a, b = doctwill.load(file, include_workflows=True).metadata["workflows"]["procedures"]
-    assert "2 more cells" in b["summary"] and "2 more steps" in b["summary"]
-    assert "3 cells" in a["summary"] and "3 other steps" in a["summary"]
+    assert b["summary"].endswith("It also writes to 2 more cells and has 2 other steps.")
+    assert a["summary"].endswith("The called procedure writes to 3 cells and has 3 other steps.")
     (result,) = doctwill.ingest(file)
     summary = "\n".join(c["text"] for c in result.chunks if c["kind"] == "workbook")
-    for words in ("2 more cells", "2 more steps", "3 cells", "3 other steps"):
+    for words in ("2 more cells and has 2 other steps.", "3 cells and has 3 other steps."):
         assert words in summary
+
+
+@pytest.mark.parametrize("more,other", [(0, ""), (1, " and 1 other step"), (4, " and 4 other steps")])
+def test_two_counts_of_what_is_left_out_are_one_sentence(tmp_path, more, other):
+    """Behind "It has 3 more write steps." a second "It has 4 more steps." read as if one of them were wrong."""
+    code = ["Sub Start()", "Prepare", "End Sub", "Sub Prepare()"]
+    code += ['Range("A1").Value = 1', 'MsgBox "Begin"', 'Kill "old.txt"']
+    code += [f'Range("A{n}:B{n}").Value = {n}' for n in (2, 3, 4)]
+    code += [f'MsgBox "Step {n} is done"' for n in range(more)]
+    file = tmp_path / "prepare.xlsm"
+    file.write_bytes(macro_book(project("\r\n".join([*code, "End Sub"]))))
+    start, prepare = doctwill.load(file, include_workflows=True).metadata["workflows"]["procedures"]
+    assert prepare["summary"].endswith(f" It has 3 more write steps{other}.")
+    assert prepare["summary"].count(" It has ") == 1
+    assert start["summary"].endswith(f" The called procedure has 4 write steps and {more + 2} other steps.")
