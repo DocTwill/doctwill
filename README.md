@@ -210,6 +210,8 @@ say less about how well they read than about that.
   [questions about them](docs/results.md#questions-about-merged-cells) Tika's plain text is ahead of `load()`, 73 right against 63 over all
   files.
 - **Failures,** counted: the fewest has Xberg on PowerPoint, 5 against 7.
+- **[Beside the pages](docs/results.md#beside-the-pages-and-markup),** such as addresses of links, names of pictures and bookmarks: the
+  text of Tika gives 96.5 % of them and that of Xberg 52.7 %, that of `load()` 45.0 % and that of `ingest()` 42.2 %.
 - **[Time](#time-and-memory):** Xberg is quicker than both calls on PowerPoint and than `ingest()` on Word.
 
 **Where DocTwill is ahead of every other reader:**
@@ -298,8 +300,9 @@ and 1.00, Word 1.01 and 1.00, PowerPoint 1.01 and 1.00, Excel 1.01 and 1.02, Exc
 | MarkItDown | 37× | 54× | 12× | 76× | 98× | 49× | 263 / 2,665 |
 | Docling † | 534× | 206× | 322× | 79× | 92× | 373× | 1,180 / 5,915 |
 
-On the files that both read `load()` takes a third of Tika's time and `ingest()` 57 % of it, on Excel with macros not clearly less. For the
-median file `load()` needs 21 % of Tika's memory. Tika's plain text takes 2.8 times as long as `load()`, PyMuPDF4LLM 80 times on PDF.
+On the files that both read `load()` takes a third of Tika's time and `ingest()` 57 % of it. On Excel with macros the order is open: there
+Tika's plain text stands at 4.5× and `ingest()` at 4.8×. For the median file `load()` needs 21 % of Tika's memory. Tika's plain text takes
+2.8 times as long as `load()`, PyMuPDF4LLM 80 times on PDF.
 
 ### Drawings (DWG and DXF)
 
