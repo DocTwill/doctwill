@@ -361,6 +361,11 @@ fn main() -> doctwill::Result<()> {
 [Loading, streams and batches](docs/loaders.md) · [Tables](docs/tables.md) · [Graph of a document](docs/graph-chunking.md) ·
 [Output for agents](docs/agent-output.md) · [From doc2mark or an older version](docs/migration.md) · [Roadmap](docs/roadmap.md)
 
+## Contact
+
+Errors and wishes: [open an issue](https://github.com/DocTwill/doctwill/issues). What does not belong in public, such as
+a security problem, and work with your company: [luis@doctwill.com](mailto:luis@doctwill.com).
+
 ## Releases and stability
 
 Every version is published by one workflow, `.github/workflows/release.yml`: it tests and builds the tag of a published
