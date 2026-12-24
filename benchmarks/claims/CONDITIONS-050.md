@@ -43,6 +43,18 @@ below. Where they say 0.4.0 of what is measured, they now mean 0.5.0; their date
       are asked of the same files in the same version, on a machine of our own or one that we share; no graphics card is
       rented. No other model and no other form of this one answers a request of this measurement. Whatever has to be set
       differently on that machine is entered here before it is asked.
+    - *Entry of 25 December, 03:28, before the first request to that machine.* It is a DGX Spark of our own, one card of
+      the type GB10 and 121 GiB of memory for card and processor together. The files are those that NVIDIA lists, each
+      compared by its SHA-256; vLLM is 0.35.0, and every argument but three is that of the stored replies. The three: the
+      model's table of word groups, 53.7 GB, stays in its file, from which the rows are read as they are, in place of
+      being held in memory (`--engram-config '{"disk_offload": true}'`, an option that vLLM has for such machines); at
+      most 24 requests run at once, not 64; and the card's part takes at most 70 % of the memory, not 94. The lot of the
+      control below was drawn at 02:41, before any machine had answered: 1,983 different requests for its 2,000 places,
+      the SHA-256 of the list is `f52c2fc778faf7c01f0ce5120b3dde44b6b1243751d86a435648d1d9b59f0230`. For 190 of the 250
+      places of PyMuPDF4LLM the question is about another file than a PDF; rule 22 never had those stored replies graded.
+      The lot stays as it is, and the three graders get these stored replies together with the repeats. Known of 0.5.0 at
+      this hour: on how many files its text, its passages and its search units differ from those of 0.4.0. No answer, no
+      grade and no sum.
     - **The control comes first.** The machine is asked 2,000 requests that have a stored reply and an answer in their
       file: 250 of each of the eight rows (`ingest()`, `load()`, the two outputs of Tika, Xberg, MarkItDown, Docling,
       PyMuPDF4LLM), the first by the SHA-256 of the request. The three graders of rule 22 grade these repeats. Counted
