@@ -455,7 +455,8 @@ The judge is the open model that also answers, so it was tested four times.
 - **Control of the scorers.** Of the 14 outputs that opendataloader-bench stores, 11 give exactly the stored scores
   here. The other three are named above. The published row of ParseBench 2 that we scored again comes out the same.
 - **Newer reference texts.** ParseBench 2 released data v2.16 on 22 December 2026, with 54 corrected table references.
-  On it, the overall value of no reader changes by more than about 0.01. Tika 4.3.0 was not scored on it.
+  On it, the overall value of no reader changes by more than about 0.01; that of DocTwill 0.5.0 goes from 52.771 to
+  52.769. Tika 4.3.0 was not scored on it.
 - **Intervals.** 95% intervals come from drawing the documents again 10,000 times, with the same draw for every reader
   ([public_intervals.py](public_intervals.py)). Pages that come from one document, as far as the file names show it,
   stay together. "May be chance" means that the interval of a difference holds 0.
