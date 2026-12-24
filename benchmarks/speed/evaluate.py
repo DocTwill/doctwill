@@ -1,7 +1,7 @@
 """The numbers of the run on all public files (rule 13 of ../claims/CONDITIONS-032.md and CONDITIONS-033.md), counted
 from its rows.
 
-python evaluate.py numbers FOLDER [--sample] [--before] [--out FILE]
+python evaluate.py numbers FOLDER [--tika FOLDER_2] [--sample] [--before] [--out FILE]
     Prints how many times as long as DocTwill each other reader took, with its interval; FILE gets every table, ratio,
     interval and memory number as JSON. --sample takes only the 12 blocks that hold the 2,000 files timed before. Where
     DocTwill's release before was timed in the same blocks (readers doctwill-before and doctwill-ingest-before), it stands
@@ -15,12 +15,19 @@ python evaluate.py numbers FOLDER [--sample] [--before] [--out FILE]
                           belong to the closed half.
       blocks.csv          one line for each block: its format, its files, the machine, begin and end, order of readers
       processes.csv       one line for each process that was started: its warm-up and its first document
-python evaluate.py merge RUN FOLDER
+    --tika: Tika 4.3.0 in the place of 3.3.1 (rule 24 of ../claims/CONDITIONS-040.md). It was timed a day later, in the same
+    blocks and on the same kind of machine, beside load() and ingest(). FOLDER_2 holds that second run; its files have
+    the numbers that they have in FOLDER. Tika against DocTwill, and Tika's two outputs against each other, are counted
+    within the second run. Where the seconds of all readers stand side by side, those of Tika are brought to the scale of
+    the first run: times the seconds that load() took for the block in the first run, over those that it took in the
+    second. `seconds_measured` keeps the sums as they were measured, and `second_run` says how far load() and ingest()
+    repeated their times. Tika's plain text stands beside its Markdown as a reader of its own, `tika-text`.
+python evaluate.py merge RUN FOLDER [--numbers-of RUN_1]
     How FOLDER is made from what the timing machines sent, RUN/results/BLOCK@MACHINE.jsonl.gz. RUN also holds
     blocks-plan.json (from cut.py), facts.jsonl (for each file the readers that did not finish it before), opened.txt
     (files of the open half whatever their last digit) and withdrawn.txt (files that were left out of the set after
     the fetch; that list is not published). Of a block that was read twice, the try that began first counts.
-    RUN/rows keeps the same lines with the names of the files.
+    RUN/rows keeps the same lines with the names of the files. --numbers-of: the files keep the numbers of an earlier run.
 
 Needs numpy."""
 
@@ -57,6 +64,10 @@ TIMED = {f: (*WAYS[f], *BEFORE.values()) for f in FORMATS}
 # the readers in the table of a format: those that take it, without Tika for drawings, because it gives no text on most
 # of them and a table counts only the files from which every reader in it got text
 TABLE = {f: tuple(e for e in WAYS[f] if not (e == "tika" and f in ("dwg", "dxf"))) for f in FORMATS}
+# The second run (--tika): the plain text of Tika, and the columns that hold what this run measured itself; the columns
+# `tika` and `tika-text` then hold Tika's times on the scale of the first run.
+PLAIN = "tika-text"
+SECOND = {e: f"{e}, second run" for e in ("doctwill", "doctwill-ingest", "tika", PLAIN)}
 GROUPS = {**{f: (f,) for f in FORMATS}, "five": FIVE, "office": OFFICE, "all": FORMATS}
 DRAWS, SEED = 10_000, 20261222
 ROW = (
@@ -99,6 +110,28 @@ NAMED = (
 )
 
 
+def lists(second):
+    """The readers, those of each format, the columns and the readers in the tables; with a second run also Tika's plain
+    text beside its Markdown, and the columns of that run"""
+
+    def both(names):
+        return tuple(x for e in names for x in ((e, PLAIN) if e == "tika" else (e,)))
+
+    if not second:
+        return {"readers": READERS, "ways": WAYS, "timed": TIMED, "table": TABLE, "second": False}
+    ways = {f: both(v) for f, v in WAYS.items()}
+    return {
+        "readers": both(READERS),
+        "ways": ways,
+        "timed": {f: (*v, *BEFORE.values(), *SECOND.values()) for f, v in ways.items()},
+        "table": {f: both(v) for f, v in TABLE.items()},
+        "second": True,
+    }
+
+
+USED = lists(False)  # set by numbers()
+
+
 def attempt_that_counts(rows):
     """As latest() of run.py: the last attempt not timed beside other work, else the last one."""
     best = None
@@ -131,7 +164,21 @@ def first_tries(run):
     return {b: min(found)[1] for b, found in sorted(tries.items())}, sum(len(v) > 1 for v in tries.values())
 
 
-def merge(run, folder):
+def numbers_of(run):
+    """(block, file) -> the number of the file in the rows that merge() made of that run"""
+    found, last = {}, collections.Counter()
+    for f in FORMATS:
+        with (run / f"rows/rows-{f}.jsonl").open() as rows:
+            for r in map(json.loads, rows):
+                key = r["block"], r["file"].split(".")[0]
+                if key not in found:
+                    last[r["block"]] += 1
+                    found[key] = last[r["block"]]
+    return found
+
+
+def merge(run, folder, earlier=None):
+    has = numbers_of(earlier) if earlier else None
     gone = set((run / "withdrawn.txt").read_text().split())
     opened = {x for x in (run / "opened.txt").read_text().split("\n") if x and not x.startswith("#")}
     facts = {r["sha256"]: r for r in map(json.loads, (run / "facts.jsonl").open())}
@@ -139,7 +186,7 @@ def merge(run, folder):
     chosen, twice = first_tries(run)
     count, seen = (
         collections.Counter({"blocks read twice": twice}),
-        {e: set() for e in (*READERS, *BEFORE.values())},
+        {e: set() for e in (*READERS, PLAIN, *BEFORE.values())},
     )
     named = {f: [] for f in FORMATS}
     public = {f: [] for f in FORMATS}
@@ -179,8 +226,9 @@ def merge(run, folder):
         fmt = plan[b]["format"]
         # the number of a file is its place by the time of load(), so that it says nothing about its name
         by_time = sorted(files, key=lambda s: (files[s].get("doctwill", {}).get("ms") or 0, s))
-        for number, sha in enumerate(by_time, 1):
-            for engine in TIMED[fmt]:
+        numbered = sorted((has[b, s], s) for s in files) if has else enumerate(by_time, 1)
+        for number, sha in numbered:
+            for engine in (*TIMED[fmt], PLAIN):
                 if not (r := files[sha].get(engine)):
                     continue
                 more = {k: r.get(k) for k in (*NAMED, "disturbed", "chars")}
@@ -240,9 +288,9 @@ def in_place(rows, before):
         yield {**r, "reader": names.get(r["reader"], r["reader"])} if before else r
 
 
-def load(folder, fmt, sample, before=False):
+def load(folder, fmt, sample, before=False, second=None):
     """One format as arrays, file x reader: milliseconds, processor time, memory, characters, ok, tried; block and half
-    of each file; the ends."""
+    of each file; the ends. With the folder of a second run Tika comes from there."""
     index, block, half, rows = {}, [], [], []
     status = collections.defaultdict(collections.Counter)
     for r in in_place(read_table(folder / f"rows-{fmt}.csv.gz"), before):
@@ -252,9 +300,19 @@ def load(folder, fmt, sample, before=False):
         if i == len(block):
             block.append(r["block"])
             half.append(r["half"])
+        if second and r["reader"] == "tika":
+            continue
         rows.append((i, column(fmt, r["reader"]), r))
         status[r["reader"], r["half"]][r["end"]] += 1
-    shape = len(index), len(TIMED[fmt])
+    for r in read_table(second / f"rows-{fmt}.csv.gz") if second else ():
+        if sample and not r["block"].startswith("s-"):
+            continue
+        i = index[r["block"], r["number"]]  # the numbers are those of the first run
+        assert half[i] == r["half"], "the second run has other numbers for its files"
+        rows.append((i, column(fmt, SECOND[r["reader"]]), r))
+        if r["reader"] in ("tika", PLAIN):
+            status[r["reader"], r["half"]][r["end"]] += 1
+    shape = len(index), len(USED["timed"][fmt])
     a = {k: np.full(shape, np.nan) for k in ("ms", "cpu_ms", "peak_mib", "characters")}
     ok, tried = np.zeros(shape, bool), np.zeros(shape, bool)
     for i, j, r in rows:
@@ -266,7 +324,29 @@ def load(folder, fmt, sample, before=False):
     names = sorted(set(block))
     at = {b: i for i, b in enumerate(names)}
     own = {"block": np.array([at[b] for b in block], int), "half": np.array(half)}
-    return {**a, **own, "ok": ok, "tried": tried, "blocks": names, "status": status}
+    data = {**a, **own, "ok": ok, "tried": tried, "blocks": names, "status": status}
+    if second:
+        data["scale"] = to_the_first_run(data, fmt)
+    return data
+
+
+def to_the_first_run(d, fmt):
+    """Fills the columns of Tika's two outputs with the times of the second run on the scale of the first: each block's
+    times the seconds of load() for the block in the first run over those in the second, on the files from which it got
+    text both times. Memory and characters are as measured. Gives the factor of every block."""
+    here, there = (column(fmt, e) for e in ("doctwill", SECOND["doctwill"]))
+    both = d["ok"][:, here] & d["ok"][:, there]
+    first, again = (by_block(d, d["ms"][:, c], both) for c in (here, there))
+    factor = np.divide(first, again, out=np.full(len(first), np.nan), where=again > 0)
+    of_file = factor[d["block"]]
+    for e in ("tika", PLAIN):
+        to, measured = column(fmt, e), column(fmt, SECOND[e])
+        for kind in ("ms", "cpu_ms"):
+            d[kind][:, to] = d[kind][:, measured] * of_file
+        for kind in ("peak_mib", "characters", "tried"):
+            d[kind][:, to] = d[kind][:, measured]
+        d["ok"][:, to] = d["ok"][:, measured] & np.isfinite(of_file)
+    return factor
 
 
 def weights(fmt, n):
@@ -301,7 +381,15 @@ DRAWN = {}
 
 
 def column(fmt, reader):
-    return TIMED[fmt].index(reader)
+    return USED["timed"][fmt].index(reader)
+
+
+def as_measured(a, b):
+    """The columns in which two readers are compared: Tika with DocTwill, and Tika's two outputs with each other, in the
+    second run, which timed both"""
+    if USED["second"] and {a, b} <= SECOND.keys() and {a, b} & {"tika", PLAIN}:
+        return SECOND[a], SECOND[b]
+    return a, b
 
 
 def same_files(data, formats, ways, mask):
@@ -316,7 +404,12 @@ def same_files(data, formats, ways, mask):
     sec = {e: sum(x.sum() for x in of("ms", e)) / 1000 for e in ways}
     cpu = {e: sum(np.nansum(x) for x in of("cpu_ms", e)) / 1000 for e in ways}
     load_drawn = drawn("doctwill")
+    measured = {e: SECOND[e] for e in ways if e in SECOND} if USED["second"] else {}
+    more = {
+        "seconds_measured": {e: sum(np.nansum(x) for x in of("ms", m)) / 1000 for e, m in measured.items()}
+    }
     return {
+        **(more if measured else {}),
         "files": int(sum(mask[f].sum() for f in formats)),
         "seconds": sec,
         "cpu_seconds": cpu,
@@ -356,6 +449,7 @@ def memory(data, formats, ways, mask, half):
 
 def pair(data, formats, a, b):
     """Two readers on the files from which both got text; ratio: the seconds of b over the seconds of a"""
+    a, b = as_measured(a, b)
     both = {f: data[f]["ok"][:, column(f, a)] & data[f]["ok"][:, column(f, b)] for f in formats}
     files = int(sum(m.sum() for m in both.values()))
     if not files:
@@ -398,10 +492,12 @@ def group_numbers(job):
     formats = [f for f in GROUPS[g] if f in data]
     if not formats:
         return out
-    every = [e for e in READERS if any(e in WAYS[f] for f in formats)]
+    readers, in_format, in_table = USED["readers"], USED["ways"], USED["table"]
+    every = [e for e in readers if any(e in in_format[f] for f in formats)]
     for kind, name in (("ok", "read"), ("tried", "tried")):
         out[name][g] = {
-            e: int(sum(data[f][kind][:, column(f, e)].sum() for f in formats if e in WAYS[f])) for e in every
+            e: int(sum(data[f][kind][:, column(f, e)].sum() for f in formats if e in in_format[f]))
+            for e in every
         }
     if g in FORMATS:  # how much text a reader gave, over the files from which it got text
         d = data[g]
@@ -414,18 +510,18 @@ def group_numbers(job):
                 ends[e].update(c)
     out["ends"][g] = {e: dict(c) for e, c in ends.items()}
     out["timeouts"][g] = {e: ends[e].get("timeout", 0) for e in every}
-    ways = [e for e in READERS if all(e in TABLE[f] for f in formats)]
+    ways = [e for e in readers if all(e in in_table[f] for f in formats)]
     # the files from which every reader of the format got text; for a group, those of its formats together
-    mask = {f: data[f]["ok"][:, [column(f, e) for e in TABLE[f]]].all(axis=1) for f in formats}
+    mask = {f: data[f]["ok"][:, [column(f, e) for e in in_table[f]]].all(axis=1) for f in formats}
     if sum(m.sum() for m in mask.values()):
         out["same_files"][g] = same_files(data, formats, ways, mask)
         out["memory"][g] = memory(data, formats, ways, mask, half)
-    for a in READERS:
-        for b in READERS:
+    for a in readers:
+        for b in readers:
             ours = a.startswith("doctwill") or b.startswith("doctwill")
-            if a == b or not ours and READERS.index(a) > READERS.index(b):
+            if a == b or not ours and readers.index(a) > readers.index(b):
                 continue
-            here = [f for f in formats if a in WAYS[f] and b in WAYS[f]]
+            here = [f for f in formats if a in in_format[f] and b in in_format[f]]
             if here and (g != "five" or len(here) == len(formats)) and (p := pair(data, here, a, b)):
                 out["pairs"][f"{a}|{b}|{g}"] = p
     for new, old in BEFORE.items():
@@ -434,13 +530,52 @@ def group_numbers(job):
     return out
 
 
-def first_documents(folder, sample, before):
+def again(data, g):
+    """How long DocTwill's two ways of reading took in the second run over the first, on the same files: the ratio of the
+    sums with its interval, the middle file, and the middle 95 % of the blocks"""
+    out = {}
+    formats = [f for f in GROUPS[g] if f in data]
+    for e in BEFORE:
+        if not (p := pair(data, formats, e, SECOND[e])):
+            continue
+        files, blocks = [], []
+        for f in formats:
+            d, i, j = data[f], column(f, e), column(f, SECOND[e])
+            both = d["ok"][:, i] & d["ok"][:, j]
+            files.append(d["ms"][both, j] / d["ms"][both, i])
+            first, second = (by_block(d, d["ms"][:, c], both) for c in (i, j))
+            blocks.append(second[first > 0] / first[first > 0])
+        keep = ("files", "ratio", "low", "high")
+        out[e] = {
+            **{k: p[k] for k in keep},
+            "first_s": p["ours_s"],
+            "second_s": p["other_s"],
+            "median_mib": [p["ours_mib"], p["other_mib"]],
+            "middle_file": float(np.median(np.concatenate(files))),
+            "blocks": int(sum(map(len, blocks))),
+            "blocks_middle_95": spread(np.concatenate(blocks)),
+        }
+    return out
+
+
+def of_two_runs(folder, second, before):
+    """The rows of processes.csv, those of Tika from the second run"""
+    for r in in_place(read_table(folder / "processes.csv"), before):
+        if not (second and r["reader"] == "tika"):
+            yield r
+    for r in read_table(second / "processes.csv") if second else ():
+        if r["reader"] in ("tika", PLAIN):
+            yield r
+
+
+def first_documents(folder, sample, before, second=None, scale=None):
     """From the start of a process to the end of its first file: the median over the processes that read PDF files.
-    Only the process that began a block counts; a later one follows a stop."""
+    Only the process that began a block counts; a later one follows a stop. Tika's of a second run stand on the scale of
+    the first."""
     first, by_format, warm = (collections.defaultdict(list) for _ in range(3))
     restarts, dropped = collections.Counter(), collections.Counter()
-    for r in in_place(read_table(folder / "processes.csv"), before):
-        if r["reader"] not in READERS or sample and not r["block"].startswith("s-"):
+    for r in of_two_runs(folder, second, before):
+        if r["reader"] not in USED["readers"] or sample and not r["block"].startswith("s-"):
             continue
         fmt = r["block"].split("-")[1]
         if r["process"] != "1":
@@ -449,9 +584,13 @@ def first_documents(folder, sample, before):
         dropped[r["reader"]] += int(r["warm_up_dropped"])
         warm[f"{r['reader']}|{fmt}"].append(int(r["warm_up_files"]))
         if r["first_document_ms"]:
-            by_format[f"{r['reader']}|{fmt}"].append(float(r["first_document_ms"]))
+            ms = float(r["first_document_ms"])
+            if second and r["reader"] in ("tika", PLAIN):
+                by_format[f"{r['reader']}|{fmt}|as measured"].append(ms)
+                ms *= scale[r["block"]]
+            by_format[f"{r['reader']}|{fmt}"].append(ms)
             if fmt == "pdf":
-                first[r["reader"]].append(float(r["first_document_ms"]))
+                first[r["reader"]].append(ms)
     return {
         "first": {e: st.median(v) for e, v in first.items()},
         "first_by_format": {k: st.median(v) for k, v in by_format.items()},
@@ -474,16 +613,21 @@ def load_job(job):
     return load(*job)
 
 
-def numbers(folder, sample, before=False):
+def numbers(folder, sample, before=False, second=None):
+    USED.update(lists(second))
+    for part in (*DATA.values(), DRAWN):
+        part.clear()
     blocks = [b for b in read_table(folder / "blocks.csv") if not sample or b["block"].startswith("s-")]
     read = [b for b in blocks if b["machine"]]
-    for f, d in zip(FORMATS, every(load_job, [(folder, f, sample, before) for f in FORMATS]), strict=True):
+    jobs = [(folder, f, sample, before, second) for f in FORMATS]
+    for f, d in zip(FORMATS, every(load_job, jobs), strict=True):
         if not len(d["block"]):
             continue
         DATA[None][f], DRAWN[f] = d, weights(f, len(d["blocks"]))
         for h in ("open", "closed"):
             keep = d["half"] == h
-            DATA[h][f] = {k: v[keep] if isinstance(v, np.ndarray) else v for k, v in d.items()}
+            of_files = {k: v for k, v in d.items() if isinstance(v, np.ndarray) and k != "scale"}
+            DATA[h][f] = {**d, **{k: v[keep] for k, v in of_files.items()}}
     parts = {None: {}, "open": {}, "closed": {}}
     jobs = [(h, g) for h in parts for g in GROUPS]
     for (h, _), got in zip(jobs, every(group_numbers, jobs), strict=True):
@@ -502,6 +646,12 @@ def numbers(folder, sample, before=False):
     def with_groups(count):
         return {**count, **{g: sum(count[f] for f in GROUPS[g]) for g in ("five", "office", "all")}}
 
+    scale = {
+        b: float(x)
+        for d in DATA[None].values()
+        if second
+        for b, x in zip(d["blocks"], d["scale"], strict=True)
+    }
     whole = {
         "machines": len({b["machine"] for b in read}),
         "blocks": len(read),
@@ -511,10 +661,20 @@ def numbers(folder, sample, before=False):
         "files_in_blocks": with_groups(in_blocks),
         "given": with_groups(given),
         "given_halves": halves,
-        **first_documents(folder, sample, before),
+        **first_documents(folder, sample, before, second, scale),
         **parts[None],
         "half": {h: parts[h] for h in ("open", "closed")},
     }
+    if second:
+        there = [b for b in read_table(second / "blocks.csv") if not sample or b["block"].startswith("s-")]
+        done = [b for b in there if b["machine"]]
+        whole["second_run"] = {
+            "machines": len({b["machine"] for b in done}),
+            "blocks": len(done),
+            "files": sum(int(b["files_open"]) + int(b["files_closed"]) for b in done),
+            "again": {g: again(DATA[None], g) for g in GROUPS},
+            "scale": {b: x for b, x in scale.items() if np.isfinite(x)},
+        }
     return whole
 
 
@@ -524,23 +684,33 @@ def main():
     m = todo.add_parser("merge")
     m.add_argument("run", type=Path)
     m.add_argument("folder", type=Path)
+    m.add_argument("--numbers-of", type=Path)
     n = todo.add_parser("numbers")
     n.add_argument("folder", type=Path)
     n.add_argument("--sample", action="store_true")
     n.add_argument("--before", action="store_true")
+    n.add_argument("--tika", type=Path)
     n.add_argument("--out", type=Path)
     args = p.parse_args()
     if args.todo == "merge":
-        return merge(args.run, args.folder)
+        return merge(args.run, args.folder, args.numbers_of)
+    if args.before and args.tika:
+        p.error("the release before was timed beside Tika 3.3.1 only")
     began = time.time()
-    whole = numbers(args.folder, args.sample, args.before)
+    whole = numbers(args.folder, args.sample, args.before, args.tika)
     if args.out:
-        files = sorted(f for f in args.folder.iterdir() if f.name.endswith((".csv", ".csv.gz")))
+        folders = [d for d in (args.folder, args.tika) if d]
+        files = sorted(f for d in folders for f in d.iterdir() if f.name.endswith((".csv", ".csv.gz")))
         made = {
             "made": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "by": "evaluate.py" + " --before" * args.before,
+            "by": "evaluate.py" + " --before" * args.before + " --tika" * bool(args.tika),
             "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            "rows_sha256": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files},
+            "rows_sha256": {
+                ("second run/" if f.parent == args.tika else "") + f.name: hashlib.sha256(
+                    f.read_bytes()
+                ).hexdigest()
+                for f in files
+            },
         }
         args.out.write_text(json.dumps({**made, **whole}, indent=1) + "\n")
     pairs = whole["pairs"]
@@ -548,10 +718,16 @@ def main():
     print("seconds of the other reader over DocTwill's, on the files from which both got text [middle 95 %]")
     for g in ("five", *FORMATS):
         for a in ("doctwill", "doctwill-ingest"):
-            found = [(b, pairs[k]) for b in (*READERS, BEFORE[a]) if (k := f"{a}|{b}|{g}") in pairs]
+            found = [(b, pairs[k]) for b in (*USED["readers"], BEFORE[a]) if (k := f"{a}|{b}|{g}") in pairs]
             line = "; ".join(f"{b} {p['ratio']:.2f} [{p['low']:.2f}, {p['high']:.2f}]" for b, p in found)
             if line:
                 print(f"{g:5} {a:15}", line)
+
+    for g in ("five", *FORMATS) if args.tika else ():
+        found = whole["second_run"]["again"][g].items()
+        line = "; ".join(f"{e} {p['ratio']:.3f} [{p['low']:.3f}, {p['high']:.3f}]" for e, p in found)
+        if line:
+            print(f"{g:5} the second run over the first", line)
 
 
 if __name__ == "__main__":

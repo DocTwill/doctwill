@@ -296,3 +296,119 @@ def test_a_row_that_should_be_there_and_is_not_stops_the_evaluation(results, tmp
     path.write_bytes(gzip.compress("".join(lines[:-1]).encode()))
     with pytest.raises(SystemExit, match="rows are missing"):
         evaluate.merge(tmp_path, results.folder)
+
+
+# The second run of rule 24: Tika 4.3.0 beside load() and ingest() on machines of other speed, which differ from block to block
+SLOWER = {"s-docx-000": 1.0, "b-docx-001": 2.0, "b-docx-002": 0.5}
+AGAIN = {"doctwill": 1, "doctwill-ingest": 2, "tika": 4, "tika-text": 3.5}
+
+
+@pytest.fixture
+def second(results, tmp_path):
+    """The same blocks without one file, in which Tika's Markdown runs out of time on another one"""
+    run = tmp_path / "second"
+    (run / "results").mkdir(parents=True)
+    left, late = results.plan["b-docx-002"]["files"][3], results.plan["b-docx-001"]["files"][4]
+    plan = {}
+    for b, v in results.plan.items():
+        files = [n for n in v["files"] if n != left and not (b == "b-docx-002" and n == v["files"][-1])]
+        plan[b] = {**v, "order": list(AGAIN), "files": files}
+        rows = [{"kind": "block", "block": b, "began": 1, "ended": 2, "order": list(AGAIN)}]
+        for e, times in AGAIN.items():
+            start = {
+                "version": "4.3.0",
+                "ready_wall_ms": 5.0,
+                "first_doc_wall_ms": 30.0,
+                "warm_wall_ms": 50.0,
+            }
+            start |= {"warmup": [1.0], "warmup_not_ok": 0}
+            rows.append({"kind": "reader", "engine": e, "block": b, "starts": [start]})
+            for n in files:
+                # the time that the first run took for this file with load(), on this block's machine
+                ms = 10.0 * (v["files"].index(n) + 1) * times * SLOWER[b]
+                stopped = e == "tika" and n == late
+                r = {"kind": "row", "file": n, "format": "docx", "bytes": 1, "attempt": 1, "engine": e}
+                r |= {"ms": 300_000.0 if stopped else ms, "cpu_ms": ms, "peak_mib": 50.0 * times, "chars": 9}
+                rows.append(r | {"status": "timeout" if stopped else "ok"})
+        path = run / f"results/{b}@other-{b}.jsonl.gz"
+        path.write_bytes(gzip.compress("".join(json.dumps(r) + "\n" for r in rows).encode()))
+    facts = [{"sha256": n[:64], "format": "docx", "skip": []} for v in plan.values() for n in v["files"]]
+    (run / "facts.jsonl").write_text("".join(json.dumps(f) + "\n" for f in facts))
+    (run / "blocks-plan.json").write_text(json.dumps(plan))
+    for name in ("withdrawn.txt", "opened.txt"):
+        (run / name).write_text((tmp_path / name).read_text())
+    evaluate.merge(run, run / "rows-out", tmp_path)
+    return argparse.Namespace(folder=run / "rows-out", run=run, left=left, late=late)
+
+
+def rows_of(folder, fmt="docx"):
+    with gzip.open(folder / f"rows-{fmt}.csv.gz", "rt") as f:
+        return list(csv.DictReader(f))
+
+
+def test_the_files_of_the_second_run_have_the_numbers_of_the_first(results, second):
+    first = {(r["block"], r["number"]): r for r in rows_of(results.folder) if r["reader"] == "doctwill"}
+    again = {(r["block"], r["number"]): r for r in rows_of(second.folder) if r["reader"] == "doctwill"}
+    assert len(first) == 23 and len(again) == 22 and again.keys() < first.keys()
+    for k, r in again.items():
+        assert float(r["ms"]) == pytest.approx(float(first[k]["ms"]) * SLOWER[k[0]])
+        assert r["half"] == first[k]["half"]
+    assert {r["reader"] for r in rows_of(second.folder)} == set(AGAIN)
+
+
+def test_tika_of_the_second_run_is_compared_within_it_and_stands_on_the_scale_of_the_first(results, second):
+    got = evaluate.numbers(results.folder, False, second=second.folder)
+    for name, times in (("tika", 4), ("tika-text", 3.5)):
+        p, q = got["pairs"][f"doctwill|{name}|docx"], got["pairs"][f"doctwill-ingest|{name}|five"]
+        assert [p["ratio"], p["low"], p["high"], q["ratio"]] == pytest.approx(
+            [times, times, times, times / 2]
+        )
+        assert p["files"] == (21 if name == "tika" else 22)  # without the file that Tika did not finish
+        # Xberg read these files in the first run only, in half of load()'s time
+        assert got["pairs"][f"{name}|xberg|docx"]["ratio"] == pytest.approx(0.5 / times)
+    assert got["pairs"]["tika|tika-text|docx"]["ratio"] == pytest.approx(3.5 / 4)
+    table = got["same_files"]["docx"]
+    # without the file that Docling did not finish, the one that Xberg was not given, and the two of the second run
+    assert table["files"] == 19 == evaluate.numbers(results.folder, False)["same_files"]["docx"]["files"] - 2
+    assert list(table["seconds"])[:4] == ["doctwill", "doctwill-ingest", "tika", "tika-text"]
+    assert table["seconds"]["tika"] == pytest.approx(4 * table["seconds"]["doctwill"])
+    assert table["seconds"]["tika-text"] == pytest.approx(3.5 * table["seconds"]["doctwill"])
+    assert table["times_load_interval"]["tika"] == pytest.approx([4, 4])
+    raw = table["seconds_measured"]
+    assert raw["tika"] == pytest.approx(4 * raw["doctwill"])
+    assert raw["doctwill"] != pytest.approx(table["seconds"]["doctwill"])
+    assert got["timeouts"]["docx"]["tika"] == 1 and got["timeouts"]["docx"]["tika-text"] == 0
+    assert got["tried"]["docx"]["tika"] == 22 and got["given"]["docx"] == 23
+    assert got["memory"]["docx"]["tika"]["median_mib"] == 200.0
+    # DocTwill's own numbers are those of the first run
+    assert (
+        got["pairs"]["doctwill|xberg|docx"]
+        == evaluate.numbers(results.folder, False)["pairs"]["doctwill|xberg|docx"]
+    )
+
+
+def test_the_second_run_says_how_far_it_repeats_the_first(results, second):
+    got = evaluate.numbers(results.folder, False, second=second.folder)
+    seen = got["second_run"]
+    assert seen["scale"] == pytest.approx({b: 1 / x for b, x in SLOWER.items()}) and seen["blocks"] == 3
+    first = {
+        (r["block"], r["number"]): float(r["ms"])
+        for r in rows_of(results.folder)
+        if r["reader"] == "doctwill"
+    }
+    again = {
+        (r["block"], r["number"]): float(r["ms"]) for r in rows_of(second.folder) if r["reader"] == "doctwill"
+    }
+    one = seen["again"]["docx"]["doctwill"]
+    assert one["ratio"] == pytest.approx(sum(again.values()) / sum(first[k] for k in again))
+    assert one["low"] >= 0.5 and one["high"] <= 2 and one["files"] == 22 and one["blocks"] == 3
+    # the plain rows of the first run know nothing of it
+    plain = evaluate.numbers(results.folder, False)
+    assert "second_run" not in plain and "tika-text" not in json.dumps(plain)
+    assert plain["pairs"]["doctwill|tika|docx"]["ratio"] == pytest.approx(3)
+
+
+def test_the_first_document_of_tika_stands_on_the_scale_of_the_block(results, second):
+    got = evaluate.numbers(results.folder, False, second=second.folder)
+    assert got["first_by_format"]["tika|docx|as measured"] == 30.0 == got["first_by_format"]["tika|docx"]
+    assert got["first_by_format"]["xberg|docx"] == 9.0 and got["warmup_files"]["tika-text|docx"] == 1
