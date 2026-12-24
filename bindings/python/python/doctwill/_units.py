@@ -131,6 +131,23 @@ def counter(headings=()):
                 held += len(value)
         return found
 
+    # A packet that is much longer than an excerpt needs only a yes/no
+    # answer. Stop at the first token beyond the limit and reuse that
+    # answer when several hits widen into the same passage.
+    if count_tokens is _ordinary:
+        last = None
+
+        def fits(value, limit):
+            nonlocal last
+            if last is not None and last[0] is value and last[1] == limit:
+                return last[2]
+            projected = heading_text(value) if value in headings else value
+            known = kept.get(projected)
+            result = known <= limit if known is not None else count.fits(projected, limit)
+            last = (value, limit, result)
+            return result
+
+        measure.fits = fits
     measure.token_ends = token_ends
     return measure
 
@@ -1298,6 +1315,11 @@ def _pieces(text, a, b, budget, measure):
         at += len(part)
 
 
+def _within(text, limit, measure):
+    fits = getattr(measure, "fits", None)
+    return fits(text, limit) if fits is not None else measure(text) <= limit
+
+
 def told(text, pieces, measure=count_tokens, slides=False):
     """The units `pieces` of a passage, as one unit where each of them would give a reader the whole passage.
 
@@ -1305,8 +1327,9 @@ def told(text, pieces, measure=count_tokens, slides=False):
     few lines that explain it, all give the same text: the second hit tells its reader nothing. A part that fills half
     a unit by itself is found better alone. The units of `slides` are never one: a slide has few words, which say best
     by themselves what it is about."""
-    short = len(text) <= _WIDEST * EXCERPT and measure(text) <= EXCERPT
-    if slides or not short or len(pieces) < 2 or any(measure(piece[0]) >= UNIT // 2 for piece in pieces):
+    if slides or len(pieces) < 2 or len(text) > _WIDEST * EXCERPT:
+        return pieces
+    if not _within(text, EXCERPT, measure) or any(measure(piece[0]) >= UNIT // 2 for piece in pieces):
         return pieces
     return [reduce(_joined, pieces)]
 
@@ -1334,7 +1357,7 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=F
     Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
-    if len(text) <= _WIDEST * size and measure(text) <= size:
+    if len(text) <= _WIDEST * size and _within(text, size, measure):
         return 0, len(text), ""
     room = size - (measure(names) + 1 if names else 0) - measure(text[start:end])
     if room <= 0:

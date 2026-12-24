@@ -199,8 +199,6 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         }
     refs = packet.get("context_nodes") or []
     evidence = _unique(e.get("id") for e in packet.get("evidence", ()))
-    scope, parents = _scope(packet, refs)
-    scope = projections(packet)[0](scope)
     budget = min(256, getattr(packet, "_limit", 4096))
     layers: list[EmbeddingLayer] = []
     seen: dict[str, set] = {}
@@ -225,14 +223,21 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         }
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
-    def add(kind: LayerKind, text, sources, span=None, names=""):
-        text = pictured(text)
-        key = " ".join(text.split())
+    def add(kind: LayerKind, text, sources, span=None, names="", key=None, repeated=False):
+        if key is None:
+            text = pictured(text)
+            key = " ".join(text.split())
         # A unit is dropped only for another one that gives the same words too: a search may embed the units alone, and
         # they must cover the passage even where the scope layer repeats one of them, as the column names of a table
         # do. The search text of two sums can leave out all that tells them apart.
         before = seen.setdefault(key, set())
-        same = tuple(f"{names}\n{packet['text'][slice(*span)]}".split()) if kind == "detail" else ()
+        # Only repeated index words need a second comparison of source
+        # spans. Most cells have long, unique labels and values.
+        same = (
+            tuple(f"{names}\n{packet['text'][slice(*span)]}".split())
+            if kind == "detail" and (before or repeated)
+            else ()
+        )
         if not key or (same in before if kind == "detail" else before):
             return
         before |= {kind, same}
@@ -254,28 +259,10 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
                 layer["excerpt_source_ids"] = touched(start, end, sources)
         layers.append(layer)
 
-    add("content", primary, evidence, [0, len(packet["text"])])
+    primary_key = " ".join(primary.split())
+    add("content", primary, evidence, [0, len(packet["text"])], key=primary_key)
     if budget < 8:
         return layers
-    place = shared(packet)
-    header, lines = _table(packet["text"][slice(*place)] if place else packet["text"])
-    if header:
-        header, _ = table(packet, header, lines)
-    anchor = ""
-    if packet.get("kind") == "row":
-        data = packet.get("data", {})
-        cells = data.get("cells", [])
-        identity = data.get("identity") or next(iter(cells), None)
-        if identity:
-            anchor = _typed_signs(identity["value"])
-    elif packet.get("kind") == "record":
-        data = packet.get("data")
-        if isinstance(data, dict):
-            keys = [k for k in data if isinstance(k, str) and len(k) < 80]
-            anchor = _typed_signs(" | ".join(keys[:16]))
-    elif header:
-        anchor = header
-    named = "\n".join(_unique([scope, anchor]))
     # The search units: those the native reader cut (packed worksheet rows), else the units of a long
     # passage. A passage that fits in one unit is searched by its content layer, and so is one of which a unit reads
     # like all of it, as that of the slide below the title of a deck can: the others have no word of their own.
@@ -283,22 +270,57 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     pieces = heads(native, packet["text"]) if native is not None else units(packet, primary, UNIT, measure)
     slides = any(e.get("slide") is not None for e in packet.get("evidence", ()))
     pieces = told(packet["text"], pieces, measure, slides)
-    own = {" ".join(piece[0].split()) for piece in pieces}
-    if (native is None and len(pieces) < 2) or " ".join(primary.split()) in own:
-        pieces, own = [], set()
-    # A unit of nothing but titles and names says the same as they, and has a place in the passage.
-    if named and " ".join(named.split()) not in own and _fits(named, budget):
-        add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
+    keys = [" ".join(piece[0].split()) for piece in pieces]
+    if (native is None and len(pieces) < 2) or primary_key in keys:
+        pieces, keys = [], []
+    # units() returns only details or content. Scope and relations are
+    # separate layers, computed only when the caller asks for them.
+    if not excerpts:
+        scope, parents = _scope(packet, refs)
+        scope = projections(packet)[0](scope)
+        place = shared(packet)
+        header, lines = _table(packet["text"][slice(*place)] if place else packet["text"])
+        if header:
+            header, _ = table(packet, header, lines)
+        anchor = ""
+        if packet.get("kind") == "row":
+            data = packet.get("data", {})
+            cells = data.get("cells", [])
+            identity = data.get("identity") or next(iter(cells), None)
+            if identity:
+                anchor = _typed_signs(identity["value"])
+        elif packet.get("kind") == "record":
+            data = packet.get("data")
+            if isinstance(data, dict):
+                fields = [k for k in data if isinstance(k, str) and len(k) < 80]
+                anchor = _typed_signs(" | ".join(fields[:16]))
+        elif header:
+            anchor = header
+        named = "\n".join(_unique([scope, anchor]))
+        if named and " ".join(named.split()) not in keys and _fits(named, budget):
+            add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
     # Keep the original passage intact. The units of a long passage are finer search keys, each for the
     # stretch of the passage that it covers, while the caller still returns the same parent packet.
-    for text, start, end, cited, names in pieces:
-        add("detail", text, cited, [start, end], names)
+    own = set()
+    repeated = set()
+    for i, (text, start, end, cited, names) in enumerate(pieces):
+        clean = pictured(text)
+        if clean is not text:
+            keys[i] = " ".join(clean.split())
+            pieces[i] = (clean, start, end, cited, names)
+        if keys[i] in own:
+            repeated.add(keys[i])
+        own.add(keys[i])
+    for (text, start, end, cited, names), key in zip(pieces, keys, strict=True):
+        add("detail", text, cited, [start, end], names, key=key, repeated=key in repeated)
     if lists := packet.get("contents"):
         places = [entry["span"] for entry in packet.get("evidence", ()) if "span" in entry]
         others = [(x, y) for x, y in places if not any(a <= x and y <= b for a, b in lists)]
         for layer in layers[0 if len(pieces) < 2 else 1 :]:
             if "span" in layer and _lists(packet["text"], layer["span"], lists, others):
                 layer["contents"] = True
+    if excerpts:
+        return layers
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.
     line = ""
