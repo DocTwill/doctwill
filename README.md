@@ -177,10 +177,10 @@ against its plain text, too. ↑ higher is better, ↓ lower is better.
 | Docling † | 76.0 % (74.2 % to 77.5 %) | 77.3 % (75.7 % to 78.8 %) | 93.8 % |
 
 On accuracy `load()` is clearly behind Tika, 84.2 % against 85.7 % over all files. `ingest()` has the highest accuracy: over all files 1.5
-points above Tika's Markdown and 1.3 above its plain text, in the right file 0.9 and 1.7. We do not call that a lead: a few questions
-decide it. Both calls are clearly ahead of Xberg, MarkItDown and Docling, both ways. Of the 8,000 characters that the model gets, 12.9 % of
-`load()`'s are marks of HTML, nearly all of tables and 40.7 % of Docling's are blanks and dashes that draw its tables: their numbers may
-say less about how well they read than about that.
+points above Tika's Markdown and 1.3 above its plain text, in the right file 0.9 and 1.7. We do not call that a lead: over all files a few
+questions decide it, and in the right file the 0.9 points may be chance. Both calls are clearly ahead of Xberg, MarkItDown and Docling,
+both ways. Of the 8,000 characters that the model gets, 12.9 % of `load()`'s are marks of HTML, nearly all of tables, and 40.7 % of
+Docling's are blanks and dashes that draw its tables: their numbers may say less about how well they read than about that.
 
 ### Component metrics
 

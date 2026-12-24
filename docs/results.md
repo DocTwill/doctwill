@@ -71,12 +71,13 @@ for DocTwill:
 | Docling † | +11.2 (+9.9 to +12.6) | +8.2 (+6.9 to +9.5) | +11.1 (+9.7 to +12.5) | +9.0 (+7.8 to +10.3) |
 
 `ingest()` has the highest accuracy: over all files 1.5 points above Tika's Markdown and 1.3 above its plain text, in
-the right file 0.9 and 1.7. We do not call that a lead: a few questions decide it. *Ahead* and *behind* mean: beyond the
-measuring error with each of the three graders, and ahead of Tika: of both its Markdown and its plain text. Searching
-all files, `ingest()` is ahead of Xberg, MarkItDown and Docling; against Tika a few questions decide the gap, and we do
-not call it a lead. Searching all files, `load()` is ahead of Xberg, MarkItDown and Docling and behind Tika. Given the
-right file, `ingest()` is ahead of Xberg, MarkItDown and Docling; against Tika the gap may be chance. Given the right
-file, `load()` is ahead of Xberg, MarkItDown and Docling; against Tika the gap is not clear.
+the right file 0.9 and 1.7. We do not call that a lead: over all files a few questions decide it, and in the right file
+the 0.9 points may be chance. *Ahead* and *behind* mean: beyond the measuring error with each of the three graders, and
+ahead of Tika: of both its Markdown and its plain text. Searching all files, `ingest()` is ahead of Xberg, MarkItDown
+and Docling; against Tika a few questions decide the gap, and we do not call it a lead. Searching all files, `load()` is
+ahead of Xberg, MarkItDown and Docling and behind Tika. Given the right file, `ingest()` is ahead of Xberg, MarkItDown
+and Docling; against Tika the gap may be chance. Given the right file, `load()` is ahead of Xberg, MarkItDown and
+Docling; against Tika the gap is not clear.
 
 ### How the questions were asked and graded
 
@@ -289,7 +290,7 @@ Shares have one decimal; from 99.85 % on and below 0.05 % they have two, so that
   stops at a limit of its own), 50 of Tika (it stopped with an error after a part of the text; 49 as plain text) and
   1,671 of Xberg (it cuts long sheets at a limit of its own); MarkItDown, Docling and PyMuPDF4LLM name none. Not among
   them are files with letters whose font does not tell which characters they are: DocTwill leaves such letters out and
-  says so, in 1,412 PDFs and 14 Word files. Nor are the 1,453 files in which `load()` says that it did not read a file
+  says so, in 1,412 PDFs and 14 Word files. Nor are the 1,439 files in which `load()` says that it did not read a file
   embedded in them.
 - **No visible word:** of the files whose words are counted, those for which a reader gave none of them, whether it
   failed or finished. With OCR off, a scan gives no text in any reader.
