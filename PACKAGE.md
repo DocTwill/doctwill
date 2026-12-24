@@ -50,7 +50,7 @@ doctwill reports/ -t passages -o passages.jsonl     # a folder or ZIP, for searc
 doctwill scan.pdf --ocr openai                      # a model reads the pictures
 ~~~
 
-The same command exists as a Rust program that needs no Python: `cargo install doctwill-cli --locked`. Ready-made programs for Linux, macOS and Windows are on the [0.4.1 release page](https://github.com/DocTwill/doctwill/releases/tag/v0.5.0). Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 or later on x86. The native converter needs no Python extras. Local OCR uses Tesseract and language data. Hosted OCR sends the selected images to the provider that you name and needs its key. [OCR setup](https://github.com/DocTwill/doctwill/blob/v0.5.0/docs/ocr.md)
+The same command exists as a Rust program that needs no Python: `cargo install doctwill-cli --locked`. Ready-made programs for Linux, macOS and Windows are on the [0.5.0 release page](https://github.com/DocTwill/doctwill/releases/tag/v0.5.0). Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 or later on x86. The native converter needs no Python extras. Local OCR uses Tesseract and language data. Hosted OCR sends the selected images to the provider that you name and needs its key. [OCR setup](https://github.com/DocTwill/doctwill/blob/v0.5.0/docs/ocr.md)
 
 [Outputs and formats](https://github.com/DocTwill/doctwill/tree/v0.5.0/docs) · [Results against five other readers](https://github.com/DocTwill/doctwill/blob/main/docs/results.md) · [OCR](https://github.com/DocTwill/doctwill/blob/v0.5.0/docs/ocr.md) · [Issues](https://github.com/DocTwill/doctwill/issues)
 
