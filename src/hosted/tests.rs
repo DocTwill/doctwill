@@ -2,11 +2,11 @@
 //! none of them reaches the network.
 use super::http::{Address, Body, Client, Reply, Request, Trouble};
 use super::proxy::{Proxy, is_here, is_near};
-use super::wire::{Stop, Wire, dial_any, speaking_http, tls_by};
+use super::wire::{Stop, Wire, dial_any, speaking_http, tls_by, unproven};
 use super::*;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
 };
 
@@ -510,6 +510,96 @@ fn the_end_of_a_read_ends_every_wait() {
     assert_eq!(
         send_for(&client, Duration::from_secs(9), &stop, PNG).unwrap_err(),
         Trouble::Ended
+    );
+}
+
+/// On Windows a wait does not notice that its socket is shut down in another thread, so each one looks for itself.
+#[test]
+fn every_wait_looks_whether_the_read_has_ended() {
+    // One server says nothing. The other one takes nothing either, so that a large request cannot leave.
+    for size in [10, 40 << 20] {
+        let server = Server::new(|stream, _| {
+            thread::sleep(Duration::from_secs(9));
+            drop(stream);
+        });
+        let (client, stop) = (server.client(), Stop::default());
+        let picture = vec![7; size];
+        thread::scope(|scope| {
+            let wait = scope.spawn(|| send_for(&client, Duration::from_secs(9), &stop, &picture));
+            thread::sleep(Duration::from_millis(300));
+            let begun = Instant::now();
+            stop.only_say_so();
+            assert_eq!(wait.join().unwrap().unwrap_err(), Trouble::Ended, "{size}");
+            assert!(
+                begun.elapsed() < Duration::from_millis(400),
+                "{size} {:?}",
+                begun.elapsed()
+            );
+        });
+    }
+}
+
+/// The way of writing for Windows, on every system.
+#[test]
+fn what_the_system_does_not_take_at_once_is_offered_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let bytes: Vec<u8> = (0..12_000_000u32).map(|n| (n % 251) as u8).collect();
+    let until = Instant::now() + Duration::from_secs(9);
+    let stop = Stop::default();
+    thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            let (mut stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(100));
+            let mut read = vec![0; bytes.len()];
+            stream.read_exact(&mut read).unwrap();
+            // From here on it takes nothing more.
+            thread::sleep(Duration::from_millis(600));
+            read
+        });
+        let mut socket = dial_any(vec![address], until, &stop).unwrap();
+        let _watched = stop.watch(&mut socket).unwrap();
+        let mut sent = 0;
+        while sent < bytes.len() {
+            sent += socket.offer(&bytes[sent..]).unwrap();
+        }
+        // Nobody reads: the end of the read ends the write.
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(200));
+            stop.only_say_so();
+        });
+        let begun = Instant::now();
+        let error = loop {
+            if let Err(error) = socket.offer(&bytes) {
+                break error;
+            }
+        };
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(
+            begun.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert!(read.join().unwrap() == bytes);
+    });
+}
+
+#[test]
+fn what_macos_says_of_a_certificate_is_a_sentence_too() {
+    let other = |why: &str| {
+        let why = Box::<dyn std::error::Error + Send + Sync>::from(why);
+        unproven(&rustls::CertificateError::Other(rustls::OtherError(
+            Arc::from(why),
+        )))
+    };
+    assert_eq!(
+        other("“*.badssl.com” certificate is expired: -67818"),
+        "its certificate has expired"
+    );
+    assert!(other("„x“-Zertifikat ist nicht vertrauenswürdig: -67843").contains("SSL_CERT_FILE"));
+    assert_eq!(
+        other("“x” certificate is not standards compliant: -67901"),
+        "its certificate cannot be verified (“x” certificate is not standards compliant: -67901)"
     );
 }
 

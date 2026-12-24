@@ -319,7 +319,7 @@ impl Client {
         until: Instant,
         stop: &Stop,
     ) -> Result<Reply, Lost> {
-        let _watched = stop.watch(connection.wire.socket().stream())?;
+        let _watched = stop.watch(connection.wire.socket())?;
         connection.wire.socket().until = until;
         let head = self.head(request);
         let sent = (request.body).write(&head, &mut connection.wire, &mut connection.room);

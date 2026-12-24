@@ -209,8 +209,11 @@ import doctwill
 assert not [m for m in sys.modules if m.startswith("doctwill.ocr")], "at the import"
 agent = doctwill.OCR("openai", api_key="k", base_url=sys.argv[1]).agent()
 assert agent.recognize(b"a picture")["text"].startswith("# Picture")
-foreign = ("langchain", "openai", "httpx", "httpcore", "requests", "urllib3", "pydantic", "google", "certifi", "ssl")
-found = sorted({m.partition(".")[0] for m in sys.modules} & set(foreign))
+foreign = {"langchain", "openai", "httpx", "httpcore", "requests", "urllib3", "pydantic", "google", "certifi"}
+if sys.platform.startswith("linux"):
+    # Elsewhere the look for the proxy of the system takes urllib, and that ssl.
+    foreign.add("ssl")
+found = sorted({m.partition(".")[0] for m in sys.modules} & foreign)
 assert not found, found
 """
     with Model() as model:
@@ -454,13 +457,17 @@ def test_one_number_holds_for_all_files_of_an_agent(pages, tmp_path):
 
 
 def test_ctrl_c_ends_the_wait_for_an_answer(pages, tmp_path):
-    if os.name != "posix":
-        pytest.skip("signals of POSIX")
     path = tmp_path / "file.pdf"
     path.write_bytes(pages)
     code = """
-import sys, time
+import signal, sys, threading, time
 import doctwill
+def press():
+    # Windows sends no signal to one process alone.
+    sys.stdin.readline()
+    signal.raise_signal(signal.SIGINT)
+if sys.platform == "win32":
+    threading.Thread(target=press, daemon=True).start()
 agent = doctwill.OCR("openai-compatible", model="m", base_url=sys.argv[1], config=doctwill.OCRConfig(max_concurrency=int(sys.argv[3])))
 def slow():
     print("asked", flush=True)
@@ -478,6 +485,14 @@ except KeyboardInterrupt:
     print("ended", flush=True)
 """
     came = threading.Event()
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+
+    def press(child):
+        if os.name == "posix":
+            child.send_signal(signal.SIGINT)
+        else:
+            child.stdin.write("\n")
+            child.stdin.flush()
 
     def think(picture, number):
         came.set()
@@ -488,20 +503,20 @@ except KeyboardInterrupt:
         for way, at_once in (("load", 4), ("load", 1), ("batch", 4), ("agent", 1)):
             came.clear()
             arguments = [sys.executable, "-I", "-c", code, model.url + "/v1", str(path), str(at_once), way]
-            child = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            child = subprocess.Popen(arguments, **pipes)
             assert child.stdout.readline() == "ready\n", child.stderr.read()
             assert came.wait(15), way
             asked, begun = len(model.seen), time.monotonic()
-            child.send_signal(signal.SIGINT)
+            press(child)
             out, error = child.communicate(timeout=10)
             assert out == "ended\n" and time.monotonic() - begun < 2, (way, error)
             assert len(model.seen) <= asked + at_once * 2
         # A function for the key that takes long does not hold it up either.
         arguments = [sys.executable, "-I", "-c", code, model.url + "/v1", str(path), "1", "key"]
-        child = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = subprocess.Popen(arguments, **pipes)
         assert [child.stdout.readline(), child.stdout.readline()] == ["ready\n", "asked\n"]
         begun = time.monotonic()
-        child.send_signal(signal.SIGINT)
+        press(child)
         out, error = child.communicate(timeout=10)
         assert out == "ended\n" and time.monotonic() - begun < 2 and child.returncode == 0, error
 
