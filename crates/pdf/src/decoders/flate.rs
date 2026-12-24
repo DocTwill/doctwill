@@ -154,6 +154,15 @@ pub(crate) fn met_damage() -> bool {
     DAMAGED.replace(false)
 }
 
+impl Tools {
+    fn new() -> Self {
+        Self {
+            inflate: Decompressor::new(),
+            room: Vec::new(),
+        }
+    }
+}
+
 /// A sound stream unpacked in one go, with nothing kept of what came before.
 /// That takes half the time of reading it piece by piece. Nothing for a stream
 /// that is damaged, cut short or larger than `limit`: how much is left of such
@@ -161,10 +170,7 @@ pub(crate) fn met_damage() -> bool {
 fn whole(input: &[u8], limit: u64) -> Option<Vec<u8>> {
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     TOOLS.with_borrow_mut(|tools| {
-        let Tools { inflate, room } = tools.get_or_insert_with(|| Tools {
-            inflate: Decompressor::new(),
-            room: Vec::new(),
-        });
+        let Tools { inflate, room } = tools.get_or_insert_with(Tools::new);
         // One stream in 180 grows to more than that.
         let mut size = input.len().saturating_mul(6).max(4 << 10).min(limit);
         loop {
@@ -213,6 +219,21 @@ impl Default for FlateDecoder {
 }
 
 impl FlateDecoder {
+    /// Image streams have a known output size, including predictor bytes.
+    /// Try that size once. Keep streaming for unexpectedly large expansions,
+    /// bad checksums, short streams and padding after the declared raster.
+    pub(crate) fn image(input: &[u8], expected: usize) -> Option<Vec<u8>> {
+        if expected == 0 || expected > input.len().saturating_mul(128).clamp(4096, 4 << 20) {
+            return None;
+        }
+        TOOLS.with_borrow_mut(|tools| {
+            let tools = tools.get_or_insert_with(Tools::new);
+            let mut samples = vec![0; expected];
+            let n = tools.inflate.zlib_decompress(input, &mut samples).ok()?;
+            (n == expected).then_some(samples)
+        })
+    }
+
     /// Creates a decoder that rejects any stream decompressing to more than
     /// `limit` bytes. Use this to tighten or relax the default 256 MB cap.
     pub fn with_limit(limit: u64) -> Self {
@@ -538,6 +559,22 @@ mod tests {
             !looks_like_real_stream(&garbage),
             "misaligned-deflate garbage must be rejected as a partial recovery"
         );
+    }
+
+    #[test]
+    fn image_requires_the_declared_size_and_a_complete_zlib_stream() {
+        let data: Vec<_> = (0..8000).map(|i| (i % 251) as u8).collect();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&data).unwrap();
+        let mut packed = encoder.finish().unwrap();
+        assert_eq!(FlateDecoder::image(&packed, data.len()), Some(data.clone()));
+        for size in [0, data.len() - 1, data.len() + 1, usize::MAX] {
+            assert!(FlateDecoder::image(&packed, size).is_none());
+        }
+        let end = packed.len() - 1;
+        assert!(FlateDecoder::image(&packed[..end], data.len()).is_none());
+        packed[end] ^= 1;
+        assert!(FlateDecoder::image(&packed, data.len()).is_none());
     }
 
     #[test]
