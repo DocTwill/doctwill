@@ -189,6 +189,14 @@ def _named(name):
     return f"--{name}" if plain else f"--{name} <{name.replace('-', '_').upper()}>"
 
 
+def _hushed(error, settings):
+    """What an error says about settings, without their values: one of them can be a key in the wrong place."""
+    text = " ".join(str(error).split()).rstrip(".")
+    for value in sorted((str(v) for v in settings.values()), key=len, reverse=True):
+        text = text.replace(value, "...") if len(value) > 3 else text
+    return f"{text}."
+
+
 def _count(text):
     if not re.fullmatch(r"\+?[0-9]+", text):
         raise ValueError(
@@ -280,6 +288,8 @@ def _value(name, text):
             hint = f"; name the variable that holds it with --{name.partition('-')[0]}-key-env"
             secret = "a key is not" in str(error)
             raise Wrong(f"invalid value for '{_named(name)}': {error}{hint if secret else ''}") from None
+        if kind == "service":
+            raise Wrong(f"unknown service for '--ocr': {error}") from None
         raise Wrong(f"invalid value '{text}' for '{_named(name)}': {error}") from None
 
 
@@ -362,7 +372,7 @@ def parse(words):
             return chosen
     if len(paths) > 1:
         if doubt in paths and not os.path.exists(doubt):
-            raise Wrong(f"invalid value '{doubt}' for '--ocr [NAME]': choose one of {', '.join(SERVICES)}")
+            raise Wrong(f"unknown service for '--ocr': choose one of {', '.join(SERVICES)}")
         raise Wrong(f"unexpected argument '{paths[1]}' found: one file, folder or archive is read at a time")
     for one, other in (("to", "format"),):
         if one in chosen and other in chosen:
@@ -413,11 +423,15 @@ def _shown(path):
 
 
 _one_at_a_time = allocate_lock()
+# Signs that move the cursor of a terminal, hide a line or turn the order of its letters: names in an archive come from
+# strangers.
+_MOVING = re.compile("[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
 
 
 def say(text, counted=False):
     """One line on standard error. The count of a long run stays below all others and goes with the next."""
     with _one_at_a_time:
+        text = _MOVING.sub(lambda sign: sign[0].encode("unicode_escape").decode(), text)
         width, Count.shown = Count.shown, len(text) if counted else 0
         clean = f"\r{' ' * width}\r" if width else ""
         try:
@@ -673,7 +687,9 @@ class Service:
             )
             self.agent = setting.agent()
         except TypeError as error:
-            raise Stop(f"A setting of --ocr-set does not fit: {error}.") from None
+            raise Stop(f"A setting of --ocr-set does not fit: {_hushed(error, chosen['ocr-set'])}") from None
+        except ValueError as error:
+            raise Stop(_hushed(error, chosen.get("ocr-set", {}))) from None
         from urllib.parse import urlsplit
 
         from .ocr import setting as known
@@ -787,13 +803,14 @@ class Recordings:
         try:
             self.reader = Video(name, model=model or None, **settings)
         except TypeError as error:
-            raise Stop(f"A setting of --video-set does not fit: {error}.") from None
-        except ValueError as error:
             raise Stop(
-                re.sub(
-                    r"requires api_key or (.*)\.$", r"needs a key: set \1, or --video-key-env.", str(error)
-                )
+                f"A setting of --video-set does not fit: {_hushed(error, chosen['video-set'])}"
             ) from None
+        except ValueError as error:
+            text = re.sub(
+                r"requires api_key or (.*)\.$", r"needs a key: set \1, or --video-key-env.", str(error)
+            )
+            raise Stop(_hushed(text, chosen.get("video-set", {}))) from None
         self.quiet = quiet
 
     def named(self, name):

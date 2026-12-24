@@ -722,6 +722,49 @@ def test_errors_of_files_are_one_sentence(command, files, tmp_path):
         assert "limits=" not in done.err and "convert_all" not in done.err and 'ocr="' not in done.err
 
 
+def test_a_name_from_a_stranger_does_not_move_the_cursor(command, tmp_path):
+    names = ["a\x1b[2K\rgood.docx", "b\x07\x9b31m.docx", "c\u202etxt.docx", "d\x85\x7f.docx"]
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as packed:
+        for name in names:
+            packed.writestr(name, b"PK\x03\x04 not a package")
+        packed.writestr("e\x1b[1m.pdf", "# Markdown in a file called PDF")
+    done = command("a.zip", "-t", "passages", cwd=tmp_path)
+    assert done.code == 1 and done.err.count("\n") == 6
+    assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]", done.err), ascii(done.err)
+    for shown in (
+        r"a\x1b[2K\rgood.docx",
+        r"b\x07\x9b31m.docx",
+        r"c\u202etxt.docx",
+        r"d\x85\x7f.docx",
+        r"e\x1b[1m.pdf",
+    ):
+        assert shown in done.err
+    if not WINDOWS:
+        (tmp_path / names[0]).write_bytes(b"PK\x03\x04 not a package")
+        assert "\x1b" not in command(names[0], cwd=tmp_path).err + command("no" + names[0], cwd=tmp_path).err
+
+
+def test_a_key_in_the_wrong_place_is_not_repeated(command, files):
+    key = "sk-proj-SECRET99"
+    for arguments in (
+        ["--ocr", key],
+        [f"--ocr={key}"],
+        ["--ocr", "openai", "--ocr-key-env", key],
+        ["--ocr", "openai", "--ocr-key-env", "SECRET99"],
+        ["--ocr", "openai", "--ocr-set", f"api_key={key}"],
+        ["--ocr", "openai", "--ocr-set", f"config={key}"],
+        ["--ocr", "openai", "--ocr-set", f"timeout={key}"],
+        ["--ocr", "openai", "--ocr-set", key],
+        ["--ocr", "openai", "--ocr-url", f"https://{key}@example.org/v1", "--ocr-key-env", "MINE"],
+        ["--ocr", "openai", "--ocr-key-env", "MINE"],
+        ["--video", "gemini", "--video-set", f"speed={key}"],
+        ["--video", "gemini", "--video-set", f"api_key={key}"],
+        ["--video", "gemini", "--video-key-env", "MINE", "--video-set", f"location={key}"],
+    ):
+        done = command(files / "parts.csv", *arguments, OPENAI_API_KEY=key, GEMINI_API_KEY=key, MINE=key)
+        assert "SECRET99" not in done.err + done.text, arguments
+
+
 def test_an_archive_names_no_place_outside_of_the_output(command, tmp_path):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as packed:
