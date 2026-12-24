@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- DOCX text now follows Word’s bold and italic switches across paragraph and character styles. Direct formatting still takes precedence. [#170](https://github.com/DocTwill/doctwill/issues/170)
 - PDF headings over repeated groups of closely spaced columns now include the last column when the gaps between groups show where each heading ends. [#45](https://github.com/DocTwill/doctwill/issues/45)
 - Short PDF headings stay separate, including in Chinese and Japanese. A heading can still continue across lines after a comma or into a lowercase word. [#180](https://github.com/DocTwill/doctwill/issues/180)
 - PDF tables separate closely spaced counts from shares and prices when both values line up down the column. Their shared heading still covers both columns. [#15](https://github.com/DocTwill/doctwill/issues/15)
