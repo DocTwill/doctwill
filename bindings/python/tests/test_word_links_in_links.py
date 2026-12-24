@@ -45,6 +45,27 @@ INSIDE = {
 }
 
 
+@pytest.mark.parametrize("inside", ["an element", "a short field"])
+@pytest.mark.parametrize("instruction", ["HYPERLINK", "Hyperlink", "&#72;YPERLINK"])
+def test_simple_link_field_keeps_the_inner_link_runs(inside, instruction):
+    start = f'<w:fldSimple w:instr=" {instruction} &quot;{OUTER}&quot; ">'
+    field = start + run("before ") + INSIDE[inside] + run("after") + "</w:fldSimple>"
+    body = paragraph(run("See ") + field + run(" here."))
+    text = read(word(body, links=[("i", INNER)], styles=STYLES)).content
+    words = re.sub(r"\]\([^)]*\)|[\[*]", "", text).split()
+    assert words == ["See", "before", "two", "three", "after", "here."]
+    assert INNER in text and OUTER not in text and "**three**" in text
+
+
+def test_ordinary_simple_link_next_to_a_nested_one_keeps_its_address():
+    start = f'<w:fldSimple w:instr=" HYPERLINK &quot;{OUTER}&quot; ">'
+    ordinary = start + run("first") + "</w:fldSimple>"
+    nested = start + '<w:hyperlink r:id="i">' + run("second") + "</w:hyperlink></w:fldSimple>"
+    line = ordinary + run(" and ") + nested
+    text = read(word(paragraph(line), links=[("i", INNER)])).content
+    assert text == f"[first]({OUTER}) and [second]({INNER})"
+
+
 @pytest.mark.parametrize("inside", INSIDE)
 @pytest.mark.parametrize(
     "outside",
