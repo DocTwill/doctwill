@@ -1,7 +1,7 @@
-# Right or wrong, question by question
+# Right or wrong, question by question, with DocTwill 0.4.0
 
-Every number of accuracy on the [results page](../../../docs/results.md) can be counted again from these files, one for
-each set. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
+The rows of DocTwill 0.5.0, which stand behind the [results page](../../../docs/results.md) now, are in
+[graded-0.5.0](../graded-0.5.0/README.md). These stood behind it on 24 December 2026, one file for each set. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
 
 ```sh
 python benchmarks/questions/graded-0.4.0-tika430/shares.py                # all questions together, then every set

@@ -260,3 +260,20 @@ made with the Tika of May, and version 4 was out by then.
   same draw for every reader.
 - **The page shows 4.3.0 in the place of 3.3.1**, whether its numbers are better or worse. The runs of 3.3.1 stay in the
   history of the page.
+
+## The third run: DocTwill 0.5.0 on the PDF benchmarks
+
+Written on 25 December 2026, 05:46 Taipei time, before DocTwill 0.5.0 had read one file of these benchmarks. [Rule
+29](../claims/CONDITIONS-050.md) of our own conditions says why it is made and what was known.
+
+- **DocTwill 0.5.0 takes the place of 0.4.0** on opendataloader-bench and ParseBench 2: the wheel on PyPI, with the
+  same call and default settings. The revisions, the scorers, the adapters, the limits and the rule for failures stay
+  as written above. In [parsebench2.py](parsebench2.py) only the name of the pipeline changes.
+- **The five other readers are not read or scored again.** The intervals are drawn again, with the same draw for every
+  reader.
+- **The machine** is our own DGX Spark with 20 ARM cores. 0.4.0 goes through every step there first, and its published
+  scores have to come out again. If they do not, 0.5.0 is not read.
+- **Microsoft's questions are not asked again.** DocTwill stands there with 0.4.0, and the page says so.
+- **What was known.** The scores of 0.3.2 and 0.4.0 and of every other reader. The rule that DocTwill's developers may
+  not use a file of these two benchmarks stayed in force for 0.5.0.
+- **The page shows the numbers of 0.5.0**, whether they are better or worse. The run of 0.4.0 stays in its history.

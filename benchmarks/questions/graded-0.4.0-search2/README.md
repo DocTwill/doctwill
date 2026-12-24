@@ -1,10 +1,10 @@
 # Right or wrong, question by question
 
 No page counts these rows any more; the [results page](../../../docs/results.md) counts those of
-[graded-0.4.0-tika430](../graded-0.4.0-tika430/README.md). These stood behind it on the morning of 24 December 2026,
-with Apache Tika 3.3.1 and with marks of HTML and addresses taken off the texts ([rules 24 and
-26](../../claims/CONDITIONS-040.md)). There is one file for each set, and a row stands for one question, one reader and
-one way of searching. This counts the shares of that morning again, with Python alone:
+[graded-0.5.0](../graded-0.5.0/README.md). These stood behind it on the morning of 24 December 2026, with DocTwill
+0.4.0, with Apache Tika 3.3.1 and with marks of HTML and addresses taken off the texts ([rules 24 and
+26](../../claims/CONDITIONS-040.md)). There is one file for each set, and a row stands for one question, one reader
+and one way of searching. This counts the shares of that morning again, with Python alone:
 
 ```sh
 python benchmarks/questions/graded-0.4.0-search2/shares.py                # all questions together, then every set

@@ -1,13 +1,14 @@
 # Three public benchmarks made by others
 
-DocTwill 0.4.0 and five other readers on three benchmarks that other people made: opendataloader-bench, ParseBench 2
-and Microsoft's Office Comprehension Benchmark. The first two are scored by their makers' own programs, unchanged. The
-third needs a language model: its prompts and its formula are the makers', the model is an open one. The
-[rules](PUBLIC-BENCHMARKS-RULES.md) and the adapters were committed before the first run, and each reader read each file
-once. DocTwill's makers did the runs. The makers of the benchmarks had no part in them.
+DocTwill and five other readers on three benchmarks that other people made: opendataloader-bench, ParseBench 2 and
+Microsoft's Office Comprehension Benchmark. DocTwill is version 0.5.0 on the first two and 0.4.0 on the third, which
+was not asked again. The first two are scored by their makers' own programs, unchanged. The third needs a language
+model: its prompts and its formula are the makers', the model is an open one. The [rules](PUBLIC-BENCHMARKS-RULES.md)
+and the adapters were committed before the first run, and each reader read each file once. DocTwill's makers did the
+runs. The makers of the benchmarks had no part in them.
 
-**What was known.** The scores of an earlier version on these benchmarks were known while 0.4.0 was made. DocTwill's
-developers were not allowed to use a file of the benchmarks.
+**What was known.** The scores of earlier versions on these benchmarks were known while 0.4.0 and 0.5.0 were made.
+DocTwill's developers were not allowed to use a file of the benchmarks.
 
 **OCR was off in every reader.** Docling and PyMuPDF4LLM use a layout model for PDFs. The other four use no model.
 
@@ -54,7 +55,7 @@ the parts that a document has: reading order in 200, tables in 42, headings in 1
 | Reader | Model | Overall | 95% interval | DocTwill's lead | Reading order | Tables | Headings |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Docling 2.159.0 | layout and table models | **0.887** | 0.868 to 0.905 | -0.003 (-0.019 to +0.012) | 0.902 | **0.879** | **0.836** |
-| DocTwill 0.4.0 | none | 0.884 | 0.862 to 0.905 |  | **0.920** | 0.828 | 0.813 |
+| DocTwill 0.5.0 | none | 0.884 | 0.862 to 0.905 |  | **0.920** | 0.828 | 0.813 |
 | PyMuPDF4LLM 2.2 | layout model | 0.866 | 0.845 to 0.886 | +0.018 (-0.001 to +0.036) | 0.906 | 0.773 | 0.782 |
 | Xberg 1.5.5 | none | 0.750 | 0.717 to 0.781 | +0.134 (+0.104 to +0.166) | 0.897 | 0.396 | 0.465 |
 | MarkItDown 0.1.10 | none | 0.589 | 0.552 to 0.625 | +0.296 (+0.259 to +0.333) | 0.844 | 0.273 | 0.000 |
@@ -116,7 +117,7 @@ language model. Values go from 0 to 100. The overall value is the package's own:
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | PyMuPDF4LLM 2.2 | layout model | **56.5** | 55.2 to 57.7 | -3.7 (-4.5 to -2.9) | 56.4 | **70.7** | **60.3** | **1.3** | 77.3 | 73.0 |
 | Docling 2.159.0 | layout and table models | 53.5 | 52.2 to 54.7 | -0.7 (-1.5 to +0.1) | 52.6 | 61.1 | 53.9 | 0.8 | **80.7** | 71.8 |
-| DocTwill 0.4.0 | none | 52.8 | 51.5 to 54.1 |  | **60.0** | 63.6 | 58.6 | 1.1 | 55.7 | **77.7** |
+| DocTwill 0.5.0 | none | 52.8 | 51.5 to 54.1 |  | **60.0** | 63.6 | 58.6 | 1.1 | 55.7 | **77.7** |
 | Xberg 1.5.5 | none | 44.0 | 42.6 to 45.2 | +8.8 (+8.0 to +9.8) | 55.4 | 61.8 | 27.1 | 0.6 | 45.6 | 73.3 |
 | MarkItDown 0.1.10 | none | 32.6 | 31.5 to 33.6 | +20.2 (+19.4 to +21.1) | 54.0 | 56.9 | 11.7 | 0.4 | 0.0 | 72.5 |
 | Apache Tika 4.3.0, plain text | none | 29.7 | 28.8 to 30.7 | +23.1 (+22.2 to +23.8) | 53.6 | 57.1 | 0.1 | 0.0 | 0.0 | 67.5 |
@@ -422,10 +423,14 @@ The judge is the open model that also answers, so it was tested four times.
 
 ## How the runs were made
 
-- **One reading, one scoring.** Each reader read each file once with its default limits: Xberg, MarkItDown, Docling and
-  PyMuPDF4LLM on 22 December 2026, DocTwill 0.4.0 on 23 December, after its release, and Tika 4.3.0 on 24 December, when
-  the scores of the others were known. Neither a setting nor the way a reader's output is handed over was changed after
-  a score.
+- **One reading, one scoring.** Each reader read each file once with its default limits: Xberg, MarkItDown, Docling
+  and PyMuPDF4LLM on 22 December 2026, DocTwill 0.4.0 on 23 December, after its release, Tika 4.3.0 on 24 December and
+  DocTwill 0.5.0 on 25 December, also after its release, when the scores of the others were known. Neither a setting
+  nor the way a reader's output is handed over was changed after a score.
+- **0.5.0 scores exactly as 0.4.0 did.** It read the two PDF benchmarks alone. First 0.4.0 went through the same steps
+  on the same machine, and every published value came out again. Then 0.5.0 gave the same output on 4,488 of the 4,517
+  pages. On the other 29, all of them pages for underlined or struck-out text, it leaves out tables without a word in
+  them. No score changed, so all that this page says of single pages and of kinds of faults holds for 0.5.0.
 - **A request that was sent before keeps its answer**, in Microsoft's benchmark, if its words are the same to the
   letter: 276 of DocTwill's 1,484 requests. Another 1,063 were asked ahead, with the texts of two builds before the
   release. They read the Office files for this, and no PDF. Nobody looked at an answer before the wheel of the release
@@ -440,7 +445,8 @@ The judge is the open model that also answers, so it was tested four times.
   `ingest()`'s lead in Microsoft's benchmark, the kinds of fault, and a repair of `parsebench2.py`, which looked for the
   readers' packages when it had only to score. After the scores of DocTwill 0.4.0: the comparison of the pages' text
   with the PDFs of DocTwill's developers.
-- **Machines.** The files were read on shared machines with ARM cores and much other work, so no times are given.
+- **Machines.** The files were read on shared machines with ARM cores and much other work, by 0.5.0 on our own DGX
+  Spark, so no times are given.
 - **Failures.** On opendataloader-bench no reader failed. On ParseBench 2 MarkItDown stopped on one page
   (`dense_table_168`) and Docling on another (`text_multicolumns__2col`). Docling also ran into the limit of 300 seconds
   on 28 pages while the machine was busy with other work. As the rules say, each was read once more, and all gave a
@@ -449,7 +455,8 @@ The judge is the open model that also answers, so it was tested four times.
 - **Control of the scorers.** Of the 14 outputs that opendataloader-bench stores, 11 give exactly the stored scores
   here. The other three are named above. The published row of ParseBench 2 that we scored again comes out the same.
 - **Newer reference texts.** ParseBench 2 released data v2.16 on 22 December 2026, with 54 corrected table references.
-  On it, the overall value of no reader changes by more than about 0.01. Tika 4.3.0 was not scored on it.
+  On it, the overall value of no reader changes by more than about 0.01; that of DocTwill 0.5.0 goes from 52.771 to
+  52.769. Tika 4.3.0 was not scored on it.
 - **Intervals.** 95% intervals come from drawing the documents again 10,000 times, with the same draw for every reader
   ([public_intervals.py](public_intervals.py)). Pages that come from one document, as far as the file names show it,
   stay together. "May be chance" means that the interval of a difference holds 0.
@@ -459,8 +466,8 @@ The judge is the open model that also answers, so it was tested four times.
 **As whole files, yes.** Before the first file was read, the SHA-256 of every file was compared with those of 133,948
 files that DocTwill was developed and measured with until 21 December 2026, and with the PDF and Office files that its
 developers used on the day after. None was among them. Since then the files stand on a list of files that no developer
-may use. On the afternoon of 23 December the document files on the seven machines on which 0.4.0 was made were compared
-as well, and none has the content of a file of these benchmarks.
+may use. On the afternoon of 23 December the document files on the seven machines on which 0.4.0 was made were
+compared as well, and none has the content of a file of these benchmarks. This was not done again for 0.5.0.
 
 **As pages, not quite.** A page that was cut out of a larger document, or a form that was filled in again, has another
 checksum. So we also compared the text of every benchmark PDF with that of 50,000 PDFs, about 330,000 pages, that the
