@@ -366,20 +366,22 @@ fn summary(p: &Procedure, visible: &[bool], cells: Option<usize>) -> String {
         }
     }
     let plural = |n| if n == 1 { "" } else { "s" };
-    if writes > 0 {
-        if cells == Some(writes + 1) {
-            let _ = write!(
-                text,
-                " It also writes to {writes} more cell{}.",
-                plural(writes)
-            );
-        } else {
-            let _ = write!(text, " It has {writes} more write step{}.", plural(writes));
-        }
-    }
-    if other > 0 {
-        let _ = write!(text, " It has {other} more step{}.", plural(other));
-    }
+    let (more, others) = (plural(writes), plural(other));
+    // One sentence, so that no count reads as a correction of the one before.
+    let _ = match (cells == Some(writes + 1), writes, other) {
+        (_, 0, 0) => Ok(()),
+        (_, 0, _) => write!(text, " It has {other} more step{others}."),
+        (true, _, 0) => write!(text, " It also writes to {writes} more cell{more}."),
+        (true, ..) => write!(
+            text,
+            " It also writes to {writes} more cell{more} and has {other} other step{others}."
+        ),
+        (false, _, 0) => write!(text, " It has {writes} more write step{more}."),
+        (false, ..) => write!(
+            text,
+            " It has {writes} more write step{more} and {other} other step{others}."
+        ),
+    };
     text
 }
 
@@ -495,25 +497,20 @@ pub(super) fn describe(
             if writes + other <= 1 {
                 continue;
             }
-            if cells == Some(writes) {
-                let _ = write!(p.summary, " The called procedure writes to {writes} cells.");
-            } else if writes > 0 {
-                let plural = if writes == 1 { "" } else { "s" };
-                let _ = write!(
-                    p.summary,
-                    " The called procedure has {writes} write step{plural}."
-                );
-            }
-            if other > 0 {
-                let subject = if writes == 0 {
-                    "The called procedure"
-                } else {
-                    "It"
-                };
-                let what = if writes == 0 { "step" } else { "other step" };
-                let plural = if other == 1 { "" } else { "s" };
-                let _ = write!(p.summary, " {subject} has {other} {what}{plural}.");
-            }
+            let plural = |n| if n == 1 { "" } else { "s" };
+            let (more, others) = (plural(writes), plural(other));
+            let what = match (cells == Some(writes), writes, other) {
+                (_, 0, _) => format!("has {other} step{others}"),
+                (true, _, 0) => format!("writes to {writes} cells"),
+                (true, ..) => {
+                    format!("writes to {writes} cells and has {other} other step{others}")
+                }
+                (false, _, 0) => format!("has {writes} write step{more}"),
+                (false, ..) => {
+                    format!("has {writes} write step{more} and {other} other step{others}")
+                }
+            };
+            let _ = write!(p.summary, " The called procedure {what}.");
         }
     }
     for (index, shown) in visible.into_iter().enumerate() {
