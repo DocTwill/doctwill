@@ -1434,3 +1434,60 @@ def test_an_excerpt_of_a_packet_whose_blocks_have_no_place_cites_all_of_them():
     assert len(found) > 3
     assert all(u["excerpt_source_ids"] == ["a", "b"] == u["source_ids"] for u in found)
     _cited_words(packet)
+
+
+def test_only_requested_units_are_built(monkeypatch):
+    from doctwill import layers
+
+    calls = []
+    original = layers._relations
+
+    def relations(refs):
+        calls.append(True)
+        return original(refs)
+
+    monkeypatch.setattr(layers, "_relations", relations)
+    record = ChunkPacket(
+        {
+            "kind": "record",
+            "text": '{"code": "valve"}',
+            "data": {"code": "valve"},
+            "evidence": [{"id": "g1"}],
+            "context_nodes": [{"signal": "lookup", "title": "Catalogue", "id": "g2"}],
+        }
+    )
+    assert [u["kind"] for u in record.units] == ["content"]
+    assert not calls
+    assert "relation" in [layer["kind"] for layer in record.layers]
+    assert calls == [True]
+
+
+def test_unit_fit_is_exact_for_headings_and_arbitrary_text():
+    import gc
+    import weakref
+
+    heading = "## Records for the northern area"
+    counter = _units.counter({heading})
+    for text in (heading, " 測試\n" * 310, " ", "a" * 14001, "3.5 bar\n" * 384, "Привет! " * 286):
+        exact = count_tokens("Records for the northern area" if text == heading else text)
+        for limit in [0, exact, exact + 1, exact - 1]:
+            assert _units._within(text, limit, counter) == (exact <= limit)
+            assert _units._within(text, limit, counter) == (exact <= limit)
+        assert counter(text) == exact
+    # A counter with a cached answer must not keep itself and its text alive.
+    ref = weakref.ref(counter)
+    del counter
+    gc.collect()
+    assert ref() is None
+
+
+def test_equal_detail_words_keep_different_original_values():
+    text = "Meter 100\nMeter 200\nMeter 100\n" + "Further readings. " * 400
+    pieces = [
+        ("Meter", 0, 9, ["g1"], "Station"),
+        (" Meter ", 10, 19, ["g1"], "Station"),
+        ("Meter", 20, 29, ["g1"], "Station"),
+    ]
+    packet = ChunkPacket({"kind": "row", "evidence": [{"id": "g1"}], "text": text}, units=pieces)
+    for use in (packet.units, packet.layers):
+        assert [p["span"] for p in use if p["kind"] == "detail"] == [[0, 9], [10, 19]]
