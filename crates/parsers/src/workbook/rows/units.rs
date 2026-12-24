@@ -414,6 +414,14 @@ impl<'a> Frame<'a> {
                 let end = start + own[own.len() - 1].span.end;
                 // Where a name does not stand beside its value, it stands above the stretch.
                 let mut names = if units.is_empty() { above } else { &whole }.to_owned();
+                if let Some((first, common)) = self.shared_name
+                    && columns[0] > first
+                    && !units.is_empty()
+                    && !row.loose
+                {
+                    // This excerpt can begin halfway across the group, after its full heading.
+                    names = below(&names, common);
+                }
                 if !self.paired && !row.loose {
                     let line = (columns[0]..=columns[1]).map(|i| table.name(i, NAME));
                     let line: Vec<_> = line.collect();

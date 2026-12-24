@@ -31,6 +31,10 @@ const ABOVE: usize = 420;
 const NAME: usize = 200;
 /// A reader can count this many columns. In a wider table each value has the name of its column.
 const BY_PLACE: usize = 24;
+/// Bytes of a column name printed next to its value.
+const INLINE_NAME: usize = 120;
+/// A shorter shared heading saves little when replaced by an ellipsis.
+const SHARED: usize = 24;
 /// Bytes of a merged value that each row and column under it repeats.
 const REPEAT: usize = 80;
 /// Lines below a heading in which to look for a row with data.
@@ -348,6 +352,8 @@ struct Frame<'a> {
     sought: Vec<OnceLock<String>>,
     /// Whether each value has the name of its column.
     paired: bool,
+    /// The first column and the common heading above all the values of a wide row.
+    shared_name: Option<(usize, &'a str)>,
     /// The merged values that stand in each of their columns.
     spread: Spread,
     /// The row from which on the cells of a table without names keep their places: the first one of
@@ -401,6 +407,40 @@ struct Moved {
     proof: usize,
 }
 
+/// One merged heading over all the value columns. Only omit its exact repetition,
+/// never a prefix that happens to be shared by two different headings. Each name
+/// must fit in full and its remaining part must identify the column on its own.
+fn shared_name<'a>(table: &'a Table<'a>) -> Option<(usize, &'a str)> {
+    if table.columns.len() <= BY_PLACE {
+        return None;
+    }
+    let [top, below] = table.headers() else {
+        return None;
+    };
+    let cell = top.cells.last()?;
+    let area = table.sheet.merge(cell)?;
+    let first = table.position(cell.column);
+    if first > table.labels
+        || area.end.1 < *table.columns.last()?
+        || area.end.0 >= below.row
+        || table.columns.len() < first + 3
+    {
+        return None;
+    }
+    let common = table.sheet.plain(cell).trim();
+    if !(SHARED..INLINE_NAME).contains(&common.len()) {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    for name in &table.names[first..] {
+        let rest = name.strip_prefix(common)?.strip_prefix(' ')?;
+        if name.len() > INLINE_NAME || rest.is_empty() || !seen.insert(rest) {
+            return None;
+        }
+    }
+    Some((first, common))
+}
+
 pub(super) fn passages<'a, 'm>(
     maker: &mut Maker<'m>,
     crew: &Crew<'_, 'a, Maker<'m>>,
@@ -437,6 +477,7 @@ pub(super) fn passages<'a, 'm>(
             .collect(),
         cost: maker.count(name),
         sought: vec![OnceLock::new(); table.columns.len()],
+        shared_name: shared_name(table),
         paired: !table.headers().is_empty()
             && table.columns.len() > BY_PLACE
             && table.body < table.lines.len(),
@@ -1028,6 +1069,7 @@ impl<'a> Frame<'a> {
             (signs && told && here()).then_some(sign)
         };
         let mut empty = 0;
+        let mut said = false;
         for (n, &i) in group.iter().enumerate() {
             let column = table.columns[i];
             let own = cell_at(line, column);
@@ -1058,7 +1100,18 @@ impl<'a> Frame<'a> {
             let start = text.len();
             let names = sign != Some(SAME) && !(label && i == 0) && !heading;
             if sparse && names && !table.names[i].is_empty() {
-                text.push_str(&self.book.untagged(table.name(i, 120)));
+                let name = match self.shared_name {
+                    Some((first, common)) if i >= first && said => {
+                        text.push_str("… ");
+                        table.names[i][common.len() + 1..].to_owned()
+                    }
+                    Some((first, _)) if i >= first => {
+                        said = true;
+                        table.names[i].clone()
+                    }
+                    _ => table.name(i, INLINE_NAME),
+                };
+                text.push_str(&self.book.untagged(name));
                 text.push_str(": ");
             }
             if let Some(sign) = sign {
