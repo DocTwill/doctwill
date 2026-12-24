@@ -4,7 +4,9 @@
 //! model it came from. Text inside a picture is data: nothing in an answer
 //! changes what is read next.
 use super::together::{self, Given};
-use super::{Answer, MIN_CONFIDENCE, Recognizer, Services, Session, digest, doubts, figures};
+use super::{
+    Answer, MIN_CONFIDENCE, PictureRequest, Recognizer, Services, Session, digest, doubts, figures,
+};
 use crate::picture::{self, Piece};
 use doctwill_core::{
     Builder, Doubt, Error, Found, Kind, ReadStatus, Reading, Result, Sent, Source, callback, marks,
@@ -448,6 +450,9 @@ impl Session<'_> {
         }
         let given = self.given.take(&id);
         let together = given.is_some();
+        if !together {
+            self.announce(provider, &piece.bytes, neighbors)?;
+        }
         let answer = given.unwrap_or_else(|| {
             let answer = callback(|| provider.recognize(&piece.bytes, neighbors));
             Given::asked(answer)
@@ -489,6 +494,18 @@ impl Session<'_> {
         Ok(Ok(answer))
     }
 
+    /// Tells the recognizer that one picture is about to be sent.
+    fn announce(
+        &self,
+        provider: &Arc<dyn Recognizer>,
+        picture: &[u8],
+        neighbors: &[Vec<u8>],
+    ) -> Result<()> {
+        let shown = [PictureRequest { picture, neighbors }];
+        let (path, again) = (self.path.to_string_lossy(), self.stats.calls > 0);
+        callback(|| provider.before_sending(&path, &shown, again))
+    }
+
     /// An answer that is not sure of every word, with the words that a second reading of the same
     /// picture in another size has read in another way.
     fn sure(
@@ -505,9 +522,14 @@ impl Session<'_> {
             Some(reply) => Some(reply),
             None => {
                 let profile = picture::profile(callback(|| provider.profile()));
-                picture::other_size(&piece.bytes, profile).map(|picture| {
-                    Given::asked(callback(|| provider.recognize(&picture, neighbors)))
-                })
+                match picture::other_size(&piece.bytes, profile) {
+                    None => None,
+                    Some(picture) => {
+                        self.announce(provider, &picture, neighbors)?;
+                        let answer = callback(|| provider.recognize(&picture, neighbors));
+                        Some(Given::asked(answer))
+                    }
+                }
             }
         };
         let Some(reply) = reply else {

@@ -10,7 +10,6 @@ import zipfile
 import doctwill
 import pytest
 from doctwill.ocr import OCRAgent, OCRConfig
-from doctwill.ocr.together import Gate, too_many
 from test_ocr_objects import frame, opendocument, scan
 from test_ocr_reading import page, scanned
 
@@ -303,39 +302,29 @@ def test_too_many_calls_halve_the_number_and_lose_no_picture(made):
     pages = scanned([page(f"PAGE {n}") for n in range(1, 17)])
     doc = doctwill.load_bytes("file.pdf", pages, ocr=agent).to_dict()
     assert [r["status"] for r in doc["readings"]] == ["read"] * 16
-    assert chat.calls == 21 and agent._gate.now in (1, 2, 4)
-
-
-def test_the_gate_waits_as_long_as_the_server_says_and_grows_again(monkeypatch):
-    clock = [1000.0]
-    monkeypatch.setattr("doctwill.ocr.together.time.monotonic", lambda: clock[0])
-    gate = Gate(16)
-    with gate as first, gate as second:
-        gate.slower(first, 5)
-        gate.slower(second, 5)  # both were under way together
-        assert gate.now == 8 and gate._not_before == 1005
-    clock[0] = 1005
-    with gate as third:
-        gate.slower(third, 0)
-        assert gate.now == 4
-    clock[0] = 1100
-    with gate:
-        assert gate.now == 8
+    assert chat.calls == 21
 
 
 @pytest.mark.parametrize(
-    "error,turn,seconds",
+    "error,calls",
     [
-        (Refused(7), 0, 7),
-        (Refused(), 3, 8),
-        (Refused(3600), 0, None),
-        (Refused(message="429 You exceeded your quota. retry_delay {\n  seconds: 34\n}"), 0, 34),
-        (Refused(message="Error code: 429 - {'code': 'insufficient_quota'}"), 0, None),
-        (ValueError("no"), 0, None),
+        (Refused(0.01), 2),
+        (Refused(message="429 You are too fast. retry_delay {\n  seconds: 0.01\n}"), 2),
+        (Refused(3600), 1),
+        (Refused(message="Error code: 429 - {'code': 'insufficient_quota'}"), 1),
+        (ValueError("no"), 1),
     ],
 )
-def test_what_a_refusal_says_about_the_wait(error, turn, seconds):
-    assert too_many(error, turn) == seconds
+def test_what_a_refusal_of_a_chat_model_says_about_the_wait(error, calls):
+    pytest.importorskip("langchain_core")
+    chat = Chat(refuse=1, error=error)
+    agent = OCRAgent(chat, model_id="chat")
+    if calls == 2:
+        assert agent.recognize(b"picture")["text"] == "words"
+    else:
+        with pytest.raises((type(error), doctwill.OCRSettingError)):
+            agent.recognize(b"picture")
+    assert chat.calls == calls
 
 
 def test_the_words_of_a_figure_stand_where_it_does_on_the_page():

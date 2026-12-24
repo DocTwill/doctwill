@@ -93,6 +93,17 @@ pub trait Recognizer: Send + Sync {
     fn at_once(&self) -> usize {
         1
     }
+    /// Called with the path of a file before its pictures are asked for: once for all that go together, or for
+    /// each one where they go one after the other. `again` says that pictures of this file were asked for before.
+    /// An error ends the read, and nothing is sent.
+    fn before_sending(
+        &self,
+        _file: &str,
+        _pictures: &[PictureRequest],
+        _again: bool,
+    ) -> Result<()> {
+        Ok(())
+    }
     /// The answers for all pictures of a file, in their order. At most `at_once` are under way at the
     /// same time, and the next one starts as soon as one has its answer. A failure belongs to its
     /// picture. Only a wrong setting ends the rest: None for a picture that was not asked for.
@@ -601,7 +612,7 @@ impl Services {
                 digest,
             });
         }
-        let mut session = self.parsed(&mut out, bytes, |services| {
+        let mut session = self.parsed(&mut out, bytes, path, |services| {
             let mut session = Session::new(services, options);
             session.notes = notes.then(Vec::new);
             session
@@ -686,7 +697,7 @@ impl Services {
         } else {
             bytes
         };
-        let mut session = self.parsed(&mut out, bytes, |services| {
+        let mut session = self.parsed(&mut out, bytes, path, |services| {
             let mut session = Session::new(services, options);
             session.unlisted = !listed;
             let limit = options.limits.max_output_bytes;
@@ -841,6 +852,8 @@ pub(crate) struct Session<'a> {
     /// An Office package as it came, while its first pass may still ask for a second attempt.
     pub(crate) file: Option<bytes::Bytes>,
     pub services: &'a Services,
+    /// The path of the file, for a recognizer that wants to tell what it sends. Empty without one.
+    path: PathBuf,
     /// Which pictures OCR reads just now: those of the services, but for a picture that says what the
     /// file has told already.
     pub scope: Scope,
@@ -911,6 +924,7 @@ impl<'a> Session<'a> {
             recovered: None,
             file: None,
             services,
+            path: PathBuf::new(),
             scope: services.scope,
             options,
             stats: Stats::default(),

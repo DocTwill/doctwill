@@ -1,5 +1,7 @@
 //! Local document loading with a single Rust implementation for every binding.
 mod batch;
+#[cfg(feature = "hosted-ocr")]
+pub mod hosted;
 mod input;
 pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
@@ -36,6 +38,8 @@ pub use doctwill_parsers::{
 #[doc(hidden)]
 pub use doctwill_parsers::{Digest, beside, names_contents, page_table, picture_titles};
 pub use doctwill_renderers::{Output, render};
+#[cfg(feature = "hosted-ocr")]
+pub use hosted::HostedOcr;
 pub use input::PathError;
 use input::{open_file, read_bytes};
 use std::{borrow::Cow, fs::File, io::Read, path::Path};
