@@ -1,0 +1,72 @@
+# Conditions of the measurement of 0.5.0
+
+The rules of [CONDITIONS-040.md](CONDITIONS-040.md), 1 to 28, hold as they stand on 25 December 2026, with the one rule
+below. Where they say 0.4.0 of what is measured, they now mean 0.5.0; their dated entries and results tell what was.
+
+29. **DocTwill 0.5.0 is measured again, and no other reader.** *Written on 25 December 2026, 02:20, before 0.5.0 had
+    read a file of this measurement.* The owner of DocTwill asked on 25 December for the benchmark once more, for
+    DocTwill alone.
+    - **What was known.** Every result of 0.4.0 and of the other readers, by all rules up to 28. All six question sets
+      are public, set F since 23 December, so **no set is blind for 0.5.0.** A check in the night before had compared an
+      earlier state of 0.5.0 (commit 1a9b323db) with 0.4.1, which reads as 0.4.0 does. In a search without a language
+      model over 4,617 held-out questions of the sets A to E, `ingest()` had the answer in its first three texts as
+      often as before: 29.7 % after 29.6 over all files, 45.3 and 45.3 in the right file, and `load()` stayed the same.
+      The text of `load()` had changed in 243 of 91,000 files, the passages of `ingest()` in most workbooks with macros.
+      On an ARM server `ingest()` took 0.92 of the processor time and `load()` 1.01, over 746 files. Its counts of words
+      and of merged cells were not finished.
+    - **The reader** is DocTwill 0.5.0 as people install it: the wheel on PyPI, tag v0.5.0. It is read first with a
+      build of the release's commit, 4262b07c46e8f44d636af188d3f1e38dba28fc77. When PyPI has the wheel, it reads at
+      least 3,000 of the files, drawn by lot from every format, and every text, passage, search unit, warning and field
+      has to be the same to the byte. Until then no number is called one of 0.5.0. If one file differs, the wheel reads
+      them all again.
+    - **What is measured again, for `load()` and `ingest()`:** the words (rules 14 to 19, 24 and 27), merged cells
+      (rules 15 and 27), metadata and markup (rule 27), the files that fail, warn or give no visible word, time and
+      memory (rule 13), and the questions of the six sets with the blocks on macros and on merged cells (rules 21 to 23
+      and 26).
+    - **What stays.** The files, the references, the questions, the search, the models and the rules for counting. The
+      other readers keep their versions, texts, replies, grades and times: Apache Tika 4.3.0 in both outputs and with
+      its macros on, Xberg 1.5.5, MarkItDown 0.1.10, Docling 2.159.0 and PyMuPDF4LLM 2.2. None of them is run or asked
+      again. On 25 December newer versions of two of them were out, Docling 2.159.2 and PyMuPDF4LLM 2.3; they are not
+      measured, and every text that compares says so. The reference for slides still lacks the words of tables and
+      charts that were pasted as vector pictures. To add them would help DocTwill most, so it is not done now that
+      results are known.
+    - **What is the same is not counted twice.** Where a text of 0.5.0 is the same as that of 0.4.0, byte for byte, its
+      file keeps the row of 0.4.0, because the programs that count and the references are the same. A lot of such files
+      is counted again all the same, and their rows must come out equal. A request to the answering model that is the
+      same as an earlier one, letter for letter, keeps its reply and its verdicts.
+    - **Metadata.** 0.5.0 lists links, bookmarks, form fields and the names of pictures in fields beside the text. Rule
+      27 counts what stands in a reader's text and nobody's fields, and that stays, so these lists raise no number of
+      ours. Beside the number the texts say how many of the same items stand in the fields of 0.5.0. What other readers
+      give in fields has not been counted, so no comparison rests on it.
+    - **Who answers the new requests.** The stored replies come from one model in one form: Qwen3.8 Flash Next in four
+      bits as NVIDIA published it (`nvidia/Qwen3.8-Flash-Next-NVFP4`, commit `fc694b54`) on vLLM 0.35.0. New requests
+      are asked of the same files in the same version, on a machine of our own or one that we share; no graphics card is
+      rented. No other model and no other form of this one answers a request of this measurement. Whatever has to be set
+      differently on that machine is entered here before it is asked.
+    - **The control comes first.** The machine is asked 2,000 requests that have a stored reply and an answer in their
+      file: 250 of each of the eight rows (`ingest()`, `load()`, the two outputs of Tika, Xberg, MarkItDown, Docling,
+      PyMuPDF4LLM), the first by the SHA-256 of the request. The three graders of rule 22 grade these repeats. Counted
+      is the share that is right now less the share that was right with the stored replies, on the same requests, each
+      alike; the interval holds 95 % of 120,000 draws of the makers. **The bar: zero lies in the interval, and neither
+      of its ends is farther than 2 points from zero.** The lot is drawn and graded once. The last machine, on 1,340
+      repeats, gave +0.3 points (−1.3 to +2.1), counted by maker. The repeats enter no number. Before the machine grades
+      as Qwen, it has to agree with at least 94 of 100 stored verdicts of Qwen on right or not, the bar of the last run.
+    - **If no machine passes,** or none can hold the model, 0.5.0 has no accuracy, and no text gives one. The recall of
+      the search (rule 27) needs no reply and is given.
+    - **Time.** `load()` and `ingest()` of 0.5.0 and of 0.4.0 read every block again on machines of the type of rule 13,
+      with the two versions side by side and in turn first and second, as rule 13 says for 0.3.2. Tika 4.3.0 reads a lot
+      of the blocks by its Markdown. **The controls:** over the five formats the seconds of 0.4.0 in this run lie within
+      3 % of those of 23 December, for `load()` and for `ingest()`, on each single format within 7 %, and on its lot the
+      ratio of Tika to `load()` of 0.4.0 lies within 5 % of that of 24 December. Between the earlier runs of the same
+      program it was 1 % over the five formats and up to 5 % on one. If all of this holds, the seconds of 0.5.0 stand
+      beside those of the others, brought to the scale of the run of 23 December block by block by the time of `load()`
+      of 0.4.0, as rule 24 does it for Tika; the sums as measured are published, too. If not, only the ratio of 0.5.0 to
+      0.4.0 is given.
+    - **When a lead may be said: as before,** by the rules 11, 13, 15, 22, 24 and 27. The other readers' values are the
+      stored ones. A lead over all questions still has to show the same sign on set F alone, though set F is no longer
+      blind. A lead of another reader is said as soon as its rule allows it. A lead of DocTwill that 0.4.0 had and 0.5.0
+      does not is taken out of every text.
+    - **0.4.0 beside 0.5.0** stands in the changelog alone: what got worse is told first and as plainly as what got
+      better.
+    - **The result is published whatever it is.** No second form of any count is tried beside it. After the first number
+      this rule changes only by a dated entry that says what was known.
