@@ -16,13 +16,224 @@ another approach, which this page does not measure. No set of questions is blind
 is dated there. About half of the 104,049 public files, and the score on olmOCR-bench, were also used during
 development.
 
+## Answers to questions
+
+File → reader → its text as it comes, in chunks → search → the first chunks, up to 8,000 characters → Qwen3.8 Flash Next
+answers → three models grade, two of three decide ([more](#how-the-questions-were-asked-and-graded)).
+
+### The mean of the five formats
+
+**Ahead of DocTwill beyond the measuring error:** of `load()` Tika by 1.5 points (0.5 to 2.5) over all files.
+
+↑ higher is better, ↓ lower is better.
+
+Accuracy with its 95 % interval, and precision and F1 of the answers:
+
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file | Precision ↑, all files | F1 ↑, all files | Precision ↑, right file | F1 ↑, right file |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 84.2 % (82.7 % to 85.6 %) | 86.3 % (85.0 % to 87.6 %) | 94.2 % | 88.9 % | 93.9 % | 89.9 % |
+| DocTwill `ingest()` | 87.2 % (85.8 % to 88.5 %) | 88.4 % (87.2 % to 89.6 %) | 94.8 % | 90.9 % | 94.6 % | 91.4 % |
+| Tika | 85.7 % (84.3 % to 87.0 %) | 87.5 % (86.2 % to 88.7 %) | 93.7 % | 89.5 % | 93.7 % | 90.5 % |
+| Tika, plain text | 85.9 % (84.6 % to 87.3 %) | 86.7 % (85.5 % to 88.0 %) | 93.8 % | 89.7 % | 93.1 % | 89.8 % |
+| Xberg | 81.9 % (80.4 % to 83.4 %) | 83.5 % (82.0 % to 84.9 %) | 92.7 % | 87.0 % | 92.5 % | 87.7 % |
+| MarkItDown | 80.7 % (79.2 % to 82.3 %) | 82.9 % (81.3 % to 84.4 %) | 93.4 % | 86.6 % | 92.9 % | 87.6 % |
+| Docling † | 76.0 % (74.2 % to 77.5 %) | 77.3 % (75.7 % to 78.8 %) | 92.4 % | 83.4 % | 92.5 % | 84.2 % |
+
+The model gets 8,000 characters as the reader wrote them: of `load()`'s 12.9 % are marks of HTML, nearly all of tables,
+of Docling's 40.7 % are blanks and dashes that draw its tables. So their numbers may say less about how well they read
+than about the room that their tables take. That is likely, and not proved.
+
+What the 8,000 characters hold, searching all files, in shares of the characters, and the words of a request on average.
+There is no arrow: blanks, marks and addresses take room, but they also carry something, such as the form of a table.
+
+| Reader | Runs of blanks and dashes | Marks of HTML | Addresses of links and pictures | Words in a request |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 1.1 % | 12.9 % | 0.6 % | 1,197 |
+| DocTwill `ingest()` | 0.6 % | 0.3 % | 0.5 % | 1,431 |
+| Tika | 1.2 % | 0.7 % | 1.9 % | 1,423 |
+| Tika, plain text | 3.9 % | 0.0 % | 0.0 % | 1,505 |
+| Xberg | 3.5 % | 0.1 % | 0.8 % | 1,271 |
+| MarkItDown | 3.0 % | 0.6 % | 0.6 % | 1,324 |
+| Docling † | 40.7 % | 0.8 % | 0.4 % | 824 |
+
+PyMuPDF4LLM, which we ran on PDF only, has no such mean; its shares stand under [PDF](#pdf).
+
+DocTwill minus each other reader in accuracy, in points, paired by question, with the 95 % interval; above 0 is better
+for DocTwill:
+
+| DocTwill minus | `ingest()`, all files | `load()`, all files | `ingest()`, right file | `load()`, right file |
+| --- | ---: | ---: | ---: | ---: |
+| Tika | +1.5 (+0.4 to +2.7) | −1.5 (−2.5 to −0.5) | +0.9 (−0.2 to +2.0) | −1.2 (−2.1 to −0.2) |
+| Tika, plain text | +1.3 (+0.2 to +2.4) | −1.8 (−2.8 to −0.7) | +1.7 (+0.6 to +2.7) | −0.4 (−1.3 to +0.6) |
+| Xberg | +5.3 (+4.1 to +6.6) | +2.3 (+1.2 to +3.4) | +4.9 (+3.7 to +6.2) | +2.8 (+1.8 to +3.9) |
+| MarkItDown | +6.5 (+5.2 to +7.8) | +3.4 (+2.2 to +4.6) | +5.5 (+4.3 to +6.8) | +3.4 (+2.3 to +4.5) |
+| Docling † | +11.3 (+9.9 to +12.7) | +8.2 (+6.9 to +9.5) | +11.1 (+9.8 to +12.5) | +9.0 (+7.8 to +10.3) |
+
+*Ahead* and *behind* mean: beyond the measuring error with each of the three graders, and ahead of Tika: of both its
+Markdown and its plain text. Searching all files, `ingest()` is ahead of Xberg, MarkItDown and Docling; against Tika the
+gap is not clear. Searching all files, `load()` is ahead of Xberg, MarkItDown and Docling and behind Tika. Given the
+right file, `ingest()` is ahead of Xberg, MarkItDown and Docling; against Tika the gap may be chance. Given the right
+file, `load()` is ahead of Xberg, MarkItDown and Docling; against Tika the gap is not clear.
+
+### How the questions were asked and graded
+
+One open model, Qwen3.8 Flash Next in NVIDIA's four-bit version on vLLM, answered questions from what a search found in
+one reader's text. The questions were written and checked by Claude agents, not by people. Three language models graded
+the answers, TypeSafe Jev 1.16, Gemini 4 Hydrogen and Qwen3.8 Flash Next with thinking; two of three decide ([rule
+22](../benchmarks/claims/CONDITIONS-040.md)). Each saw the question, the expected answer and the reply, but neither the
+reader nor the search; one of them, Qwen, had written the replies. What each of them says stands under [Each grader on
+its own](#each-grader-on-its-own).
+
+*Searching all files*: the search runs in all files at once. *Given the right file*: in the one file that holds the
+answer. The search is the same for every reader ([rule 21](../benchmarks/claims/CONDITIONS-040.md)), and the text of a
+reader goes into it and to the answering model exactly as the reader gives it ([rule
+26](../benchmarks/claims/CONDITIONS-040.md)): every passage of every request is one chunk of the reader's own text,
+letter for letter, and [a program](../benchmarks/questions/untouched.py) proves it before anything is graded. The search
+looks for passages by their meaning, with vectors of Microsoft's open encoder harrier-oss-v1-0.6b, and by their words,
+with BM25; it joins both lists by rank, and the open reranker Qwen3-Reranker-4B puts the first 30 passages in order. The
+answering model gets the passages in this order, each whole, until 8,000 characters are full, where the last one is cut:
+the same amount of text for every reader (over all files every reader fills them; given the right file, where a file may
+have less to give, 6,691 on average for `ingest()` and 5,659 to 6,369 for the others). What two passages share stands
+there twice; that takes much room from `ingest()`, because its passages share much. With a fixed number of passages
+instead, `ingest()` would get less text than the others, because its passages are shorter. The 8,000 characters count
+all that a reader writes, also the blanks and dashes with which Docling draws its tables to an even width, the marks of
+HTML in the tables of `load()`, and the long addresses of pictures and links in Tika's Markdown and in the text of
+Xberg.
+
+With all files searched, the recall of the right file is 93.8 % (Docling) to 97.2 % (Tika): for so many questions of the
+five formats the model got text of the right file, so the two ways lie close together: 1.2 to 2.2 points in the mean of
+the five formats. In Word they are level: most readers even have a slightly higher accuracy with all files searched, and
+that is chance.
+
+A passage of `ingest()` is one of its search units: the search reads its text, the model gets the excerpt that goes with
+it. The text of `load()` and of the other readers is cut into windows of 256 words; search and model read the same
+window. So the column of `load()` compares text with text. The units of `ingest()` hold what the text of `load()` does
+not: formulas and macros in words, an overview of a workbook, speaker notes, and the headings and column names around a
+hit.
+
+No setting of the search was tried on the one set that was not known, and none was chosen by a score.
+
+5,993 questions were asked. 3,625 of them have their answer in a file of the five main formats (PDF, DOCX, PPTX, XLSX,
+and XLSM by its values, text, tables and charts) and make the main number. Every question counts once, and in the mean
+each format counts once. Questions on formulas and macros, on drawings, on other formats and on merged cells, and those
+whose answer is not in the file, stand in tables of their own. For the 95 % intervals the files were drawn again 2,000
+times.
+
+**Accuracy:** the share of the questions that a language model answers right from the reader's text. **Precision of the
+answers:** the share of right answers among those that the model gives; where it says that the text does not tell or
+where it has no passage, it gives none. **F1 of the answers:** the harmonic mean of precision and accuracy, for the five
+formats together that of their two means. Only questions whose answer is in their file count, each once; in the mean of
+the five formats each format counts once. A reply is right when two of three language models call it right; what each of
+them says stands under [Each grader on its own](#each-grader-on-its-own). One row for each question:
+[graded-0.4.0-tika430](../benchmarks/questions/graded-0.4.0-tika430). What *clear* and *beyond the measuring error* mean
+stands [with the other measures](#the-readmes-numbers-pdf-and-office-files-only).
+
+The questions of all six sets are public, with their answers and the list of their files, each with its address, the day
+we fetched it and its SHA-256: [benchmarks/questions](../benchmarks/questions). The files belong to their makers and are
+not copied there. What names a private person or holds a secret is left out there, and here too: the 250 files that the
+lists leave out are neither in the index nor in the questions, for any reader, and 50 more questions about private
+people or account numbers were not asked. 5,993 questions stay ([rule 21](../benchmarks/claims/CONDITIONS-040.md)).
+
+
+### Questions about merged cells
+
+**Ahead of DocTwill beyond the measuring error:** of `load()` Tika's plain text by 11.1 points (1.1 to 22.0) over all
+files.
+
+A block by itself, in no mean ([rule 4](../benchmarks/claims/CONDITIONS-040.md)): 90 questions on 49 files in which only
+the text of a merged cell tells one value from the others. Every question counts alike; the interval comes from 2,000
+draws of the files. With 6 to 24 questions to a format, one question moves a share by 4 to 17 points.
+
+Accuracy ↑ searching all files, with precision and F1 of the answers:
+
+| Reader | All 90 questions | Precision ↑, all files | F1 ↑, all files | PDF, 24 | Word, 13 | PowerPoint, 6 | Excel, 23 | Excel with macros, 24 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 70.0 % (59.8 % to 80.2 %) | 91.3 % | 79.2 % | 83.3 % | 84.6 % | 100.0 % | 65.2 % | 45.8 % |
+| DocTwill `ingest()` | 80.0 % (70.2 % to 88.5 %) | 97.3 % | 87.8 % | 83.3 % | 84.6 % | 50.0 % | 91.3 % | 70.8 % |
+| Tika | 80.0 % (70.9 % to 88.3 %) | 84.7 % | 82.3 % | 79.2 % | 92.3 % | 83.3 % | 82.6 % | 70.8 % |
+| Tika, plain text | 81.1 % (71.9 % to 89.7 %) | 86.9 % | 83.9 % | 87.5 % | 76.9 % | 100.0 % | 82.6 % | 70.8 % |
+| Xberg | 64.4 % (52.4 % to 75.0 %) | 84.1 % | 73.0 % | 75.0 % | 84.6 % | 100.0 % | 65.2 % | 33.3 % |
+| MarkItDown | 71.1 % (59.5 % to 80.9 %) | 87.7 % | 78.5 % | 87.5 % | 76.9 % | 100.0 % | 69.6 % | 45.8 % |
+| Docling † | 58.9 % (47.1 % to 70.5 %) | 89.8 % | 71.1 % | 83.3 % | 69.2 % | 100.0 % | 56.5 % | 20.8 % |
+
+Accuracy ↑ given the right file, with precision and F1 of the answers:
+
+| Reader | All 90 questions | Precision ↑, right file | F1 ↑, right file | PDF, 24 | Word, 13 | PowerPoint, 6 | Excel, 23 | Excel with macros, 24 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 73.3 % (63.4 % to 82.0 %) | 86.8 % | 79.5 % | 83.3 % | 84.6 % | 100.0 % | 65.2 % | 58.3 % |
+| DocTwill `ingest()` | 81.1 % (71.3 % to 89.9 %) | 97.3 % | 88.5 % | 87.5 % | 84.6 % | 50.0 % | 91.3 % | 70.8 % |
+| Tika | 80.0 % (71.3 % to 88.5 %) | 82.8 % | 81.4 % | 83.3 % | 84.6 % | 83.3 % | 82.6 % | 70.8 % |
+| Tika, plain text | 83.3 % (74.1 % to 91.7 %) | 88.2 % | 85.7 % | 91.7 % | 76.9 % | 100.0 % | 91.3 % | 66.7 % |
+| Xberg | 65.6 % (53.8 % to 76.4 %) | 84.3 % | 73.8 % | 75.0 % | 84.6 % | 100.0 % | 73.9 % | 29.2 % |
+| MarkItDown | 73.3 % (62.0 % to 83.3 %) | 86.8 % | 79.5 % | 87.5 % | 76.9 % | 100.0 % | 69.6 % | 54.2 % |
+| Docling † | 62.2 % (50.6 % to 73.0 %) | 90.3 % | 73.7 % | 87.5 % | 69.2 % | 100.0 % | 56.5 % | 29.2 % |
+
+PyMuPDF4LLM, which we ran on PDF only, answered 58.3 % of the 24 questions on PDF files right searching all files and
+58.3 % given the right file.
+
+*Ahead* and *behind* mean: beyond the measuring error with each of the three graders, and ahead of Tika: of both its
+Markdown and its plain text. Searching all files, `ingest()` is ahead of Docling; against Tika, Xberg and MarkItDown the
+gap is not clear. Searching all files, `load()` is behind Tika's plain text; against Xberg, MarkItDown and Docling the
+gap is not clear. Given the right file, `ingest()` is ahead of Docling; against Tika, Xberg and MarkItDown the gap is
+not clear. Given the right file, no gap of `load()` is a lead: against Tika, Xberg, MarkItDown and Docling the gap is
+not clear.
+
+### Questions without an answer in the file
+
+These 341 questions are not in the main number. For each reader: how often its answer rightly said that the file does
+not hold the answer ↑, and in brackets how often it gave an answer all the same ↓. A reader whose search found no
+passage for the question gets neither, so the two need not add up to 100 %
+([CONDITIONS.md](../benchmarks/claims/CONDITIONS.md), 21 December). PyMuPDF4LLM, which we ran on PDF only, is left out:
+most of these questions are about other formats.
+
+| Reader | Searching all files | Given the right file |
+| --- | ---: | ---: |
+| DocTwill `load()` | 97.1 % (2.9 %) | 97.1 % (2.1 %) |
+| DocTwill `ingest()` | 97.9 % (2.1 %) | 97.9 % (1.2 %) |
+| Tika | 97.9 % (2.1 %) | 97.1 % (2.1 %) |
+| Tika, plain text | 97.1 % (2.9 %) | 96.5 % (2.6 %) |
+| Xberg | 96.8 % (3.2 %) | 95.9 % (2.6 %) |
+| MarkItDown | 96.8 % (3.2 %) | 96.5 % (2.3 %) |
+| Docling † | 97.9 % (2.1 %) | 96.8 % (1.2 %) |
+
+### DOC, XLS and PPT
+
+**Ahead of DocTwill beyond the measuring error:** on XLS of `load()` Tika by 7.8 points (2.0 to 13.9) over all files.
+
+Accuracy ↑, not in the mean; 178 questions on DOC, 205 questions on XLS and 174 questions on PPT.
+
+| Reader | DOC, all files | DOC, right file | XLS, all files | XLS, right file | PPT, all files | PPT, right file |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 94.9 % | 93.8 % | 72.7 % | 81.0 % | 93.7 % | 92.0 % |
+| DocTwill `ingest()` | 95.5 % | 93.3 % | 84.4 % | 86.3 % | 97.1 % | 97.7 % |
+| Tika | 95.5 % | 92.7 % | 80.5 % | 85.4 % | 88.5 % | 89.7 % |
+| Tika, plain text | 96.1 % | 94.9 % | 79.5 % | 83.4 % | 93.7 % | 94.3 % |
+| Xberg | 91.0 % | 91.0 % | 74.6 % | 81.5 % | 90.8 % | 89.7 % |
+| MarkItDown | takes none | takes none | 74.6 % | 81.5 % | takes none | takes none |
+| Docling † | 86.5 % | 85.4 % | 61.0 % | 64.4 % | 89.1 % | 87.9 % |
+
+### Questions without text
+
+Given the right file, how many of all questions a reader had no text for: it gave no text for the question's file, so
+there was no passage to send. Questions on formats that a reader does not support are among them.
+
+| Reader | Questions without text ↓ |
+| --- | ---: |
+| DocTwill `load()` | 69 |
+| DocTwill `ingest()` | 67 |
+| Tika | 441 |
+| Tika, plain text | 447 |
+| Xberg | 454 |
+| MarkItDown | 975 |
+| Docling † | 845 |
+
 ## The README's numbers: PDF and Office files only
 
 One section for each format, with the counts behind each number. Its tables hold the readers that we ran on that format,
 so PyMuPDF4LLM stands only where a table is about PDF, the format it is made for. `load()`'s text is also what
 `convert()` gives, and `ingest()`'s passages are what `convert(path, to="chunks")` gives; in the files of the benchmark
 they are `doctwill` and `doctwill-ingest`. Bold is the best value of a column, not a proven lead, and we claim no
-advantage from it. Equal values are all bold; the columns of accuracy have none.
+advantage from it. Equal values are all bold; the columns of accuracy have none. ↑ higher is better, ↓ lower is better.
 
 - **Recall:** the share of the words on the page that the reader gives. **Precision:** the share of its words that stand
   on the page, over the files for which it gave words. **F1:** one number for both, counted for each file; it is low
@@ -59,8 +270,8 @@ advantage from it. Equal values are all bold; the columns of accuracy have none.
   merged across columns above it, or to the label merged down rows beside it. Recall is the share of these pairs that it
   keeps, precision the share of right ones among the pairs that it ties together, where we know no other wrong pairs
   than those next to a merged cell; the tables below show F1, as an average over the files with such cells. A heading
-  followed by empty cells does not count; an arrow (`←`, `↑`) that `ingest()` writes in such a cell counts as the text
-  it points to. This test is not blind ([more](#merged-cells)).
+  followed by empty cells does not count; the arrow signs that `ingest()` writes into the cell (`←`, `↑`) count as the
+  text they point to. This test is not blind ([more](#merged-cells)).
 - **All words together:** the same three measures over all words of these files, where a few very large files decide the
   result; most of all where a reader cuts the largest workbooks short or does not read them.
 - **Left out without a notice:** the words of a file's own XML that a reader left out without a notice, per 1,000 words.
@@ -75,13 +286,8 @@ advantage from it. Equal values are all bold; the columns of accuracy have none.
   says so, in 1,412 PDFs and 14 Word files.
 - **No visible word:** of the files whose words are counted, those for which a reader gave none of them, whether it
   failed or finished. With OCR off, a scan gives no text in any reader.
-- **Accuracy:** the share of the questions that a language model answers right from the reader's text. **Precision of
-  the answers:** the share of right answers among those that the model gives; where it says that the text does not tell
-  or where it has no passage, it gives none. **F1 of the answers:** the harmonic mean of precision and accuracy, for the
-  five formats together that of their two means. Only questions whose answer is in their file count, each once; in the
-  mean of the five formats each format counts once. A reply is right when two of three language models call it right;
-  what each of them says stands under [Each grader on its own](#each-grader-on-its-own). One row for each question:
-  [graded-0.4.0-tika430](../benchmarks/questions/graded-0.4.0-tika430).
+- **Accuracy,** its precision and its F1: those of the [answers](#answers-to-questions), for the questions on one
+  format.
 - **Clear** and **beyond the measuring error**, where a difference has a 95 % interval: its nearer end lies at least a
   twentieth of the interval's width from zero, for ratios of times from 1. The interval comes from 2,000 random draws,
   for times from 10,000, and other draws would move its ends by less than that. Nearer to zero, a lead is on the edge of
@@ -96,7 +302,7 @@ advantage from it. Equal values are all bold; the columns of accuracy have none.
 
 ### PDF
 
-| Reader | Recall | Precision | F1 | Merged cells, F1 | Recall, all words together | Precision, all words together | F1, all words together | Failed, of 30,000 | No visible word, of 26,351 |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Failed ↓, of 30,000 | No visible word ↓, of 26,351 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 97.7 % | **98.1 %** | **97.5 %** | 86.9 % | **98.0 %** | **96.1 %** | **97.0 %** | **30** | 80 |
 | DocTwill `ingest()` | 97.6 % | 97.3 % | 97.1 % | 87.0 % | 97.9 % | 95.4 % | 96.7 % | **30** | 80 |
@@ -120,8 +326,8 @@ above `ingest()` (95.2 %).
 Merged cells are counted on 552 tables of the public collection SciTSR, each cut out of a scientific paper
 ([more](#merged-cells)); in these PDFs Tika writes no table. PyMuPDF4LLM and Xberg mark merged cells of a PDF only when
 asked for tables as HTML or as data; then their F1 is 53.5 % and 34.8 %. On merged cells Docling is first, but not
-surely ahead of DocTwill; it is also first when empty cells are read as part of the heading before them. Where an arrow
-does not count as the text it points to, the F1 of `ingest()` on merged cells is 84.0 %.
+surely ahead of DocTwill; it is also first when empty cells are read as part of the heading before them. Where the arrow
+signs that `ingest()` writes into the cell do not count, the F1 of `ingest()` on merged cells is 84.0 %.
 
 Every reader was given all 30,000 PDFs among the public files, not a sample. Words are counted on the 26,351 PDFs in
 which a person sees words; almost all the others are scans or have none. Recall, file by file against Tika: `load()`
@@ -131,7 +337,7 @@ both the same on 10,491; `ingest()` gives more on 3,588 files, the plain text on
 
 **PDF without our three rules that help DocTwill most:**
 
-| Reader | Recall | Precision | F1 | Recall, all words together | Precision, all words together | F1, all words together |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 96.1 % | **97.9 %** | **96.6 %** | 95.5 % | **95.7 %** | **95.6 %** |
 | DocTwill `ingest()` | 96.0 % | 97.1 % | 96.1 % | 95.4 % | 95.1 % | 95.2 % |
@@ -146,7 +352,7 @@ PyMuPDF4LLM read 29,355 of the 30,000 PDFs; 595 of its 645 failures were time-ou
 reader got text it needed 576 MiB (median) and at most 1,763; the memory of the other readers stands under [The five
 formats together](#the-five-formats-together).
 
-Recall over all words of the PDFs together, by half of the [public files](#public-files):
+Recall ↑ over all words of the PDFs together, by half of the [public files](#public-files):
 
 | Reader | First half | Second half |
 | --- | ---: | ---: |
@@ -179,7 +385,7 @@ The layout of PDF pages stands under [Layout of PDF pages: olmOCR-bench](#layout
 
 **Accuracy in PDF**, 803 questions, with its 95 % interval, and precision and F1 of the answers:
 
-| Reader | Searching all files | Given the right file | Precision, all files | F1, all files | Precision, right file | F1, right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file | Precision ↑, all files | F1 ↑, all files | Precision ↑, right file | F1 ↑, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 80.8 % (77.0 % to 84.4 %) | 81.7 % (77.9 % to 85.2 %) | 94.1 % | 86.9 % | 93.6 % | 87.2 % |
 | DocTwill `ingest()` | 81.6 % (77.9 % to 85.0 %) | 81.6 % (77.8 % to 85.0 %) | 93.4 % | 87.1 % | 92.8 % | 86.8 % |
@@ -202,7 +408,7 @@ Docling and PyMuPDF4LLM; against Tika the gap may be chance.
 
 **Time in PDF**, the 25,306 PDFs from which every reader got text:
 
-| Reader | Time | Seconds | Median of a file, ms |
+| Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()` | **1.0×** | **543.8** | **10.2** |
 | DocTwill `ingest()` | 1.3× | 683.8 | 12.7 |
@@ -221,7 +427,7 @@ these numbers are not comparable ([why](#speed-and-memory)).
 
 ### Word
 
-| Reader | Recall | Precision | F1 | Merged cells, F1 | Recall, all words together | Precision, all words together | F1, all words together | Left out without a notice | Failed, of 20,000 | No visible word, of 19,818 |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Left out without a notice ↓ | Failed ↓, of 20,000 | No visible word ↓, of 19,818 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 99.96 % | 99.7 % | **99.8 %** | **99.6 %** | 99.95 % | **99.6 %** | **99.8 %** | 0.11 | **0** | **0** |
 | DocTwill `ingest()` | 99.93 % | 98.6 % | 99.2 % | 97.9 % | 99.93 % | 98.5 % | 99.2 % | 0.38 | **0** | **0** |
@@ -237,8 +443,8 @@ MarkItDown by 1.09 (0.98 to 1.20). Recall, of `ingest()` Tika's plain text by 0.
 Merged cells are counted on 2,417 Word files ([more](#merged-cells)). `load()` leads on merged cells; Docling's tables
 as data come close (99.2 %). On the 90 [questions about merged cells](#questions-about-merged-cells) Tika's plain text
 is ahead of `load()` beyond the measuring error, 75 right against 66 in the right file (not with each of the three
-graders), 73 right against 63 over all files. Where an arrow does not count as the text it points to, the F1 of
-`ingest()` on merged cells is 77.8 %.
+graders), 73 right against 63 over all files. Where the arrow signs that `ingest()` writes into the cell do not count,
+the F1 of `ingest()` on merged cells is 77.8 %.
 
 Every reader was given all 20,000 Word files among the public files. Words are counted on the 19,818 files in which a
 person sees words; the others have none, or our reference program could not read them. Recall, file by file against
@@ -250,7 +456,7 @@ Without our three rules that help DocTwill most, no number on words changes in W
 
 **Accuracy in Word**, 627 questions, with its 95 % interval, and precision and F1 of the answers:
 
-| Reader | Searching all files | Given the right file | Precision, all files | F1, all files | Precision, right file | F1, right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file | Precision ↑, all files | F1 ↑, all files | Precision ↑, right file | F1 ↑, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 95.5 % (93.7 % to 97.2 %) | 94.7 % (93.0 % to 96.4 %) | 97.4 % | 96.5 % | 96.0 % | 95.3 % |
 | DocTwill `ingest()` | 95.4 % (93.7 % to 97.0 %) | 94.7 % (93.0 % to 96.4 %) | 97.2 % | 96.3 % | 96.3 % | 95.5 % |
@@ -272,7 +478,7 @@ Given the right file, `load()` is ahead of Docling; against Tika, Xberg and Mark
 
 **Time in Word**, the 19,730 files from which every reader got text:
 
-| Reader | Time | Seconds | Median of a file, ms |
+| Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()` | **1.0×** | **102.4** | **2.5** |
 | DocTwill `ingest()` | 1.6× | 166.0 | 3.8 |
@@ -289,7 +495,7 @@ reader took more than 300 seconds for a file.
 
 ### PowerPoint
 
-| Reader | Recall | Precision | F1 | Merged cells, F1 | Recall, all words together | Precision, all words together | F1, all words together | Left out without a notice | Failed, of 9,452 | No visible word, of 9,189 |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Left out without a notice ↓ | Failed ↓, of 9,452 | No visible word ↓, of 9,189 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 99.7 % | 98.4 % | **98.8 %** | **99.99 %** | 99.6 % | 98.0 % | **98.8 %** | 0.45 | 7 | **0** |
 | DocTwill `ingest()` | 99.0 % | 98.1 % | 98.3 % | 99.2 % | 98.8 % | 97.6 % | 98.2 % | 0.37 | 7 | **0** |
@@ -314,7 +520,8 @@ better on more files (1,443 against 1,180); Xberg has a higher mean precision th
 Merged cells are counted on 505 PowerPoint files ([more](#merged-cells)). `load()` leads on merged cells. On the 90
 [questions about merged cells](#questions-about-merged-cells) Tika's plain text is ahead of `load()` beyond the
 measuring error, 75 right against 66 in the right file (not with each of the three graders), 73 right against 63 over
-all files. Where an arrow does not count as the text it points to, the F1 of `ingest()` on merged cells is 90.8 %.
+all files. Where the arrow signs that `ingest()` writes into the cell do not count, the F1 of `ingest()` on merged cells
+is 90.8 %.
 
 Every reader was given all 9,452 PowerPoint files among the public files. Words are counted on the 9,189 files in which
 a person sees words; almost all the others have none. Recall, file by file against Tika: `load()` gives more on 173
@@ -325,7 +532,7 @@ files, Docling leads on precision (96.5 % against MarkItDown's 89.9 %).
 
 **PowerPoint without our three rules that help DocTwill most:**
 
-| Reader | Recall | Precision | F1 | Recall, all words together | Precision, all words together | F1, all words together |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 99.6 % | 98.4 % | **98.8 %** | 99.2 % | 98.0 % | **98.6 %** |
 | DocTwill `ingest()` | 98.9 % | 98.1 % | 98.2 % | 98.4 % | 97.6 % | 98.0 % |
@@ -337,7 +544,7 @@ files, Docling leads on precision (96.5 % against MarkItDown's 89.9 %).
 
 **Accuracy in PowerPoint**, 671 questions, with its 95 % interval, and precision and F1 of the answers:
 
-| Reader | Searching all files | Given the right file | Precision, all files | F1, all files | Precision, right file | F1, right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file | Precision ↑, all files | F1 ↑, all files | Precision ↑, right file | F1 ↑, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 87.9 % (84.9 % to 90.8 %) | 88.5 % (85.5 % to 91.2 %) | 96.4 % | 92.0 % | 96.1 % | 92.2 % |
 | DocTwill `ingest()` | 92.4 % (89.8 % to 94.8 %) | 92.7 % (90.1 % to 94.9 %) | 97.6 % | 94.9 % | 97.8 % | 95.2 % |
@@ -358,7 +565,7 @@ Given the right file, `load()` is behind Tika; against Xberg, MarkItDown and Doc
 
 **Time in PowerPoint**, the 9,114 files from which every reader got text:
 
-| Reader | Time | Seconds | Median of a file, ms |
+| Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()` | 1.0× | 62.3 | 4.3 |
 | DocTwill `ingest()` | 1.8× | 113.2 | 7.2 |
@@ -375,7 +582,7 @@ more than 300 seconds for a file.
 
 ### Excel
 
-| Reader | Recall | Precision | F1 | Merged cells, F1 | Recall, all words together | Precision, all words together | F1, all words together | Left out without a notice | Failed, of 15,000 | No visible word, of 14,892 |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Left out without a notice ↓ | Failed ↓, of 15,000 | No visible word ↓, of 14,892 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.5 %** | **98.5 %** | **98.8 %** | **99.2 %** | 99.5 % | **99.6 %** | **99.6 %** | 0.00053 | **2** | **0** |
 | DocTwill `ingest()` | **99.5 %** | 93.7 % | 95.9 % | 82.6 % | **99.7 %** | 98.7 % | 99.2 % | 0.066 | **2** | **0** |
@@ -388,8 +595,8 @@ more than 300 seconds for a file.
 Merged cells are counted on 4,577 Excel workbooks ([more](#merged-cells)). `load()` leads on merged cells, `ingest()` is
 behind Docling. On the 90 [questions about merged cells](#questions-about-merged-cells) Tika's plain text is ahead of
 `load()` beyond the measuring error, 75 right against 66 in the right file (not with each of the three graders), 73
-right against 63 over all files. Where an arrow does not count as the text it points to, the F1 of `ingest()` on merged
-cells is 76.3 %.
+right against 63 over all files. Where the arrow signs that `ingest()` writes into the cell do not count, the F1 of
+`ingest()` on merged cells is 76.3 %.
 
 Every reader was given all 15,000 Excel workbooks among the public files. Words are counted on the 14,892 workbooks for
 which our reference, what LibreOffice shows, holds words. Recall, file by file against Tika: `load()` gives more on 822
@@ -408,7 +615,7 @@ decide the result. Xberg, MarkItDown and Docling cut the largest short or do not
 
 **Accuracy in Excel**, 700 questions, with its 95 % interval, and precision and F1 of the answers:
 
-| Reader | Searching all files | Given the right file | Precision, all files | F1, all files | Precision, right file | F1, right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file | Precision ↑, all files | F1 ↑, all files | Precision ↑, right file | F1 ↑, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 81.0 % (77.6 % to 84.3 %) | 83.6 % (80.4 % to 86.6 %) | 91.9 % | 86.1 % | 90.7 % | 87.0 % |
 | DocTwill `ingest()` | 86.3 % (83.3 % to 89.0 %) | 87.7 % (84.9 % to 90.4 %) | 93.6 % | 89.8 % | 93.5 % | 90.5 % |
@@ -429,7 +636,7 @@ Given the right file, `load()` is ahead of Docling; against Tika, Xberg and Mark
 
 **Time in Excel**, the 14,543 workbooks from which every reader got text:
 
-| Reader | Time | Seconds | Median of a file, ms |
+| Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()` | **1.0×** | **128.3** | **1.3** |
 | DocTwill `ingest()` | 2.4× | 303.5 | 2.7 |
@@ -446,7 +653,7 @@ reader took more than 300 seconds for a file.
 
 ### Excel with macros
 
-| Reader | Recall | Precision | F1 | Merged cells, F1 | Recall, all words together | Precision, all words together | F1, all words together | Left out without a notice | Failed, of 7,400 | No visible word, of 6,957 |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Left out without a notice ↓ | Failed ↓, of 7,400 | No visible word ↓, of 6,957 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **98.5 %** | **95.6 %** | **96.5 %** | **99.3 %** | 97.8 % | **97.4 %** | **97.6 %** | 0.0054 | **0** | **2** |
 | DocTwill `ingest()` | **98.5 %** | 85.1 % | 90.1 % | 78.0 % | **98.1 %** | 94.6 % | 96.3 % | 0.100 | **0** | **2** |
@@ -459,8 +666,8 @@ reader took more than 300 seconds for a file.
 Merged cells are counted on 3,345 Excel workbooks with macros ([more](#merged-cells)). `load()` leads on merged cells,
 `ingest()` is behind Docling. On the 90 [questions about merged cells](#questions-about-merged-cells) Tika's plain text
 is ahead of `load()` beyond the measuring error, 75 right against 66 in the right file (not with each of the three
-graders), 73 right against 63 over all files. Where an arrow does not count as the text it points to, the F1 of
-`ingest()` on merged cells is 70.1 %.
+graders), 73 right against 63 over all files. Where the arrow signs that `ingest()` writes into the cell do not count,
+the F1 of `ingest()` on merged cells is 70.1 %.
 
 Every reader was given all 7,400 Excel workbooks with macros among the public files. Words are counted on the 6,957
 workbooks for which our reference, what LibreOffice shows, holds words; for 277 there is none. Recall, file by file
@@ -475,7 +682,7 @@ Without our three rules that help DocTwill most, no number on words changes in E
 
 **Accuracy in Excel with macros**, 824 questions, with its 95 % interval, and precision and F1 of the answers:
 
-| Reader | Searching all files | Given the right file | Precision, all files | F1, all files | Precision, right file | F1, right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file | Precision ↑, all files | F1 ↑, all files | Precision ↑, right file | F1 ↑, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 75.5 % (71.5 % to 79.4 %) | 83.0 % (79.8 % to 86.2 %) | 91.5 % | 82.7 % | 92.9 % | 87.7 % |
 | DocTwill `ingest()` | 80.5 % (76.6 % to 84.2 %) | 85.2 % (82.5 % to 87.8 %) | 92.1 % | 85.9 % | 92.6 % | 88.7 % |
@@ -497,7 +704,7 @@ Given the right file, `load()` is ahead of Xberg, MarkItDown and Docling; agains
 
 **Time in Excel with macros**, the 6,643 workbooks from which every reader got text:
 
-| Reader | Time | Seconds | Median of a file, ms |
+| Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()` | **1.0×** | **102.8** | **5.4** |
 | DocTwill `ingest()` | 4.8× | 494.9 | 19.3 |
@@ -524,8 +731,8 @@ three graders), 73 right against 63 over all files.
 A heading can span several columns of a table, and a label several rows. Can one still tell from a reader's output which
 values belong to it? For each column under such a heading the test takes the first value below it, for each row beside
 such a label the first value to its right, and counts how many of these pairs the output still ties together: by a span,
-by the text repeated in the cells that it covers (in a passage also in the line right above the row) or an arrow there
-that points to it, or by a joined name such as `2023 / Revenue` or `2023 Revenue`; in Office files only `ingest()`
+by the text repeated in the cells that it covers (in a passage also in the line right above the row) or an arrow sign
+there that points to it, or by a joined name such as `2023 / Revenue` or `2023 Revenue`; in Office files only `ingest()`
 writes the second. A cell in which a reader ran several columns together keeps nothing. The text once with empty cells
 after it does not count, since an empty cell looks the same. The first column and the first row are left out, because
 there every reader writes the text, and so is a title over the whole table. For `ingest()` one passage has to show the
@@ -554,10 +761,11 @@ them in its spans, computes formulas anew and writes some rows too short; with n
   it ties together; the wrong ones that we know are those next to a merged cell, and a file in which it ties no pair has
   none. **F1:** one number for both, counted for each file, as in the tables above. All are averages over the files. A
   file that a reader did not finish counts as nothing kept.
-- **Arrows:** where `ingest()` does not repeat a long text in a covered cell, it writes `←` or `↑` there. A cell with
-  nothing but such an arrow is read as the text of the nearest filled cell to its left or above it, in the same table
-  and the same passage. That helps DocTwill, and no other reader that we know writes such an arrow. So `ingest()` has a
-  second row, in which an arrow is a sign like any other; it takes no part in the bold values.
+- **Arrow signs:** where `ingest()` does not repeat a long text in a covered cell, it writes `←` or `↑` into the cell. A
+  cell with nothing but such a sign is read as the text of the nearest filled cell to its left or above it, in the same
+  table and the same passage. That helps DocTwill, and no other reader that we know writes such a sign. So `ingest()`
+  has a second row, in which such a sign counts like any other; that row takes no part in the bold values. The arrows in
+  the heads of the tables are something else.
 - **F1, second half:** the same on the second half of the [public files](#public-files).
 - **Across columns, down rows, both ways:** the same for headings that span columns, for labels that span rows and for
   cells that span both.
@@ -589,11 +797,11 @@ PDFs of the other columns cannot be used, since a PDF does not say which cells a
 lines of text, without tables, so it can neither keep a pair there nor make a false one. In other PDF files its Markdown
 does write tables with merged cells: in 482 of 29,957 public ones; how right they are, nobody has counted.
 
-| Reader | Recall | Precision | F1 | 95 % interval of F1 | Across columns | Down rows | False pairs |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | 95 % interval of F1 | Across columns ↑ | Down rows ↑ | False pairs ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 86.0 % | **98.9 %** | 86.9 % | 83.9 to 89.6 | 84.8 % | **87.6 %** | 1.2 % |
 | DocTwill `ingest()` | 86.2 % | 98.6 % | 87.0 % | 84.1 to 89.6 | 84.9 % | **87.6 %** | 1.2 % |
-| DocTwill `ingest()`, arrows not counted | 83.0 % | 98.6 % | 84.0 % | 80.8 to 86.9 | 80.8 % | 87.6 % | 1.2 % |
+| DocTwill `ingest()`, arrow signs not counted | 83.0 % | 98.6 % | 84.0 % | 80.8 to 86.9 | 80.8 % | 87.6 % | 1.2 % |
 | Tika | 0.0 % | no pair | 0.0 % | 0.0 to 0.0 | 0.0 % | 0.0 % | **0.0 %** |
 | Xberg | 14.3 % | 95.3 % | 15.6 % | 12.7 to 18.6 | 16.5 % | 4.9 % | 0.7 % |
 | MarkItDown | 10.5 % | 88.3 % | 12.1 % | 9.7 to 14.6 | 12.5 % | 1.3 % | 1.4 % |
@@ -603,38 +811,38 @@ does write tables with merged cells: in 482 of 29,957 public ones; how right the
 PyMuPDF4LLM and Xberg mark merged cells of a PDF only when asked for tables as HTML or as data; then their F1 is 53.5 %
 and 34.8 %.
 
-| Reader | Recall, empty cells filled | False pairs, empty cells filled | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Reader | Recall ↑, empty cells filled | False pairs ↓, empty cells filled | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 86.9 % | 1.5 % | **100.0 %** | **100.0 %** |
 | DocTwill `ingest()` | 87.2 % | 2.0 % | **100.0 %** | not counted |
-| DocTwill `ingest()`, arrows not counted | 84.1 % | 1.8 % | 74.0 % | not counted |
+| DocTwill `ingest()`, arrow signs not counted | 84.1 % | 1.8 % | 74.0 % | not counted |
 | Tika | 0.0 % | **0.0 %** | 0.0 % | 0.0 % |
 | Xberg | 39.1 % | 5.2 % | 3.2 % | 0.0 % |
 | MarkItDown | 17.6 % | 4.1 % | 1.3 % | 0.0 % |
 | Docling † | **87.8 %** | 2.5 % | 31.3 % | 0.0 % |
 | PyMuPDF4LLM † | 9.6 % | 4.4 % | 8.5 % | 0.0 % |
 
-| Minus the best other reader, points | All tables |
+| Minus the best other reader, points; above 0 is better for DocTwill | All tables |
 | --- | ---: |
 | DocTwill `load()`, recall | −0.5 (−3.9 to +3.0) |
 | DocTwill `ingest()`, recall | −0.3 (−3.8 to +3.1) |
-| DocTwill `ingest()`, arrows not counted, recall | −3.5 (−7.1 to +0.1) |
+| DocTwill `ingest()`, arrow signs not counted, recall | −3.5 (−7.1 to +0.1) |
 | DocTwill `load()`, F1 | −0.8 (−4.3 to +2.6) |
 | DocTwill `ingest()`, F1 | −0.7 (−4.1 to +2.7) |
-| DocTwill `ingest()`, arrows not counted, F1 | −3.7 (−7.4 to −0.1) |
+| DocTwill `ingest()`, arrow signs not counted, F1 | −3.7 (−7.4 to −0.1) |
 | DocTwill `load()`, recall, lines above a table counted | +2.4 (−0.5 to +5.5) |
 | DocTwill `ingest()`, recall, lines above a table counted | +2.9 (−0.1 to +6.0) |
-| DocTwill `ingest()`, arrows not counted, recall, lines above a table counted | −0.2 (−3.5 to +3.1) |
+| DocTwill `ingest()`, arrow signs not counted, recall, lines above a table counted | −0.2 (−3.5 to +3.1) |
 | DocTwill `load()`, F1, lines above a table counted | +1.4 (−1.6 to +4.5) |
 | DocTwill `ingest()`, F1, lines above a table counted | +1.9 (−1.1 to +4.9) |
-| DocTwill `ingest()`, arrows not counted, F1, lines above a table counted | −1.1 (−4.5 to +2.2) |
+| DocTwill `ingest()`, arrow signs not counted, F1, lines above a table counted | −1.1 (−4.5 to +2.2) |
 
 The best other reader is Docling: neither call is surely ahead or surely behind. With the lines above a table counted,
-`load()` keeps 89.3 %, `ingest()` 89.8 % (86.7 % where arrows do not count) and Docling 86.9 %. All readers by recall:
-Docling, DocTwill `ingest()`, DocTwill `load()`, Xberg, MarkItDown, PyMuPDF4LLM, Tika; with empty cells filled: the same
-order.
+`load()` keeps 89.3 %, `ingest()` 89.8 % (86.7 % where the arrow signs do not count) and Docling 86.9 %. All readers by
+recall: Docling, DocTwill `ingest()`, DocTwill `load()`, Xberg, MarkItDown, PyMuPDF4LLM, Tika; with empty cells filled:
+the same order.
 
-| Structured tables | Recall | Precision | F1 | False pairs | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Structured tables | Recall ↑ | Precision ↑ | F1 ↑ | False pairs ↓ | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **85.7 %** | **98.8 %** | 86.5 % | 1.2 % | **100.0 %** | **100.0 %** |
 | Xberg | 33.4 % | 97.2 % | 34.8 % | 1.4 % | 29.1 % | 0.0 % |
@@ -645,49 +853,49 @@ order.
 in which our program found such a pair. Our program cannot read the XML of 36 more files; they are left out for every
 reader, and we do not know how many of them have such a pair.
 
-| Reader | Recall | Precision | F1 | 95 % interval of F1 | F1, second half | Across columns | Down rows | Both ways | False pairs |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | 95 % interval of F1 | F1 ↑, second half | Across columns ↑ | Down rows ↑ | Both ways ↑ | False pairs ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.6 %** | **99.87 %** | **99.6 %** | 99.4 to 99.8 | **99.5 %** | **99.7 %** | **99.4 %** | **99.96 %** | **0.1 %** |
 | DocTwill `ingest()` | 97.6 % | 99.8 % | 97.9 % | 97.1 to 98.5 | 98.1 % | 96.7 % | 99.3 % | 98.1 % | **0.1 %** |
-| DocTwill `ingest()`, arrows not counted | 75.2 % | 99.8 % | 77.8 % | 73.1 to 81.8 | 79.4 % | 64.7 % | 95.5 % | 84.9 % | 0.1 % |
+| DocTwill `ingest()`, arrow signs not counted | 75.2 % | 99.8 % | 77.8 % | 73.1 to 81.8 | 79.4 % | 64.7 % | 95.5 % | 84.9 % | 0.1 % |
 | Tika | 0.6 % | 9.2 % | 0.7 % | 0.4 to 1.2 | 0.7 % | 1.1 % | 0.02 % | 0.2 % | 3.1 % |
 | Xberg | 0.1 % | 26.4 % | 0.1 % | 0.01 to 0.3 | 0.2 % | 0.01 % | 0.3 % | 0.1 % | **0.1 %** |
 | MarkItDown | 1.0 % | 9.6 % | 1.0 % | 0.6 to 1.4 | 0.9 % | 0.5 % | 1.7 % | 0.8 % | 3.8 % |
 | Docling † | 97.6 % | 99.8 % | 97.7 % | 96.4 to 98.6 | 97.6 % | 97.5 % | 97.3 % | 98.4 % | **0.1 %** |
 
-| Reader | Recall, empty cells filled | False pairs, empty cells filled | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Reader | Recall ↑, empty cells filled | False pairs ↓, empty cells filled | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.6 %** | **0.1 %** | **100.0 %** | **100.0 %** |
 | DocTwill `ingest()` | 97.7 % | 4.7 % | **100.0 %** | not counted |
-| DocTwill `ingest()`, arrows not counted | 75.4 % | 1.9 % | 74.0 % | not counted |
+| DocTwill `ingest()`, arrow signs not counted | 75.4 % | 1.9 % | 74.0 % | not counted |
 | Tika | 75.5 % | 9.8 % | 3.0 % | 0.0 % |
 | Xberg | 97.5 % | 5.7 % | 0.0 % | 0.0 % |
 | MarkItDown | 48.3 % | 10.0 % | 1.2 % | 0.0 % |
 | Docling † | 97.6 % | 5.4 % | **100.0 %** | **100.0 %** |
 
-| Minus the best other reader, points | All files | First half | Second half |
+| Minus the best other reader, points; above 0 is better for DocTwill | All files | First half | Second half |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()`, recall | +2.0 (+1.0 to +3.2) | +2.0 (+0.8 to +3.6) | +2.0 (+1.0 to +3.1) |
 | DocTwill `ingest()`, recall | −0.1 (−1.3 to +1.2) | −0.4 (−2.0 to +1.4) | +0.2 (−1.0 to +1.5) |
-| DocTwill `ingest()`, arrows not counted, recall | −22.5 (−27.5 to −18.5) | −24.3 (−30.0 to −19.5) | −20.7 (−25.2 to −16.7) |
+| DocTwill `ingest()`, arrow signs not counted, recall | −22.5 (−27.5 to −18.5) | −24.3 (−30.0 to −19.5) | −20.7 (−25.2 to −16.7) |
 | DocTwill `load()`, F1 | +1.9 (+1.0 to +3.1) | +1.9 (+0.8 to +3.5) | +1.9 (+1.0 to +3.1) |
 | DocTwill `ingest()`, F1 | +0.2 (−1.0 to +1.5) | −0.1 (−1.7 to +1.6) | +0.5 (−0.7 to +1.8) |
-| DocTwill `ingest()`, arrows not counted, F1 | −19.8 (−24.7 to −15.9) | −21.6 (−27.0 to −16.9) | −18.2 (−22.6 to −14.3) |
+| DocTwill `ingest()`, arrow signs not counted, F1 | −19.8 (−24.7 to −15.9) | −21.6 (−27.0 to −16.9) | −18.2 (−22.6 to −14.3) |
 | DocTwill `load()`, recall, lines above a table counted | +2.0 (+1.0 to +3.2) | +2.0 (+0.8 to +3.6) | +2.0 (+1.0 to +3.1) |
 | DocTwill `ingest()`, recall, lines above a table counted | +0.0 (−1.2 to +1.3) | −0.3 (−1.9 to +1.4) | +0.3 (−0.9 to +1.6) |
-| DocTwill `ingest()`, arrows not counted, recall, lines above a table counted | −22.1 (−27.1 to −18.1) | −24.0 (−29.5 to −19.2) | −20.4 (−24.9 to −16.5) |
+| DocTwill `ingest()`, arrow signs not counted, recall, lines above a table counted | −22.1 (−27.1 to −18.1) | −24.0 (−29.5 to −19.2) | −20.4 (−24.9 to −16.5) |
 | DocTwill `load()`, F1, lines above a table counted | +1.9 (+1.0 to +3.1) | +1.9 (+0.7 to +3.5) | +1.9 (+0.9 to +3.0) |
 | DocTwill `ingest()`, F1, lines above a table counted | +0.2 (−0.9 to +1.5) | −0.1 (−1.6 to +1.6) | +0.4 (−0.7 to +1.7) |
-| DocTwill `ingest()`, arrows not counted, F1, lines above a table counted | −19.6 (−24.4 to −15.6) | −21.2 (−26.6 to −16.6) | −18.0 (−22.3 to −14.1) |
+| DocTwill `ingest()`, arrow signs not counted, F1, lines above a table counted | −19.6 (−24.4 to −15.6) | −21.2 (−26.6 to −16.6) | −18.0 (−22.3 to −14.1) |
 
 The best other reader is Docling: `load()` leads; `ingest()` is neither surely ahead nor surely behind. Docling's tables
 as data keep 99.1 %, too close to `load()` to call a difference (+0.5 points, −0.2 to +1.5); DocTwill's own tables as
-data keep 99.96 %. With the lines above a table counted, `load()` keeps 99.6 %, `ingest()` 97.7 % (75.5 % where arrows
-do not count) and Docling 97.6 %. All readers by recall: DocTwill `load()`, DocTwill `ingest()` = Docling, MarkItDown,
-Tika, Xberg; with empty cells filled: DocTwill `load()`, DocTwill `ingest()`, Docling, Xberg, Tika, MarkItDown. Xberg
-did not finish 11 of these files, MarkItDown 15 and Docling 17.
+data keep 99.96 %. With the lines above a table counted, `load()` keeps 99.6 %, `ingest()` 97.7 % (75.5 % where the
+arrow signs do not count) and Docling 97.6 %. All readers by recall: DocTwill `load()`, DocTwill `ingest()` = Docling,
+MarkItDown, Tika, Xberg; with empty cells filled: DocTwill `load()`, DocTwill `ingest()`, Docling, Xberg, Tika,
+MarkItDown. Xberg did not finish 11 of these files, MarkItDown 15 and Docling 17.
 
-| Structured tables | Recall | Precision | F1 | False pairs | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Structured tables | Recall ↑ | Precision ↑ | F1 ↑ | False pairs ↓ | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.96 %** | 99.95 % | **99.93 %** | 0.03 % | **100.0 %** | **100.0 %** |
 | Xberg | 0.1 % | 26.4 % | 0.1 % | 0.1 % | 0.0 % | 0.0 % |
@@ -698,48 +906,48 @@ tables: all in which our program found such a pair. Tables that lie wholly besid
 reader, since nobody sees them. Our program cannot read the XML of 2 more files; they are left out for every reader, and
 we do not know how many of them have such a pair.
 
-| Reader | Recall | Precision | F1 | 95 % interval of F1 | F1, second half | Across columns | Down rows | Both ways | False pairs |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | 95 % interval of F1 | F1 ↑, second half | Across columns ↑ | Down rows ↑ | Both ways ↑ | False pairs ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.99 %** | 99.98 % | **99.99 %** | 99.96 to 100.0 | **99.98 %** | **99.99 %** | **100.0 %** | **100.0 %** | 0.01 % |
 | DocTwill `ingest()` | 99.1 % | 99.8 % | 99.2 % | 98.4 to 99.7 | 98.8 % | 98.6 % | 99.98 % | **100.0 %** | 0.1 % |
-| DocTwill `ingest()`, arrows not counted | 89.6 % | 99.7 % | 90.8 % | 87.8 to 93.4 | 91.2 % | 85.4 % | 97.0 % | 94.7 % | 0.1 % |
+| DocTwill `ingest()`, arrow signs not counted | 89.6 % | 99.7 % | 90.8 % | 87.8 to 93.4 | 91.2 % | 85.4 % | 97.0 % | 94.7 % | 0.1 % |
 | Tika | 0.7 % | 83.3 % | 0.8 % | 0.1 to 1.8 | 0.01 % | 0.7 % | 0.5 % | 0.0 % | 0.03 % |
 | Xberg | 0.4 % | **100.0 %** | 0.5 % | 0.02 to 1.0 | 0.01 % | 0.3 % | 0.5 % | 0.0 % | **0.0 %** |
 | MarkItDown | 0.4 % | **100.0 %** | 0.5 % | 0.1 to 1.1 | 0.01 % | 0.3 % | 0.5 % | 0.0 % | **0.0 %** |
 | Docling † | 98.6 % | 99.98 % | 98.7 % | 97.6 to 99.6 | 99.4 % | 98.1 % | 98.7 % | **100.0 %** | 0.01 % |
 
-| Reader | Recall, empty cells filled | False pairs, empty cells filled | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Reader | Recall ↑, empty cells filled | False pairs ↓, empty cells filled | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.99 %** | **0.4 %** | **100.0 %** | **100.0 %** |
 | DocTwill `ingest()` | 99.1 % | 4.3 % | **100.0 %** | not counted |
-| DocTwill `ingest()`, arrows not counted | 89.8 % | 1.6 % | 74.0 % | not counted |
+| DocTwill `ingest()`, arrow signs not counted | 89.8 % | 1.6 % | 74.0 % | not counted |
 | Tika | 99.8 % | 6.4 % | 0.0 % | 0.0 % |
 | Xberg | 99.8 % | 6.4 % | 0.0 % | 0.0 % |
 | MarkItDown | 97.8 % | 6.4 % | 0.0 % | 0.0 % |
 | Docling † | 98.6 % | 6.0 % | **100.0 %** | **100.0 %** |
 
-| Minus the best other reader, points | All files | First half | Second half |
+| Minus the best other reader, points; above 0 is better for DocTwill | All files | First half | Second half |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()`, recall | +1.4 (+0.5 to +2.6) | +2.2 (+0.5 to +4.6) | +0.7 (+0.1 to +1.5) |
 | DocTwill `ingest()`, recall | +0.5 (−0.7 to +1.9) | +1.9 (+0.1 to +4.3) | −0.7 (−2.4 to +0.7) |
-| DocTwill `ingest()`, arrows not counted, recall | −9.0 (−12.4 to −6.0) | −8.5 (−13.2 to −4.1) | −9.4 (−13.3 to −6.0) |
+| DocTwill `ingest()`, arrow signs not counted, recall | −9.0 (−12.4 to −6.0) | −8.5 (−13.2 to −4.1) | −9.4 (−13.3 to −6.0) |
 | DocTwill `load()`, F1 | +1.3 (+0.4 to +2.4) | +2.0 (+0.4 to +4.3) | +0.6 (+0.1 to +1.4) |
 | DocTwill `ingest()`, F1 | +0.4 (−0.8 to +1.7) | +1.6 (−0.2 to +3.9) | −0.6 (−2.1 to +0.7) |
-| DocTwill `ingest()`, arrows not counted, F1 | −7.9 (−11.1 to −5.2) | −7.6 (−12.0 to −3.5) | −8.2 (−11.9 to −5.2) |
+| DocTwill `ingest()`, arrow signs not counted, F1 | −7.9 (−11.1 to −5.2) | −7.6 (−12.0 to −3.5) | −8.2 (−11.9 to −5.2) |
 | DocTwill `load()`, recall, lines above a table counted | +1.4 (+0.5 to +2.6) | +2.2 (+0.5 to +4.6) | +0.7 (+0.1 to +1.5) |
 | DocTwill `ingest()`, recall, lines above a table counted | +0.5 (−0.7 to +1.9) | +1.9 (+0.1 to +4.3) | −0.7 (−2.4 to +0.7) |
-| DocTwill `ingest()`, arrows not counted, recall, lines above a table counted | −8.8 (−12.2 to −5.9) | −8.1 (−12.6 to −3.9) | −9.4 (−13.3 to −6.0) |
+| DocTwill `ingest()`, arrow signs not counted, recall, lines above a table counted | −8.8 (−12.2 to −5.9) | −8.1 (−12.6 to −3.9) | −9.4 (−13.3 to −6.0) |
 | DocTwill `load()`, F1, lines above a table counted | +1.3 (+0.4 to +2.5) | +2.2 (+0.5 to +4.5) | +0.6 (+0.1 to +1.4) |
 | DocTwill `ingest()`, F1, lines above a table counted | +0.4 (−0.7 to +1.6) | +1.5 (−0.2 to +3.8) | −0.6 (−2.1 to +0.7) |
-| DocTwill `ingest()`, arrows not counted, F1, lines above a table counted | −7.8 (−11.0 to −5.1) | −7.3 (−11.5 to −3.3) | −8.2 (−11.9 to −5.1) |
+| DocTwill `ingest()`, arrow signs not counted, F1, lines above a table counted | −7.8 (−11.0 to −5.1) | −7.3 (−11.5 to −3.3) | −8.2 (−11.9 to −5.1) |
 
 The best other reader is Docling: `load()` leads; `ingest()` is neither surely ahead nor surely behind. With the lines
-above a table counted, `load()` keeps 99.99 %, `ingest()` 99.1 % (89.8 % where arrows do not count) and Docling 98.6 %.
-All readers by recall: DocTwill `load()`, DocTwill `ingest()`, Docling, Tika, Xberg = MarkItDown; with empty cells
-filled: DocTwill `load()`, Tika = Xberg, DocTwill `ingest()`, Docling, MarkItDown. MarkItDown did not finish 5 of these
-files and Docling 1.
+above a table counted, `load()` keeps 99.99 %, `ingest()` 99.1 % (89.8 % where the arrow signs do not count) and Docling
+98.6 %. All readers by recall: DocTwill `load()`, DocTwill `ingest()`, Docling, Tika, Xberg = MarkItDown; with empty
+cells filled: DocTwill `load()`, Tika = Xberg, DocTwill `ingest()`, Docling, MarkItDown. MarkItDown did not finish 5 of
+these files and Docling 1.
 
-| Structured tables | Recall | Precision | F1 | False pairs | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Structured tables | Recall ↑ | Precision ↑ | F1 ↑ | False pairs ↓ | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.99 %** | 99.98 % | **99.99 %** | 0.01 % | **100.0 %** | **100.0 %** |
 | Xberg | 0.4 % | **100.0 %** | 0.5 % | **0.0 %** | 0.0 % | 0.0 % |
@@ -750,48 +958,48 @@ worksheets: all in which our program found such a pair. In 123 of these files th
 so a reader passes there that only copies cells. Our program cannot read the XML of one more file; that one is left out
 for every reader, and we do not know whether it has such a pair.
 
-| Reader | Recall | Precision | F1 | 95 % interval of F1 | F1, second half | Across columns | Down rows | Both ways | False pairs |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | 95 % interval of F1 | F1 ↑, second half | Across columns ↑ | Down rows ↑ | Both ways ↑ | False pairs ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.0 %** | **99.95 %** | **99.2 %** | 98.2 to 99.89 | **99.3 %** | **98.6 %** | **100.0 %** | **99.8 %** | **0.02 %** |
 | DocTwill `ingest()` | 80.6 % | 98.1 % | 82.6 % | 78.5 to 86.0 | 82.8 % | 75.6 % | 95.8 % | 79.4 % | 0.8 % |
-| DocTwill `ingest()`, arrows not counted | 73.4 % | 98.0 % | 76.3 % | 71.4 to 80.4 | 76.3 % | 66.4 % | 92.0 % | 74.5 % | 0.8 % |
+| DocTwill `ingest()`, arrow signs not counted | 73.4 % | 98.0 % | 76.3 % | 71.4 to 80.4 | 76.3 % | 66.4 % | 92.0 % | 74.5 % | 0.8 % |
 | Tika | 2.0 % | 93.2 % | 2.3 % | 0.7 to 5.2 | 2.0 % | 2.2 % | 1.4 % | 0.9 % | 0.03 % |
 | Xberg | 1.9 % | 90.8 % | 2.1 % | 0.5 to 5.0 | 1.8 % | 2.0 % | 1.4 % | 0.9 % | **0.02 %** |
 | MarkItDown | 1.9 % | 77.6 % | 2.1 % | 0.5 to 5.0 | 1.8 % | 2.0 % | 1.4 % | 0.9 % | 0.05 % |
 | Docling † | 94.4 % | 99.8 % | 94.7 % | 92.4 to 96.5 | 94.8 % | 94.1 % | 97.9 % | 98.4 % | 0.1 % |
 
-| Reader | Recall, empty cells filled | False pairs, empty cells filled | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Reader | Recall ↑, empty cells filled | False pairs ↓, empty cells filled | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.0 %** | **0.04 %** | **100.0 %** | **100.0 %** |
 | DocTwill `ingest()` | 81.7 % | 3.8 % | **100.0 %** | not counted |
-| DocTwill `ingest()`, arrows not counted | 74.4 % | 2.5 % | 88.1 % | not counted |
+| DocTwill `ingest()`, arrow signs not counted | 74.4 % | 2.5 % | 88.1 % | not counted |
 | Tika | 95.7 % | 10.7 % | 0.0 % | 0.0 % |
 | Xberg | 97.2 % | 10.9 % | 0.0 % | 0.0 % |
 | MarkItDown | 88.0 % | 10.4 % | 0.0 % | 0.0 % |
 | Docling † | 94.5 % | 8.5 % | **100.0 %** | **100.0 %** |
 
-| Minus the best other reader, points | All files | First half | Second half |
+| Minus the best other reader, points; above 0 is better for DocTwill | All files | First half | Second half |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()`, recall | +4.6 (+2.2 to +7.1) | +4.7 (+2.2 to +7.3) | +4.5 (+2.0 to +7.2) |
 | DocTwill `ingest()`, recall | −13.8 (−18.2 to −10.0) | −13.8 (−18.2 to −9.9) | −13.8 (−18.7 to −9.7) |
-| DocTwill `ingest()`, arrows not counted, recall | −21.1 (−25.9 to −16.8) | −21.0 (−25.9 to −16.6) | −21.2 (−26.3 to −16.7) |
+| DocTwill `ingest()`, arrow signs not counted, recall | −21.1 (−25.9 to −16.8) | −21.0 (−25.9 to −16.6) | −21.2 (−26.3 to −16.7) |
 | DocTwill `load()`, F1 | +4.5 (+2.4 to +7.0) | +4.6 (+2.4 to +7.2) | +4.4 (+2.3 to +7.0) |
 | DocTwill `ingest()`, F1 | −12.0 (−16.4 to −8.3) | −12.0 (−16.4 to −8.2) | −12.0 (−16.7 to −8.0) |
-| DocTwill `ingest()`, arrows not counted, F1 | −18.4 (−23.2 to −14.3) | −18.3 (−23.1 to −14.1) | −18.5 (−23.5 to −14.1) |
+| DocTwill `ingest()`, arrow signs not counted, F1 | −18.4 (−23.2 to −14.3) | −18.3 (−23.1 to −14.1) | −18.5 (−23.5 to −14.1) |
 | DocTwill `load()`, recall, lines above a table counted | +2.5 (+0.3 to +4.9) | +2.5 (+0.3 to +4.9) | +2.5 (+0.3 to +5.0) |
 | DocTwill `ingest()`, recall, lines above a table counted | −9.6 (−13.9 to −6.0) | −9.6 (−13.9 to −6.0) | −9.7 (−14.5 to −5.8) |
-| DocTwill `ingest()`, arrows not counted, recall, lines above a table counted | −16.9 (−21.4 to −13.0) | −16.8 (−21.4 to −12.8) | −17.1 (−21.9 to −12.8) |
+| DocTwill `ingest()`, arrow signs not counted, recall, lines above a table counted | −16.9 (−21.4 to −13.0) | −16.8 (−21.4 to −12.8) | −17.1 (−21.9 to −12.8) |
 | DocTwill `load()`, F1, lines above a table counted | +2.7 (+0.8 to +4.9) | +2.6 (+0.6 to +4.9) | +2.7 (+0.8 to +5.1) |
 | DocTwill `ingest()`, F1, lines above a table counted | −9.4 (−13.4 to −5.9) | −9.3 (−13.3 to −5.8) | −9.5 (−13.9 to −5.7) |
-| DocTwill `ingest()`, arrows not counted, F1, lines above a table counted | −15.6 (−20.0 to −11.8) | −15.5 (−19.9 to −11.6) | −15.8 (−20.4 to −11.7) |
+| DocTwill `ingest()`, arrow signs not counted, F1, lines above a table counted | −15.6 (−20.0 to −11.8) | −15.5 (−19.9 to −11.6) | −15.8 (−20.4 to −11.7) |
 
 The best other reader is Docling: `load()` leads; `ingest()` is behind. With the lines above a table counted, `load()`
-keeps 99.0 %, `ingest()` 86.9 % (79.6 % where arrows do not count) and Docling 96.5 %. All readers by recall: DocTwill
-`load()`, Docling, DocTwill `ingest()`, Tika, Xberg = MarkItDown; with empty cells filled: DocTwill `load()`, Xberg,
-Tika, Docling, MarkItDown, DocTwill `ingest()`. Tika did not finish 1 of these files, Xberg 4, MarkItDown 109 and
+keeps 99.0 %, `ingest()` 86.9 % (79.6 % where the arrow signs do not count) and Docling 96.5 %. All readers by recall:
+DocTwill `load()`, Docling, DocTwill `ingest()`, Tika, Xberg = MarkItDown; with empty cells filled: DocTwill `load()`,
+Xberg, Tika, Docling, MarkItDown, DocTwill `ingest()`. Tika did not finish 1 of these files, Xberg 4, MarkItDown 109 and
 Docling 90.
 
-| Structured tables | Recall | Precision | F1 | False pairs | Made-up tables, merged cells right | Made-up tables, whole tables right |
+| Structured tables | Recall ↑ | Precision ↑ | F1 ↑ | False pairs ↓ | Made-up tables, merged cells right ↑ | Made-up tables, whole tables right ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.0 %** | **99.95 %** | **99.2 %** | **0.02 %** | **100.0 %** | **100.0 %** |
 | Xberg | 1.9 % | 92.2 % | 2.1 % | **0.02 %** | 0.0 % | 0.0 % |
@@ -801,48 +1009,48 @@ Docling 90.
 195,820 pairs in 12,030 worksheets: all in which our program found such a pair. In 10 of these files the covered cells
 hold the text as well, so a reader passes there that only copies cells.
 
-| Reader | Recall | Precision | F1 | 95 % interval of F1 | F1, second half | Across columns | Down rows | Both ways | False pairs |
+| Reader | Recall ↑ | Precision ↑ | F1 ↑ | 95 % interval of F1 | F1 ↑, second half | Across columns ↑ | Down rows ↑ | Both ways ↑ | False pairs ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.0 %** | **99.98 %** | **99.3 %** | 98.7 to 99.6 | **99.0 %** | **98.8 %** | **99.99 %** | **99.4 %** | **0.02 %** |
 | DocTwill `ingest()` | 74.7 % | 96.2 % | 78.0 % | 75.1 to 80.6 | 78.0 % | 68.1 % | 96.8 % | 76.9 % | 1.4 % |
-| DocTwill `ingest()`, arrows not counted | 65.6 % | 95.9 % | 70.1 % | 65.8 to 73.8 | 70.3 % | 53.8 % | 95.1 % | 72.9 % | 1.3 % |
+| DocTwill `ingest()`, arrow signs not counted | 65.6 % | 95.9 % | 70.1 % | 65.8 to 73.8 | 70.3 % | 53.8 % | 95.1 % | 72.9 % | 1.3 % |
 | Tika | 0.4 % | 79.0 % | 0.7 % | 0.4 to 1.0 | 0.8 % | 0.5 % | 0.5 % | 0.4 % | 0.1 % |
 | Xberg | 0.1 % | 52.1 % | 0.2 % | 0.1 to 0.3 | 0.2 % | 0.1 % | 0.3 % | 0.02 % | 0.04 % |
 | MarkItDown | 0.1 % | 33.9 % | 0.2 % | 0.1 to 0.3 | 0.2 % | 0.2 % | 0.2 % | 0.02 % | 0.2 % |
 | Docling † | 93.0 % | 99.8 % | 93.9 % | 92.5 to 95.0 | 93.8 % | 91.4 % | 97.2 % | 96.0 % | 0.1 % |
 
-| Reader | Recall, empty cells filled | False pairs, empty cells filled |
+| Reader | Recall ↑, empty cells filled | False pairs ↓, empty cells filled |
 | --- | ---: | ---: |
 | DocTwill `load()` | **99.0 %** | **0.1 %** |
 | DocTwill `ingest()` | 77.0 % | 5.0 % |
-| DocTwill `ingest()`, arrows not counted | 68.0 % | 4.1 % |
+| DocTwill `ingest()`, arrow signs not counted | 68.0 % | 4.1 % |
 | Tika | 91.5 % | 15.0 % |
 | Xberg | 92.7 % | 15.3 % |
 | MarkItDown | 79.5 % | 14.0 % |
 | Docling † | 93.0 % | 11.6 % |
 
-| Minus the best other reader, points | All files | First half | Second half |
+| Minus the best other reader, points; above 0 is better for DocTwill | All files | First half | Second half |
 | --- | ---: | ---: | ---: |
 | DocTwill `load()`, recall | +6.0 (+4.7 to +7.5) | +6.3 (+4.8 to +7.8) | +5.8 (+4.2 to +7.5) |
 | DocTwill `ingest()`, recall | −18.3 (−21.3 to −15.4) | −18.4 (−21.8 to −15.1) | −18.3 (−21.4 to −15.2) |
-| DocTwill `ingest()`, arrows not counted, recall | −27.4 (−32.0 to −23.4) | −27.7 (−32.5 to −23.3) | −27.2 (−31.8 to −22.8) |
+| DocTwill `ingest()`, arrow signs not counted, recall | −27.4 (−32.0 to −23.4) | −27.7 (−32.5 to −23.3) | −27.2 (−31.8 to −22.8) |
 | DocTwill `load()`, F1 | +5.4 (+4.2 to +6.8) | +5.6 (+4.3 to +7.0) | +5.2 (+3.7 to +6.9) |
 | DocTwill `ingest()`, F1 | −15.9 (−18.7 to −13.3) | −16.0 (−19.2 to −13.0) | −15.8 (−18.6 to −13.0) |
-| DocTwill `ingest()`, arrows not counted, F1 | −23.7 (−28.4 to −19.9) | −24.0 (−28.7 to −19.9) | −23.5 (−28.2 to −19.3) |
+| DocTwill `ingest()`, arrow signs not counted, F1 | −23.7 (−28.4 to −19.9) | −24.0 (−28.7 to −19.9) | −23.5 (−28.2 to −19.3) |
 | DocTwill `load()`, recall, lines above a table counted | +3.1 (+2.1 to +4.1) | +3.1 (+2.0 to +4.2) | +3.1 (+1.8 to +4.4) |
 | DocTwill `ingest()`, recall, lines above a table counted | −11.6 (−14.0 to −9.4) | −11.5 (−14.1 to −9.0) | −11.7 (−14.3 to −9.1) |
-| DocTwill `ingest()`, arrows not counted, recall, lines above a table counted | −20.7 (−25.5 to −16.8) | −20.8 (−25.6 to −16.7) | −20.5 (−25.3 to −16.4) |
+| DocTwill `ingest()`, arrow signs not counted, recall, lines above a table counted | −20.7 (−25.5 to −16.8) | −20.8 (−25.6 to −16.7) | −20.5 (−25.3 to −16.4) |
 | DocTwill `load()`, F1, lines above a table counted | +3.0 (+2.1 to +4.0) | +3.1 (+2.1 to +4.2) | +3.0 (+1.8 to +4.2) |
 | DocTwill `ingest()`, F1, lines above a table counted | −11.8 (−14.0 to −9.8) | −12.0 (−14.5 to −9.6) | −11.6 (−14.0 to −9.3) |
-| DocTwill `ingest()`, arrows not counted, F1, lines above a table counted | −19.2 (−23.8 to −15.6) | −19.5 (−24.1 to −15.7) | −18.9 (−23.6 to −15.0) |
+| DocTwill `ingest()`, arrow signs not counted, F1, lines above a table counted | −19.2 (−23.8 to −15.6) | −19.5 (−24.1 to −15.7) | −18.9 (−23.6 to −15.0) |
 
 The best other reader is Docling: `load()` leads; `ingest()` is behind. With the lines above a table counted, `load()`
-keeps 99.1 %, `ingest()` 84.4 % (with 7.5 % false pairs; 75.4 % where arrows do not count, with 7.4 % false pairs) and
-Docling 96.0 %. All readers by recall: DocTwill `load()`, Docling, DocTwill `ingest()`, Tika, Xberg = MarkItDown; with
-empty cells filled: DocTwill `load()`, Docling, Xberg, Tika, MarkItDown, DocTwill `ingest()`. Tika did not finish 1 of
-these files, Xberg 14, MarkItDown 233 and Docling 67.
+keeps 99.1 %, `ingest()` 84.4 % (with 7.5 % false pairs; 75.4 % where the arrow signs do not count, with 7.4 % false
+pairs) and Docling 96.0 %. All readers by recall: DocTwill `load()`, Docling, DocTwill `ingest()`, Tika, Xberg =
+MarkItDown; with empty cells filled: DocTwill `load()`, Docling, Xberg, Tika, MarkItDown, DocTwill `ingest()`. Tika did
+not finish 1 of these files, Xberg 14, MarkItDown 233 and Docling 67.
 
-| Structured tables | Recall | Precision | F1 | False pairs |
+| Structured tables | Recall ↑ | Precision ↑ | F1 ↑ | False pairs ↓ |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **99.0 %** | **99.98 %** | **99.3 %** | **0.02 %** |
 | Xberg | 0.1 % | 52.7 % | 0.2 % | 0.04 % |
@@ -853,7 +1061,7 @@ these files, Xberg 14, MarkItDown 233 and Docling 67.
 The readers that we ran on all five formats, that is, all but PyMuPDF4LLM. Accuracy is the mean of the five formats,
 each format once, all question sets together; time, memory and failures count the PDF and Office files together.
 
-| Reader | Recall of the right file | Accuracy, all files | Accuracy, right file | Time | Seconds | Median of a file, ms | Memory, MiB | Highest of 75,336 files, MiB |
+| Reader | Recall of the right file ↑ | Accuracy ↑, all files | Accuracy ↑, right file | Time ↓ | Seconds ↓ | Median ↓ of a file, ms | Memory ↓, MiB | Highest ↓ of 75,336 files, MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 96.6 % | 84.2 % | 86.3 % | **1.0×** | **939.6** | **4.6** | **148** | **947** |
 | DocTwill `ingest()` | 97.2 % | 87.2 % | 88.4 % | 1.9× | 1,761 | 7.3 | 200 | 1,985 |
@@ -870,7 +1078,7 @@ the same for each: `load()` 1,259 MiB (77,757 files), `ingest()` 4,054 MiB (77,7
 files), Tika's plain text 4,822 MiB (78,224 files), Xberg 5,234 MiB (77,429 files), MarkItDown 2,665 MiB (76,742 files),
 Docling 8,193 MiB (76,364 files).
 
-Memory by format, MiB: the median file / the highest of the files from which every reader got text (PDF 25,306, Word
+Memory ↓ by format, MiB: the median file / the highest of the files from which every reader got text (PDF 25,306, Word
 19,730, PowerPoint 9,114, Excel 14,543, Excel with macros 6,643).
 
 | Reader | PDF | Word | PowerPoint | Excel | Excel with macros |
@@ -883,7 +1091,7 @@ Memory by format, MiB: the median file / the highest of the files from which eve
 | MarkItDown | 274 / 2,665 | 224 / 1,299 | 540 / 1,952 | 270 / 2,019 | 269 / 1,391 |
 | Docling † | 2,615 / 5,915 | 952 / 2,440 | 1,188 / 2,857 | 944 / 2,959 | 989 / 3,033 |
 
-| Reader | Failed, of 81,852 | Failed, per 10,000 files | No visible word, of 77,207 | No visible word, per 10,000 files |
+| Reader | Failed ↓, of 81,852 | Failed ↓, per 10,000 files | No visible word ↓, of 77,207 | No visible word ↓, per 10,000 files |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **39** | **5** | **82** | **11** |
 | DocTwill `ingest()` | **39** | **5** | **82** | **11** |
@@ -929,7 +1137,7 @@ is text and counts above. That was decided after a first count, and it helps Doc
 a reader writes beside the pages may come from anywhere in the file. One row for each file, and the program that counts
 them: [benchmarks/metadata](../benchmarks/metadata).
 
-| Reader | All kinds | Addresses of links: PDF / Word / PowerPoint / Excel / Excel with macros | Names of pictures and other files inside: Word / PowerPoint / Excel / Excel with macros | Names of sheets: Excel / Excel with macros | Bookmarks: PDF | Names of form fields: PDF | Markup, share of the tokens |
+| Reader | All kinds ↑ | Addresses of links ↑: PDF / Word / PowerPoint / Excel / Excel with macros | Names of pictures and other files inside ↑: Word / PowerPoint / Excel / Excel with macros | Names of sheets ↑: Excel / Excel with macros | Bookmarks ↑: PDF | Names of form fields ↑: PDF | Markup, share of the tokens |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 45.0 % | 83.9 / 83.5 / 60.1 / 72.5 / 52.9 % | 0.0 / 0.0 / 0.0 / 0.0 % | 100.0 / 99.97 % | 14.5 % | 0.1 % | 29.0 % |
 | DocTwill `ingest()` | 42.2 % | 83.9 / 83.0 / 65.4 / 0.0 / 0.2 % | 0.0 / 0.0 / 0.0 / 0.0 % | 96.3 / 93.7 % | 14.3 % | 0.1 % | 11.2 % |
@@ -940,204 +1148,13 @@ them: [benchmarks/metadata](../benchmarks/metadata).
 | Docling † | 7.2 % | 26.7 / 67.4 / 58.2 / 2.2 / 3.3 % | 0.0 / 0.0 / 0.0 / 0.0 % | 0.3 / 2.3 % | 14.5 % | 0.1 % | 28.3 % |
 
 Markup is the part of a reader's text that is form: tags, bars and dashes of tables, marks of headings and lists, runs
-of blanks. It takes room in a model's context and is neither good nor bad by itself. Counted in tokens of o200k on 4,248
-public files drawn by lot and in characters on 12,435, the mean of the five formats. `load()` and Xberg have the highest
-share of tokens, 29.0 % each; `load()` writes tables with merged cells as HTML: 42.9 % in Excel and 51.4 % in Excel with
-macros; in characters it is Docling, with 43.0 %.
+of blanks. It takes room in a model's context and is neither good nor bad by itself, so it has no arrow. Counted in
+tokens of o200k on 4,248 public files drawn by lot and in characters on 12,435, the mean of the five formats. `load()`
+and Xberg have the highest share of tokens, 29.0 % each; `load()` writes tables with merged cells as HTML: 42.9 % in
+Excel and 51.4 % in Excel with macros; in characters it is Docling, with 43.0 %.
 
 PyMuPDF4LLM, which we ran on PDF only, gives 3.7 % of all kinds there, `load()` 54.2 %; 16.4 % of its tokens are markup,
 of `load()`'s 14.1 %.
-
-## Answers to questions
-
-One open model, Qwen3.8 Flash Next in NVIDIA's four-bit version on vLLM, answered questions from what a search found in
-one reader's text. The questions were written and checked by Claude agents, not by people. Three language models graded
-the answers, TypeSafe Jev 1.16, Gemini 4 Hydrogen and Qwen3.8 Flash Next with thinking; two of three decide ([rule
-22](../benchmarks/claims/CONDITIONS-040.md)). Each saw the question, the expected answer and the reply, but neither the
-reader nor the search; one of them, Qwen, had written the replies. What each of them says stands under [Each grader on
-its own](#each-grader-on-its-own).
-
-*Searching all files*: the search runs in all files at once. *Given the right file*: in the one file that holds the
-answer. The search is the same for every reader ([rule 21](../benchmarks/claims/CONDITIONS-040.md)), and the text of a
-reader goes into it and to the answering model exactly as the reader gives it ([rule
-26](../benchmarks/claims/CONDITIONS-040.md)): every passage of every request is one chunk of the reader's own text,
-letter for letter, and [a program](../benchmarks/questions/untouched.py) proves it before anything is graded. The search
-looks for passages by their meaning, with vectors of Microsoft's open encoder harrier-oss-v1-0.6b, and by their words,
-with BM25; it joins both lists by rank, and the open reranker Qwen3-Reranker-4B puts the first 30 passages in order. The
-answering model gets the passages in this order, each whole, until 8,000 characters are full, where the last one is cut:
-the same amount of text for every reader (over all files every reader fills them; given the right file, where a file may
-have less to give, 6,691 on average for `ingest()` and 5,659 to 6,369 for the others). What two passages share stands
-there twice; that takes most room from `ingest()`, because its passages share the most. With a fixed number of passages
-instead, `ingest()` would get less text than the others, because its passages are shorter. The 8,000 characters count
-all that a reader writes, also the blanks and dashes with which Docling draws its tables to an even width, the marks of
-HTML in the tables of `load()`, and the long addresses of pictures and links in Tika's Markdown and in the text of
-Xberg.
-
-With all files searched, the recall of the right file is 93.8 % (Docling) to 97.2 % (Tika): for so many questions of the
-five formats the model got text of the right file, so the two ways lie close together: 1.2 to 2.2 points in the mean of
-the five formats. In Word they are level: most readers even have a slightly higher accuracy with all files searched, and
-that is chance.
-
-A passage of `ingest()` is one of its search units: the search reads its text, the model gets the excerpt that goes with
-it. The text of `load()` and of the other readers is cut into windows of 256 words; search and model read the same
-window. So the column of `load()` compares text with text. The units of `ingest()` hold what the text of `load()` does
-not: formulas and macros in words, an overview of a workbook, speaker notes, and the headings and column names around a
-hit.
-
-No setting of the search was tried on the one set that was not known, and none was chosen by a score.
-
-5,993 questions were asked. 3,625 of them have their answer in a file of the five main formats (PDF, DOCX, PPTX, XLSX,
-and XLSM by its values, text, tables and charts) and make the main number. Every question counts once, and in the mean
-each format counts once. Questions on formulas and macros, on drawings, on other formats and on merged cells, and those
-whose answer is not in the file, stand in tables of their own. For the 95 % intervals the files were drawn again 2,000
-times.
-
-The questions of all six sets are public, with their answers and the list of their files, each with its address, the day
-we fetched it and its SHA-256: [benchmarks/questions](../benchmarks/questions). The files belong to their makers and are
-not copied there. What names a private person or holds a secret is left out there, and here too: the 250 files that the
-lists leave out are neither in the index nor in the questions, for any reader, and 50 more questions about private
-people or account numbers were not asked. 5,993 questions stay ([rule 21](../benchmarks/claims/CONDITIONS-040.md)).
-
-### The mean of the five formats
-
-**Ahead of DocTwill beyond the measuring error:** of `load()` Tika by 1.5 points (0.5 to 2.5) over all files.
-
-Accuracy with its 95 % interval, and precision and F1 of the answers:
-
-| Reader | Searching all files | Given the right file | Precision, all files | F1, all files | Precision, right file | F1, right file |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 84.2 % (82.7 % to 85.6 %) | 86.3 % (85.0 % to 87.6 %) | 94.2 % | 88.9 % | 93.9 % | 89.9 % |
-| DocTwill `ingest()` | 87.2 % (85.8 % to 88.5 %) | 88.4 % (87.2 % to 89.6 %) | 94.8 % | 90.9 % | 94.6 % | 91.4 % |
-| Tika | 85.7 % (84.3 % to 87.0 %) | 87.5 % (86.2 % to 88.7 %) | 93.7 % | 89.5 % | 93.7 % | 90.5 % |
-| Tika, plain text | 85.9 % (84.6 % to 87.3 %) | 86.7 % (85.5 % to 88.0 %) | 93.8 % | 89.7 % | 93.1 % | 89.8 % |
-| Xberg | 81.9 % (80.4 % to 83.4 %) | 83.5 % (82.0 % to 84.9 %) | 92.7 % | 87.0 % | 92.5 % | 87.7 % |
-| MarkItDown | 80.7 % (79.2 % to 82.3 %) | 82.9 % (81.3 % to 84.4 %) | 93.4 % | 86.6 % | 92.9 % | 87.6 % |
-| Docling † | 76.0 % (74.2 % to 77.5 %) | 77.3 % (75.7 % to 78.8 %) | 92.4 % | 83.4 % | 92.5 % | 84.2 % |
-
-The model gets 8,000 characters as the reader wrote them: of `load()`'s 12.9 % are marks of HTML, nearly all of tables,
-of Docling's 40.7 % are blanks and dashes that draw its tables. So their numbers may say less about how well they read
-than about the room that their tables take. That is likely, and not proved.
-
-What the 8,000 characters hold, searching all files, in shares of the characters, and the words of a request on average:
-
-| Reader | Runs of blanks and dashes | Marks of HTML | Addresses of links and pictures | Words in a request |
-| --- | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 1.1 % | 12.9 % | 0.6 % | 1,197 |
-| DocTwill `ingest()` | 0.6 % | 0.3 % | 0.5 % | 1,431 |
-| Tika | 1.2 % | 0.7 % | 1.9 % | 1,423 |
-| Tika, plain text | 3.9 % | 0.0 % | 0.0 % | 1,505 |
-| Xberg | 3.5 % | 0.1 % | 0.8 % | 1,271 |
-| MarkItDown | 3.0 % | 0.6 % | 0.6 % | 1,324 |
-| Docling † | 40.7 % | 0.8 % | 0.4 % | 824 |
-
-PyMuPDF4LLM, which we ran on PDF only, has no such mean; its shares stand under [PDF](#pdf).
-
-DocTwill minus each other reader, in points, paired by question, with the 95 % interval:
-
-| DocTwill minus | `ingest()`, all files | `load()`, all files | `ingest()`, right file | `load()`, right file |
-| --- | ---: | ---: | ---: | ---: |
-| Tika | +1.5 (+0.4 to +2.7) | −1.5 (−2.5 to −0.5) | +0.9 (−0.2 to +2.0) | −1.2 (−2.1 to −0.2) |
-| Tika, plain text | +1.3 (+0.2 to +2.4) | −1.8 (−2.8 to −0.7) | +1.7 (+0.6 to +2.7) | −0.4 (−1.3 to +0.6) |
-| Xberg | +5.3 (+4.1 to +6.6) | +2.3 (+1.2 to +3.4) | +4.9 (+3.7 to +6.2) | +2.8 (+1.8 to +3.9) |
-| MarkItDown | +6.5 (+5.2 to +7.8) | +3.4 (+2.2 to +4.6) | +5.5 (+4.3 to +6.8) | +3.4 (+2.3 to +4.5) |
-| Docling † | +11.3 (+9.9 to +12.7) | +8.2 (+6.9 to +9.5) | +11.1 (+9.8 to +12.5) | +9.0 (+7.8 to +10.3) |
-
-*Ahead* and *behind* mean: beyond the measuring error with each of the three graders, and ahead of Tika: of both its
-Markdown and its plain text. Searching all files, `ingest()` is ahead of Xberg, MarkItDown and Docling; against Tika the
-gap is not clear. Searching all files, `load()` is ahead of Xberg, MarkItDown and Docling and behind Tika. Given the
-right file, `ingest()` is ahead of Xberg, MarkItDown and Docling; against Tika the gap may be chance. Given the right
-file, `load()` is ahead of Xberg, MarkItDown and Docling; against Tika the gap is not clear.
-
-### Questions about merged cells
-
-**Ahead of DocTwill beyond the measuring error:** of `load()` Tika's plain text by 11.1 points (1.1 to 22.0) over all
-files.
-
-A block by itself, in no mean ([rule 4](../benchmarks/claims/CONDITIONS-040.md)): 90 questions on 49 files in which only
-the text of a merged cell tells one value from the others. Every question counts alike; the interval comes from 2,000
-draws of the files. With 6 to 24 questions to a format, one question moves a share by 4 to 17 points.
-
-Searching all files:
-
-| Reader | All 90 questions | Precision, all files | F1, all files | PDF, 24 | Word, 13 | PowerPoint, 6 | Excel, 23 | Excel with macros, 24 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 70.0 % (59.8 % to 80.2 %) | 91.3 % | 79.2 % | 83.3 % | 84.6 % | 100.0 % | 65.2 % | 45.8 % |
-| DocTwill `ingest()` | 80.0 % (70.2 % to 88.5 %) | 97.3 % | 87.8 % | 83.3 % | 84.6 % | 50.0 % | 91.3 % | 70.8 % |
-| Tika | 80.0 % (70.9 % to 88.3 %) | 84.7 % | 82.3 % | 79.2 % | 92.3 % | 83.3 % | 82.6 % | 70.8 % |
-| Tika, plain text | 81.1 % (71.9 % to 89.7 %) | 86.9 % | 83.9 % | 87.5 % | 76.9 % | 100.0 % | 82.6 % | 70.8 % |
-| Xberg | 64.4 % (52.4 % to 75.0 %) | 84.1 % | 73.0 % | 75.0 % | 84.6 % | 100.0 % | 65.2 % | 33.3 % |
-| MarkItDown | 71.1 % (59.5 % to 80.9 %) | 87.7 % | 78.5 % | 87.5 % | 76.9 % | 100.0 % | 69.6 % | 45.8 % |
-| Docling † | 58.9 % (47.1 % to 70.5 %) | 89.8 % | 71.1 % | 83.3 % | 69.2 % | 100.0 % | 56.5 % | 20.8 % |
-
-Given the right file:
-
-| Reader | All 90 questions | Precision, right file | F1, right file | PDF, 24 | Word, 13 | PowerPoint, 6 | Excel, 23 | Excel with macros, 24 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 73.3 % (63.4 % to 82.0 %) | 86.8 % | 79.5 % | 83.3 % | 84.6 % | 100.0 % | 65.2 % | 58.3 % |
-| DocTwill `ingest()` | 81.1 % (71.3 % to 89.9 %) | 97.3 % | 88.5 % | 87.5 % | 84.6 % | 50.0 % | 91.3 % | 70.8 % |
-| Tika | 80.0 % (71.3 % to 88.5 %) | 82.8 % | 81.4 % | 83.3 % | 84.6 % | 83.3 % | 82.6 % | 70.8 % |
-| Tika, plain text | 83.3 % (74.1 % to 91.7 %) | 88.2 % | 85.7 % | 91.7 % | 76.9 % | 100.0 % | 91.3 % | 66.7 % |
-| Xberg | 65.6 % (53.8 % to 76.4 %) | 84.3 % | 73.8 % | 75.0 % | 84.6 % | 100.0 % | 73.9 % | 29.2 % |
-| MarkItDown | 73.3 % (62.0 % to 83.3 %) | 86.8 % | 79.5 % | 87.5 % | 76.9 % | 100.0 % | 69.6 % | 54.2 % |
-| Docling † | 62.2 % (50.6 % to 73.0 %) | 90.3 % | 73.7 % | 87.5 % | 69.2 % | 100.0 % | 56.5 % | 29.2 % |
-
-PyMuPDF4LLM, which we ran on PDF only, answered 58.3 % of the 24 questions on PDF files right searching all files and
-58.3 % given the right file.
-
-*Ahead* and *behind* mean: beyond the measuring error with each of the three graders, and ahead of Tika: of both its
-Markdown and its plain text. Searching all files, `ingest()` is ahead of Docling; against Tika, Xberg and MarkItDown the
-gap is not clear. Searching all files, `load()` is behind Tika's plain text; against Xberg, MarkItDown and Docling the
-gap is not clear. Given the right file, `ingest()` is ahead of Docling; against Tika, Xberg and MarkItDown the gap is
-not clear. Given the right file, no gap of `load()` is a lead: against Tika, Xberg, MarkItDown and Docling the gap is
-not clear.
-
-### Questions without an answer in the file
-
-These 341 questions are not in the main number. For each reader: how often its answer rightly said that the file does
-not hold the answer, and in brackets how often it gave an answer all the same. A reader whose search found no passage
-for the question gets neither, so the two need not add up to 100 % ([CONDITIONS.md](../benchmarks/claims/CONDITIONS.md),
-21 December). PyMuPDF4LLM, which we ran on PDF only, is left out: most of these questions are about other formats.
-
-| Reader | Searching all files | Given the right file |
-| --- | ---: | ---: |
-| DocTwill `load()` | 97.1 % (2.9 %) | 97.1 % (2.1 %) |
-| DocTwill `ingest()` | 97.9 % (2.1 %) | 97.9 % (1.2 %) |
-| Tika | 97.9 % (2.1 %) | 97.1 % (2.1 %) |
-| Tika, plain text | 97.1 % (2.9 %) | 96.5 % (2.6 %) |
-| Xberg | 96.8 % (3.2 %) | 95.9 % (2.6 %) |
-| MarkItDown | 96.8 % (3.2 %) | 96.5 % (2.3 %) |
-| Docling † | 97.9 % (2.1 %) | 96.8 % (1.2 %) |
-
-### DOC, XLS and PPT
-
-**Ahead of DocTwill beyond the measuring error:** on XLS of `load()` Tika by 7.8 points (2.0 to 13.9) over all files.
-
-Not in the mean; 178 questions on DOC, 205 questions on XLS and 174 questions on PPT.
-
-| Reader | DOC, all files | DOC, right file | XLS, all files | XLS, right file | PPT, all files | PPT, right file |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 94.9 % | 93.8 % | 72.7 % | 81.0 % | 93.7 % | 92.0 % |
-| DocTwill `ingest()` | 95.5 % | 93.3 % | 84.4 % | 86.3 % | 97.1 % | 97.7 % |
-| Tika | 95.5 % | 92.7 % | 80.5 % | 85.4 % | 88.5 % | 89.7 % |
-| Tika, plain text | 96.1 % | 94.9 % | 79.5 % | 83.4 % | 93.7 % | 94.3 % |
-| Xberg | 91.0 % | 91.0 % | 74.6 % | 81.5 % | 90.8 % | 89.7 % |
-| MarkItDown | takes none | takes none | 74.6 % | 81.5 % | takes none | takes none |
-| Docling † | 86.5 % | 85.4 % | 61.0 % | 64.4 % | 89.1 % | 87.9 % |
-
-### Questions without text
-
-Given the right file, how many of all questions a reader had no text for: it gave no text for the question's file, so
-there was no passage to send. Questions on formats that a reader does not support are among them.
-
-| Reader | Questions without text |
-| --- | ---: |
-| DocTwill `load()` | 69 |
-| DocTwill `ingest()` | 67 |
-| Tika | 441 |
-| Tika, plain text | 447 |
-| Xberg | 454 |
-| MarkItDown | 975 |
-| Docling † | 845 |
 
 ## Formulas and macros of XLSM workbooks
 
@@ -1147,7 +1164,7 @@ with its extraction of macros switched on. Tika with macros on was asked 323 of 
 counted on these. Searching all files, the two rows with macros on were asked in a smaller index only, without the other
 new files, so they have no number here.
 
-| Reader | Searching all files | Given the right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file |
 | --- | ---: | ---: |
 | DocTwill `load()` | 16.6 % (12.5 % to 21.1 %) | 18.0 % (13.8 % to 22.4 %) |
 | DocTwill `ingest()` | 59.5 % (53.7 % to 65.1 %) | 62.0 % (56.3 % to 67.3 %) |
@@ -1159,7 +1176,7 @@ new files, so they have no number here.
 | MarkItDown | 12.4 % (8.8 % to 16.3 %) | 13.4 % (9.7 % to 17.5 %) |
 | Docling † | 14.2 % (10.1 % to 18.3 %) | 13.9 % (9.9 % to 18.0 %) |
 
-| `ingest()` minus | Searching all files | Given the right file |
+| `ingest()` minus, points; above 0 is better for DocTwill | Searching all files | Given the right file |
 | --- | ---: | ---: |
 | Tika | +39.7 (+33.3 to +45.9) | +42.3 (+35.7 to +48.2) |
 | Tika, plain text | +40.1 (+34.3 to +46.0) | +42.8 (+36.6 to +48.5) |
@@ -1188,7 +1205,7 @@ as raw text, so we say nothing of the kind about DXF.
 
 Public files. With text: the reader did not fail and gave at least 20 characters. Almost empty: it finished with less.
 
-| Reader | DWG, with text, of 4,473 | DWG, failed | DWG, almost empty | DXF, with text, of 4,796 | DXF, failed | DXF, almost empty |
+| Reader | DWG, with text ↑, of 4,473 | DWG, failed ↓ | DWG, almost empty ↓ | DXF, with text ↑, of 4,796 | DXF, failed ↓ | DXF, almost empty ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | **4,454** | 2 | 17 | **4,793** | 3 | 0 |
 | DocTwill `ingest()` | **4,454** | 2 | 17 | **4,793** | 3 | 0 |
@@ -1198,7 +1215,7 @@ Public files. With text: the reader did not fail and gave at least 20 characters
 | MarkItDown | 7 | 4,449 | 17 | 4,110 | 685 | 1 |
 | Docling † | 1 | 4,472 | 0 | 0 | 4,796 | 0 |
 
-Right answers, counted:
+Right answers ↑, counted:
 
 | Reader | DWG, all files, of 320 | DWG, right file, of 320 | DXF, all files, of 281 | DXF, right file, of 281 |
 | --- | ---: | ---: | ---: | ---: |
@@ -1213,7 +1230,7 @@ Right answers, counted:
 ## Other formats, benchmark files
 
 Many of these formats have few questions; a single question moves their share by several points. The readers that we ran
-on all of them; shares in %.
+on all of them; accuracy ↑ in %.
 
 | Format, scope | Counted | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, plain text | Xberg | MarkItDown | Docling † |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1259,7 +1276,7 @@ files. The first, and a few files of the second, were also used during developme
 sums of the words were known. A file counts as read when the reader finished it, also when it found no text in it, as in
 a scan without OCR; a time-out counts only when it came again on a second reading. The share of files read, by half:
 
-| Reader | Files read, first half | Files read, second half |
+| Reader | Files read ↑, first half | Files read ↑, second half |
 | --- | ---: | ---: |
 | DocTwill `load()` | 99.94 % | 99.96 % |
 | DocTwill `ingest()` | 99.94 % | 99.96 % |
@@ -1271,7 +1288,7 @@ a scan without OCR; a time-out counts only when it came again on a second readin
 
 Over all 104,049 files:
 
-| Reader | Files read | Not read | Time-outs | Refused | Not supported | Crashes, memory stops |
+| Reader | Files read ↑ | Not read ↓ | Time-outs ↓ | Refused ↓ | Not supported ↓ | Crashes, memory stops ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 104,000 | 49 | 1 | 41 | 7 | 0 |
 | DocTwill `ingest()` | 103,999 | 50 | 1 | 41 | 7 | 1 |
@@ -1304,6 +1321,8 @@ Overall, the benchmark's own score, is the mean of the eight categories, with th
 shown, and no claim rests on them. The benchmark scores the text of a page, which is what `load()` gives, so `ingest()`,
 which gives passages for search, was not run on it. DocTwill's score on this benchmark was also used during its
 development.
+
+olmOCR-bench ↑, in %, by category:
 
 | Reader | ArXiv (2,927 tests) | Old scans math (458 tests) | Tables (1,022 tests) | Old scans (526 tests) | Headers & footers (760 tests) | Multi column (884 tests) | Long tiny text (442 tests) | Base (1,394 tests) | Overall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1389,8 +1408,8 @@ is, whose text has at least one letter or digit:
 
 No reader took more than 300 seconds for one of these files.
 
-Their memory, MiB: the median file / the highest of the files from which every reader with a number got text (DOC 4,848,
-XLS 4,537, PPT 2,888, DWG 4,466, DXF 4,105). Too few: it read fewer than half of the files.
+Their memory ↓, MiB: the median file / the highest of the files from which every reader with a number got text (DOC
+4,848, XLS 4,537, PPT 2,888, DWG 4,466, DXF 4,105). Too few: it read fewer than half of the files.
 
 | Reader | DOC | XLS | PPT | DWG | DXF |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -1405,7 +1424,7 @@ XLS 4,537, PPT 2,888, DWG 4,466, DXF 4,105). Too few: it read fewer than half of
 The first document, for nearly every process the same PDF, from the start of the process to the end of the file, the
 median over the processes that read PDF:
 
-| Reader | First document, ms |
+| Reader | First document ↓, ms |
 | --- | ---: |
 | DocTwill `load()` | 68 |
 | DocTwill `ingest()` | 159 |
@@ -1433,7 +1452,7 @@ A lead is claimed only where two of three and each of the three alone show it be
 
 Accuracy in %: two of three / Jev / Hydrogen / Qwen. The mean of the five formats:
 
-| Reader | Searching all files | Given the right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file |
 | --- | ---: | ---: |
 | DocTwill `load()` | 84.2 / 82.7 / 84.2 / 83.6 | 86.3 / 84.8 / 86.4 / 85.7 |
 | DocTwill `ingest()` | 87.2 / 85.5 / 87.4 / 86.7 | 88.4 / 86.6 / 88.6 / 87.8 |
@@ -1443,7 +1462,7 @@ Accuracy in %: two of three / Jev / Hydrogen / Qwen. The mean of the five format
 | MarkItDown | 80.7 / 79.1 / 80.7 / 80.2 | 82.9 / 81.1 / 82.9 / 82.3 |
 | Docling † | 76.0 / 74.7 / 76.2 / 75.4 | 77.3 / 75.9 / 77.5 / 76.7 |
 
-By format, searching all files:
+Accuracy ↑ by format, searching all files:
 
 | Reader | PDF | Word | PowerPoint | Excel | Excel with macros |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -1455,7 +1474,7 @@ By format, searching all files:
 | MarkItDown | 77.6 / 76.3 / 77.6 / 77.7 | 94.9 / 93.9 / 94.9 / 94.3 | 90.6 / 89.6 / 90.8 / 90.0 | 77.1 / 74.1 / 77.0 / 76.0 | 63.5 / 61.5 / 63.3 / 63.0 |
 | Docling † | 73.5 / 72.5 / 73.7 / 73.1 | 90.4 / 89.5 / 90.4 / 89.6 | 86.3 / 85.5 / 86.9 / 85.8 | 66.9 / 64.3 / 66.9 / 65.9 | 62.7 / 61.5 / 62.9 / 62.7 |
 
-Given the right file:
+Accuracy ↑ by format, given the right file:
 
 | Reader | PDF | Word | PowerPoint | Excel | Excel with macros |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -1470,7 +1489,7 @@ Given the right file:
 PyMuPDF4LLM, which we ran on PDF only: 77.8 / 76.7 / 77.7 / 77.7 searching all files, 78.3 / 77.3 / 78.6 / 78.3 given
 the right file.
 
-The blocks beside the mean:
+The blocks beside the mean, accuracy ↑ in %, for DWG and DXF the number of right answers ↑:
 
 | Reader | Formulas and macros, all files | Formulas and macros, right file | Merged cells, all files | Merged cells, right file | DWG, answers counted, all files | DWG, answers counted, right file | DXF, answers counted, all files | DXF, answers counted, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1519,7 +1538,7 @@ value stands its 95 % interval.
 
 ### Accuracy by set
 
-**Searching all files**
+**Accuracy ↑, searching all files**
 
 | Reader | Set F, public files, fourth draw (unseen) | Set E, public files, third draw | Set D, public files, second draw | Set C, public files, first draw | Set A, benchmark files | Set B, newly collected documents |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1531,7 +1550,7 @@ value stands its 95 % interval.
 | MarkItDown | 79.3 % (75.5 % to 82.9 %) | 85.7 % (82.3 % to 89.1 %) | 81.8 % (77.8 % to 85.6 %) | 83.2 % (79.3 % to 87.0 %) | 72.7 % (67.6 % to 77.8 %) | 86.3 % (82.8 % to 89.4 %) |
 | Docling † | 77.0 % (73.1 % to 80.6 %) | 78.4 % (74.4 % to 82.2 %) | 76.2 % (71.9 % to 80.4 %) | 79.0 % (75.0 % to 82.8 %) | 73.7 % (67.8 % to 78.9 %) | 77.5 % (73.5 % to 81.4 %) |
 
-**Given the right file**
+**Accuracy ↑, given the right file**
 
 | Reader | Set F, public files, fourth draw (unseen) | Set E, public files, third draw | Set D, public files, second draw | Set C, public files, first draw | Set A, benchmark files | Set B, newly collected documents |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1552,7 +1571,7 @@ Tika in points, paired by question, with its 95 % interval; the verdicts of two 
 set has Tika's plain text in the place of its Markdown. Nothing is claimed for a single set ([rule
 22](../benchmarks/claims/CONDITIONS-040.md)).
 
-Searching all files:
+Accuracy ↑ searching all files; in the two last columns above 0 is better for DocTwill:
 
 | Set | Questions | DocTwill `load()` | DocTwill `ingest()` | Tika | `load()` minus Tika | `ingest()` minus Tika |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1569,7 +1588,7 @@ Searching all files:
 | Set B, newly collected documents | 532 | 87.9 % | 89.8 % | 87.7 % | +0.2 (−2.5 to +2.9) | +2.1 (−0.8 to +5.1) |
 | Set B, newly collected documents, Tika's plain text | 532 | 87.9 % | 89.8 % | 87.7 % | +0.1 (−2.5 to +3.0) | +2.1 (−1.0 to +5.4) |
 
-Given the right file:
+Accuracy ↑ given the right file; in the two last columns above 0 is better for DocTwill:
 
 | Set | Questions | DocTwill `load()` | DocTwill `ingest()` | Tika | `load()` minus Tika | `ingest()` minus Tika |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1588,7 +1607,7 @@ Given the right file:
 
 ### The five formats by set
 
-**PDF**, shares in %:
+**PDF**, accuracy ↑ in %:
 
 | Reader | Set F (unseen), all files | Set F (unseen), right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file | Set A, all files | Set A, right file | Set B, all files | Set B, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1604,7 +1623,7 @@ Given the right file:
 Behind the columns: set F 140 questions; set E 121 questions; set D 126 questions; set C 116 questions; set A 15 makers,
 186 questions; set B 114 questions.
 
-**Word**, shares in %:
+**Word**, accuracy ↑ in %:
 
 | Reader | Set F (unseen), all files | Set F (unseen), right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file | Set A, all files | Set A, right file | Set B, all files | Set B, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1619,7 +1638,7 @@ Behind the columns: set F 140 questions; set E 121 questions; set D 126 question
 Behind the columns: set F 129 questions; set E 126 questions; set D 129 questions; set C 108 questions; set A 7 makers,
 32 questions; set B 103 questions. In set A Word rests on 7 makers, too few for a claim by our rules.
 
-**PowerPoint**, shares in %:
+**PowerPoint**, accuracy ↑ in %:
 
 | Reader | Set F (unseen), all files | Set F (unseen), right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file | Set A, all files | Set A, right file | Set B, all files | Set B, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1634,7 +1653,7 @@ Behind the columns: set F 129 questions; set E 126 questions; set D 129 question
 Behind the columns: set F 145 questions; set E 119 questions; set D 142 questions; set C 124 questions; set A 4 makers,
 31 questions; set B 110 questions. In set A PowerPoint rests on 4 makers, too few for a claim by our rules.
 
-**Excel**, shares in %:
+**Excel**, accuracy ↑ in %:
 
 | Reader | Set F (unseen), all files | Set F (unseen), right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file | Set A, all files | Set A, right file | Set B, all files | Set B, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1649,7 +1668,7 @@ Behind the columns: set F 145 questions; set E 119 questions; set D 142 question
 Behind the columns: set F 139 questions; set E 125 questions; set D 134 questions; set C 138 questions; set A 64
 questions; set B 100 questions.
 
-**Excel with macros**, shares in %:
+**Excel with macros**, accuracy ↑ in %:
 
 | Reader | Set F (unseen), all files | Set F (unseen), right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file | Set A, all files | Set A, right file | Set B, all files | Set B, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1666,11 +1685,10 @@ C 54 makers, 128 questions; set A 42 makers, 220 questions; set B 37 makers, 105
 
 ### DOC, XLS, PPT and drawings by set
 
-One table for each format, not in the mean, counted by the questions, shares in %. A reader that reads fewer than half
-of a format's public files has no row: MarkItDown under DOC and PPT; Xberg, MarkItDown and Docling under DWG; Docling
-under DXF.
+One table for each format, not in the mean, counted by the questions. A reader that reads fewer than half of a format's
+public files has no row: MarkItDown under DOC and PPT; Xberg, MarkItDown and Docling under DWG; Docling under DXF.
 
-**DOC** (set F (unseen) 33 questions; set E 43 questions; set D 43 questions; set C 46 questions)
+**DOC**, accuracy ↑ in % (set F (unseen) 33 questions; set E 43 questions; set D 43 questions; set C 46 questions)
 
 | Reader | Set F, all files | Set F, right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1681,7 +1699,7 @@ under DXF.
 | Xberg | 81.8 | 81.8 | 86.0 | 88.4 | 97.7 | 95.3 | 97.8 | 95.7 |
 | Docling † | 78.8 | 78.8 | 93.0 | 90.7 | 69.8 | 69.8 | 97.8 | 95.7 |
 
-**XLS** (set F (unseen) 36 questions; set E 45 questions; set D 43 questions; set C 43 questions)
+**XLS**, accuracy ↑ in % (set F (unseen) 36 questions; set E 45 questions; set D 43 questions; set C 43 questions)
 
 | Reader | Set F, all files | Set F, right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1693,7 +1711,7 @@ under DXF.
 | MarkItDown | 77.8 | 86.1 | 77.8 | 84.4 | 86.0 | 86.0 | 83.7 | 83.7 |
 | Docling † | 55.6 | 58.3 | 57.8 | 57.8 | 65.1 | 65.1 | 72.1 | 72.1 |
 
-**PPT** (set F (unseen) 33 questions; set E 47 questions; set D 46 questions; set C 45 questions)
+**PPT**, accuracy ↑ in % (set F (unseen) 33 questions; set E 47 questions; set D 46 questions; set C 45 questions)
 
 | Reader | Set F, all files | Set F, right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1704,7 +1722,7 @@ under DXF.
 | Xberg | 90.9 | 93.9 | 87.2 | 85.1 | 91.3 | 89.1 | 97.8 | 95.6 |
 | Docling † | 87.9 | 87.9 | 93.6 | 93.6 | 82.6 | 78.3 | 95.6 | 95.6 |
 
-**DWG** (set F (unseen) 40 questions; set E 40 questions; set D 40 questions; set C 51 questions)
+**DWG**, accuracy ↑ in % (set F (unseen) 40 questions; set E 40 questions; set D 40 questions; set C 51 questions)
 
 | Reader | Set F, all files | Set F, right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1713,7 +1731,7 @@ under DXF.
 | Tika | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
 | Tika, plain text | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
 
-**DXF** (set F (unseen) 37 questions; set E 35 questions; set D 38 questions; set C 27 questions)
+**DXF**, accuracy ↑ in % (set F (unseen) 37 questions; set E 35 questions; set D 38 questions; set C 27 questions)
 
 | Reader | Set F, all files | Set F, right file | Set E, all files | Set E, right file | Set D, all files | Set D, right file | Set C, all files | Set C, right file |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1726,14 +1744,14 @@ under DXF.
 
 Benchmark files (set A), DWG and DXF together (5 makers, 154 questions):
 
-| Reader | Searching all files | Given the right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file |
 | --- | ---: | ---: |
-| DocTwill `load()` | 63.3 | 64.5 |
-| DocTwill `ingest()` | 61.1 | 62.1 |
-| Tika | 0.0 | 0.0 |
-| Tika, plain text | 0.0 | 0.0 |
-| Xberg | 4.0 | 8.0 |
-| MarkItDown | 8.0 | 8.0 |
+| DocTwill `load()` | 63.3 % | 64.5 % |
+| DocTwill `ingest()` | 61.1 % | 62.1 % |
+| Tika | 0.0 % | 0.0 % |
+| Tika, plain text | 0.0 % | 0.0 % |
+| Xberg | 4.0 % | 8.0 % |
+| MarkItDown | 8.0 % | 8.0 % |
 
 ### Formulas and macros by set
 
@@ -1743,7 +1761,7 @@ D Tika ran as installed and, given the right file, also with its extraction of m
 only. The second row of a set has Tika's plain text in the place of its Markdown. The last columns give the difference
 in points, with its 95 % interval.
 
-Given the right file:
+Accuracy ↑ given the right file; in the two last columns above 0 is better for DocTwill:
 
 | Set | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, macros on | `ingest()` minus Tika | `ingest()` minus Tika, macros on |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1754,7 +1772,7 @@ Given the right file:
 | Set D | 6.7 % | 61.8 % | 14.7 % | 67.7 % | +47.1 (+32.8 to +61.2) | −5.9 (−18.2 to +5.9) |
 | Set D, Tika's plain text | 6.7 % | 61.8 % | 15.1 % | 70.3 % | +46.8 (+33.0 to +60.6) | −8.5 (−19.2 to +2.0) |
 
-Searching all files:
+Accuracy ↑ searching all files; in the last column above 0 is better for DocTwill:
 
 | Set | DocTwill `load()` | DocTwill `ingest()` | Tika | `ingest()` minus Tika |
 | --- | ---: | ---: | ---: | ---: |
@@ -1771,7 +1789,7 @@ in set D.
 
 Set A, benchmark files, 41 makers, 118 questions:
 
-| Reader | Searching all files | Given the right file |
+| Reader | Accuracy ↑, all files | Accuracy ↑, right file |
 | --- | ---: | ---: |
 | DocTwill `load()` | 29.3 % | 32.9 % |
 | DocTwill `ingest()` | 54.8 % | 57.7 % |
@@ -1783,7 +1801,8 @@ Set A, benchmark files, 41 makers, 118 questions:
 
 ### Questions without an answer in the file, by set
 
-**Searching all files**
+**Searching all files**, how often the answer rightly said that the file does not hold it ↑, and in brackets how often
+it gave an answer all the same ↓:
 
 | Reader | Set F, public files, fourth draw (unseen), 66 questions | Set E, public files, third draw, 58 questions | Set D, public files, second draw, 44 questions | Set C, public files, first draw, 59 questions | Set A, benchmark files, 56 questions | Set B, newly collected documents, 58 questions |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1795,7 +1814,8 @@ Set A, benchmark files, 41 makers, 118 questions:
 | MarkItDown | 98.5 % (1.5 %) | 94.8 % (5.2 %) | 100.0 % (0.0 %) | 94.9 % (5.1 %) | 96.4 % (3.6 %) | 96.6 % (3.4 %) |
 | Docling † | 97.0 % (3.0 %) | 98.3 % (1.7 %) | 100.0 % (0.0 %) | 98.3 % (1.7 %) | 96.4 % (3.6 %) | 98.3 % (1.7 %) |
 
-**Given the right file**
+**Given the right file**, how often the answer rightly said that the file does not hold it ↑, and in brackets how often
+it gave an answer all the same ↓:
 
 | Reader | Set F, public files, fourth draw (unseen), 66 questions | Set E, public files, third draw, 58 questions | Set D, public files, second draw, 44 questions | Set C, public files, first draw, 59 questions | Set A, benchmark files, 56 questions | Set B, newly collected documents, 58 questions |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1808,6 +1828,8 @@ Set A, benchmark files, 41 makers, 118 questions:
 | Docling † | 98.5 % (1.5 %) | 100.0 % (0.0 %) | 100.0 % (0.0 %) | 98.3 % (1.7 %) | 91.1 % (1.8 %) | 93.1 % (1.7 %) |
 
 ### Questions without text, by set
+
+The number of questions for which a reader had no text ↓, given the right file:
 
 | Reader | Set F, public files, fourth draw | Set E, public files, third draw | Set D, public files, second draw | Set C, public files, first draw |
 | --- | ---: | ---: | ---: | ---: |
