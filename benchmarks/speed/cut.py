@@ -13,7 +13,10 @@ python cut.py tars    ~/blocks/BLOCK.tar: files/NAME, manifest.jsonl (file, form
 It first ran on 22 December 2026, for DocTwill 0.3.2. For the next release the files, the blocks, the warm-up lists and
 the order of the seven ways of reading are the same. New are the two ways of reading of the release before (BEFORE) and the
 order in which the blocks are handed out: after the 12 of the 2,000 files the longest first, by the time that each block
-took in the run before, so that the run ends earlier."""
+took in the run before, so that the run ends earlier.
+
+The second run, with Tika 4.3.0 on 24 December (rule 24 of ../claims/CONDITIONS-040.md), read the same blocks without the 218
+files that our lists leave out, each with load(), ingest() and Tika's two outputs in the order of second_order()."""
 
 import calendar
 import collections
@@ -64,6 +67,16 @@ def order(fmt, i):
         both = [w, BEFORE[w]] if w in BEFORE else [w]
         found += both[::-1] if (k + turn) % 2 else both
     return found
+
+
+def second_order(fmt, i):
+    """The second run: load(), ingest() and Tika as they followed each other in the i-th block of a format in the first.
+    Tika's Markdown and its plain text stand side by side, the Markdown in front in one block and behind in the next."""
+    turn, k = divmod(i, len([w for w in READERS if w not in NOT.get(fmt, ())]))
+    outputs = ("tika-text", "tika") if (k + turn) % 2 else ("tika", "tika-text")
+    return [
+        e for w in order(fmt, i) if w == "tika" or w in BEFORE for e in (outputs if w == "tika" else (w,))
+    ]
 
 
 def took(path):

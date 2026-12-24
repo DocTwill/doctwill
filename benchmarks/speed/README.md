@@ -1,7 +1,7 @@
 # Speed on every file
 
 This folder times DocTwill and five other readers on **every file of the 6,605-file benchmark corpus**, not on a
-sample. Every failure stays in the count. The other readers are Apache Tika 3.3.1, Xberg 1.5.5, Docling 2.159.0,
+sample. Every failure stays in the count. The other readers are Apache Tika 4.3.0, Xberg 1.5.5, Docling 2.159.0,
 MarkItDown 0.1.10 and PyMuPDF4LLM 2.2 (PDF only). Each engine gets the settings its makers recommend. Losses are
 reported next to wins. Run the same commands again to repeat the measurement.
 
@@ -65,7 +65,7 @@ The page that timed 100 files on 15 December 2026 is kept as a [record](../engin
 | Engine | Call | Settings and why |
 |---|---|---|
 | DocTwill | `Loader().load(path).content` | Native reader only. `ingest()` is timed as a separate line, `doctwill-ingest`, which gives every passage text. PDFs of two or more pages and larger Office files are read on up to four threads, the caller's among them and never more than the cores (`pdf_ahead.rs`, `threads.rs` and `digest.rs` in `crates/parsers/src`); every other file on one thread. |
-| Tika 3.3.1 | `AutoDetectParser`, `BodyContentHandler(-1)`, in one JVM through JPype | OCR off (`NO_OCR`, `skipOcr`). JVM defaults. The pinned jar runs on a complete Temurin 25.0.5.1 runtime, because the runtime that ships with jdk4py lacks `jdk.charsets` and cannot open Word files in Big5 and other extended character sets. Parsing runs on the calling thread; the JVM adds its own threads (garbage collector, compiler), as by default. |
+| Tika 4.3.0 | `AutoDetectParser`, made by `TikaLoader`, in one JVM through JPype ([tika4.py](../engines/tika4.py)). `tika` gives the default of Tika 4, Markdown (`ToMarkdownContentHandler`), `tika-text` the plain text (`BodyContentHandler`), each in a run of its own | OCR off (no text recognizer; the pages of a PDF give the text they hold), every other setting the default of the library. JVM defaults. Apache's program zip, pinned by its SHA-256, runs on a complete Temurin 25.0.5.1 runtime, because the runtime that ships with jdk4py lacks `jdk.charsets` and cannot open Word files in Big5 and other extended character sets. Parsing runs on the calling thread; the JVM adds its own threads (garbage collector, compiler), as by default. |
 | Xberg 1.5.5 | `extract(uri)`, Markdown output | OCR off, cache off. Default thread budget, `min(cores, 8)`. |
 | Docling 2.159.0 | `DocumentConverter.convert(path)`, `export_to_markdown()` | Standard PDF pipeline, Heron layout model, accurate TableFormer, OCR off. Threads = physical cores (4 on the AWS `m7i.2xlarge` machines, which have 4 physical cores / 8 SMT vCPUs; the Macs and the Grace machine have no SMT, matching Docling's recommendation and default of 4). Device: CPU or GPU, whichever `run.py device` found faster on 50 development PDFs. With `odfdo` for OpenDocument and LibreOffice on the PATH for DOC, PPT, PPS, XLS and RTF, both of which it needs and does not install. |
 | MarkItDown 0.1.10 | `MarkItDown(enable_plugins=False).convert_local(path)` | Local conversion, no plug-ins. The pinned `exiftool` beside it (`setup.sh`), with which it writes a picture's metadata. Threads as installed: MarkItDown starts its own pool of threads, which sets its affinity to all cores, so its wall time, processor time and threads are as installed. |
@@ -77,8 +77,8 @@ metadata alone, the fields that MarkItDown writes with exiftool, is `empty` too.
 give text with the same function (`has_text` in `worker.py`).
 
 `folder` also times each engine's own interface for many files once, over the whole corpus folder:
-`Loader.batch(folder, workers=4)` for DocTwill, `DocumentConverter.convert_all` for Docling, `extract_batch` for Xberg
-and `tika-app -t -i -o` for Tika. MarkItDown has no such interface; PyMuPDF4LLM 2.2 ships `convert_batch()` (`batch_converter.py`), which is not wired into `folder` here (PDF-only). Docling's `convert_all` stops
+`Loader.batch(folder, workers=4)` for DocTwill, `DocumentConverter.convert_all` for Docling and `extract_batch` for
+Xberg. That of Tika 4 has not been tried, so a folder run leaves Tika out. MarkItDown has no such interface; PyMuPDF4LLM 2.2 ships `convert_batch()` (`batch_converter.py`), which is not wired into `folder` here (PDF-only). Docling's `convert_all` stops
 the whole folder at the first file whose optional backend is missing or fails. So it is called once per file type,
 with one converter; a backend that fails then fails only the files of its own type, as it does when files are read
 one by one. Every worker has the programs that its formats need: `odfdo` and LibreOffice for Docling, `exiftool`
@@ -87,8 +87,10 @@ for MarkItDown, the full Java runtime for Tika (`setup.sh`).
 ## The run on all public files (23 December 2026)
 
 Time and memory of DocTwill 0.4.0 and the other readers on all 104,049 public files, by rule 13 of
-[CONDITIONS-040.md](../claims/CONDITIONS-040.md). `run.py` and `worker.py` are the files that measured. The rest of this
-page describes the older way: one process reads files of all formats after four made-up warm-up files. What is new here:
+[CONDITIONS-040.md](../claims/CONDITIONS-040.md). Tika was version 3.3.1 in this run; [the second
+run](#the-second-run-tika-430-24-december-2026) says how 4.3.0 took its place. `run.py` is the program that measured,
+and so is `worker.py`, but that it reads Tika with version 4 now. The rest of this page describes the older way: one
+process reads files of all formats after four made-up warm-up files. What is new here:
 
 - **Blocks.** [cut.py](cut.py) cut the files of each format, in the order of a hash, into blocks of about 250, 424 in
   all. One machine reads a block with every reader that takes the format, one after the other, each in a new process,
@@ -113,9 +115,9 @@ page describes the older way: one process reads files of all formats after four 
   larger Office files on up to 4 threads and every other file on one. Docling gets 4, which is its own default and, as
   one for each physical core, its own recommendation; it starts LibreOffice for DOC, PPT and XLS. Xberg takes up to 8.
   Tika parses on one thread, beside the threads of its Java runtime. MarkItDown and PyMuPDF4LLM run models in ONNX
-  Runtime, which by itself takes one thread for each physical core and model. On the 25,354 PDFs from which all got
-  text, this many of the 8 hardware threads were busy on average: `load()` 2.3, `ingest()` 2.1, Tika 1.6, Xberg 1.3,
-  MarkItDown 2.1, Docling 2.8, PyMuPDF4LLM 6.5.
+  Runtime, which by itself takes one thread for each physical core and model. On the 25,306 PDFs from which all got
+  text, this many of the 8 hardware threads were busy on average: `load()` 2.3, `ingest()` 2.1, Tika 1.9 for its
+  Markdown and 1.8 for its plain text (both in the second run), Xberg 1.3, MarkItDown 2.1, Docling 2.8, PyMuPDF4LLM 6.5.
 - **Numbers.** [evaluate.py](evaluate.py) compares two readers over the files from which both got text, and draws the
   blocks again 10,000 times for the interval that holds the middle 95 % of the ratios.
 
@@ -133,11 +135,44 @@ nobody can tell from the rows which files belong to the closed half. With numpy,
 and memory number of the results page from them; `--before` gives the numbers of 0.3.2 in the same run:
 
 ```sh
-python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/all-files-0.4.0 --out numbers.json
+python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/all-files-0.4.0 \
+   --tika benchmarks/speed/results/tika-4.3.0 --out numbers.json
 ```
+
+[results/tika-4.3.0](results/tika-4.3.0) holds the rows of the second run, which the next section describes; a file has
+the same block and number in both folders. Without `--tika` the command gives the numbers as they were with Tika 3.3.1.
 
 The rows of the run of 22 December 2026, for DocTwill 0.3.2, are in [results/all-files-0.3.2](results/all-files-0.3.2);
 `cut.py` takes from there how long each block took.
+
+## The second run: Tika 4.3.0 (24 December 2026)
+
+Tika 4.3.0 took the place of 3.3.1 by rule 24 of [CONDITIONS-040.md](../claims/CONDITIONS-040.md). We had published the
+run above with Tika 3.3.1, although 4.3.0 was out. So `load()`, `ingest()` and Tika 4.3.0 read every block again, one
+after the other, on 49 machines of the same type, with the same timer, limits, warm-up files and order; DocTwill came
+from the same package. Tika was read twice, for its default Markdown (`tika`) and for its plain text (`tika-text`), side
+by side, the one in front in one block and the other in the next.
+
+- **Files.** 103,831 of the 104,049. The others are 218 public files that our lists leave out because they hold private
+  data of people, have an address that names a person or holds a key, or are spam or copied books. This run did not read
+  them. The first one did, and its rows still hold them, but no time and no memory counts them any more, for any reader.
+- **Ratios** of Tika to DocTwill are counted within the second run. On the five formats Tika's Markdown took 3.22 (3.11
+  to 3.34) times as long as `load()` and 1.74 (1.69 to 1.80) times as long as `ingest()`; its plain text 2.86 (2.76 to
+  2.96) and 1.54 (1.50 to 1.59) times.
+- **Seconds side by side.** In a table of all readers the seconds of Tika stand on the scale of the first run: for each
+  block, times the seconds that `load()` took for it in the first run, over those that it took in the second. The factor
+  lies between 0.88 and 1.14 for nine blocks of ten. The sums as measured are `seconds_measured` in the output.
+- **The check.** On the same files of the five formats `load()` took 0.992 times as long as in the first run (0.982 to
+  1.002), and `ingest()` 0.995 times (0.985 to 1.005). On 7 of 22 lines of format and call the difference is larger than
+  chance between blocks gives: XLSX `load()` 0.977 and `ingest()` 0.977; DWG `load()` 1.039 and `ingest()` 1.042; DXF
+  `load()` 1.037 and `ingest()` 1.052; PPT `ingest()` 1.035. The cause is the speed of the machines and not the program:
+  both calls move together in a block (correlation 0.95), processor time moves as the time on the clock does (0.997),
+  every text is the same byte for byte, and the median of the memory differs by 7 MiB at most. Machines of one type
+  differ by about 5 %. The reader before, the zone, the age of a machine and the number of our machines at work explain
+  almost nothing, and why the blocks of one format move together is open. Between 22 and 23 December the same release
+  moved as much. The ratios are not touched, because one machine reads a block with every reader.
+- **Not given again.** Tika 4.3.0 got every file, as 0.4.0 did. The other readers were not given what they had not
+  finished in the reading of all files, so the numbers of files over 300 seconds are not comparable.
 
 ## Comparing engines
 
