@@ -15,6 +15,7 @@ import zipfile
 import doctwill
 import docx
 import pptx
+import pytest
 from PIL import Image
 
 
@@ -368,6 +369,83 @@ WFONT = [
     (0x02FB, pack("5h8B", -20, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0) + b"Arial".ljust(32, b"\0")),
     (0x012D, pack("H", 0)),
 ]
+
+
+def _costly_drawing(kind):
+    # Many nearly vertical edges are cheap to store and expensive to rasterize.
+    # The native text sits above the polygon and the white run is invisible.
+    points = pack("4h", 0, 80, 310, 150) * 6000
+    if kind == "emf":
+        shape = emr(86, pack("4iI", 0, 80, 319, 159, len(points) // 4) + points)
+        return emf(
+            font(1, 18),
+            run(16, 10, "Native label"),
+            ink(0xFFFFFF),
+            run(16, 40, "LEAK"),
+            emr(20, pack("I", 7)),
+            shape,
+        )
+    return wmf(
+        *WFONT,
+        wtext(16, 10, b"Native label"),
+        (0x0209, pack("I", 0xFFFFFF)),
+        wtext(16, 40, b"LEAK"),
+        (0x0104, pack("H", 7)),
+        (0x0324, pack("H", len(points) // 4) + points),
+    )
+
+
+@pytest.mark.parametrize("kind", ["emf", "wmf"])
+@pytest.mark.parametrize("ext", ["docx", "rtf", "pptx"])
+def test_ocr_keeps_native_words_if_a_metafile_exceeds_the_drawing_budget(kind, ext):
+    drawing = _costly_drawing(kind)
+    if ext == "rtf":
+        tag = r"\emfblip" if kind == "emf" else r"\wmetafile8"
+        data = (r"{\rtf1\ansi Before {\pict" + tag + " " + drawing.hex() + r"}\par After}").encode()
+    elif ext == "docx":
+        data = word((kind, drawing))
+    else:
+        from test_metafile_sight import deck
+
+        data = deck((kind, drawing))
+    name = "map." + ext
+    native = doctwill.load_bytes(name, data, max_pixels=500_000)
+    assert "Native label" in native.content and "LEAK" not in native.content
+    reader = Reader()
+    doc = doctwill.load_bytes(name, data, ocr=reader, max_pixels=500_000)
+    assert not reader.seen
+    assert "drawing work limit" in " ".join(doc.warnings)
+    assert doc.content.count("Native label") == 1 and "LEAK" not in doc.content
+    failed, records = doc.to_dict()["readings"]
+    assert failed["status"] == "failed" and "drawing work" in failed["reason"]
+    assert records["status"] == "read" and records["source"] == failed["source"]
+    assert records["provider"] == "file" and records["model"] == f"{kind.upper()} text records"
+
+
+def test_the_fallback_preserves_its_evidence_across_ingestion_and_chunk_conversion(tmp_path):
+    drawing = ("emf", _costly_drawing("emf"))
+    path = tmp_path / "labels.docx"
+    path.write_bytes(word(drawing, drawing))
+    reader = Reader()
+    (entry,) = doctwill.ingest(path, ocr=reader)
+    assert entry.status == "partial"
+    assert any("drawing work limit" in w for w in entry.warnings)
+    with pytest.warns(doctwill.IncompleteWarning):
+        converted = doctwill.convert(path, to="chunks", ocr=reader)
+    for chunks in (entry.chunks, converted):
+        text = "\n".join(c["text"] for c in chunks)
+        assert text.count("Native label") == 1 and "LEAK" not in text
+    assert not reader.seen
+
+
+def test_ocr_drawing_limit_does_not_reveal_a_cropped_metafile():
+    image = _costly_drawing("emf").hex()
+    data = (
+        r"{\rtf1\ansi Before {\pict\emfblip\piccropr600\picwgoal4000\pichgoal2000 " + image + "}}"
+    ).encode()
+    doc = doctwill.load_bytes("clipped.rtf", data, ocr=Reader(), max_pixels=500_000)
+    assert "drawing work limit" in " ".join(doc.warnings)
+    assert "Native label" not in doc.content and "LEAK" not in doc.content
 
 
 def silent(data, name="plan.docx"):

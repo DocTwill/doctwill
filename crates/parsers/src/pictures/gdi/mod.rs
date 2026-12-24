@@ -22,6 +22,10 @@ use tiny_skia::{
     Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Point, Rect, Stroke, Transform,
 };
 
+/// Internal limit on the work of rasterizing a metafile. Its text records
+/// can still be read without allocating or painting another canvas.
+pub(super) const DRAWING_WORK: &str = "metafile drawing work";
+
 fn short() -> Error {
     invalid("invalid or truncated metafile record")
 }
@@ -341,7 +345,7 @@ impl<'a> Drawing<'a> {
         self.budget = self
             .budget
             .checked_sub(amount)
-            .ok_or_else(|| invalid("metafile exceeds drawing work limit"))?;
+            .ok_or_else(|| Error::Limit(DRAWING_WORK, vector::budget(self.limits) as usize))?;
         Ok(())
     }
     fn geometry(&mut self, n: usize) -> Result<()> {
