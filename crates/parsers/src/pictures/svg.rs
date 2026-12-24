@@ -376,6 +376,10 @@ impl Fallback {
 }
 
 pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
+    // The fonts of the machine decide how a drawing looks and how large it is, and a browser gives none.
+    if cfg!(target_family = "wasm") {
+        return Err(unsupported("this build paints no drawings"));
+    }
     let codec = encoding_rs::Encoding::for_bom(bytes)
         .map(|(e, _)| e)
         .or_else(|| crate::markup::declared(bytes))

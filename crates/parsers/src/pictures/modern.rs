@@ -120,6 +120,36 @@ pub(super) fn jp2(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
     image.ok_or_else(|| invalid("bad pixel count"))
 }
 
+/// The decoder of AVIF is written in C for processors, so a browser has none.
+#[cfg(target_family = "wasm")]
+pub(super) fn avif(_: &[u8], _: &Limits) -> Result<Page> {
+    Err(doctwill_core::Error::Unsupported(
+        "this build has no decoder for AVIF pictures".into(),
+    ))
+}
+
+/// The size at which an AVIF picture is shown, as its file tells it.
+#[cfg(target_family = "wasm")]
+pub(crate) fn avif_size(bytes: &[u8], limits: &Limits) -> Result<(u32, u32)> {
+    use heic_rs::{Rotation::*, Transform::*};
+    let (_, ops, _) = super::container::avif(bytes, limits)?;
+    let (mut width, mut height) = super::container::avif_size(bytes, limits)?;
+    for op in ops {
+        (width, height) = match op {
+            Rotate(Ccw90 | Ccw270) => (height, width),
+            Crop(area) => {
+                let area = heic_rs::transform::crop_rect(width, height, area);
+                let (_, _, width, height) = area.map_err(invalid)?;
+                (width, height)
+            }
+            Rotate(_) | Mirror(_) => (width, height),
+        };
+    }
+    check(limits, width, height)?;
+    Ok((width, height))
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn avif(bytes: &[u8], limits: &Limits) -> Result<Page> {
     let (bytes, ops, premultiplied) = super::container::avif(bytes, limits)?;
     use avif_decode::Image::*;

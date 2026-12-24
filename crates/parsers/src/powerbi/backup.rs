@@ -120,7 +120,7 @@ fn header(bytes: &[u8], limits: &mut Limits) -> Result<(usize, Range<usize>, boo
 
 pub(super) struct Directory {
     pub(super) rows_supported: bool,
-    file: std::fs::File,
+    file: Spool,
     paths: BTreeMap<String, Option<Range<usize>>>,
 }
 
@@ -129,7 +129,7 @@ pub(super) fn catalogue(package: &mut Package<'_>) -> Result<(Vec<u8>, Directory
     use std::io::Write;
     let mut backup = Directory {
         rows_supported: false,
-        file: tempfile::tempfile()?,
+        file: spool()?,
         paths: BTreeMap::new(),
     };
     let total = stream(package, limits.max_archive_bytes, |_, chunk| {
@@ -247,7 +247,7 @@ mod tests {
         );
         let mut plan = storage::Plan::new(Directory {
             rows_supported: true,
-            file: tempfile::tempfile().unwrap(),
+            file: spool().unwrap(),
             paths: BTreeMap::new(),
         });
         plan.table(1, "A");

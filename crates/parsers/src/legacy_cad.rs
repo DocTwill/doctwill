@@ -2,6 +2,7 @@
 //! are usable for inspection, but handles in this intermediate DXF are local.
 mod records;
 
+use crate::programs::ChildExt;
 use doctwill_core::{Error, Result, invalid};
 use std::{
     fmt::Write,
@@ -11,7 +12,6 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use wait_timeout::ChildExt;
 
 const CONVERTER: &str = "DOCTWILL_DWG2DXF";
 

@@ -8,10 +8,7 @@ use super::{
     *,
 };
 use doctwill_core::TableCell;
-use std::{
-    fs::File,
-    io::{BufWriter, Read, Seek, SeekFrom, Write},
-};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
 const VERSION: &str = "Stored Power BI rows were omitted because the backup does not declare BackupRestoreSyncVersion 140.";
 const PERMISSIONS: &str = "The model has row or object permissions. Stored rows are read as saved, without applying those permissions.";
@@ -28,7 +25,7 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn read(&mut self, file: &mut File, mut dst: &mut [u8]) -> Result<()> {
+    fn read(&mut self, file: &mut Spool, mut dst: &mut [u8]) -> Result<()> {
         while !dst.is_empty() {
             if self.pos == self.buffer.len() {
                 if self.at >= self.end {
@@ -49,7 +46,7 @@ impl Cursor {
         Ok(())
     }
 
-    fn next(&mut self, file: &mut File) -> Result<Option<String>> {
+    fn next(&mut self, file: &mut Spool) -> Result<Option<String>> {
         if self.count == 0 {
             let mut header = [0; 8];
             self.read(file, &mut header)?;
@@ -68,7 +65,7 @@ fn write_column(
     files: &mut backup::Directory,
     col: &Column,
     map: Map,
-    writer: &mut BufWriter<File>,
+    writer: &mut BufWriter<Spool>,
     budget: &mut usize,
 ) -> Result<Values> {
     let stored = col.stored.as_ref().ok_or_else(bad)?;
@@ -150,7 +147,7 @@ fn choice(plan: &Plan, wanted: Option<&str>) -> String {
 
 /// Stored rows, with the header first and nulls represented explicitly.
 pub struct ModelRows {
-    file: File,
+    file: Spool,
     columns: Vec<Cursor>,
     header: bool,
     remaining: usize,
@@ -166,7 +163,7 @@ impl ModelRows {
         limits: Limits,
         budget: &mut usize,
     ) -> Result<Self> {
-        let mut writer = BufWriter::new(tempfile::tempfile()?);
+        let mut writer = BufWriter::new(spool()?);
         let mut columns = Vec::new();
         let mut warnings = Vec::new();
         for col in &table.columns {

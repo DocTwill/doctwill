@@ -1,0 +1,18 @@
+[package]
+name = "doctwill-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The DocTwill document reader for a web page, as WebAssembly"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+doctwill.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lib]
+name = "doctwill_web"
+crate-type = ["cdylib", "rlib"]

@@ -59,6 +59,23 @@ fn process(
     }
     session.met.extend(key.clone());
     let index = out.doc.readings.len();
+    // Where nobody asks for the pixels, the size that the file tells is enough.
+    #[cfg(target_family = "wasm")]
+    if !session.media() && pictures::identify(bytes) == Some(Format::Avif) {
+        let (width, height) = match pictures::avif_size(bytes, &out.limits) {
+            Err(error) if !standalone => return refused(out, session, &source, error),
+            size => size?,
+        };
+        let mut place = Place::picture(source);
+        if standalone {
+            place.object = "file";
+            out.field("width", width);
+            out.field("height", height);
+        }
+        let mut page = Page::new(DynamicImage::default(), Orientation::NoTransforms);
+        page.stored = (width, height);
+        return present(out, session, page, place);
+    }
     let pages = match pictures::decode(bytes, &out.limits) {
         Err(error) if !standalone => return refused(out, session, &source, error),
         pages => pages?,

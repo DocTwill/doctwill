@@ -162,6 +162,10 @@ fn render_at(
     dpi: u32,
     pixels: u64,
 ) -> Result<(image::RgbImage, usize, usize)> {
+    // Only OCR and the export of pictures paint a page, and a browser has neither.
+    if cfg!(target_family = "wasm") {
+        return Err(Error::Unsupported("this build paints no pages".into()));
+    }
     let mut options = RenderOptions::default().as_raw();
     options.dpi = dpi;
     if pixels == 0 {
