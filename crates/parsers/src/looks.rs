@@ -2595,6 +2595,13 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !((digits > 4 || year) && dated(words))
 }
 
+/// A short page number alone, without a title or automatic numbering.
+/// Keep four-digit lines, since a year often names a section.
+pub(crate) fn page_number(text: &str) -> bool {
+    let number = text.trim();
+    (1..=3).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Whether a line ends with the number of a page behind a gap, as the entries of a table of contents.
 pub(crate) fn paged(text: &str) -> bool {
     let words = text.trim_end_matches(|c: char| c.is_ascii_digit() || "ivxlc".contains(c));

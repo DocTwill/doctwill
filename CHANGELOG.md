@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Word keeps page numbers out of the outline, marks missing page fields in numbered labels and opens Word 2003 XML text frames. Office omits short image-search placeholders while retaining descriptive captions. [#172](https://github.com/DocTwill/doctwill/issues/172)
 - PDF row labels printed between two columns of figures keep their values even when a title and paragraphs precede the table. [#161](https://github.com/DocTwill/doctwill/issues/161)
 - PDF tables whose columns are printed in alternating passes now keep each aligned record in one row. [#121](https://github.com/DocTwill/doctwill/issues/121)
 - When several letters share an opening paragraph, the PDF reader keeps it in each letter if it follows the spacing, type and margins of the individual text. [#183](https://github.com/DocTwill/doctwill/issues/183)
