@@ -550,5 +550,10 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       hold its share down. Where a number changes, the results page gives it before and after.
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
+    - **What came of the merged cells.** *Entered at 12:37, after the count.* Far more of them did not come: Tika 4.3.0
+      keeps no more merged cells than 3.3.1. Of the pairs of rule 15 its XHTML keeps 0.0 % in PDF, 0.6 in DOCX, 0.7 in
+      PPTX, 2.0 in XLSX and 0.4 in XLSM, and its Markdown the same, but for 0.3 in XLSM. We looked for the reason: in
+      1,200 files with merged cells (400 each of DOCX, PPTX and XLSX) the XHTML has not one `colspan` or `rowspan`, so
+      nothing says which cells a merged one covers. What came of the right answers is entered when they are graded.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
       sets the first and the second search side by side.
