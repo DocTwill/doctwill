@@ -1,5 +1,6 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
+mod hosted;
 mod json_size;
 mod loaded;
 mod memory;
@@ -847,6 +848,8 @@ impl PyLoader {
                     languages,
                     timeout: Duration::from_secs(timeout),
                 }));
+            } else if let Some(agent) = hosted::direct(py, &reader) {
+                loader.services.ocr = Some(agent);
             } else if !reader.is_none(py) {
                 loader.services.ocr = Some(Arc::new(Agent::new(py, reader)));
             }
@@ -1529,6 +1532,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(archive, m)?)?;
     m.add_function(wrap_pyfunction!(guess_encoding, m)?)?;
     m.add_function(wrap_pyfunction!(_before_ocr, m)?)?;
+    m.add_class::<hosted::Hosted>()?;
+    m.add_function(wrap_pyfunction!(hosted::_ocr_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(hosted::_ocr_instead, m)?)?;
+    m.add_function(wrap_pyfunction!(hosted::_ocr_providers, m)?)?;
+    m.add_function(wrap_pyfunction!(hosted::_ocr_address, m)?)?;
+    m.add_function(wrap_pyfunction!(hosted::_ocr_is_near, m)?)?;
     m.add_function(wrap_pyfunction!(_formula_text, m)?)?;
     m.add_function(wrap_pyfunction!(_value_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;

@@ -1,6 +1,5 @@
 """The one OCR setting: every form of ocr= and its errors, without any network."""
 
-import importlib.util
 import io
 import os
 
@@ -123,12 +122,12 @@ def test_wrong_settings_say_what_to_do(no_keys, monkeypatch):
         doctwill.OCR("tesseract", model="best")
     with pytest.raises(OCRSettingError, match="ocr must be True, a provider"):
         doctwill.Loader(ocr=42)
-    real = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util, "find_spec", lambda name, *a: None if name == "langchain_openai" else real(name, *a)
-    )
-    with pytest.raises(OCRSettingError, match=r"pip install 'doctwill\[openai\]'"):
-        doctwill.OCR("openai", api_key="k")
+    # Only the token of Google needs a package of its own.
+    monkeypatch.setattr(setting, "_installed", lambda modules: False)
+    with pytest.raises(OCRSettingError, match=r"pip install 'doctwill\[vertex-gemini\]'"):
+        doctwill.OCR("vertex-gemini", project="p")
+    assert doctwill.OCR("vertex-gemini", project="p", api_key="a-token").agent().provider == "vertex_gemini"
+    assert doctwill.OCR("openai", api_key="k").agent().provider == "openai"
 
 
 def test_secrets_stay_out_of_the_setting_text(extras):

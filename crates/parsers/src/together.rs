@@ -13,6 +13,7 @@ use doctwill_core::{Builder, Error, Result, callback, cancel, invalid};
 use std::{
     collections::{HashMap, HashSet},
     io::ErrorKind,
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{RecvTimeoutError, channel},
@@ -109,6 +110,9 @@ impl Given {
 /// The pictures of a file that is gone through only for them.
 #[derive(Default)]
 pub(crate) struct Gathered {
+    /// The path of the file, and whether pictures of it were asked for before.
+    file: String,
+    again: bool,
     waiting: Vec<Waiting>,
     /// The bytes that wait.
     held: usize,
@@ -181,7 +185,7 @@ impl Gathered {
             }
         });
         again.retain(|w| !w.picture.is_empty());
-        let replies = ask(&again, recognizer)?;
+        let replies = self.ask(&again, recognizer)?;
         for (Waiting { id, .. }, reply) in again.into_iter().zip(replies) {
             self.given.seconds.insert(id, reply);
         }
@@ -192,10 +196,24 @@ impl Gathered {
         self.given.answers.values().any(|r| r.answer.is_ok())
     }
 
+    fn ask(&mut self, waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pictures: Vec<PictureRequest> = (waiting.iter())
+            .map(|w| PictureRequest {
+                picture: &w.picture,
+                neighbors: &w.neighbors,
+            })
+            .collect();
+        let again = std::mem::replace(&mut self.again, true);
+        ask(&pictures, recognizer, &self.file, again)
+    }
+
     fn send(&mut self, recognizer: &dyn Recognizer) -> Result<()> {
         self.held = 0;
         let waiting = std::mem::take(&mut self.waiting);
-        let replies = ask(&waiting, recognizer)?;
+        let replies = self.ask(&waiting, recognizer)?;
         let sentence = replies.iter().find_map(|reply| match &reply.answer {
             Err(Error::Option(sentence)) => Some(sentence.clone()),
             _ => None,
@@ -213,17 +231,14 @@ impl Gathered {
 }
 
 /// One reply for each picture. An end of the read by the caller ends this, too.
-fn ask(waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
-    if waiting.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pictures: Vec<PictureRequest> = (waiting.iter())
-        .map(|w| PictureRequest {
-            picture: &w.picture,
-            neighbors: &w.neighbors,
-        })
-        .collect();
-    let answers = callback(|| recognizer.recognize_many(&pictures));
+fn ask(
+    pictures: &[PictureRequest],
+    recognizer: &dyn Recognizer,
+    file: &str,
+    again: bool,
+) -> Result<Vec<Reply>> {
+    callback(|| recognizer.before_sending(file, pictures, again))?;
+    let answers = callback(|| recognizer.recognize_many(pictures));
     let sentence = answers.iter().flatten().find_map(|answer| match answer {
         Err(Error::Option(sentence)) => Some(sentence.clone()),
         _ => None,
@@ -243,7 +258,7 @@ fn ask(waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
             Ok(Given::asked(Err(invalid(reason))))
         }
     };
-    waiting.iter().map(reply).collect()
+    pictures.iter().map(reply).collect()
 }
 
 impl Session<'_> {
@@ -284,6 +299,7 @@ impl Services {
         &'a self,
         out: &mut Builder,
         bytes: Bytes,
+        path: &Path,
         session: impl for<'s> Fn(&'s Services) -> Session<'s>,
     ) -> Result<Session<'a>> {
         let several = |r: &std::sync::Arc<dyn Recognizer>| callback(|| r.at_once()) > 1;
@@ -292,6 +308,9 @@ impl Services {
             let sought = self.readings.is_some() && self.ocr.is_none();
             let blank = sought.then(|| out.blank());
             let mut read = session(self);
+            if self.ocr.is_some() {
+                read.path = path.to_owned();
+            }
             let result = crate::parse(out, bytes.clone(), &mut read);
             if let Some(blank) = blank.filter(|_| read.only_told() && read.stats.supplied == 0) {
                 *out = blank;
@@ -304,7 +323,10 @@ impl Services {
         };
         let blank = out.blank();
         let gather = |out: &mut Builder, session: &mut Session| {
-            session.gathered = Some(Gathered::default());
+            session.gathered = Some(Gathered {
+                file: path.to_string_lossy().into_owned(),
+                ..Gathered::default()
+            });
             crate::parse(out, bytes.clone(), session)?;
             Ok::<_, Error>(session.gathered.take().unwrap_or_default())
         };

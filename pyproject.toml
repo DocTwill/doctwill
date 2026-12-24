@@ -46,10 +46,11 @@ line-length = 110
 target-version = "py310"
 
 [project.optional-dependencies]
-openai = ["langchain-openai>=1,<2"]
-gemini = ["langchain-google-genai>=4,<5"]
-anthropic = ["langchain-anthropic>=1,<2"]
-vertex-gemini = ["langchain-google-genai>=4,<5", "google-auth>=2"]
-vertex-anthropic = ["langchain-anthropic>=1.7,<2", "anthropic[vertex]>=0.80,<3"]
-# Empty: the readers it used to add are part of doctwill. Kept so that old install lines work.
+# For the token of Google, which Python fetches. The requests themselves are part of doctwill.
+vertex-gemini = ["google-auth[requests]>=2"]
+vertex-anthropic = ["google-auth[requests]>=2"]
+# Empty: what they used to add is part of doctwill. Kept so that old install lines work.
+openai = []
+gemini = []
+anthropic = []
 utilities = []
