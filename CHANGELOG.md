@@ -2,9 +2,79 @@
 
 ## 0.5.0 (25 December 2026)
 
-- Legacy Excel (`.xls`) workbooks give their visible formulas in JSON and XML and explain calculations in cited passages and `--explain`. Warnings name missing results and count formulas that could not be decoded. [#323](https://github.com/DocTwill/doctwill/issues/323)
-- A macro summary tells how many additional cells it writes or how many further instructions it contains. The count follows the macro into callers and the workbook overview. [#322](https://github.com/DocTwill/doctwill/issues/322)
-- `doctwill FILE --explain` and `convert(FILE, to="explain")` give a short reading with citations. Counts on standard error or in a Python warning tell you when an output omits formulas, macros, queries or measures. [#311](https://github.com/DocTwill/doctwill/issues/311)
+New is a short reading of one file for one reader: `doctwill plant.xlsm --explain` gives each passage once, with its place in front, and the formulas and macros of a workbook in words. Every other output says how many formulas and macros it leaves out. Old Excel workbooks (`.xls`) give their formulas now, and the metadata lists links, bookmarks, form fields and the names of pictures. The text of `load()` hardly moves: of 52,303 public Word, PowerPoint and Excel files 35 have another one, and none of them lost a word. **Passages and search units of workbooks change in most files, so please rebuild an index that holds workbooks.**
+
+### What you have to do
+
+- **Rebuild your index** if it holds workbooks. On public files the passages or search units change in three of four Excel files with macros, in one of four without, and in old `.xls` files with formulas; in Word, PowerPoint and PDF files in 3 of 100 or fewer.
+- **`load()`, `load_bytes()` and `convert()` give a `DocumentWarning` for a workbook whose formulas or macros the output leaves out,** where `load()` gave no Python warning before. A program that turns warnings into errors (`python -W error`) stops there. `warnings.filterwarnings("ignore", category=doctwill.DocumentWarning)` switches it off, and `--quiet` does so on the command line. `doc.warnings`, the status and every output stay as they are.
+- **More files have an entry in `doc.warnings`:** one that names embedded files which are not read, in 6 of 100 PowerPoint files, 3 of 100 Word files and Excel files with macros, and fewer than 1 of 100 other workbooks and PDFs. The status of `ingest()` does not change by it.
+- **JSON grows** by the new entries of the metadata and, for `.xls`, by the formulas: over all files of a mixed collection by 2 % for PDF, 3 % for DOCX, 4 % for PPTX and 7 % for `.xls`. A single `.xls` file with many formulas can take 2.6 times the room.
+- **Rust:** `TableStyle` has the new variant `CompactHtml`, so an exhaustive `match` needs it.
+
+### One file for one reader
+
+- **`doctwill FILE --explain`** (also `-t explain`, and `convert(path, to="explain")` in Python) writes each passage once, with its source on the line above: `plant.xlsm, Costs, A1:F20`, `report.pdf, pages 3-4`, `deck.pptx, slide 2, notes`. No macro runs, and no VBA source is shown. The Rust program and the Python command write the same bytes. On 8,690 public files of all formats the citations never made the text more than 1.3 times as long. Of the words in their passages 22 are missing, in 6 files, and the codes that stand beside the words in the notes of drawings. Of 1,471 passages of PDFs each stood on the page that its citation names. The text of a file can hold lines that look like a citation. [Command line](docs/convert.md#command-line)
+- **A note says what an output leaves out:** `This output omits 2 macros and formulas in 4 cells. Use --explain for a short account.` It stands on standard error, never in the output. On 500 public workbooks its counts were those of two other programs, except where a protected sheet hides its formulas from everybody; these are not counted.
+- **The short account of a macro says how much more it does:** `This procedure writes 1 to Plan!A1. It also writes to 2 more cells and has 4 other steps.` A step that only happens in some cases says `if this branch is taken`, where 0.4.1 could state it as certain. The account of a button that starts another procedure carries the count.
+
+### Excel
+
+- **Old workbooks (`.xls`) give their formulas:** in JSON and XML, and in the passages and `--explain` in words, as XLSX files do. Beside LibreOffice, 81,160 formula cells of 68 public workbooks had no wrong formula. A formula that cannot be decoded or has no stored result is counted in a warning, and the file is then `partial`.
+- **A long heading over all columns of a wide table stands once in a row:** `Maximum rated load in tonnes 10 m: 93 | … 11 m: 94 | … 12 m: 95`, where each value repeated the whole heading. The passages of one public workbook with such sheets went from 220,000 words to 82,000.
+- **Each table of a repeated card has the title of its own card,** and a label merged down the left edge stands with every table that it spans. In 52 public workbooks 2,417 tables gained a title this way; each is the nearest title above its table.
+- A table that goes on below a gap or in a second block has the names of the first one (74 names in 11 of 15,000 workbooks).
+- **`table_style="compact_html"`** leaves out the end tags of cells in merged tables. In 1,201 public files every cell and span is the same, and the Markdown is 24 % shorter for XLSX, 15 % for XLSM and 1 to 4 % for the others.
+
+### PowerPoint
+
+- **Text boxes and tables on a notes page are read** with the speaker notes of their slide. 34 of 9,755 public decks gain words by it. About half of these words are a line that stands on every notes page of its deck, see the last section.
+- **Two tables side by side keep their own captions.** In 12 public decks a caption moved to its table.
+- **A picture that lies wholly under an opaque shape** has no sign in the text and is neither exported nor sent to OCR. That holds for 23 public decks.
+
+### PDF
+
+- **Empty tables are gone:** some PDFs have tags for a table that no page prints, which gave grids of thousands of empty cells. The words around them stay as they were. 166 of 30,000 public PDFs became shorter by it, and none of them lost a word.
+- **Lines whose letters are pictures are read where the words stand below them.** Word 365 and other programs draw such a line behind a mask in the shape of its letters. 0.4.1 left all of these words out. If a page has other lines whose mask does not agree with the words, a warning says so and the status is `partial`. With OCR on, the page goes to OCR as before. 17 of 30,000 public PDFs are of this kind; they gain 11,000 words, in one file 2,200 where there were 25.
+- Two amounts that stand in the blanks behind a currency sign are two numbers and no longer one, `99,999,999` twice where `99,999,99999,999,999` stood. One of the 30,000 PDFs has this case.
+
+### Word, web pages and other formats
+
+- Of 20,000 public DOCX files none has another text or another passage; search units change in 547, because rows under a merged cell stay together.
+- **HTML:** the caption of a figure stands in the passage of its table or picture. A Markdown table keeps the caption below its grid.
+- **DOC and RTF:** the numbers of a list go on in the right order behind a step that is hidden.
+- **DOCX:** a field with a link inside keeps its visible words. A table style that colours a cell no longer hides a list or a paragraph that it does not cover. None of our public files has these three cases; made-up files show them.
+- **Power BI:** DAX and M formulas keep their indentation behind an empty line.
+
+### Metadata
+
+- **`metadata["links"]`, `["bookmarks"]`, `["form_fields"]` and `["pictures"]`** list what a file refers to, with the page, slide, element or cell: links of PDF, DOCX, PPTX, XLSX, XLSM, XLS and ODS files, bookmarks and visible form fields of PDFs, and the names of picture files in Office files. Addresses of local files, jumps within the file, hidden parts and answers to password fields stay out. A passage of a workbook has the links of its own cells. [Metadata](docs/ingestion.md)
+- **Files inside a file are named:** `embedded_package_count` and `embedded_package_types` in PDF, Office and OpenDocument files. They are still not read. The workbook behind a chart counts there and gives no warning once the values of the chart are read.
+
+### Search and passages
+
+- **Every row of a workbook passage is found by a search.** Where several tables stood below one long title, rows at the end of a search unit could be cut off, although the unit named their place. Of 3,400 made-up workbooks of this kind none loses a row now; with 0.4.1 it was 541 of 3,392.
+- **Rows that share a merged cell at the left stay together in a search unit,** in every format with tables. A large group no longer ends in the middle of a unit that also holds the beginning of the next one.
+- **A unit of a wide table has the names of its row and its columns,** also where the table is cut into groups of columns.
+
+### Python
+
+- **A program that ends while another thread still reads a file ends quietly.** With 0.4.1 the whole process was aborted: 100 of 100 such ends in a test with three reading threads, and none now.
+
+### Speed and memory
+
+- **`ingest()` takes 8 % less processor time** over 746 files of 31 formats: 14 % less for XLSM, about 10 % for XLS, CSV and XML, 8 % for XLSX, 5 % for DOCX, 2 % for PDF. `load()` takes the same, with 1 % more in sum. Both versions were built alike and ran in turn on one core of an ARM server that had other work to do.
+- **`ingest()` of a large workbook needs less memory:** 17 % less for XLSX and 13 % less for XLSM over 24 files of each, half of them the largest of our collections, and up to 26 % less for one file. The other formats and `load()` stay within about 3 % in sum; the highest single value is 29 % more, 243 MB where it was 189.
+- The Python package is 0.2 MB larger, the Rust program 5 MB, by the list of words with which `--explain` counts. `import doctwill` takes as long as before.
+
+### Worse than in 0.4.1, and known limits
+
+- **Search texts of workbooks are longer:** XLSX by 3 %, XLSM and XLS by 1 %, because each part of a wide table names its rows and columns. No file of our collections grew to twice its size, and the other formats moved by 0.4 % or less.
+- In one of 15,000 workbooks 18 pieces of a wide table no longer repeat its title.
+- A text box that stands on every notes page of a deck is read as a note of each slide ([#339](https://github.com/DocTwill/doctwill/issues/339)).
+- The account of a macro leaves out assignments to an array that its module does not declare, as before ([#338](https://github.com/DocTwill/doctwill/issues/338)). Cells of a what-if table in `.xls` files are not among the formulas.
+- In one of 30,000 public PDFs, the one with the parted amounts, seven pages lose the marks of their tables ([#346](https://github.com/DocTwill/doctwill/issues/346)). In ten others one paragraph is parted or joined, or a line gains or loses its mark as a heading. Every word is there.
+- The count of further steps takes room in the account of a macro: 9 of 100 accounts with such a count end their last step with `…` where it was whole.
 
 ## 0.4.1 (24 December 2026)
 
