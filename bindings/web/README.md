@@ -6,14 +6,14 @@ BI, mail, web and text. The module has no way to a file or to a connection; it a
 random numbers. https://www.doctwill.com/try runs it.
 
 ```js
-import { open } from "./doctwill.js";
+import { read } from "./doctwill.js";      // in Node "./node.js"
 
-const reader = await open(new URL("./doctwill.wasm", import.meta.url));
-const { markdown, passages, warnings } = await reader.read(bytes, "plant.xlsm");
+const { markdown, passages, warnings } = await read(bytes, "plant.xlsm");
 console.log(passages[0].cite, passages[0].text);
 ```
 
-In Node, `open()` takes the bytes of `doctwill.wasm`.
+`read()` opens `doctwill.wasm`, which lies beside the script, once: 34 MB, 7.9 with brotli. `open(source)` opens it from
+elsewhere, and gives a reader with the same `read()`.
 
 A read keeps its thread busy until it ends. In a page, read in a worker, which can be stopped:
 

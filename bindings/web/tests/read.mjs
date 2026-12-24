@@ -15,7 +15,7 @@ import { gunzipSync } from "node:zlib";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const dist = process.env.DOCTWILL_WEB ?? join(here, "../dist");
-const { DocTwillError, open } = await import(join(dist, "doctwill.js"));
+const { DocTwillError, open, read } = await import(join(dist, "node.js"));
 
 // Formats that are text are written here, the others are small files of ours in files/.
 const TEXTS = {
@@ -77,6 +77,11 @@ test("the passages of a workbook say what its macros do", async () => {
   const { passages } = await reader.read(files.get("plant.xlsm"), "plant.xlsm", { outputs: ["passages"] });
   const macro = passages.find(({ cite }) => cite === "plant.xlsm, macro Purchasing.CreateOrder, lines 1-9");
   assert.match(macro.text, /Starts when you click the button “Create order”/);
+});
+
+test("read() opens the module beside it by itself", async () => {
+  const { markdown } = await read(files.get("letter.docx"), "letter.docx");
+  assert.match(markdown, /^# Inspection of the valve room/);
 });
 
 test("a fault is told in words, and the next file is read all the same", async () => {

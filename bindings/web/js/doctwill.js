@@ -1,8 +1,7 @@
-// DocTwill as WebAssembly, in a browser and in Node.
+// DocTwill as WebAssembly. In Node, node.js stands before this file.
 //
-//   import { open } from "./doctwill.js";
-//   const reader = await open(new URL("./doctwill.wasm", import.meta.url));
-//   const { markdown, passages, warnings } = await reader.read(bytes, "report.pdf");
+//   import { read } from "./doctwill.js";
+//   const { markdown, passages, warnings } = await read(bytes, "report.pdf");
 //
 // Nothing leaves the place where this runs: the module asks its surroundings for a clock and for random
 // numbers, and has no way to a file or to a connection. A read keeps its thread busy until it ends, so a
@@ -22,13 +21,24 @@ export class DocTwillError extends Error {
   }
 }
 
+const BESIDE = new URL("./doctwill.wasm", import.meta.url);
+let beside;
+
+/** Reads one file with the module that lies beside this script, which is opened once. As `Reader.read`. */
+export async function read(bytes, name, options) {
+  beside ??= open();
+  // A failed load is no reason to refuse the next file.
+  beside.catch(() => (beside = undefined));
+  return (await beside).read(bytes, name, options);
+}
+
 /**
  * Opens the module from its address, a response, its bytes, or a `WebAssembly.Module`. It can also lie
  * there packed, as `{ brotli: ADDRESS, gzip: ADDRESS }`: the browser takes the first that it can unpack.
  * Of a list, the next one is tried where one does not come. `progress(loaded, size)` is told how many
  * bytes have come and, unless the server packs them on the way, how many there are.
  */
-export async function open(source, progress) {
+export async function open(source = BESIDE, progress) {
   if (Array.isArray(source)) {
     const [first, ...others] = source;
     return others.length ? open(first, progress).catch(() => open(others, progress)) : open(first, progress);

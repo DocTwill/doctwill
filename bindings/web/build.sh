@@ -32,6 +32,8 @@ cargo build --locked --profile web -p doctwill-web --lib --target wasm32-wasip1 
 if grep -qa "$HOME" "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/web/doctwill_web.wasm"; then echo "a path of this machine is in the file" >&2; exit 1; fi
 mkdir -p "$out"
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/web/doctwill_web.wasm" "$out/doctwill.wasm"
-cp "$here"/js/*.js "$here"/js/*.d.ts "$here/package.json" "$here/README.md" LICENSE-MIT LICENSE-APACHE "$out/"
+cp "$here"/js/*.js "$here"/js/*.d.ts "$here/README.md" LICENSE-MIT LICENSE-APACHE "$out/"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+sed "s/\"version\": \"[^\"]*\"/\"version\": \"$version\"/" "$here/package.json" > "$out/package.json"
 cat "$here/NOTICES.txt" THIRD-PARTY-NOTICES.txt > "$out/THIRD-PARTY-NOTICES.txt"
 node "$here/pack.mjs" "$out/doctwill.wasm"

@@ -51,7 +51,11 @@ type Address = string | URL;
 export type Source = Address | Response | ArrayBuffer | ArrayBufferView | WebAssembly.Module | { brotli?: Address; gzip?: Address };
 export type Progress = (loaded: number, size?: number) => void;
 
-export function open(source: Source | Source[], progress?: Progress): Promise<Reader>;
+/** The module beside the script is opened where no source is named. In Node a source can be a `file:` URL. */
+export function open(source?: Source | Source[], progress?: Progress): Promise<Reader>;
+
+/** Reads one file with the module beside the script, which is opened once. */
+export function read(bytes: Blob | ArrayBuffer | ArrayBufferView, name?: string, options?: Options): Promise<Answer>;
 
 export class Reader {
   constructor(module: WebAssembly.Module);
