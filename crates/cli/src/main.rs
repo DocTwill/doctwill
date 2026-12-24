@@ -1,9 +1,13 @@
+mod ocr;
 use clap::{Parser, ValueEnum};
 use doctwill::{Document, Error, Loader, Math, PathError, Result};
 use std::{
+    borrow::Cow,
+    fmt::Write as _,
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
+    time::Duration,
 };
 
 /// A document becomes millions of short texts, and a fifth of the time went
@@ -23,6 +27,7 @@ enum Output {
 
 #[derive(Parser)]
 #[command(
+    name = "doctwill",
     version,
     about = "Convert local documents, stream rows or JSON Lines, or read a directory or archive"
 )]
@@ -62,19 +67,11 @@ struct Args {
     /// Fail on a malformed JSON Lines record during document conversion.
     #[arg(long)]
     strict_jsonl: bool,
-    /// Run local Tesseract on images and scanned pages.
-    #[arg(long)]
-    ocr: bool,
-    /// Tesseract language codes joined with +. Install the matching language data.
-    #[arg(long, default_value = "eng")]
-    languages: String,
-    /// Include text-bearing PDF pages and small pictures within the OCR scope.
-    #[arg(long, requires = "ocr")]
-    force_ocr: bool,
-    /// Select PDF pages needing OCR and eligible pictures (auto), just those pages,
-    /// just pictures, or all pages and pictures.
-    #[arg(long, requires = "ocr", default_value = "auto", value_parser = ["auto", "pages", "pictures", "all"])]
-    ocr_scope: String,
+    #[command(flatten)]
+    pictures: ocr::Options,
+    /// No notes and no warnings. Errors are still told.
+    #[arg(long, short)]
+    quiet: bool,
     /// Include base64 PNG data in document JSON. Agent output gives image metadata.
     #[arg(long)]
     extract_images: bool,
@@ -93,6 +90,9 @@ struct Args {
     /// Cache documents and OCR results in a private directory. Off by default.
     #[arg(long)]
     cache_dir: Option<PathBuf>,
+    /// Take nothing from the cache that is older than so many seconds.
+    #[arg(long, value_name = "SECONDS")]
+    cache_ttl: Option<u64>,
     /// Limit each input in bytes (default 64 MiB).
     #[arg(long)]
     max_input_bytes: Option<usize>,
@@ -129,15 +129,50 @@ fn to(name: &str) -> std::result::Result<doctwill::Output, String> {
     name.parse().map_err(|e: Error| e.to_string())
 }
 
+/// Signs that move the cursor of a terminal, hide a line or turn the order of its letters are shown as numbers: the
+/// names in an archive come from strangers.
+fn still(text: &str) -> Cow<'_, str> {
+    let moves =
+        |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if !text.contains(moves) {
+        return text.into();
+    }
+    let mut shown = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        let written = match c {
+            '\n' => shown.write_str("\\n"),
+            '\r' => shown.write_str("\\r"),
+            '\t' => shown.write_str("\\t"),
+            c if !moves(c) => shown.write_char(c),
+            c if u32::from(c) < 0x100 => write!(shown, "\\x{:02x}", u32::from(c)),
+            c => write!(shown, "\\u{:04x}", u32::from(c)),
+        };
+        written.expect("a String takes everything");
+    }
+    shown.into()
+}
+
+/// One line on standard error.
+fn say(text: &str) {
+    eprintln!("{}", still(text));
+}
+
 /// Reader notes go to standard error, with a hint where OCR would read more.
 fn warn(doc: &Document, ocr: bool) {
     for warning in &doc.warnings {
         if !ocr && warning.contains("OCR") {
-            eprintln!("warning: {warning} Run again with --ocr to read text in pictures.");
+            say(&format!(
+                "warning: {warning} Run again with --ocr to read text in pictures."
+            ));
         } else {
-            eprintln!("warning: {warning}");
+            say(&format!("warning: {warning}"));
         }
     }
+}
+
+/// JSON for whoever reads the output. A reader that has gone is known by the kind of the error.
+fn json(out: &mut impl Write, value: &impl serde::Serialize) -> io::Result<()> {
+    serde_json::to_writer(out, value).map_err(io::Error::from)
 }
 
 /// The sentence of an error. For a folder it says how to read the files in it,
@@ -163,14 +198,20 @@ fn explain(error: &Error) -> String {
 
 fn run(args: Args) -> Result<bool> {
     let mut loader = Loader::default();
-    if args.ocr {
-        loader.services.ocr = Some(std::sync::Arc::new(doctwill::Tesseract {
-            languages: args.languages,
-            ..Default::default()
-        }));
-        loader.services.scope = args.ocr_scope.parse()?;
+    let reader = args
+        .pictures
+        .recognizer(args.cache_dir.is_some(), args.quiet)?;
+    let ocr = reader.is_some();
+    let hosted = reader.as_ref().is_some_and(|(_, hosted)| *hosted);
+    if let Some((reader, _)) = reader {
+        loader.services.ocr = Some(reader);
+        loader.services.scope = args.pictures.ocr_scope.parse()?;
     }
+    let mut tally = ocr::Tally::default();
+    loader.services.context_pages = args.pictures.context_pages;
+    loader.options.estimate_ocr = args.pictures.estimate_ocr;
     loader.services.cache_dir = args.cache_dir;
+    loader.services.cache_ttl = args.cache_ttl.map(Duration::from_secs);
     loader.services.encoding = args.encoding;
     loader.options.table_style = args.table_style.parse()?;
     let markdown = match args.to {
@@ -189,7 +230,7 @@ fn run(args: Args) -> Result<bool> {
     loader.options.include_macro_source = args.include_macro_source;
     loader.options.include_table_cells =
         args.include_table_cells || matches!(args.format, Output::Agent);
-    loader.options.force_ocr = args.force_ocr;
+    loader.options.force_ocr = args.pictures.force_ocr;
     if let Some(to) = args.to {
         use doctwill::Output::{Json, Xml};
         // What each output can show is read: formulas for XML and JSON, cells and workflows for JSON.
@@ -230,10 +271,15 @@ fn run(args: Args) -> Result<bool> {
     if let Some(to) = args.to {
         let limit = loader.options.limits.max_output_bytes;
         let doc = loader.load(args.path)?;
-        warn(&doc, args.ocr);
+        if !args.quiet {
+            warn(&doc, ocr);
+        }
         out.write_all(doctwill::render(&doc, to, limit)?.as_bytes())?;
         out.flush()?;
-        return Ok(true);
+        if hosted {
+            tally.look(&doc.readings);
+        }
+        return Ok(!tally.nothing());
     }
     match args.format {
         Output::Batch => {
@@ -243,11 +289,19 @@ fn run(args: Args) -> Result<bool> {
             }
             for item in loader.batch(args.path, options)? {
                 let item = item?;
+                let result = match item.result {
+                    // A wrong key or an address without a server: the next file would meet it too.
+                    Err(e @ Error::Option(_)) if hosted => return Err(e),
+                    result => result,
+                };
                 write!(out, "{{\"path\":{},", serde_json::json!(item.path))?;
-                match item.result {
+                match result {
                     Ok(doc) => {
                         write!(out, "\"document\":")?;
-                        serde_json::to_writer(&mut out, &doc).map_err(io::Error::other)?;
+                        json(&mut out, &doc)?;
+                        if hosted {
+                            tally.look(&doc.readings);
+                        }
                     }
                     Err(e) => {
                         success = false;
@@ -261,8 +315,7 @@ fn run(args: Args) -> Result<bool> {
         Output::Records => {
             for record in loader.records(args.path)? {
                 let (line, value) = record?;
-                serde_json::to_writer(&mut out, &serde_json::json!({"line":line,"value":value}))
-                    .map_err(io::Error::other)?;
+                json(&mut out, &serde_json::json!({"line":line,"value":value}))?;
                 writeln!(out)?;
             }
         }
@@ -274,44 +327,80 @@ fn run(args: Args) -> Result<bool> {
                 ) =>
         {
             let rows = loader.model_rows(args.path, args.table.as_deref())?;
-            for warning in &rows.warnings {
-                eprintln!("{warning}");
+            for warning in rows.warnings.iter().filter(|_| !args.quiet) {
+                say(warning);
             }
             for row in rows {
-                serde_json::to_writer(&mut out, &row?).map_err(io::Error::other)?;
+                json(&mut out, &row?)?;
                 writeln!(out)?;
             }
         }
         Output::Rows => {
             for row in loader.rows(args.path)? {
-                serde_json::to_writer(&mut out, &row?).map_err(io::Error::other)?;
+                json(&mut out, &row?)?;
                 writeln!(out)?;
             }
         }
         output => {
             let doc = loader.load(args.path)?;
             match output {
-                Output::Agent => {
-                    serde_json::to_writer(&mut out, &doc.to_agent()).map_err(io::Error::other)?
-                }
-                Output::Json => serde_json::to_writer(&mut out, &doc).map_err(io::Error::other)?,
+                Output::Agent => json(&mut out, &doc.to_agent())?,
+                Output::Json => json(&mut out, &doc)?,
                 _ => {
-                    warn(&doc, args.ocr);
+                    if !args.quiet {
+                        warn(&doc, ocr);
+                    }
                     out.write_all(doc.content.as_bytes())?;
                 }
+            }
+            if hosted {
+                tally.look(&doc.readings);
             }
         }
     }
     out.flush()?;
-    Ok(success)
+    Ok(!tally.nothing() && success)
 }
+
+/// The line of a user. One that cannot be taken ends the program with 2.
+fn args() -> std::result::Result<Args, ocr::Wrong> {
+    let (words, doubt) = ocr::joined(std::env::args_os())?;
+    let args = match Args::try_parse_from(&words) {
+        Ok(args) => args,
+        Err(error) => {
+            if !error.use_stderr() {
+                error.exit();
+            }
+            if let Some(wrong) = ocr::doubted(doubt) {
+                return Err(wrong);
+            }
+            let told = error.render().to_string();
+            let shown: Vec<_> = told.lines().map(still).collect();
+            if shown.iter().all(|line| matches!(line, Cow::Borrowed(_))) {
+                // Nothing in it moves the cursor, so it keeps its colors.
+                error.exit();
+            }
+            eprintln!("{}", shown.join("\n"));
+            std::process::exit(2);
+        }
+    };
+    args.pictures.check().map(|()| args)
+}
+
 fn main() -> ExitCode {
-    match run(Args::parse()) {
+    let args = match args() {
+        Ok(args) => args,
+        Err(ocr::Wrong(why)) => {
+            say(&format!("error: {why}"));
+            return ExitCode::from(2);
+        }
+    };
+    match run(args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(Error::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("doctwill: {}", explain(&e));
+            say(&format!("doctwill: {}", explain(&e)));
             ExitCode::from(2)
         }
     }
