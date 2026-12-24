@@ -555,5 +555,9 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       PPTX, 2.0 in XLSX and 0.4 in XLSM, and its Markdown the same, but for 0.3 in XLSM. We looked for the reason: in
       1,200 files with merged cells (400 each of DOCX, PPTX and XLSX) the XHTML has not one `colspan` or `rowspan`, so
       nothing says which cells a merged one covers. What came of the right answers is entered when they are graded.
+      *Added at 13:36:* the zero for PDF is that of the files of rule 15 alone. In none of its 552 PDF files does Tika
+      write a table. In other PDF files its Markdown does write tables as HTML with `colspan` or `rowspan`: in 482 of
+      29,957 public ones, with 18,127 merged cells, and in two PPT files. How right those are, nobody has counted. So no
+      text says that Tika keeps no merged cells in PDF.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
       sets the first and the second search side by side.
