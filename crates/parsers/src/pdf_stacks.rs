@@ -175,8 +175,29 @@ impl Rows {
                 // The figures at the ends of bars stand anywhere.
                 let bars =
                     || row.len() == 1 && kinds[at] == Kind::Figure && kinds[at - 1] == Kind::Figure;
+                // The page can paint a whole header, then a column of
+                // figures, then the labels to its left. Start the figures
+                // afresh so that the prose above the header is not treated
+                // as a long first part of this numeric column.
+                let under_header = || {
+                    if row.len() < 3
+                        || kinds[row.start] != Kind::Text
+                        || kinds[at] != Kind::Figure
+                        || aligned(first, p)
+                    {
+                        return false;
+                    }
+                    heights
+                        .between(pieces, p.y - LEVEL * em, p.y + LEVEL * em)
+                        .iter()
+                        .any(|&i| {
+                            kinds[i] == Kind::Text
+                                && pieces[i].x1 < p.x0
+                                && aligned(first, &pieces[i])
+                        })
+                };
                 let mut own = pieces[(*row).clone()].iter().take(COLUMNS);
-                next = !same && below && (own.any(|q| aligned(q, p)) || bars());
+                next = !same && below && (own.any(|q| aligned(q, p)) || bars()) && !under_header();
             }
             if let Some(row) = row.filter(|_| same) {
                 row.end = at + 1;
