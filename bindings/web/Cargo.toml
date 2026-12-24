@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-doctwill.workspace = true
+doctwill = { workspace = true, features = ["explain"] }
 serde.workspace = true
 serde_json.workspace = true
 

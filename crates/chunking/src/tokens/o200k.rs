@@ -127,7 +127,7 @@ fn long(piece: &[u8], mut end: impl FnMut(usize)) {
     // The place and the pair that starts there, in one number: the smallest is the next to join.
     let key = |pair: u32, at: usize| Reverse(u64::from(pair) << PART | at as u64);
     let n = piece.len();
-    assert!(n < 1 << PART, "a piece of a text in memory");
+    assert!((n as u64) < 1 << PART, "a piece of a text in memory");
     let mut queue = BinaryHeap::with_capacity(n);
     let mut parts: Vec<_> = (0..n)
         .map(|at| {

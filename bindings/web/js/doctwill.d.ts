@@ -1,4 +1,4 @@
-export type Output = "markdown" | "passages" | "json";
+export type Output = "explain" | "markdown" | "passages" | "json";
 
 export interface Options {
   /** What is wanted. Markdown and passages by default. */
@@ -35,6 +35,8 @@ export interface Answer {
   passages?: Passage[];
   /** The whole document as JSON text, as `doctwill FILE --to json` writes it. */
   json?: string;
+  /** The text of `doctwill FILE --explain`: each passage once, with its place on the line above it. */
+  explain?: string;
   /** The memory that the module had at the end, in bytes. */
   memory: number;
 }

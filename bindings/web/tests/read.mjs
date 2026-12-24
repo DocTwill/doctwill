@@ -63,12 +63,13 @@ const rounded = (text) => text.replace(/-?\d+\.\d{6,}/g, (number) => Number(numb
 for (const [name, bytes] of files) {
   test(`${name} reads as in the native reader`, async () => {
     const wanted = native.get(name);
-    const answer = await reader.read(bytes, name, { outputs: ["markdown", "passages", "json"] });
+    const answer = await reader.read(bytes, name, { outputs: ["markdown", "passages", "json", "explain"] });
     assert.ok(!wanted.error, wanted.error);
     assert.ok(wanted.markdown.length > 0, "the file has text");
     assert.equal(rounded(answer.markdown), rounded(wanted.markdown));
     assert.deepEqual(answer.passages, wanted.passages);
     assert.equal(rounded(answer.json), rounded(wanted.json));
+    assert.equal(rounded(answer.explain), rounded(wanted.explain));
     assert.deepEqual({ format: answer.format, sha256: answer.sha256, warnings: answer.warnings }, wanted.facts);
   });
 }
@@ -77,6 +78,13 @@ test("the passages of a workbook say what its macros do", async () => {
   const { passages } = await reader.read(files.get("plant.xlsm"), "plant.xlsm", { outputs: ["passages"] });
   const macro = passages.find(({ cite }) => cite === "plant.xlsm, macro Purchasing.CreateOrder, lines 1-9");
   assert.match(macro.text, /Starts when you click the button “Create order”/);
+});
+
+test("the short reading has each passage once, with its place above it", async () => {
+  const { explain, markdown } = await reader.read(files.get("plant.xlsm"), "plant.xlsm", { outputs: ["explain"] });
+  assert.equal(markdown, undefined);
+  assert.match(explain, /^plant\.xlsm, sheets Stock, Order\nOverview of the workbook: 2 sheets\n/);
+  assert.match(explain, /\n\nplant\.xlsm, macro Purchasing\.CreateOrder, lines 1-9\nMacro Purchasing\.CreateOrder /);
 });
 
 test("read() opens the module beside it by itself", async () => {
