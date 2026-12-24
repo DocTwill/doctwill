@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF headings such as `1.Design` and `1.2.Results` keep the same levels as headings with a space after the number. [#93](https://github.com/DocTwill/doctwill/issues/93)
 - When an unreadable PDF page uses a Type 3 font without a Unicode map, the OCR warning explains why the drawings did not yield letters. [#205](https://github.com/DocTwill/doctwill/issues/205)
 - On PDF pages with many distinct glyphs, the reader keeps the text after the font check reaches its limit and warns which page it could only check in part. [#23](https://github.com/DocTwill/doctwill/issues/23)
 - Legacy Excel (`.xls`) workbooks give their visible formulas in JSON and XML and explain calculations in cited passages and `--explain`. Warnings name missing results and count formulas that could not be decoded. [#323](https://github.com/DocTwill/doctwill/issues/323)
