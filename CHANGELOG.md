@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF tables keep a tightly wrapped label or column name together and separate aligned records whose numeric columns use dashes for different missing values. [#137](https://github.com/DocTwill/doctwill/issues/137)
 - Worksheet passages now offer `packet.model_text` and optional `model_text` in converted chunks. Short external destinations follow the cited values within the token budget. Search text and offsets stay unchanged. [#294](https://github.com/DocTwill/doctwill/issues/294)
 - PDF timetables painted by column keep each line of times in its own row and give a centered label the full set of rows it covers. [#119](https://github.com/DocTwill/doctwill/issues/119)
 - Short PDF replacement text gives way to the printed letters when a longer replacement on the page proves the same encoding error. [#21](https://github.com/DocTwill/doctwill/issues/21)

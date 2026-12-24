@@ -101,6 +101,7 @@ impl Widths {
 /// A printed line.
 #[derive(Default)]
 struct Line {
+    y: f32,
     letters: String,
     words: Vec<Word>,
 }
@@ -289,7 +290,10 @@ impl Lines {
     /// Adds a line with these words. Runs that touch each other are one word.
     fn line(&mut self, mut words: Vec<Loose>) {
         words.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
-        let mut line = Line::default();
+        let mut line = Line {
+            y: words.first().map_or(0., |w| w.0),
+            ..Line::default()
+        };
         let mut blank = true;
         for (_, mut word, letters, before, behind) in words {
             match line.words.last_mut() {
@@ -585,6 +589,91 @@ fn spelled(rows: &[Vec<String>]) -> Vec<Vec<(usize, Vec<String>)>> {
 }
 
 impl<'a> Printed<'a> {
+    /// A short lowercase continuation can finish a heading, or a label
+    /// alongside two amounts. A group title usually has more room above it.
+    pub fn wrapped(&self, rows: &mut Vec<Vec<String>>, merges: &[Merge]) -> bool {
+        if !merges.is_empty() || rows.len() < 4 {
+            return false;
+        }
+        let filled = |r: &[String]| {
+            r.iter()
+                .skip(1)
+                .filter(|s| Shown::of(s) == Shown::Number)
+                .nth(1)
+                .is_some()
+        };
+        let probable = |n: usize| {
+            let (above, row) = (&rows[n - 1], &rows[n]);
+            let mut cells = row.iter().enumerate().filter(|(_, s)| !s.is_empty());
+            let (column, tail) = cells.next()?;
+            let top = above.get(column)?;
+            let heading = n == 1 && above.iter().all(|s| s.contains(char::is_alphabetic));
+            (cells.next().is_none()
+                && tail.starts_with(char::is_lowercase)
+                && top.contains(char::is_whitespace)
+                && top.ends_with(char::is_alphabetic)
+                && (heading || column == 0 && filled(above))
+                && filled(&rows[n + 1]))
+            .then_some((n, column, heading))
+        };
+        let mut candidates = (1..rows.len() - 1).filter_map(probable).peekable();
+        if candidates.peek().is_none() {
+            return false;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let places = lines.rows(&spelled(rows));
+        let placed = |n: usize, column: usize| {
+            let p = places.get(n)?.as_ref()?;
+            let index = p.cells.binary_search_by_key(&column, |(c, _)| *c).ok()?;
+            let range = &p.cells[index].1;
+            let line = &lines.lines[p.line];
+            Some((line, &line.words[range.clone()]))
+        };
+        let closes = |(n, column, heading): (usize, usize, bool)| {
+            let (a, label) = placed(n - 1, column)?;
+            let (b, tail) = placed(n, column)?;
+            let (c, _) = placed(n + 1, column)?;
+            let (first, next) = (label.first()?, tail.first()?);
+            let em = first.em;
+            let step = a.y - b.y;
+            let aligned = (next.x0 - first.x0).abs() < 0.4 * em
+                && first.face == next.face
+                && (next.em - em).abs() < 0.15 * em;
+            let full = if heading {
+                let cells = &places[n - 1].as_ref()?.cells;
+                cells.len() == rows[n - 1].len()
+                    && cells.iter().all(|(k, range)| {
+                        placed(n + 1, *k).is_some_and(|(_, word)| {
+                            (a.words[range.start].x0 - word[0].x0).abs() < 0.5 * em
+                        })
+                    })
+            } else {
+                let (_, second) = placed(n - 1, 1)?;
+                second.first()?.x0 - label.last()?.x1 <= 3.0 * em
+            };
+            let short = (0.7 * em..1.6 * em).contains(&step) && b.y - c.y >= 1.25 * step;
+            (aligned && full && short).then_some((n, column))
+        };
+        let joins: Vec<_> = candidates.filter_map(closes).collect();
+        if joins.is_empty() {
+            return false;
+        }
+        let mut joins = joins.into_iter().peekable();
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for (n, row) in std::mem::take(rows).into_iter().enumerate() {
+            if let Some((_, col)) = joins.next_if(|(i, _)| *i == n)
+                && let Some(previous) = out.last_mut()
+            {
+                previous[col].push(' ');
+                previous[col].push_str(&row[col]);
+            } else {
+                out.push(row);
+            }
+        }
+        *rows = out;
+        true
+    }
+
     /// Two values under one name, with no wider gap on any row. Require
     /// both edges to repeat down the column and every data row to agree.
     pub fn paired(&self, rows: &mut [Vec<String>], merges: &mut Vec<Merge>) -> bool {
@@ -777,6 +866,7 @@ impl<'a> Printed<'a> {
         for part in parts {
             if let Body::Table(rows, merges) = &mut part.body {
                 self.part(rows, merges);
+                self.wrapped(rows, merges);
                 self.paired(rows, merges);
             }
         }

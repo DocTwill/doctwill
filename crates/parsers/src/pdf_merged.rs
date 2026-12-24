@@ -62,7 +62,8 @@ impl Tables {
             (merges, header)
         } else {
             let mut merges = vec![];
-            if !printed.paired(&mut rows, &mut merges) {
+            let wrapped = printed.wrapped(&mut rows, &merges);
+            if !printed.paired(&mut rows, &mut merges) && !wrapped {
                 return Ok(false);
             }
             (merges, 0)
