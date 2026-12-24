@@ -44,9 +44,9 @@ python examples/make_examples.py inbox     # writes the same two files into the 
 ~~~python
 import doctwill
 
-doctwill.convert("plant.xlsm")                 # Markdown, a str
+doctwill.convert("plant.xlsm")                 # Markdown, a str: the cells, without formulas and macros
 doctwill.convert("plant.xlsm", to="json")      # also "xml", "html", "text"
-doctwill.convert("plant.xlsm", to="chunks")    # passages of at most 4,096 tokens
+doctwill.convert("plant.xlsm", to="chunks")    # passages of at most 4,096 tokens, formulas and macros in words
 doctwill.convert("plant.xlsm", to="chunks", size=1024, layers=["content", "scope"])
 
 for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of files
@@ -393,8 +393,9 @@ that you choose or by a function of your own. [Video and audio](docs/video.md)
 The Python package brings the command `doctwill`. `uvx doctwill report.pdf` runs it without an installation.
 
 ~~~sh
-doctwill plant.xlsm                                 # Markdown
-doctwill plant.xlsm -t json -o plant.json           # also text, html and xml
+doctwill report.pdf                                 # Markdown
+doctwill plant.xlsm -t passages | jq -r .text       # a workbook with its formulas and macros in words
+doctwill report.pdf -t json -o report.json          # also text, html and xml
 doctwill inbox -o converted/                        # a Markdown file for each document of a folder or archive
 doctwill inbox -t passages -o passages.jsonl        # passages with their sources, for a search index
 doctwill scan.pdf --ocr openai                      # a model reads the pictures; the key is in OPENAI_API_KEY
