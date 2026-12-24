@@ -520,12 +520,14 @@ jobs:
             sleep 20
           done
           "$d/venv/bin/python" -c 'import doctwill, sys; assert doctwill.__version__ == sys.argv[1], doctwill.__version__' "$VERSION"
+          "$d/venv/bin/doctwill" --version | grep -F "doctwill $VERSION "
           cp examples/make_examples.py "$d/"
           python -I scripts/readme_example.py README.md python > "$d/first.py"
           cd "$d"
           venv/bin/python make_examples.py
           venv/bin/python make_examples.py inbox
           venv/bin/python first.py
+          venv/bin/doctwill inbox -t passages -o passages.jsonl && test -s passages.jsonl
       - name: A fresh cargo project with the crates from crates.io runs the README's Rust example
         run: |
           sudo apt-get update -qq
