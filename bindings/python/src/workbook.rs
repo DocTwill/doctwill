@@ -7,7 +7,39 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyList, PyString},
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
+
+/// Share only immutable strings, only within one workbook. The two pools
+/// are separate so unique values cannot evict the names of later columns.
+/// Cell addresses are generally unique and never go into either pool.
+#[derive(Default)]
+struct Strings<'py, const COUNT: usize, const BYTES: usize> {
+    known: HashMap<Box<str>, Bound<'py, PyString>, foldhash::fast::RandomState>,
+}
+
+impl<'py, const COUNT: usize, const BYTES: usize> Strings<'py, COUNT, BYTES> {
+    fn get(&mut self, py: Python<'py>, text: &str) -> Bound<'py, PyString> {
+        // Python already shares empty strings and single ASCII characters.
+        if !(2..=BYTES).contains(&text.len()) {
+            return PyString::new(py, text);
+        }
+        if let Some(value) = self.known.get(text) {
+            return value.clone();
+        }
+        let value = PyString::new(py, text);
+        if self.known.len() < COUNT {
+            self.known.insert(text.into(), value.clone());
+        }
+        value
+    }
+}
+
+#[derive(Default)]
+struct Shared<'py> {
+    // At most 512 KiB of keys in each pool, independent of file size.
+    names: Strings<'py, 1024, 512>,
+    values: Strings<'py, 4096, 128>,
+}
 
 /// The sheet tally caches short words. Longer words and whole units can
 /// still repeat many of the same tokenizer pieces. Share those counts
@@ -38,6 +70,7 @@ pub(super) fn packets<'py>(py: Python<'py>, book: &mut Workbook) -> PyResult<Bou
         PyString::new(py, &meta.sha256),
     );
     let schema = intern!(py, "doctwill.chunk.v1");
+    let mut shared = Shared::default();
     for (n, packet) in packets.into_iter().enumerate() {
         let item = PyDict::new(py);
         let document = PyDict::new(py);
@@ -55,8 +88,8 @@ pub(super) fn packets<'py>(py: Python<'py>, book: &mut Workbook) -> PyResult<Bou
         item.set_item(intern!(py, "limitations"), &packet.limitations)?;
         if let Some(sheet) = &packet.sheet {
             let data = PyDict::new(py);
-            data.set_item(intern!(py, "sheet"), sheet)?;
-            data.set_item(intern!(py, "cells"), cells(py, book, &packet)?)?;
+            data.set_item(intern!(py, "sheet"), shared.names.get(py, sheet))?;
+            data.set_item(intern!(py, "cells"), cells(py, book, &packet, &mut shared)?)?;
             for (key, value) in &packet.data {
                 data.set_item(key, view(py, value)?)?;
             }
@@ -110,6 +143,7 @@ fn cells<'py>(
     py: Python<'py>,
     book: &Workbook,
     packet: &doctwill::workbook::Packet,
+    shared: &mut Shared<'py>,
 ) -> PyResult<Bound<'py, PyList>> {
     let mut names: Vec<Option<Bound<'py, PyString>>> = vec![None; packet.names.len()];
     let list = PyList::empty(py);
@@ -123,9 +157,9 @@ fn cells<'py>(
                 item.set_item(intern!(py, "value"), part)?
             }
             _ => {
-                item.set_item(intern!(py, "value"), &*cell.value)?;
+                item.set_item(intern!(py, "value"), shared.values.get(py, &cell.value))?;
                 if let Some(shown) = cell.shown {
-                    item.set_item(intern!(py, "shown"), shown)?;
+                    item.set_item(intern!(py, "shown"), shared.values.get(py, shown))?;
                 }
             }
         }
@@ -133,11 +167,11 @@ fn cells<'py>(
             let name = names
                 .get_mut(i)
                 .ok_or_else(|| DocumentError::new_err("invalid column name"))?
-                .get_or_insert_with(|| PyString::new(py, &packet.names[i]));
+                .get_or_insert_with(|| shared.names.get(py, &packet.names[i]));
             item.set_item(intern!(py, "field"), &*name)?;
         }
         if let Some(source) = cell.source {
-            item.set_item(intern!(py, "value_source"), source)?;
+            item.set_item(intern!(py, "value_source"), shared.names.get(py, source))?;
         }
         list.append(item)?;
     }
