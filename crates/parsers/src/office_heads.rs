@@ -95,7 +95,8 @@ impl Head {
                 && words <= SENTENCE * 3 / 2
                 && !matches!(first(below), None | Some(Element::Heading(_)));
         let sentence = words > SENTENCE && (stops || sentence_inside(&typed));
-        let merely_text = looks::paged(&typed)
+        let merely_text = mark.is_none() && looks::page_number(&typed)
+            || looks::paged(&typed)
             || looks::signature(&typed)
             || looks::person(&typed)
                 && matches!(first(below), Some(Element::Paragraph(p))

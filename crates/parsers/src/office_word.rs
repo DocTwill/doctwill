@@ -194,6 +194,9 @@ pub(super) fn prepare(
             None => found.lost.push(name),
         }
     }
+    if content.missing_page {
+        found.skipped.push(super::fields::PAGE_NOTICE.into());
+    }
     let available = content.left;
     let exceeded = || Error::Limit("max_archive_bytes", max_archive);
     let (mut edits, mut used) = (Edits::new(), 0);

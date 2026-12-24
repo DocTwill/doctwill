@@ -1038,6 +1038,58 @@ pub(super) fn groups(pics: &mut [PdfImageHandle<'_>], limit: u64) -> VecDeque<Gr
     result.into()
 }
 
+/// Picture placements covered by the page's own text. A scanner may store
+/// its page as narrow strips or tiles. Judge them together, independently
+/// of figures drawn on the page. A line crossing an edge only contributes
+/// the fraction of its letters inside that edge.
+pub(super) fn scans(
+    pics: &mut [PdfImageHandle<'_>],
+    spans: &[doctwill_pdf::layout::TextSpan],
+    page: Rect,
+) -> HashSet<usize> {
+    let areas: Vec<_> = spans
+        .iter()
+        .filter_map(|s| {
+            let rect = s.page_bbox();
+            let n = s.text.chars().filter(|c| !c.is_whitespace()).count();
+            (n > 0 && rect.intersects(&page)).then_some((rect, n))
+        })
+        .collect();
+    let total: usize = areas.iter().map(|(_, n)| n).sum();
+    let density = total as f32 / page.area().max(1.);
+    let mut covered = HashSet::new();
+    let mut remaining = 2_000_000usize;
+    for (range, _, _) in groups(pics, u64::MAX) {
+        let parts = &pics[range];
+        let area = parts.iter().map(|p| p.bbox).reduce(|a, b| a.union(&b));
+        let Some(area) = area.and_then(|rect| rect.intersection(&page)) else {
+            continue;
+        };
+        // Never turn the tail of a very complex page into unbounded OCR
+        // requests. When the comparison limit is reached, keep the original
+        // treatment of a page whose pictures fill the sheet.
+        let needed = (0.5 * density * area.area()).max(20.);
+        let mut over = 0.0;
+        for (rect, n) in &areas {
+            if remaining == 0 {
+                break;
+            }
+            remaining -= 1;
+            if let Some(shared) = area.intersection(rect) {
+                over += *n as f32 * (shared.area() / rect.area().max(0.01)).min(1.);
+                if over >= needed {
+                    break;
+                }
+            }
+        }
+        if over >= needed || remaining == 0 {
+            covered.extend(parts.iter().map(|p| p.paint_order));
+        }
+    }
+    pics.sort_by_key(|p| p.paint_order);
+    covered
+}
+
 pub(super) fn group_key(
     group: &[PdfImageHandle<'_>],
     columns: usize,

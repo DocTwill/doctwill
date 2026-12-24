@@ -22,11 +22,12 @@ CAPTIONS = (
     "C: coarse adjustment",
     "The gauge on 2026-03-04 at 10.55.08",
     "CID: dissociation of ions @ 30 eV",
-    "Image result for pump",
+    "Image result for pump, with the gasket circled.",
     r"\documentclass[12pt]{article} The flow is $\frac{a}{b}$ at the inlet",
     "See https://example.org/pump for the pump",
 )
 OMITTED = (
+    "Image result for pump",
     "https://example.org/Private/valve?size=200",
     "Macintosh HD:Users:Private:valve.png",
     r"Description: C:\Users\Private\valve 2.png",
@@ -271,3 +272,14 @@ def test_decorative_office_pictures_omit_alt_text(tmp_path, ext):
         assert "DECOR_OMIT" not in text
         assert "EXPLICIT_KEEP" in text
         assert "REGULAR_KEEP" in text
+
+
+def test_a_generated_search_description_does_not_displace_a_caption():
+    text = "Image result for dock gate"
+    caption = "Image result for an open gate, showing the lower hinge."
+    data = word(
+        [para(run(drawing(1, text))), para(run(drawing(2, caption)))],
+        {i: png().getvalue() for i in (1, 2)},
+    )
+    shown = doctwill.load_bytes("survey.docx", data).content
+    assert text not in shown and caption in shown

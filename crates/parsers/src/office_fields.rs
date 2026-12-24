@@ -7,6 +7,19 @@ use super::symbols::{kind, value};
 use memchr::memmem;
 use std::ops::Range;
 
+pub(super) const PAGE_NOTICE: &str =
+    "A page number had no saved result. Its label shows (page) in its place.";
+
+/// A section label whose last component is a page field.
+pub(super) fn numbered_prefix(text: &str) -> bool {
+    let Some(label) = text.trim().strip_suffix(['-', '–']) else {
+        return false;
+    };
+    label
+        .split('.')
+        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 const MAX_DEPTH: usize = 32;
 /// How many brackets without an end are looked for in one code. Each look goes on to the end of it.
 const MAX_OPEN: usize = 64;
