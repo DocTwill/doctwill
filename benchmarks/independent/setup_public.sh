@@ -6,7 +6,7 @@
 # Everything goes below TARGET; nothing is changed in the benchmarks. `readers` installs the six readers with the setup
 # script and the pins of the timing run (benchmarks/speed/setup.sh), DocTwill from its published wheel. `opendataloader`
 # and `parsebench` fetch each benchmark at its fixed revision and install its scorer with the versions of its own lock
-# file. `office` fetches the programs, questions and files of Microsoft's benchmark (3.1 GB), a Tika server and the
+# file. `office` fetches the programs, questions and files of Microsoft's benchmark (3.1 GB) and the
 # answering model's tokenizer; the model itself runs elsewhere. Run it again to repair: finished parts are kept.
 set -euo pipefail
 W=$(cd "$(dirname "$0")/../.." && pwd)
@@ -92,13 +92,6 @@ office() {
   mkdir -p "$T/office/queries"
   download 099ef42b6ba1af99c0f2cf84cd09051b4c47a7f7855ebfa932a9ad4d89450394 "$T/office/questions.parquet" "$OCB_DATA/ocb_qna_data.parquet"
   download e4b717e0b15725ca356b21c6c6804a770b6596002b1f4aae1592483d69e863d8 "$T/office/sources.parquet" "$OCB_DATA/ocb_source_urls.parquet"
-  # Tika 4 is a zip: java -jar "$T/office/tika-server-4.3.0/tika-server-standard-4.3.0.jar"
-  download 3a5b5599ff570ccb5cffd13a8d2bda15c4e8f6ca46f09f43dcd55fc2eda5c674 "$T/office/tika-server-standard-4.3.0.zip" \
-    https://archive.apache.org/dist/tika/4.3.0/tika-server-standard-4.3.0.zip
-  if [ ! -d "$T/office/tika-server-4.3.0" ]; then
-    mkdir "$T/office/tika-server-4.3.0"
-    "$py" -I -m zipfile -e "$T/office/tika-server-standard-4.3.0.zip" "$T/office/tika-server-4.3.0"
-  fi
   download 0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3 "$T/office/tokenizer.json" \
     https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main/tokenizer.json
   (cd "$T/OfficeComprehensionBench" && "$py" -I generate_query_ndjson.py --parquet "$T/office/questions.parquet" --output-dir "$T/office/queries")
