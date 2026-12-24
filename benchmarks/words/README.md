@@ -39,13 +39,11 @@ any of the readers:
   "Chart" and "ERROR".
 - [inside.py](inside.py): the words of files inside a document, three levels down.
 
-**The second one changed a result of ours.** We first published that only 28.4 % of all words of Tika 3.3.1 on slides are
-words of the slides. That was our error: Tika also reads files that lie inside a deck. On all 9,728 public decks outside our
-private lists, 62.8 % of the words of Tika 4.3.0 stand in the sheets of Excel files inside the decks. Counted by the rule
-above, the share for 3.3.1 is 85.8 %, and 94.6 instead of 84.7 % as the mean over the files.
+They matter most for Tika, which also reads files that lie inside a document: on 9,728 public slide decks, 62.8 % of its
+words stand in the sheets of Excel files inside the decks. `load()` and `ingest()` do not read such files.
 
-We found it when we looked at the words that count as not there, for every reader, on 400 files of each format. Most were
-habits of writing, ours included, and are neutral now. What still counts against its reader:
+We looked at the words that count as not there, for every reader, on 400 files of each format. What counts against its
+reader:
 
 - `NaN`, `None` and `Unnamed: 3` where nothing stands (MarkItDown);
 - the title of a section that `ingest()` repeats in each passage, and its own sentences on conditional formats and hidden
