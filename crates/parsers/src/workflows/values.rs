@@ -101,7 +101,7 @@ fn speaks_of(words: &Regex, text: &str, compact: &str) -> bool {
     doubt && ALONE.is_match(text)
 }
 
-fn foreign(compact: &str) -> bool {
+pub(super) fn foreign(compact: &str) -> bool {
     !compact.is_ascii() && FOREIGN.is_match(compact)
 }
 

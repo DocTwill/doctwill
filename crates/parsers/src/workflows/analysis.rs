@@ -463,29 +463,41 @@ fn passed_on(entries: &[Procedure]) -> Vec<Vec<bool>> {
 /// What a procedure uses as a password is one for its callers too, and what one procedure uses so
 /// that way is one for all that see it.
 fn passwords(modules: &[Module], entries: &mut [Procedure], symbols: &mut Symbols) {
-    // Each round goes one call further up.
-    for _ in 0..8 {
-        let before = symbols.asked.len();
-        for (i, p) in entries.iter_mut().enumerate() {
-            let given = |counted: &Counted| {
-                let mut all = counted.passed.iter();
-                all.any(|&(called, at)| at.is_some_and(|at| symbols.asks(called, at)))
-            };
-            let own = p.own.iter().map(|(name, counted)| (name, counted));
-            let outside = p.outside.iter().map(|(name, counted, _)| (name, counted));
-            let names = own.chain(outside).filter(|(_, counted)| given(counted));
-            let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
-            let got = p.got.iter().enumerate();
-            let got: Vec<_> = got.filter(|(_, c)| given(c)).map(|(at, _)| at).collect();
-            p.secrets.extend(names);
-            for (at, (name, _)) in p.gets.iter().enumerate() {
-                if got.contains(&at) || p.secrets.contains(&name.to_lowercase()) {
-                    symbols.asked.insert((i, at));
+    // Follow arguments back to their callers once, regardless of declaration order or cycles.
+    let mut incoming: HashMap<_, Vec<_>> = HashMap::new();
+    let mut work = vec![];
+    for (i, p) in entries.iter().enumerate() {
+        for (at, ((name, _), counted)) in p.gets.iter().zip(&p.got).enumerate() {
+            if p.secrets.contains(&name.to_lowercase()) {
+                work.push((i, at));
+            }
+            for &(called, to) in &counted.passed {
+                if let Some(to) = to {
+                    incoming.entry((called, to)).or_default().push((i, at));
                 }
             }
         }
-        if symbols.asked.len() == before {
-            break;
+    }
+    for &(called, at) in incoming.keys() {
+        if symbols.asks(called, at) {
+            work.push((called, at));
+        }
+    }
+    while let Some(param) = work.pop() {
+        if symbols.asked.insert(param) {
+            work.extend(incoming.get(&param).into_iter().flatten());
+        }
+    }
+    for p in entries.iter_mut() {
+        let own = p.own.iter().map(|(name, counted)| (name, counted));
+        let outside = p.outside.iter().map(|(name, counted, _)| (name, counted));
+        for (name, counted) in own.chain(outside) {
+            let given = |&(called, at): &(usize, Option<usize>)| {
+                at.is_some_and(|at| symbols.asks(called, at))
+            };
+            if counted.passed.iter().any(given) {
+                p.secrets.insert(name.clone());
+            }
         }
     }
     let known = |name: &&String| symbols.variables.contains(*name) || symbols.fixed.contains(*name);

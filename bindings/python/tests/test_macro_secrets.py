@@ -18,14 +18,14 @@ def sub(*lines, name="A"):
     return f"Sub {name}()\n" + "\n".join(lines) + "\nEnd Sub\n"
 
 
-def told(tmp_path, *modules):
+def told(tmp_path, *modules, page=1252, codec=None):
     """All words of the macros, in the text, the metadata, the passages and the records."""
     path = tmp_path / "flow.xlsm"
-    path.write_bytes(macro_book(project(*modules, page=1252)))
+    path.write_bytes(macro_book(project(*modules, page=page, codec=codec)))
     native = doctwill.load(path, include_workflows=True)
     assert native.metadata["workflows"]["vba"] == "parsed"
     docs = list(doctwill.ingest(path))
-    records = [packet["text"] for doc in docs for _, packet in doc.records()]
+    records = [(text, packet["text"], packet.units) for doc in docs for text, packet in doc.records()]
     return json.dumps(
         [native.content, native.metadata, native.warnings, [doc.chunks for doc in docs], records],
         ensure_ascii=False,
@@ -138,3 +138,99 @@ def test_code_that_writes_code_is_told(tmp_path):
     code = sub('q = "SEENq"', 'code.Add "box.PasswordChar = " & q', 'code.Add "SEENa" & q', "code.Add w & q")
     text = told(tmp_path, ("Module1", code))
     assert "SEENq" in text and "SEENa” & q" in text
+
+
+@pytest.mark.parametrize("call", ["Transform", "Other.Transform", "obj.Transform"])
+def test_external_transform_only_hides_inputs_of_the_password_call(tmp_path, call):
+    code = f'Function Give() As String\nGive = {call}("LEAK")\nEnd Function\n' + sub(
+        USE.format("Give()"), f'MsgBox {call}("SEENpublic")', 'MsgBox "SEEN"'
+    )
+    text = told(tmp_path, ("Module1", code))
+    assert "LEAK" not in text and "SEENpublic" in text
+
+
+def test_password_follows_long_paths_through_returns_and_cycles(tmp_path):
+    funcs = "".join(f"Function Give{i}()\nGive{i} = Give{i + 1}()\nEnd Function\n" for i in range(16))
+    funcs += 'Function Give16()\nGive16 = "LEAK"\nEnd Function\n'
+    code = funcs + sub(
+        "x0 = Give0()",
+        *(f"x{i + 1} = x{i}" for i in range(32)),
+        "If flag Then x0 = x32",
+        USE.format("x32"),
+        'MsgBox "SEEN"',
+    )
+    text = told(tmp_path, ("Module1", code))
+    assert "LEAK" not in text and "SEEN" in text
+
+
+def test_password_follows_long_paths_through_arguments(tmp_path):
+    subs = "".join(f"Sub Send{i}(v)\nSend{i + 1} v\nEnd Sub\n" for i in range(16))
+    subs += f"Sub Send16(v)\n{USE.format('v')}\nEnd Sub\n"
+    text = told(tmp_path, ("Module1", subs + sub('Send0 "LEAK"', 'MsgBox "SEEN"')))
+    assert "LEAK" not in text and "SEEN" in text
+
+
+@pytest.mark.parametrize(
+    "fill, read",
+    [
+        ("p = Array(x, y)", "p(i)"),
+        ('If flag Then x = "LEAKtoo"\np = Array(x, y)', "p(i)"),
+        ("p(i) = x", "p(2)"),
+        ("Set p = New Collection\np.Add x", "p.Item(1)"),
+        ('Set p = New Collection\np.Add x, "tag"', "p(1)"),
+        ("p = Array(x, y)", "p(0)"),
+    ],
+)
+def test_password_from_a_numbered_list(tmp_path, fill, read):
+    code = sub(
+        'x = "LEAK"', 'y = "SEENother"', fill, USE.format(read), "MsgBox x", "MsgBox y", 'MsgBox "SEENend"'
+    )
+    text = told(tmp_path, ("Module1", code))
+    assert "LEAK" not in text and "SEENend" in text
+    if read == "p(0)":
+        assert "SEENother" in text
+
+
+@pytest.mark.parametrize(
+    "codec, name", [("cp950", "密碼"), ("cp1251", "пароль"), ("cp932", "パスワード"), ("utf-8", "密码")]
+)
+def test_password_cue_in_a_short_project_with_no_code_page(tmp_path, codec, name):
+    code = sub(
+        'result = "LEAKd"',
+        f'MsgBox "{name}: " & result',
+        "MsgBox result",
+        f'{name} = "LEAKa"',
+        f'If Range("A1").Value = {name} Then MsgBox "SEENa"',
+        f'If InputBox("{name}") = "LEAKb" Then MsgBox "SEENb"',
+        f'MsgBox "{name}: LEAKc"',
+        'MsgBox "SEENc"',
+    )
+    text = told(tmp_path, ("Module1", code), page=0, codec=codec)
+    assert "LEAK" not in text
+    assert all(word in text for word in ("SEENa", "SEENb", "SEENc"))
+
+
+def test_list_kind_is_local_to_the_variable(tmp_path):
+    other = sub("Dim p As New Collection", 'p.Add "example", "tag"', name="Elsewhere")
+    code = sub(
+        "Dim p As Variant",
+        'x = "LEAK"',
+        'y = "SEENother"',
+        "p = Array(x, y)",
+        USE.format("p(0)"),
+        "MsgBox x",
+        "MsgBox y",
+    )
+    text = told(tmp_path, ("Module1", other + code))
+    assert "LEAK" not in text and "SEENother" in text
+
+
+@pytest.mark.parametrize("read", ["p(0)", "p(i)"])
+def test_list_access_remains_one_operand_in_a_comparison(tmp_path, read):
+    code = sub(
+        'p = Array("LEAK")',
+        f'If {read} = "LEAKcompare" Then ' + USE.format(read),
+        'MsgBox "SEEN"',
+    )
+    text = told(tmp_path, ("Module1", code))
+    assert "LEAK" not in text and "SEEN" in text
