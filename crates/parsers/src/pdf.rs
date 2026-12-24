@@ -1107,6 +1107,11 @@ impl<'p> View<'p> {
         let text = if regions.as_ref().is_some_and(|v| !v.is_empty()) {
             String::new()
         } else if let Some(markdown) = markdown_page(pdf, i, &Default::default(), rules) {
+            let notation = raised
+                .as_deref()
+                .filter(|page| !page.scan && page.runs.len() >= 2 && !pdf.follows_tags(i))
+                .and_then(|page| super::pdf_raised::notation(page, &markdown));
+            let markdown = notation.unwrap_or(markdown);
             listed = Listed::of(&markdown);
             let text;
             (text, bare) = preserve_text(pdf, i, &spans, markdown);

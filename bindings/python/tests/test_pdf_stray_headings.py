@@ -58,7 +58,10 @@ def line(path, words, gap, *, size=16, y=600, scale=1):
     return path
 
 
-@pytest.mark.parametrize("words", [["Boat", "Captain", "Dues"], ["Date", "Captain", "Office"]])
+@pytest.mark.parametrize(
+    "words",
+    [["Boat", "Captain", "Dues"], ["Date", "Captain", "Office"], ["Day", "First officer", "Time due"]],
+)
 def test_the_names_of_columns_are_no_heading(tmp_path, words):
     path = sheet(tmp_path / "columns.pdf", list(zip([72, 250, 460], words, strict=True)))
     assert headings(path) == [TITLE]

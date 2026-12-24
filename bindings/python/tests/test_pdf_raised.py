@@ -189,6 +189,54 @@ def test_an_index_in_another_black_stands_at_its_letter(tmp_path):
     assert read(tmp_path, *line) == "with H<sub>2</sub>O at last"
 
 
+@pytest.mark.parametrize("rise, suffix", [(5, b"u"), (-4, b"lab")])
+@pytest.mark.parametrize("across", [False, True])
+def test_a_sequence_of_indexed_variables_is_not_a_series_of_titles(tmp_path, rise, suffix, across):
+    import re
+
+    body = [
+        runs(60, 744 - 13 * i, (b"The diagram gives the variables of the model.", 10, 0)) for i in range(5)
+    ]
+    labels = []
+    for n, letter in enumerate("QZKR"):
+        x, y = (60 + n * 112, 560) if across else (60, 590 - n * 42)
+        labels.append(runs(x, y, (letter.encode(), 18, 0), (suffix, 12, rise)))
+    doc = load(tmp_path, *body, *labels)
+    assert sum(b["kind"] == "heading" for b in doc.blocks) <= 1
+    plain = re.sub("</?su[bp]>", "", doc.content)
+    assert " ".join(letter + suffix.decode() for letter in "QZKR") in " ".join(plain.split())
+
+
+@pytest.mark.parametrize("lowered", [True, False])
+def test_an_abbreviation_among_indexed_symbols(tmp_path, lowered):
+    body = [
+        runs(60, 744 - 13 * i, (b"The diagram gives the variables of the model.", 10, 0)) for i in range(5)
+    ]
+    sub = (12, -4) if lowered else (18, 0)
+    labels = [
+        runs(60, 590, (b"Q", 18, 0), (b"AB", *sub)),
+        runs(60, 548, (b"K", 18, 0), (b"Z", *sub)),
+        runs(60, 506, (b"RMS", 18, 0)),
+    ]
+    doc = load(tmp_path, *body, *labels)
+    count = sum(b["kind"] == "heading" for b in doc.blocks)
+    assert count == (1 if lowered else 3)
+    plain = doc.content.replace("<sub>", "").replace("</sub>", "")
+    assert "QAB KZ RMS" in " ".join(plain.replace("#", "").split())
+
+
+def test_two_letter_headings_without_indices_stay_apart(tmp_path):
+    body = [
+        runs(60, 744 - 13 * i, (b"The diagram gives the variables of the model.", 10, 0)) for i in range(5)
+    ]
+    titles = [b"Go", b"Up", b"In", b"On"]
+    labels = [runs(60, 590 - n * 42, (word, 18, 0)) for n, word in enumerate(titles)]
+    doc = load(tmp_path, *body, *labels)
+    assert [s.lstrip("# ") for s in doc.content.splitlines() if s.startswith("#")] == [
+        s.decode() for s in titles
+    ]
+
+
 def test_a_word_beside_a_large_letter_stays_a_word(tmp_path):
     # Two lines of a heading in smaller capitals begin beside its first letter.
     lines = [

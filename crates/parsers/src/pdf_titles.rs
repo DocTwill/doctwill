@@ -306,6 +306,7 @@ impl Titles {
         let ends = ends.map(|line| line.map_or(f32::MAX, |line| line.y));
         let mut text = None;
         let mut last: Option<(usize, Place)> = None;
+        let mut row = None;
         for block in blocks.clone() {
             let words = heading(doc, block).filter(|_| self.heads.len() < MAX_TITLES);
             let place = words.and_then(|_| Place::of(boxes, block));
@@ -324,6 +325,27 @@ impl Titles {
                 self.depths.insert(block, depth);
             }
             let above = last.replace((block, place));
+            // The converter can give each name of a column a block of its
+            // own. Three or more on one baseline above a single text that
+            // spans them are labels. Separate columns have their own texts.
+            let em = (place.y1 - place.y0).max(1.);
+            let beside = |(at, prev): (usize, Place)| {
+                at + 1 == block && (prev.y1 - place.y1).abs() < 0.2 * em && place.x0 - prev.x1 > em
+            };
+            if !above.is_some_and(beside) {
+                row = Some((block, place));
+            }
+            if let Some((start, first)) = row
+                && block >= start + 2
+                && block + 1 < blocks.end
+                && doc.blocks[block + 1].kind == Kind::Text
+                && let Some(next) = Place::of(boxes, block + 1)
+                && (0.0..2. * em).contains(&(next.y0 - place.y1))
+                && next.x0 < first.x1
+                && next.x1 > place.x0
+            {
+                self.strays.extend(start..=block);
+            }
             let line = (words, place, height);
             let mut size = || *text.get_or_insert_with(|| text_size(&frame.lines));
             if aslant(sheet, line, &mut size) {

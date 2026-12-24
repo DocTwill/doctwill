@@ -44,6 +44,21 @@ def law(tmp_path, lines, small=SMALL):
     return doctwill.load(write(tmp_path / "law.pdf", objects)).content
 
 
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ["Our goals", "Method", "Findings"],
+        ["目標", "方法", "結果"],
+        ["はじめに", "取引先に関する調査", "結果の概要"],
+        ["Setup", "Design", "Procedure", "Analysis"],
+    ],
+)
+def test_distinct_short_headings_keep_their_own_lines(tmp_path, titles):
+    lines = [(640 - 40 * n, [(72, title, True)]) for n, title in enumerate(titles)]
+    text = law(tmp_path, lines)
+    assert [line.lstrip("# ") for line in text.splitlines() if line.startswith("#")] == titles
+
+
 def test_each_chapter_and_each_article_begins_a_paragraph(tmp_path):
     chapters = ["第一章", "第二章", "第三章", "第四章"]
     names = ["总则", "港口的规划", "港口的安全与船舶的管理", "法律责任"]
