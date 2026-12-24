@@ -1,7 +1,9 @@
 """The passages of a slide table name each value, as those of a table in any other format do."""
 
 import doctwill
+import pytest
 from pptx import Presentation
+from pptx.util import Pt
 
 ROWS = 40
 
@@ -60,3 +62,48 @@ def test_a_table_without_a_word_says_nothing(tmp_path):
     assert len(doc.to_dict()["tables"]) == 1
     (item,) = doctwill.ingest(tmp_path / "grid.pptx")
     assert "|  |  |" not in item.chunks[0]["text"]
+
+
+def paired_tables(tmp_path, order, *, gap=200_000, same=True):
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Paired results"
+    for shape in order:
+        west = shape.isupper()
+        left = 250_000 if west else 4_694_000
+        if shape.lower() == "c":
+            box = slide.shapes.add_textbox(left, 1_500_000, 4_200_000, 400_000)
+            box.text = "West team" if west else "East team"
+            font = box.text_frame.paragraphs[0].runs[0].font
+            font.bold = west or same
+            font.size = Pt(20)
+        else:
+            table = slide.shapes.add_table(3, 2, left, 1_900_000 + gap, 4_200_000, 3_000_000).table
+            for row, (name, amount) in enumerate(
+                [("Site", "Cost"), ("Lake" if west else "Bay", "42"), ("Hill", "21")]
+            ):
+                table.cell(row, 0).text = name
+                table.cell(row, 1).text = amount
+    path = tmp_path / "teams.pptx"
+    deck.save(path)
+    return path
+
+
+@pytest.mark.parametrize("order", ["CcTt", "TtCc", "ctCT", "CTct"])
+def test_side_by_side_tables_follow_their_own_captions(tmp_path, order):
+    # Uppercase is the left column. C and T stand for the caption and the table.
+    path = paired_tables(tmp_path, order)
+    doc = doctwill.load(path)
+    assert len(doc.to_dict()["tables"]) == 2
+    (item,) = doctwill.ingest(path)
+    for text in (doc.content, "\n".join(packet["text"] for packet in item.chunks)):
+        assert text.index("West team") < text.index("Lake") < text.index("East team") < text.index("Bay")
+        assert text.count("Lake") == text.count("Bay") == 1
+
+
+@pytest.mark.parametrize("change", [{"gap": 1_500_000}, {"same": False}])
+def test_distant_or_unlike_labels_do_not_reorder_tables(tmp_path, change):
+    content = doctwill.load(paired_tables(tmp_path, "CcTt", **change)).content
+    assert (
+        content.index("West team") < content.index("East team") < content.index("Lake") < content.index("Bay")
+    )
