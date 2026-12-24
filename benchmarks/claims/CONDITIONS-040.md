@@ -548,6 +548,24 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       whether the author wrote them as a description or the program took the name of the shape. (3) `NaN` and `Unnamed: 3`
       in the tables of MarkItDown stay as they are: they are text that its user gets, and the results page says that they
       hold its share down. Where a number changes, the results page gives it before and after.
+    - **Files inside a file.** *Decided at 13:02, after the words of 4.3.0 had been counted and seen by those who count.*
+      Tika also reads files that lie inside a document, Excel files in slide decks above all, and our count took their
+      words for words that are not there. They are in the file. So the words and names of inner files count neither for nor
+      against a reader. We take them out of the file and read them without Tika, down to three levels. The addition helps
+      Tika. `load()` and `ingest()` do not read files inside a file.
+    - **What stands in the file but not on its pages.** *Decided at 13:52, after the numbers of all readers had been seen,
+      and before the new ones were counted.* We looked at the words that count as not there, for every reader, in 400
+      public files of each format. Many are habits of writing and no faults, ours included. So these count neither for nor
+      against any reader, too: names of pictures in every form, addresses of links, bookmarks, names and values of form
+      fields, notes pinned to a PDF page, names of sheets, numbers of pages and footnotes, and the labels that a reader
+      sets above notes, charts and error values. All but the labels are taken from the file itself, without any of the
+      readers. It helps Tika (addresses and bookmarks in PDF, names of pictures on slides), DocTwill ("Notes" above the
+      notes in 27 % of the decks for `ingest()`, labels of charts in 7 %, names of sheets), and MarkItDown, Docling and
+      Xberg (labels of notes and charts, names of sheets and of places inside a Word file).
+    - **What still counts against its reader:** `NaN`, `None` and `Unnamed` where nothing stands; the title of a section
+      that `ingest()` repeats in each passage, and its own sentences on conditional formats and hidden cells; values that
+      Docling repeats in each merged cell; dates written another way than Excel shows them; page headers of Excel as raw
+      codes, by Tika. The results page gives every number that changes before and after.
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
     - **What came of the merged cells.** *Entered at 12:37, after the count.* Far more of them did not come: Tika 4.3.0
