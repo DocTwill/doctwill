@@ -277,3 +277,76 @@ def test_the_lines_of_one_record_are_no_rows(tmp_path, order):
         ]
     path = framed(tmp_path / "a.pdf", [head, record], order)
     assert rows(doctwill.load(path).content) == [head, [field.replace("\n", " ") for field in record]]
+
+
+@pytest.mark.parametrize("order", ["column", "backwards", "row"])
+def test_complementary_dashes_do_not_join_two_measurement_rows(tmp_path, order):
+    header = ["Term", "Estimate", "Paid"]
+    pair = [["North", "33", "-"], ["South", "-", "24"]]
+    last = ["Total", "33", "24"]
+    path = ruled(tmp_path / "pairs.pdf", [[header], pair, [last]], order=order)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert rows(doc.content) == [header, *pair, last]
+    assert [table["rows"] for table in doc.tables] == [4]
+
+
+@pytest.mark.parametrize(
+    ("rows_first", "case"),
+    [(True, "wrapped"), (False, "wrapped"), (True, "section"), (True, "same_pitch"), (True, "short")],
+)
+def test_a_tight_lowercase_continuation_stays_with_its_label(tmp_path, rows_first, case):
+    path = tmp_path / "repairs.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    name = "Replacing the worn equipment" if case != "short" else "Cleaning"
+    tail = "Work on site" if case == "section" else "in the engine room"
+    data = [
+        ["Purpose", "Estimate", "Paid"],
+        ["Insurance", "165", "144"],
+        [name, "125", "118"],
+        [tail, "", ""],
+        ["Dismantling", "421", "403"],
+        ["Testing", "168", "154"],
+        ["Shipping", "441", "403"],
+    ]
+    texts = []
+    y = 705
+    for r, row in enumerate(data):
+        for c, word in enumerate(row):
+            if word:
+                texts.append((c, y, word))
+        y -= 12 if r == 2 or case == "same_pitch" else 19
+    if not rows_first:
+        texts.sort(key=lambda item: item[0])
+    for c, y, word in texts:
+        page.drawString([64, 216, 306][c], y, word)
+    page.save()
+    doc = doctwill.load(path)
+    if case == "wrapped":
+        data[2][0] += " " + data.pop(3)[0]
+        assert rows(doc.content) == data, doc.content
+    else:
+        assert rows(doc.content) == data, doc.content
+    assert doc.content.count(tail) == 1
+
+
+@pytest.mark.parametrize("column", [0, 1, 2])
+def test_a_wrapped_heading_names_one_column(tmp_path, column):
+    path = tmp_path / "head.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    headers = ["Department", "Cost", "Sales"]
+    headers[column] = "Total value"
+    xs = [72, 205, 338]
+    for x, name in zip(xs, headers, strict=True):
+        page.drawString(x, 712, name)
+    page.drawString(xs[column], 700, "in winter")
+    data = [[f"Area {i}", str(12 + i), str(128 + i)] for i in range(5)]
+    for i, row in enumerate(data):
+        for x, word in zip(xs, row, strict=True):
+            page.drawString(x, 680 - 18 * i, word)
+    page.save()
+    headers[column] += " in winter"
+    doc = doctwill.load(path)
+    assert rows(doc.content) == [headers, *data], doc.content
+    assert doc.tables[0]["headers"] == headers
