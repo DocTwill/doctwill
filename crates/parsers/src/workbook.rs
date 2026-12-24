@@ -150,7 +150,7 @@ impl Workbook {
 /// Writes the passages of a workbook that `spreadsheet::xlsx` has read.
 pub(crate) fn describe(
     mut document: Document,
-    book: Book,
+    mut book: Book,
     bytes: &[u8],
     size: usize,
     measure: Measure<'_>,
@@ -177,6 +177,7 @@ pub(crate) fn describe(
         );
         (maker.packets, lost)
     });
+    book.keep_evidence();
     Ok(Workbook {
         packets,
         document,

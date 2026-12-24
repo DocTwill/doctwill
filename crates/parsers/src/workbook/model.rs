@@ -340,6 +340,20 @@ pub(crate) struct Book {
 }
 
 impl Book {
+    /// After the packets are written only the cell views need the book. Release
+    /// the layout and XML while the result waits for a consumer, before building
+    /// its Python dictionaries. Formula positions still identify cached results.
+    pub(super) fn keep_evidence(&mut self) {
+        self.hidden = HashMap::new();
+        self.looks = Vec::new();
+        for sheet in &mut self.sheets {
+            sheet.blocks = Vec::new();
+            sheet.merged = Vec::new();
+            sheet.concealed = HashSet::new();
+            sheet.shapes = Vec::new();
+        }
+    }
+
     pub(super) fn buffered_bytes(&self) -> usize {
         let mut bytes =
             self.looks.capacity() * size_of::<Look>() + self.sheets.capacity() * size_of::<Sheet>();
