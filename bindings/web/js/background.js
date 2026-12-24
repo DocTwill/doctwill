@@ -58,7 +58,9 @@ export class Background {
 
   #start() {
     const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    let there = false;
     worker.onmessage = ({ data: { id, loaded, size, module, answer, failed } }) => {
+      there = true;
       if (loaded) return this.progress?.(loaded, size);
       if (module) {
         this.#module = module;
@@ -71,7 +73,8 @@ export class Background {
     };
     worker.onerror = (event) => {
       event.preventDefault?.();
-      this.stop(new DocTwillError("The reader stopped at a fault of its own.", "internal"));
+      const [words, kind] = there ? ["The reader stopped at a fault of its own.", "internal"] : ["Its script did not come. Is there a connection?", "load"];
+      this.stop(new DocTwillError(words, kind));
     };
     // A worker after the first one gets the module from the page.
     if (this.#module) worker.postMessage({ source: this.#module });

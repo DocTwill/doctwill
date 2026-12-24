@@ -42,7 +42,7 @@ export async function open(source, progress) {
     source = source[kind];
   }
   const response = source instanceof Response ? source : await fetch(source);
-  if (!response.ok) throw new DocTwillError(`The reader could not be loaded (${response.status}).`, "load");
+  if (!response.ok) throw new DocTwillError(`The server answered with ${response.status}.`, "load");
   const size = response.headers.has("Content-Encoding") ? undefined : Number(response.headers.get("Content-Length")) || undefined;
   let loaded = 0;
   const count = new TransformStream({

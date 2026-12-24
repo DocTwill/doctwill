@@ -19,7 +19,7 @@ async function work({ source, id, bytes, name, options }) {
     const started = performance.now();
     const answer = await reader.read(bytes, name, options);
     self.postMessage({ id, answer: { ...answer, milliseconds: performance.now() - started } });
-  } catch ({ message, kind = "internal", limit }) {
+  } catch ({ message, kind = source ? "load" : "internal", limit }) {
     self.postMessage({ id, failed: { message, kind, limit } });
   }
 }
