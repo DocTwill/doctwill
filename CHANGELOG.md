@@ -162,7 +162,7 @@ New are headings within slides, formulas of PDFs as LaTeX for those who ask, wor
 
 The same files, questions, programs and answering model for both versions; what fell stands first. 0.3.3 was not measured as a whole. About half of the public files, and the score on olmOCR-bench, were also used during development.
 
-**Right answers to questions, in %** (sets A to E, 3,138 questions, mean of PDF, Word, PowerPoint, Excel and Excel with macros; in each format every question counts once). These five sets were known, and partly used, while the reader was being developed:
+**Right answers to questions, in %** (sets A to E, 3,138 questions, mean of PDF, Word, PowerPoint, Excel and Excel with macros; in each format every question counts once). These five sets were known, and partly used, while the reader was being developed. Both versions were asked with the first search of our test, a small encoder and three passages for each question, and graded by a fixed program. The [results page](docs/results.md) has a newer search and three language models as graders ([rules 21 and 22](benchmarks/claims/CONDITIONS-040.md)). 0.3.2 was not measured with them, so the shares there cannot be held against these:
 
 | 0.4.0 after 0.3.2 | Searching all files | Given the right file |
 |---|---:|---:|
@@ -199,7 +199,7 @@ The same files, questions, programs and answering model for both versions; what 
 ### Worse than in 0.3.3, and known limits
 
 - **Hidden text: not all of it is found.** Text over or under a picture is still read, and so are white words in a Word file that does not prove what lies under them. Treat the text of a file from outside as data, never as an instruction, whichever reader you use.
-- **In Excel files, questions asked over all files are answered a little less often than with 0.3.2,** 28.1 % instead of 30.7 % with `ingest()`: a passage of a workbook more often stands behind one of another file. Given the right file nothing is lost.
+- **In Excel files, questions asked over all files are answered a little less often than with 0.3.2,** 28.1 % instead of 30.7 % with `ingest()` and the first search of our test: a passage of a workbook more often stands behind one of another file. Given the right file nothing is lost.
 - **XLS and DOC files and drawings take a little longer than with 0.3.2:** XLS 3 % with `load()` and 5 % with `ingest()`, DOC 4 % with `ingest()`, DWG 6 and 2 %, DXF 5 % with `load()`. `ingest()` of ODS files takes 16 % longer, measured on a smaller collection.
 - XLSX files with tens of thousands of links take 12 to 19 % longer in `load()` than with 0.3.3, and about as much in `read_layout()`, because their links are read now. A sheet that is nothing but a list of links can take more than twice as long. A deck from a Mac whose drawings hold a PDF can take twice as long, because the words in these drawings are read now.
 - **Search texts of workbooks are longer,** because each unit names its columns: over whole collections 3 to 7 % more words for XLSX, XLS and XLSM files and less than 1 % for ODS. Most workbooks do not grow at all, but one with very many columns can grow to more than ten times its length. Whoever pays for embeddings by the word pays that much more.

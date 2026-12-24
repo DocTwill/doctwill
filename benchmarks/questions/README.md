@@ -1,23 +1,25 @@
 # The questions of the benchmark
 
 DocTwill and five other readers were asked these questions about real files ([results](../../docs/results.md);
-[right or wrong, question by question](graded-0.4.0/README.md)). Here are the questions, their answers and the list of
-the files, so that anybody can repeat the test or take it with another reader.
+[right or wrong, question by question](graded-0.4.0-search2/README.md)). Here are the questions, their answers and the
+list of the files, so that anybody can repeat the test or take it with another reader.
 
-| Set | Its files | Questions | The file answers | On files | Files searched | For DocTwill 0.4.0 |
-|---|---|---:|---:|---:|---:|---|
-| `a` | from the benchmark's own collection, 22 formats | 1,271 | 1,154 | 365 | 6,690 | not blind |
-| `b` | collected for this test, in 29 languages | 600 | 541 | 200 | 6,805 | not blind |
-| `c` | drawn by lot from public collections, first draw | 984 | 886 | 393 | 7,205 | not blind |
-| `d` | second draw | 1,108 | 1,024 | 408 | 7,205 | not blind |
-| `e` | third draw | 1,096 | 1,004 | 391 | 7,205 | not blind |
-| `f` | fourth draw | 1,218 | 1,126 | 411 | 7,205 | **blind** |
+| Set | Its files | Questions | The file answers | On files | Asked | Files searched | For DocTwill 0.4.0 |
+|---|---|---:|---:|---:|---:|---:|---|
+| `a` | from the benchmark's own collection, 22 formats | 1,271 | 1,154 | 365 | 1,271 | 6,661 | not blind |
+| `b` | collected for this test, in 29 languages | 600 | 541 | 200 | 591 | 6,773 | not blind |
+| `c` | drawn by lot from public collections, first draw | 984 | 886 | 393 | 920 | 7,123 | not blind |
+| `d` | second draw | 1,108 | 1,024 | 408 | 1,044 | 7,130 | not blind |
+| `e` | third draw | 1,096 | 1,004 | 391 | 1,014 | 7,125 | not blind |
+| `f` | fourth draw | 1,218 | 1,126 | 411 | 1,153 | 7,108 | **blind** |
 
 Only set F is blind. The other five were known, and partly used, while the reader was being developed. The rules:
 [CONDITIONS-040.md](../claims/CONDITIONS-040.md).
 
-The answers of a set were searched in the 6,605 files of [`files.jsonl`](files.jsonl), the benchmark's own collection,
-and in the files of the set's own list. AI agents (Claude) wrote and checked the questions; no person did.
+The answers of a set were searched in the files of [`files.jsonl`](files.jsonl), the benchmark's own collection of
+6,605, and in those of the set's own list. Not searched, and not asked about, are the 250 files that these lists leave
+out ([why](#what-is-not-here)): **asked** are the questions that remain, 5,993 in all. AI agents (Claude) wrote and
+checked the questions; no person did.
 
 ## The lists
 
@@ -56,27 +58,51 @@ SHA-256 `bfb0a81e9bfeca40cc68ce991f34576c92d2aee01266ba6d694828897ba825a0`.
 
 ## Repeat the test
 
-With Python 3.12 or later; `check.py` and `fetch.py` need 3.10 and nothing else.
+`check.py` and `fetch.py` need Python 3.10 and nothing else, the search Python 3.12 and a graphics card.
 
 ```sh
 python benchmarks/questions/fetch.py b data/b --index
 # your part: read every file in data/b/files and write its text to texts/, as 3f8a....pdf.txt for 3f8a....pdf
-pip install model2vec==0.13.0 numpy==2.5.5 huggingface-hub
-hf download minishlab/potion-multilingual-128M config.json model.safetensors tokenizer.json \
-  --revision 73908c3438cf03b6a01bcb9611d62b23d0726f08 --local-dir encoder
-python benchmarks/questions/ask.py data/b texts out --encoder encoder
+pip install torch==2.14.0 transformers==5.25.1 numpy==2.5.5 huggingface-hub
+hf download microsoft/harrier-oss-v1-0.6b --revision f9b9dc8d367d443f2479d27aa5d8d2850c0774ee --local-dir harrier
+hf download Qwen/Qwen3-Reranker-4B --revision 22e683669bc0f0bd69640a1354a6d0aebcfeede5 --local-dir reranker
+python benchmarks/questions/ask.py data/b texts out --search new --encoder harrier --reranker reranker
 python benchmarks/chunking/rag/generate.py out/tasks.jsonl out/receipts.jsonl --model NAME --port 8000
-python benchmarks/questions/score.py out
+python benchmarks/questions/score.py out --answers answers                # what the graders read
+python benchmarks/answers/three_graders.py pairs answers votes
+python benchmarks/answers/three_graders.py ask votes --grader jev
+python benchmarks/answers/three_graders.py ask votes --grader hydrogen
+python benchmarks/answers/three_graders.py ask votes --grader qwen --url http://127.0.0.1:8000/v1 --model NAME
+python benchmarks/answers/three_graders.py vote answers votes
+python benchmarks/questions/score.py out --votes votes/votes.csv          # right answers, by format
 ```
 
 `--index` fetches every file that was searched (5 GB). Without it only the numbers for "the right file" compare with
-ours. `ask.py` cuts, searches and asks as our run did. `generate.py` needs a model server with OpenAI's protocol on
-your computer; ours ran Qwen3.8 Flash Next in four bits (`qwen3.8-flash-next-unsloth-ud-iq4_xs`), and another model
-gives other numbers for every reader. `score.py` runs the grader of our run and checks its hash first.
+ours; leave out what the lists leave out, as we did. The search is the one of [rule 21](../claims/CONDITIONS-040.md):
+harrier-oss-v1-0.6b and BM25 find passages, Qwen3-Reranker-4B puts them in order, and the model gets the first ones up
+to 8,000 characters; passages that share text are joined, so that nothing stands there twice. `generate.py` needs a
+model server with OpenAI's protocol. Ours ran Qwen3.8 Flash Next in the four-bit version of NVIDIA
+(`nvidia/Qwen3.8-Flash-Next-NVFP4`) on vLLM, and another model gives other numbers for every reader.
+
+Three language models grade the replies, and two of three decide ([rule 22](../claims/CONDITIONS-040.md)): Jev 1.16 of
+TypeSafe, Gemini 4 Hydrogen of Google and Qwen3.8 Flash Next. What they are asked stands in
+[three_graders.py](../answers/three_graders.py). Jev needs a key of TypeSafe in `TYPESAFE_API_KEY`, Hydrogen a login at
+Google Cloud and a project in `GOOGLE_CLOUD_PROJECT`, Qwen a server of your own. Without them,
+`score.py out --search new` runs the fixed program that graded before them, after a look at its hash. It refuses many
+right replies, so hold its shares against `graded-0.4.0-search2/shares.py b --grader=program` and not against our pages.
+
+`score.py` counts every question once. In Excel with macros, and where one maker made more than a fifth of a format's
+files, `shares.py` counts each maker of the set once, so there the two differ a little.
+
+All questions had been asked once before with a simpler search, a small encoder and three passages for each question.
+Its rows are in [graded-0.4.0](graded-0.4.0/README.md). `ask.py` without `--search new` still searches so; it needs
+`model2vec==0.13.0`, `numpy==2.5.5` and, as `--encoder`,
+[potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M) at commit
+`73908c3438cf03b6a01bcb9611d62b23d0726f08`.
 
 ## What is not here
 
-- **50 of the 6,327 graded questions**: 39 tell something about a private person, a family or a one-person firm, 4 are
+- **50 of the 6,327 questions**: 39 tell something about a private person, a family or a one-person firm, 4 are
   about a signature, 7 ask for or print the number of a bank account or a tax number (10 of set `a`, 10 of set `c`, 12
   of set `d`, 18 of set `e`; none of the sets `b` and `f`).
 - **250 addresses**: 73 hold a key or a token, 25 name a private person, 132 lead to files with private data of
@@ -89,7 +115,8 @@ gives other numbers for every reader. `score.py` runs the grader of our run and 
   the ten decks.
 - 11 quotations in `evidence` are cut at 300 characters.
 
-A repeated test therefore counts some questions fewer than ours.
+Our test does without these 50 questions, and without the 250 files and the 284 questions on them. So a repeated test
+lacks only the ten slide decks, with six questions of set `a`, and the files that have left their address since.
 
 Set `e` was frozen before the code of 0.3.2 was final ([FROZEN-032.md](../claims/FROZEN-032.md)), and set `f` before
 that of 0.4.0 ([FROZEN-040.md](../claims/FROZEN-040.md)). The lists here are another form of the same questions,
@@ -103,7 +130,8 @@ frozen sets, one tarball each, and of the lists here:
   [the rules of 0.3.2](../claims/CONDITIONS-032.md).
 - Set `f`: tarball `74cbe90f333b2d3d931ab51659bf88e40562a85bc217b197c1c711bc31d5ce55`, `f/questions.jsonl`
   `36e80de8fdd34883646b8b90b43c4622d3cb75451c554364c2c701cf189f8aa2`, `f/answers.jsonl`
-  `e846416f1ec4e1fd1e41ffb659e49d45666a2256f43336eebff4dba2d268e39e`. All of its 1,218 questions were graded.
+  `e846416f1ec4e1fd1e41ffb659e49d45666a2256f43336eebff4dba2d268e39e`. All of its 1,218 questions were graded with the
+  first search, 1,153 of them with the second.
 
 ## Licence
 
