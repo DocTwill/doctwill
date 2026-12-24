@@ -946,3 +946,64 @@ def test_an_unfilled_field_cannot_take_another_label_as_its_value(tmp_path):
     assert "Department:" in text and "Unit:" in text and "17" in text
     assert "Department: Unit:" not in text
     assert "Code | Stock | Price | Count | Total" in text
+
+
+GROUP = "Maximum rated load of a suspended cable in metric tonnes"
+
+
+def cable_table(tmp_path, *, groups=(GROUP,), columns=26, empty=False, text=False):
+    labels = ["Material"]
+    names = [None]
+    spans = ["A1:A2"]
+    for i, group in enumerate(groups):
+        start = 1 + i * columns
+        labels += [group] + [None] * (columns - 1)
+        names += [f"{k + 10} m" for k in range(columns)]
+        spans.append(writer.utility.xl_range(0, start, 0, start + columns - 1))
+    rows = [labels, names]
+    for i in range(10):
+        values = [1000 * (i + 1) + n for n in range(len(names) - 1)]
+        if text:
+            values = [f"Reading {v}" for v in values]
+        if empty:
+            values[:i] = [None] * i
+        rows.append([f"Wire {i}", *values])
+    return book(tmp_path / "rating.xlsx", rows, spans, frozen=2)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_only_the_shared_part_of_a_name_is_shortened_in_a_wide_row(tmp_path, empty):
+    path = cable_table(tmp_path, empty=empty)
+    (item,) = doctwill.ingest(path)
+    rows = [c for c in item.chunks if c["kind"] == "row"]
+    lines = [line for c in rows for line in c["text"].splitlines() if line.startswith("Material: Wire ")]
+    assert len(lines) == 10
+    for i, line in enumerate(lines):
+        assert line.count(GROUP) == 1
+        start = i if empty else 0
+        for k in range(start, 26):
+            assert f"{10 + k} m: {1000 * (i + 1) + k}" in line
+        assert f"{GROUP} {start + 10} m: " in line
+    # The original, complete column name stays on each cited value.
+    cells = [cell for c in rows for cell in c["data"]["cells"]]
+    fields = [cell["field"] for cell in cells if cell.get("cell", "").startswith("AA") and "field" in cell]
+    assert fields == [f"{GROUP} 35 m"] * 10
+
+
+def test_similar_group_names_keep_the_distinction_before_every_value(tmp_path):
+    groups = (GROUP + " dry", GROUP + " wet")
+    path = cable_table(tmp_path, groups=groups, columns=13)
+    lines = [line for section in blocks(path) for line in section if line.startswith("Material: Wire ")]
+    assert lines
+    for n, line in enumerate(lines):
+        for j, group in enumerate(groups):
+            assert f"{group} 18 m: {1000 * (n + 1) + 13 * j + 8}" in line
+
+
+@pytest.mark.parametrize("size", [384, 4096])
+def test_a_search_excerpt_starting_inside_a_group_keeps_the_whole_heading(tmp_path, size):
+    path = cable_table(tmp_path, columns=60, text=True)
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    units = [u for c in item.chunks if c["kind"] == "row" for u in c.units if "Reading " in u["excerpt"]]
+    assert len(units) > 10
+    assert all(GROUP in u["excerpt"] for u in units)
