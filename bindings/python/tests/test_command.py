@@ -923,3 +923,25 @@ def test_a_page_shorter_than_its_citation_keeps_the_text_and_tells_the_place(com
         assert done.out == b"Valve" and "page 1" in done.err
         quiet = reader(path, "--explain", "--quiet")
         assert quiet.out == done.out and not quiet.err
+
+
+def test_omitted_macro_writes_on_the_installed_commands(command, program, tmp_path):
+    from test_macro_passages import control, macro_book, project, vml
+
+    targets = ["B2", "C4", "D9", "A7", "B5", "F10"]
+    lines = "".join(f'Worksheets("Plan").Range("{name}").Value = ""\r\n' for name in targets)
+    data = project(f"Sub Save()\r\nResetForm\r\nEnd Sub\r\nSub ResetForm()\r\n{lines}End Sub")
+    buttons = control("Button", "Send", macro="[0]!Save") + control("Button", "Clear", macro="[0]!ResetForm")
+    file = tmp_path / "form.xlsm"
+    file.write_bytes(macro_book(data, controls=vml(buttons)))
+    for reader in (program, command):
+        short = reader(file, "--explain")
+        assert short.code == 0 and "5 more cells" in short.text and "6 cells" in short.text
+        assert "Sub ResetForm()" not in short.text
+    packets = [json.loads(s) for s in command(file, "-t", "passages").text.splitlines()]
+    assert any("5 more cells" in p["text"] for p in packets if p["kind"] == "workbook")
+    assert any(
+        "5 more cells" in p["text"] and "Macro Actions.Save" in p["text"]
+        for p in packets
+        if p["kind"] == "procedure"
+    )

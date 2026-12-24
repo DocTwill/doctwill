@@ -340,9 +340,33 @@ impl<'a> Speaker<'a> {
     }
 }
 
-/// One sentence about a macro, as its own passage starts.
+/// Keep the scope of a macro even when its first action quotes a long
+/// message. The account of omitted actions ends with at most two counts.
 fn does(procedure: &Value) -> String {
-    clip(text(procedure, "summary"), 2 * WORDS)
+    let summary = text(procedure, "summary");
+    let most = 2 * WORDS;
+    if summary.len() <= most {
+        return clip(summary, most);
+    }
+    let mut first = summary;
+    for _ in 0..2 {
+        let Some((head, last)) = first.rsplit_once(". ") else {
+            break;
+        };
+        if !last.starts_with("It ") && !last.starts_with("The called procedure ")
+            || ![" cell.", " cells.", " step.", " steps."]
+                .iter()
+                .any(|ending| last.ends_with(ending))
+        {
+            break;
+        }
+        if summary.len() - head.len() > WORDS {
+            break;
+        }
+        first = &first[..head.len() + 1];
+    }
+    let counts = &summary[first.len()..];
+    clip(first, most - counts.len()) + counts
 }
 
 /// What the passage says in one place, and where that stands.

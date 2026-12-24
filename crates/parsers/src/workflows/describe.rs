@@ -260,7 +260,7 @@ fn words(s: &Step) -> String {
     }
 }
 
-fn summary(p: &Procedure) -> String {
+fn summary(p: &Procedure, visible: &[bool], cells: Option<usize>) -> String {
     if p.stopped_at.is_some() && p.steps.is_empty() {
         return "The procedure could not be read in full.".into();
     }
@@ -268,6 +268,7 @@ fn summary(p: &Procedure) -> String {
         return "Contains no executable statements.".into();
     }
     let mut told = HashSet::new();
+    let mut included = Vec::new();
     let mut parts = vec![];
     // The condition on the line itself or right around it. All of them would hide the action.
     let when = |i: usize| {
@@ -286,6 +287,7 @@ fn summary(p: &Procedure) -> String {
             .find(|b| b.opens() && b.depth < s.depth);
         match around.filter(|_| s.depth > 0) {
             Some(block) => format!("{} {}", s.text, behind(&block.text)),
+            None if !s.condition.is_empty() => format!("{} {}", s.text, behind(&s.condition)),
             None => s.text.clone(),
         }
     };
@@ -303,6 +305,7 @@ fn summary(p: &Procedure) -> String {
             if more {
                 all.push("another value".into());
             }
+            included.extend_from_slice(&back);
             parts.push(format!("{BACK}{}", all.join(", or to ")));
             if parts.len() == 3 {
                 break;
@@ -324,6 +327,7 @@ fn summary(p: &Procedure) -> String {
                 | "wait"
         ) && told.insert(s.action)
         {
+            included.push(i);
             parts.push(when(i));
             if parts.len() == 3 {
                 break;
@@ -333,17 +337,50 @@ fn summary(p: &Procedure) -> String {
     // Things without words of their own say it where there is nothing else.
     if parts.is_empty() {
         let things = (0..p.steps.len()).filter(|&i| p.steps[i].action == "member");
-        parts.extend(things.take(3).map(when));
+        for i in things.take(3) {
+            included.push(i);
+            parts.push(when(i));
+        }
     }
     if parts.is_empty()
         && let Some(i) = p.steps.iter().position(|s| !s.opens() && !s.covered)
     {
-        parts.push(when(i))
+        included.push(i);
+        parts.push(when(i));
     }
     if parts.is_empty() {
         return "No action could be determined.".into();
     }
-    format!("This procedure {}.", parts.join(", then "))
+    // A condition or a loop qualifies the action, and a covered step is already
+    // part of another one. Count only actions that the full description shows.
+    let mut text = format!("This procedure {}.", parts.join(", then "));
+    let mut writes = 0;
+    let mut other = 0;
+    for (i, step) in p.steps.iter().enumerate() {
+        if visible[i] && !step.opens() && !included.contains(&i) {
+            if step.action == "write" {
+                writes += 1;
+            } else {
+                other += 1;
+            }
+        }
+    }
+    let plural = |n| if n == 1 { "" } else { "s" };
+    if writes > 0 {
+        if cells == Some(writes + 1) {
+            let _ = write!(
+                text,
+                " It also writes to {writes} more cell{}.",
+                plural(writes)
+            );
+        } else {
+            let _ = write!(text, " It has {writes} more write step{}.", plural(writes));
+        }
+    }
+    if other > 0 {
+        let _ = write!(text, " It has {other} more step{}.", plural(other));
+    }
+    text
 }
 
 pub(super) fn describe(
@@ -395,7 +432,6 @@ pub(super) fn describe(
         }
         p.triggers.iter_mut().for_each(folders::clear);
         p.entry |= !p.triggers.is_empty();
-        p.summary = summary(p);
         let id = p.id();
         let calls: Vec<_> = p.steps.iter().filter_map(|s| s.target).collect();
         for target in calls {
@@ -422,7 +458,65 @@ pub(super) fn describe(
             }
         }
     }
-    for index in 0..procedures.len() {
+    // A button can call a helper through a procedure whose only action is that
+    // call. Its overview needs the same scope as the helper, without expanding a
+    // call chain recursively.
+    let visible: Vec<_> = procedures
+        .iter()
+        .zip(&linked)
+        .map(|(procedure, &link)| shown(procedure, link))
+        .collect();
+    let effects: Vec<_> = procedures
+        .iter()
+        .zip(&visible)
+        .map(|(procedure, listed)| {
+            let mut writes = 0;
+            let mut other = 0;
+            for (step, &show) in procedure.steps.iter().zip(listed) {
+                if show && !step.opens() {
+                    if step.action == "write" {
+                        writes += 1;
+                    } else {
+                        other += 1;
+                    }
+                }
+            }
+            (procedure.written_cells(), writes, other)
+        })
+        .collect();
+    for (index, p) in procedures.iter_mut().enumerate() {
+        p.summary = summary(p, &visible[index], effects[index].0);
+        if let [call] = &p.steps[..]
+            && call.action == "call"
+            && !call.guarded()
+            && let Some(target) = call.target.filter(|&id| id != index)
+        {
+            let (cells, writes, other) = effects[target];
+            if writes + other <= 1 {
+                continue;
+            }
+            if cells == Some(writes) {
+                let _ = write!(p.summary, " The called procedure writes to {writes} cells.");
+            } else if writes > 0 {
+                let plural = if writes == 1 { "" } else { "s" };
+                let _ = write!(
+                    p.summary,
+                    " The called procedure has {writes} write step{plural}."
+                );
+            }
+            if other > 0 {
+                let subject = if writes == 0 {
+                    "The called procedure"
+                } else {
+                    "It"
+                };
+                let what = if writes == 0 { "step" } else { "other step" };
+                let plural = if other == 1 { "" } else { "s" };
+                let _ = write!(p.summary, " {subject} has {other} {what}{plural}.");
+            }
+        }
+    }
+    for (index, shown) in visible.into_iter().enumerate() {
         let p = &procedures[index];
         let mut text = format!("Macro {} · {}", p.cite(), p.kind);
         if !p.triggers.is_empty() {
@@ -435,7 +529,6 @@ pub(super) fn describe(
                 p.callers.iter().cloned().collect::<Vec<_>>().join(", ")
             );
         }
-        let shown = shown(p, linked[index]);
         let named: HashSet<_> = p
             .steps
             .iter()
