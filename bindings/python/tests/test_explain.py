@@ -240,6 +240,48 @@ def test_a_caption_beside_prose_belongs_to_the_table_only_once(position):
     assert text.index(prose) < text.index("7281")
 
 
+@pytest.mark.parametrize("position", ["above", "below"])
+@pytest.mark.parametrize("kind", ["md", "html"])
+def test_the_place_of_a_table_reaches_from_its_first_line_to_its_last(tmp_path, kind, position):
+    """A caption below the table opens the passage, so its place comes before those of the rows."""
+    prose = "The pumps of the north hall were measured in spring and again in autumn. " * 5
+    rows = [("Pump", "Flow", "Place"), *((f"P-{i}", str(300 + i), f"hall {i % 4}") for i in range(1, 12))]
+    if kind == "md":
+        lines = ["| " + " | ".join(row) + " |" for row in rows]
+        lines.insert(1, "|---|---|---|")
+        parts, between = ["\n".join(lines), "Table 1. Flow of the pumps"], "\n\n"
+        # Two lines of prose, then the table in 13 lines, the caption and the blank line between them.
+        place = "lines 3-17"
+    else:
+        cells = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows)
+        parts, between = [f"<table>{cells}</table>", "<p>Table 1. Flow of the pumps</p>"], ""
+        prose = f"<p>{prose}</p>"
+        # A table is one item here, and each of its rows counts for the number of the next.
+        place = "items 2-14" if position == "below" else "items 2-3"
+    parts = parts if position == "below" else parts[::-1]
+    path = tmp_path / f"pumps.{kind}"
+    path.write_text(between.join([prose, *parts, prose]), encoding="utf-8")
+    text = doctwill.convert(path, to="explain")
+    cites = [line for line in text.splitlines() if line.startswith("pumps.")]
+    assert cites[1] == f"pumps.{kind}, {place}"
+    assert text.count("Table 1. Flow of the pumps") == 1
+
+
+@pytest.mark.parametrize("margins", [("header",), ("footer",), ("header", "footer")])
+def test_the_header_or_footer_of_a_page_does_not_name_the_place_of_its_text(tmp_path, margins):
+    """They are read with the paragraphs of their section, before the first or behind the last."""
+    from test_word_margins import docx, p, sect
+
+    words = "The pumps of the north hall were measured in spring and again in autumn. " * 3
+    refs = [(kind, "default", kind[0] + "1") for kind in margins]
+    parts = {kind[0] + "1": (kind, p(f"The {kind} of the plant")) for kind in margins}
+    path = docx(tmp_path / "pumps.docx", p(words) * 4 + sect(*refs, last=True), parts)
+    lines = doctwill.convert(path, to="explain").splitlines()
+    assert [line for line in lines if line.startswith("pumps.docx")] == ["pumps.docx, items 1-4"]
+    for kind in margins:
+        assert lines.count(f"The {kind} of the plant") == 1
+
+
 def test_the_same_text_at_two_source_positions_is_not_a_duplicate():
     from test_table_titles import CAPTION, docx
 

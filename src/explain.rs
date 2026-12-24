@@ -278,29 +278,38 @@ fn workbook_place(evidence: &[Value]) -> Place {
 }
 
 fn location(sources: &[&Source]) -> Place {
-    let Some(&src) = sources.first() else {
+    // The header and footer of a page are read with the text of their section. They
+    // do not tell where that text stands.
+    let text = |s: &&&Source| !matches!(s, Source::Header { .. } | Source::Footer { .. });
+    let Some(&src) = sources.iter().find(text).or(sources.first()) else {
         return Place::default();
     };
-    let last = sources.last().copied().unwrap_or(src);
-    match (src, last) {
-        (Source::Page { page: a }, Source::Page { page: b }) => Place::span("page", "p", *a, *b),
-        (Source::Slide { slide: a }, Source::Slide { slide: b }) => {
-            Place::span("slide", "s", *a, *b)
+    // The caption below a table opens its passage, so the first source can stand
+    // behind the last. Take the lowest and the highest number of the same kind.
+    let number = |s: &Source| match (s, src) {
+        (Source::Page { page: n }, Source::Page { .. })
+        | (Source::Slide { slide: n }, Source::Slide { .. })
+        | (Source::Row { row: n }, Source::Row { .. })
+        | (Source::Element { element: n }, Source::Element { .. }) => Some((*n, *n)),
+        (Source::Lines { first, last }, Source::Lines { .. }) => Some((*first, *last)),
+        (Source::Sheet { sheet: a, row }, Source::Sheet { sheet: b, .. }) if a == b => {
+            row.map(|n| (n, n))
         }
-        (Source::Row { row: a }, Source::Row { row: b }) => Place::span("row", "r", *a, *b),
-        (Source::Lines { first, .. }, Source::Lines { last, .. }) => {
-            Place::span("line", "L", *first, *last)
-        }
-        (Source::Element { element: a }, Source::Element { element: b }) => {
-            Place::span("item", "#", *a, *b)
-        }
-        (Source::Sheet { sheet, row }, _) => {
-            let end = match last {
-                Source::Sheet { row, .. } => *row,
-                _ => None,
-            };
-            if let Some(a) = row {
-                let span = Place::span("row", "r", *a, end.unwrap_or(*a));
+        _ => None,
+    };
+    let numbers = sources.iter().filter_map(|s| number(s));
+    let (low, high) = numbers
+        .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+        .unwrap_or_default();
+    match src {
+        Source::Page { .. } => Place::span("page", "p", low, high),
+        Source::Slide { .. } => Place::span("slide", "s", low, high),
+        Source::Row { .. } => Place::span("row", "r", low, high),
+        Source::Lines { .. } => Place::span("line", "L", low, high),
+        Source::Element { .. } => Place::span("item", "#", low, high),
+        Source::Sheet { sheet, row } => {
+            if row.is_some() {
+                let span = Place::span("row", "r", low, high);
                 Place::new(
                     format!("{sheet}, {}", span.full),
                     format!("{sheet}!{}", span.short),
@@ -309,11 +318,11 @@ fn location(sources: &[&Source]) -> Place {
                 Place::new(sheet.clone(), sheet.clone())
             }
         }
-        (Source::Cell { sheet, row, column }, _) => Place::new(
+        Source::Cell { sheet, row, column } => Place::new(
             format!("{sheet}, row {row}, column {column}"),
             format!("{sheet}!R{row}C{column}"),
         ),
-        (Source::Cad { layout, layer, .. }, _) => {
+        Source::Cad { layout, layer, .. } => {
             let handles = distinct(sources.iter().filter_map(|s| match s {
                 Source::Cad { handle, .. } => handle.as_deref(),
                 _ => None,
@@ -338,13 +347,13 @@ fn location(sources: &[&Source]) -> Place {
             };
             Place::new(full, short)
         }
-        (Source::Header { section }, _) => {
+        Source::Header { section } => {
             Place::new(format!("section {section}, header"), format!("h{section}"))
         }
-        (Source::Footer { section }, _) => {
+        Source::Footer { section } => {
             Place::new(format!("section {section}, footer"), format!("f{section}"))
         }
-        _ => Place::default(),
+        Source::Document => Place::default(),
     }
 }
 
