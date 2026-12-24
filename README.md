@@ -284,7 +284,8 @@ raw text. Files with text: the reader did not fail and gave at least 20 characte
   first score, but the search and who grades were chosen after scores with an older search were known; every change to them and every
   exception is dated there. About half of the public files, and the score on olmOCR-bench, were also used during development.
 - Measured: DocTwill 0.4.0, as `pip install` gives it, Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, PyMuPDF4LLM 2.2 and Docling
-  2.159.0 (made for a GPU, run without one). [All settings and counts](docs/results.md).
+  2.159.0 (made for a GPU, run without one). Newer versions were out and not measured: Tika 4, since August 2026 (now 4.3.0), PyMuPDF4LLM
+  2.3 and Docling 2.159.2. [All settings and counts](docs/results.md).
 
 ## What happens with broken files?
 

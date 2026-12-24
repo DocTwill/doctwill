@@ -7,7 +7,8 @@ DocTwill and five other readers read the same files: [Apache Tika](https://tika.
 [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/) 2.2 with its layout model. OCR was off in every
 reader, and so was Xberg's cache. DocTwill ran with its defaults: on request, the formulas of which it is sure come as
 LaTeX ([Formulas](formulas.md)); this option was off in every test. † marks the two that read the page layout with a
-model; DocTwill, Tika, Xberg and MarkItDown read by rules. Every number of DocTwill on this page was measured with
+model; DocTwill, Tika, Xberg and MarkItDown read by rules. Newer versions of three readers were out and not measured:
+Tika 4, since August 2026 (4.3.0 is the newest), PyMuPDF4LLM 2.3 and Docling 2.159.2. Every number of DocTwill on this page was measured with
 0.4.0, the version that `pip install` gives. Handing a page to a large language model is another approach, which this
 page does not measure. [The rules for this version](../benchmarks/claims/CONDITIONS-040.md) were written before its
 first score, but the search and who grades were chosen after scores with an older search were known; every change to
