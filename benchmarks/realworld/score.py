@@ -13,7 +13,7 @@ from run import ROOT, files, read_output
 
 # Parse Markdown syntax, without deleting literal text inside HTML tables.
 TAGS = re.compile(
-    r"</?(?:table|thead|tbody|th|tr|td|br|div|span|p|img|a|sup|sub|b|strong|i|em|h[1-6])\b[^>]{0,800}>"
+    r"</?(?:table|thead|tbody|th|tr|td|br|div|span|p|img|a|sup|sub|u|mark|b|strong|i|em|h[1-6])\b[^>]{0,800}>"
     r"|<!--.{0,20000}?-->",
     re.IGNORECASE | re.DOTALL,
 )

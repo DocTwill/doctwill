@@ -23,6 +23,17 @@ class Partial(Exception):
         self.reason, self.text = type(cause).__name__, text
 
 
+def tika_of_version_4():
+    """engines/tika4.py, the one reader of Tika 4.3.0; the sandbox shows it as /engines beside /driver."""
+    import importlib.util
+
+    source = Path(__file__).resolve().parents[1] / "engines/tika4.py"
+    spec = importlib.util.spec_from_file_location("tika4", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def configure(engine):
     """One function per engine: path -> (text, notices of the API[, counts of what was left out on purpose])."""
     if engine in ("doctwill", "0.1.1"):
@@ -94,62 +105,21 @@ def configure(engine):
             return result.document.export_to_markdown(), flags + errors
 
         return extract
-    if engine == "tika":
-        import jpype
-
-        jar = Path("/venv/tika-app-3.3.1.jar")
-        if (
-            hashlib.sha256(jar.read_bytes()).hexdigest()
-            != "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103"
-        ):
-            raise ValueError("unexpected Tika JAR")
-        lib = next(Path("/venv").rglob("server/libjvm.so"))
-        jpype.startJVM(
-            str(lib),
-            "-Xmx1280m",
-            "-XX:ActiveProcessorCount=" + str(len(os.sched_getaffinity(0))),
-            "-Djava.awt.headless=true",
-            classpath=[str(jar)],
-        )
-        cls = jpype.JClass
-        reader = cls("org.apache.tika.parser.AutoDetectParser")()
-        pdf = cls("org.apache.tika.parser.pdf.PDFParserConfig")
-        ocr = cls("org.apache.tika.parser.ocr.TesseractOCRConfig")
-
-        def context():
-            # One for each file: Tika keeps a record in it, and would report the failures of earlier files again.
-            made = cls("org.apache.tika.parser.ParseContext")()
-            settings = pdf()
-            settings.setOcrStrategy(pdf.OCR_STRATEGY.NO_OCR)
-            made.set(pdf.class_, settings)
-            images = ocr()
-            images.setSkipOcr(True)
-            made.set(ocr.class_, images)
-            made.set(cls("org.apache.tika.parser.Parser").class_, reader)
-            return made
+    if engine in ("tika", "tika-text"):
+        tika4 = tika_of_version_4()
+        heap, cores = os.environ.get("TIKA_HEAP", "1280m"), len(os.sched_getaffinity(0))
+        reader = tika4.Tika(heap=heap, processors=cores)
+        form = "text" if engine == "tika-text" else "markdown"
 
         def extract(path):
-            meta = cls("org.apache.tika.metadata.Metadata")()
-            meta.set("resourceName", str(path.name))
-            body = cls("org.apache.tika.sax.BodyContentHandler")(-1)
-            stream = cls("java.io.FileInputStream")(str(path))
-            try:
-                reader.parse(stream, body, meta, context())
-            except jpype.JException as exc:
-                # The handler belongs to the caller and keeps what came before the exception.
-                text = str(body.toString())
-                if not text.strip():
-                    raise
-                raise Partial(exc, text) from exc
-            finally:
-                stream.close()
-            # TikaCoreProperties.TIKA_META_EXCEPTION_PREFIX: failures that did not stop the parser.
-            return str(body.toString()), [
-                f"{k}: {str(v).splitlines()[0][:160] if str(v) else ''}"
-                for k in map(str, meta.names())
-                if k.startswith("X-TIKA:EXCEPTION:")
-                for v in meta.getValues(k)
-            ]
+            made = reader.read(path, form)
+            if made.error is not None:
+                reason, _, message = made.error.partition(": ")
+                broken = Partial(message, made.text)
+                broken.reason = reason
+                raise broken
+            # What Tika's metadata names tk:exception:...: failures that did not stop the parser.
+            return made.text, made.notices
 
         return extract
     raise ValueError(engine)
@@ -224,8 +194,8 @@ def main():
     os.dup2(2, 1)
     engine = sys.argv[1]
     version = (
-        "3.3.1"
-        if engine == "tika"
+        tika_of_version_4().VERSION
+        if engine in ("tika", "tika-text")
         else importlib.metadata.version("doctwill" if engine == "0.1.1" else engine)
     )
     extract = configure(engine)

@@ -2042,7 +2042,7 @@ def test_the_page_refuses_a_ledger_that_was_not_made_from_the_outputs_it_reads(t
 
 def test_the_export_names_the_version_of_every_reader():
     rivals = build.by_path("claims_rivals", build.BASE / "claims/rivals.py")
-    assert rivals.version({"environments": {"tika": []}}, "tika") == "3.3.1"
+    assert rivals.version({"environments": {"tika": []}}, "tika") == "4.3.0"
     assert rivals.version({"environments": {"xberg": ["psutil==7.2.2", "xberg==1.5.5"]}}, "xberg") == "1.5.5"
 
 

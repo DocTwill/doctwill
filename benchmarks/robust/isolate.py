@@ -95,6 +95,9 @@ def scope(env, folder, threads=1, *, artifacts=None, command=None):
         "--ro-bind",
         str(HERE),
         "/driver",
+        "--ro-bind",
+        str(HERE.parent / "engines"),
+        "/engines",
     ]
     for path in (
         "/lib64",

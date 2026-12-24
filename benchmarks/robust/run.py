@@ -20,7 +20,8 @@ from robust import cases, isolate, reader
 VERSIONS = {
     "doctwill": None,
     "0.1.1": "0.1.1",
-    "tika": "3.3.1",
+    "tika": "4.3.0",  # its default Markdown
+    "tika-text": "4.3.0",
     "xberg": "1.5.5",
     "docling": "2.159.0",
     "markitdown": "0.1.10",

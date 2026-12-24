@@ -6,7 +6,7 @@ Requests arrive on stdin as JSON lines, `{"path": ..., "save": ...}`. The worker
 settings of the timing run (benchmarks/speed/worker.py, whose code it uses), writes what the reader returned to `save`
 as JSON and answers with one line: status, milliseconds, letters.
 
-`markdown` saves the reader's Markdown (plain text for Tika) and nothing else. `parsebench` saves, from one call as
+`markdown` saves the reader's Markdown (plain text for tika-text) and nothing else. `parsebench` saves, from one call as
 well, what ParseBench 2 can score: the text, and the places on the page where the reader gives them:
 
   doctwill      `load(path)`: `content`, its `blocks` and `metadata["block_boxes"]`
@@ -197,6 +197,21 @@ def named(**facts):
     }
 
 
+# What the makers' tika_parser.py (_METADATA_KEYS_OF_INTEREST) prints of Tika's metadata before a text.
+MAKERS_FACTS = (
+    "dc:title",
+    "meta:author",
+    "dc:creator",
+    "Content-Type",
+    "csv:delimiter",
+    "xmpTPg:NPages",
+    "meta:page-count",
+    "meta:slide-count",
+    "meta:word-count",
+    "Application-Name",
+)
+
+
 def office(engine, speed, device):
     """The reader's one call for an Office file: a function from the path to its text and the facts beside it."""
     if engine == "doctwill":
@@ -255,6 +270,19 @@ def office(engine, speed, device):
             )
 
         return read
+    if engine in ("tika", "tika-text"):
+        spec = importlib.util.spec_from_file_location("tika4", HERE.parent / "engines/tika4.py")
+        tika4 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tika4)
+        tika, form = tika4.Tika(), "text" if engine == "tika-text" else "markdown"
+
+        def read(path):
+            text, meta, failure = tika.parse(path, form)
+            if failure is not None:
+                raise failure
+            return text(), {key: str(meta.get(key)) for key in MAKERS_FACTS if meta.get(key) is not None}
+
+        return read
     if engine == "markitdown":
         from markitdown import MarkItDown
 
@@ -277,7 +305,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument(
         "engine",
-        choices=("doctwill", "doctwill-ingest", "tika", "xberg", "markitdown", "pymupdf4llm", "docling"),
+        choices=(
+            "doctwill",
+            "doctwill-ingest",
+            "tika",
+            "tika-text",
+            "xberg",
+            "markitdown",
+            "pymupdf4llm",
+            "docling",
+        ),
     )
     p.add_argument("--form", choices=("markdown", "parsebench", "office"), required=True)
     p.add_argument("--device", default="cpu")

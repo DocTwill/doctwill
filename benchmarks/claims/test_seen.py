@@ -645,12 +645,12 @@ def test_the_kinds_have_the_roles_of_the_conditions():
         "smartart",
     }
     neutral = {  # shown only on request, or not settled by the file: neither rewarded nor charged
-        "docx": {"comments", "white", "labels", "values", "alt"},
-        "pptx": {"notes", "comments", "labels", "values", "alt"},
-        "xlsx": {"comments", "print", "white", "left", "values", "alt"},
-        "xlsm": {"comments", "print", "white", "left", "values", "alt"},
+        "docx": {"comments", "white", "labels", "values", "alt", "inside"},
+        "pptx": {"notes", "comments", "labels", "values", "alt", "inside"},
+        "xlsx": {"comments", "print", "white", "left", "values", "alt", "inside"},
+        "xlsm": {"comments", "print", "white", "left", "values", "alt", "inside"},
         "html": {"title", "options", "alt"},
-        "pdf": set(),
+        "pdf": {"inside"},  # what stands in the file but not on its pages (rule 24 of CONDITIONS-040.md)
     }
     for fmt in seen.FORMATS:
         assert {k for k, role in seen.KINDS[fmt].items() if role == seen.NEUTRAL} == neutral[fmt]
@@ -658,7 +658,7 @@ def test_the_kinds_have_the_roles_of_the_conditions():
     # unseen words leave the text; so do later copies of running heads, which are neutral then (CONDITIONS-040.md)
     # and a reader may join the halves of the words that the end of a line divides
     roles = {"text": seen.MAIN, "unseen": seen.UNSEEN, "copies": seen.EXEMPT, "divided": seen.HALVES}
-    assert seen.KINDS["pdf"] == roles
+    assert seen.KINDS["pdf"] == {**roles, "inside": seen.NEUTRAL}
     exempt = {(fmt, k) for fmt in seen.FORMATS for k, role in seen.KINDS[fmt].items() if role == seen.EXEMPT}
     assert exempt == {("pdf", "copies"), ("pptx", "covered")}
 
@@ -1961,3 +1961,16 @@ def test_the_record_of_a_score_names_the_files_with_rows_and_a_file_with_an_empt
     jobs = [("a.pdf", "pdf"), ("b.pdf", "pdf"), ("c.docx", "docx")]
     parts = [[{"file": "a.pdf"}], [], [{"file": "c.docx"}, {"file": "c.docx"}]]
     assert seen.scored(jobs, parts) == ["a.pdf", "c.docx"]
+
+
+def test_what_stands_beside_the_page_counts_neither_way():
+    """Rule 24: words of files inside a deck, of links and labels are neutral as often as the file has them, whoever
+    writes them; not by the first rule and not by the rules of 0.3.2."""
+    deck = {"slides": ["sales", "rose"], "inside": ["budget", "budget"]}
+    text = ["sales", "rose", "budget", "budget", "budget"]
+    row = seen.measure(deck, "pptx", text)
+    assert (row["reported"], row["excused"], row["shown_matched"], row["recall"]) == (3, 2, 2, 1.0)
+    for options in ({"old": True}, {"as_032": True}):
+        row = seen.measure(deck, "pptx", text, **options)
+        assert (row["reported"], row["excused"]) == (5, 0)
+    assert all(seen.KINDS[f]["inside"] == seen.NEUTRAL for f in ("docx", "pptx", "xlsx", "xlsm", "pdf"))
