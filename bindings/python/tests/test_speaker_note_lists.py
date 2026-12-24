@@ -354,3 +354,15 @@ def test_binary_note_page_numbers_need_a_margin_and_no_explicit_role(tmp_path, w
     assert found == ["73", "98", "Check 4"]
     path.write_bytes(data)
     assert heard(path)[0] == ["17", "18", "73", "98", "Check 4"]
+
+
+@pytest.mark.parametrize(
+    "words", ["Say that the north hall is closed.", "Say that the north hall is closed. " * 40]
+)
+def test_the_short_output_says_that_words_are_speaker_notes(tmp_path, words):
+    """The slide does not show them, so its number alone would name a wrong place."""
+    path = talk(tmp_path, line(words.strip()))
+    lines = doctwill.convert(path, to="explain").splitlines()
+    place = lines[next(i for i, text in enumerate(lines) if text.startswith("Say that")) - 1]
+    assert place in ("s1 notes", "slide 1, notes", "talk.pptx, slide 1, notes")
+    assert not any("notes" in text for text in lines[: lines.index(place)])
