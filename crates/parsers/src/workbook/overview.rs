@@ -341,30 +341,25 @@ impl<'a> Speaker<'a> {
 }
 
 /// Keep the scope of a macro even when its first action quotes a long
-/// message. The account of omitted actions ends with at most two counts.
+/// message. The last sentence can tell how many actions were left out.
 fn does(procedure: &Value) -> String {
     let summary = text(procedure, "summary");
     let most = 2 * WORDS;
     if summary.len() <= most {
         return clip(summary, most);
     }
-    let mut first = summary;
-    for _ in 0..2 {
-        let Some((head, last)) = first.rsplit_once(". ") else {
-            break;
-        };
-        if !last.starts_with("It ") && !last.starts_with("The called procedure ")
-            || ![" cell.", " cells.", " step.", " steps."]
-                .iter()
-                .any(|ending| last.ends_with(ending))
-        {
-            break;
+    let counts = |last: &str| {
+        let starts = ["It ", "The called procedure "];
+        let ends = [" cell.", " cells.", " step.", " steps."];
+        starts.iter().any(|start| last.starts_with(start))
+            && ends.iter().any(|end| last.ends_with(end))
+    };
+    let first = match summary.rsplit_once(". ") {
+        Some((head, last)) if counts(last) && summary.len() - head.len() <= WORDS => {
+            &summary[..=head.len()]
         }
-        if summary.len() - head.len() > WORDS {
-            break;
-        }
-        first = &first[..head.len() + 1];
-    }
+        _ => summary,
+    };
     let counts = &summary[first.len()..];
     clip(first, most - counts.len()) + counts
 }
