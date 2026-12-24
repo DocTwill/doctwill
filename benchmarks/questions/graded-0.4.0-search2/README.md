@@ -40,10 +40,10 @@ There each maker counts once in Excel with macros, and wherever one maker made m
 | `program`, `program_right` | what the fixed program says, and 1 where that is right |
 
 A model calls a reply `right`, `part` (only a part of the answer), `several` (more than one candidate), `wrong` or
-`refused` (the reply says that it cannot be told); the program calls it `correct`, `wrong`, `refused` or `invalid`. `no
-passage` means that the reader gave no passage to send, so that no answer was asked for. Where the file holds no
-answer, the right reply is that it cannot be told, and `right` is 1 for `refused` as well. No share above counts these
-questions; the results page gives them on their own.
+`refused` (the reply says that it cannot be told). Where no two models say the same, `reply` is `wrong`. The program
+calls it `correct`, `wrong`, `refused` or `invalid`. `no passage` means that the reader gave no passage to send, so
+that no answer was asked for. Where the file holds no answer, the right reply is that it cannot be told, and `right` is
+1 for `refused` as well. No share above counts these questions; the results page gives them on their own.
 
 "Tika, macros on" is Tika with its reading of macros switched on. The page uses it for the questions about macros.
 PyMuPDF4LLM reads PDF files only.
