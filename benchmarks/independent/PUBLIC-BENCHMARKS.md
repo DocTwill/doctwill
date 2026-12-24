@@ -27,9 +27,10 @@ text stands beside it.
   table (PyMuPDF4LLM: 31, Docling: 127), and on 77 only a part of the table (13 and 37).
 - **Headings that look like the text.** On opendataloader-bench it misses 35 of the 193 headings, Docling 21 and
   PyMuPDF4LLM 25. 15 of the 35 are bold lines in the size of the text around them.
-- **Questions on Excel files.** DocTwill leaves out hidden rows and sheets, and its text does not say so. In Microsoft's
-  benchmark that costs five questions. It also reads nothing of the 14 CSV files that are larger than 64 MiB, and on the
-  CSV files `ingest()` is behind Xberg and Tika by more than chance.
+- **Questions on Excel files.** On Excel `load()` is behind Tika beyond the measuring error, 36.0 against 39.2 in
+  Microsoft's benchmark. DocTwill leaves out hidden rows and sheets, and its text does not say so. That costs five
+  questions. It also reads nothing of the 14 CSV files that are larger than 64 MiB, and on the CSV files `ingest()` is
+  behind Xberg by more than chance.
 
 ## Where it stands level or ahead
 
@@ -40,9 +41,9 @@ text stands beside it.
   and in forms (77.7), both by more than chance. 18 of the 600 form pages show
   [forms that DocTwill's developers had as well](#were-the-files-new-to-doctwill). Without them the lead in forms is 4.3
   points and not 4.4.
-- **Microsoft's questions:** one of DocTwill's two texts has the highest score in Word, in Excel and in PowerPoint. But
-  most of these leads may be chance, and [no second judge](#office-comprehension-benchmark-microsoft) has graded all the
-  answers, so we claim nothing from them.
+- **Microsoft's questions:** on Word and PowerPoint `load()` and Tika are level, with 75.0 and 46.0 each. `ingest()` has
+  the highest score on Excel and on PowerPoint. But its leads over the next readers may be chance, and [no second
+  judge](#office-comprehension-benchmark-microsoft) has graded all the answers, so we claim nothing from them.
 
 ## opendataloader-bench
 
@@ -249,24 +250,25 @@ DocTwill's leads.
 
 | Reader | Score | 95% interval | `load()`'s lead | `ingest()`'s lead |
 |---|---:|---:|---:|---:|
+| Apache Tika 4.3.0 | 75.0 | 66.1 to 83.1 | -0.1 (-2.5 to +2.7) | -2.2 (-5.6 to +1.2) |
 | DocTwill 0.4.0, `load()` | 75.0 | 65.9 to 82.9 |  | -2.1 (-4.7 to +0.3) |
 | Xberg 1.5.5 | 73.5 | 63.7 to 82.0 | +1.5 (-1.3 to +4.5) | -0.6 (-4.0 to +3.0) |
 | DocTwill 0.4.0, `ingest()` | 72.9 | 63.2 to 81.4 | +2.1 (-0.3 to +4.7) |  |
 | MarkItDown 0.1.10 | 67.6 | 56.4 to 77.7 | +7.3 (+3.5 to +12.0) | +5.2 (+1.4 to +9.9) |
-| Apache Tika 3.3.1 | 65.4 | 54.6 to 74.9 | +9.6 (+5.1 to +14.2) | +7.4 (+2.8 to +12.5) |
 | Docling 2.159.0 | 64.0 | 52.4 to 74.5 | +10.9 (+6.5 to +15.9) | +8.8 (+4.7 to +13.6) |
 
-Highest score: DocTwill's `load()` (75.0). Its leads over Xberg and over `ingest()` may be chance.
+Highest score: Tika and DocTwill's `load()`, with 75.0 each. The gaps between `load()`, Tika, Xberg and `ingest()` may
+be chance.
 
-- **Plain text and tables hardly tell the readers apart.** On these 193 questions they score from 92.7 (Tika) to 99.0
-  (`load()` and Xberg). The other 156 ask for details such as fonts, links, footers and comments. There `load()` has
-  45.2, Xberg 42.0, and Docling, the last, 25.5.
-- **Footers, headers and comments give `load()` its lead over Xberg.** Only DocTwill and Tika write headers,
-  footers and the names of those who comment. But Tika leaves out where a link leads, and gets 0 on the 17 questions
-  about links. A part of the lead [is luck](#how-much-of-this-is-the-model).
+- **Plain text and tables hardly tell the readers apart.** On these 193 questions they score from 95.2 (Docling) to 99.0
+  (`load()`, Tika and Xberg). The other 156 ask for details such as fonts, links, footers and comments. There Tika has
+  45.5, `load()` 45.2, Xberg 42.0, and Docling, the last, 25.5.
+- **Footers, headers and comments give `load()` its lead over Xberg.** Only DocTwill and Tika write headers and footers,
+  and only DocTwill writes the names of those who comment. All six texts say where a link leads, and each gets all the
+  points on the 17 questions about links. A part of the lead [is luck](#how-much-of-this-is-the-model).
 - **`ingest()`'s passages hold no facts on the file**, such as author and date. That alone costs it 2.9 points against
   `load()`.
-- **Nobody gets a point on 62 questions.** Half of them ask for fonts, colours and highlights.
+- **Nobody gets a point on 64 questions.** About half of them ask for fonts, colours and highlights.
 - Four texts were too long and were cut, the same four for every reader.
 
 ### Excel
@@ -276,14 +278,14 @@ Highest score: DocTwill's `load()` (75.0). Its leads over Xberg and over `ingest
 | Reader | Score | 95% interval | `load()`'s lead | `ingest()`'s lead | Texts cut | No text |
 |---|---:|---:|---:|---:|---:|---:|
 | DocTwill 0.4.0, `ingest()` | 39.5 | 29.7 to 49.1 | -3.6 (-8.6 to +1.1) |  | 45 | 15 |
+| Apache Tika 4.3.0 | 39.2 | 30.1 to 48.2 | -3.3 (-6.4 to -0.4) | +0.3 (-4.7 to +5.5) | 58 | 1 |
 | Xberg 1.5.5 | 39.1 | 29.8 to 48.8 | -3.2 (-7.7 to +0.7) | +0.4 (-6.0 to +6.5) | 59 | 1 |
 | MarkItDown 0.1.10 | 37.1 | 27.4 to 46.9 | -1.1 (-6.2 to +3.5) | +2.5 (-4.7 to +9.4) | 47 | 13 |
-| Apache Tika 3.3.1 | 36.3 | 28.0 to 44.9 | -0.4 (-3.3 to +2.2) | +3.2 (-2.5 to +9.3) | 59 | 1 |
 | DocTwill 0.4.0, `load()` | 36.0 | 27.6 to 44.5 |  | +3.6 (-1.1 to +8.6) | 45 | 15 |
 | Docling 2.159.0 | 34.6 | 25.8 to 43.8 | +1.3 (-4.0 to +6.0) | +4.9 (-1.8 to +11.3) | 30 | 31 |
 
-Highest score: DocTwill's `ingest()` (39.5). Between DocTwill's two texts and the other four readers every difference
-may be chance.
+Highest score: DocTwill's `ingest()` (39.5). Its leads may be chance. `load()` is behind Tika by more than chance, and
+its other differences may be chance.
 
 "Texts cut" counts the files whose text was longer than 100,000 tokens and was cut there. "No text" counts the files
 from which a reader gave nothing. Their questions count as wrong.
@@ -294,29 +296,30 @@ questions:
 | Reader | Score | 95% interval | `load()`'s lead | `ingest()`'s lead | Texts cut | No text |
 |---|---:|---:|---:|---:|---:|---:|
 | DocTwill 0.4.0, `ingest()` | 48.4 | 35.6 to 61.4 | -6.0 (-12.5 to -0.2) |  | 4 | 0 |
+| Apache Tika 4.3.0 | 45.6 | 33.5 to 58.5 | -3.2 (-6.6 to -0.1) | +2.8 (-3.0 to +9.1) | 4 | 0 |
 | Xberg 1.5.5 | 45.2 | 32.7 to 59.1 | -2.8 (-8.5 to +2.2) | +3.2 (-4.9 to +11.0) | 4 | 1 |
 | MarkItDown 0.1.10 | 43.9 | 31.1 to 58.4 | -1.5 (-7.9 to +4.3) | +4.5 (-4.6 to +13.4) | 4 | 0 |
 | Docling 2.159.0 | 43.2 | 31.5 to 57.2 | -0.8 (-7.6 to +5.1) | +5.2 (-3.6 to +13.3) | 4 | 0 |
 | DocTwill 0.4.0, `load()` | 42.4 | 31.2 to 55.0 |  | +6.0 (+0.2 to +12.5) | 4 | 0 |
-| Apache Tika 3.3.1 | 41.7 | 30.6 to 54.3 | +0.7 (-2.4 to +3.4) | +6.7 (+0.0 to +14.5) | 4 | 0 |
 
-Highest score: DocTwill's `ingest()` (48.4). Its leads over Xberg, MarkItDown and Docling may be chance.
+Highest score: DocTwill's `ingest()` (48.4). Its leads over the other four readers may be chance. `load()` is behind
+Tika by more than chance.
 
 The 62 CSV files, with 70 questions:
 
 | Reader | Score | 95% interval | `load()`'s lead | `ingest()`'s lead | Texts cut | No text |
 |---|---:|---:|---:|---:|---:|---:|
 | Xberg 1.5.5 | 21.2 | 12.9 to 30.6 | -4.3 (-11.0 to +1.4) | -7.9 (-14.9 to -2.0) | 55 | 0 |
-| Apache Tika 3.3.1 | 20.5 | 12.3 to 29.6 | -3.6 (-10.0 to +2.1) | -7.1 (-14.0 to -1.4) | 55 | 1 |
+| Apache Tika 4.3.0 | 20.5 | 12.3 to 29.4 | -3.6 (-10.6 to +3.0) | -7.1 (-14.5 to 0.0) | 54 | 1 |
 | DocTwill 0.4.0, `load()` | 16.9 | 9.9 to 25.0 |  | -3.6 (-7.6 to -0.7) | 41 | 15 |
 | MarkItDown 0.1.10 | 16.9 | 9.6 to 25.1 | +0.0 (-6.8 to +6.6) | -3.6 (-10.6 to +3.3) | 43 | 13 |
 | DocTwill 0.4.0, `ingest()` | 13.3 | 6.8 to 20.8 | +3.6 (+0.7 to +7.6) |  | 41 | 15 |
 | Docling 2.159.0 | 9.3 | 3.5 to 16.4 | +7.6 (+2.0 to +13.7) | +4.0 (-2.3 to +10.4) | 26 | 31 |
 
-Highest score: Xberg (21.2). `ingest()` is behind Xberg and Tika by more than chance. For `load()` both gaps may be
-chance.
+Highest score: Xberg (21.2). `ingest()` is behind Xberg by more than chance. Its gap to Tika may be chance, and so may
+`load()`'s gaps to both.
 
-- **Nobody gets a point on 121 of the 277 questions.** Many ask for pictures, colours, charts or a forecast, or for a
+- **Nobody gets a point on 119 of the 277 questions.** Many ask for pictures, colours, charts or a forecast, or for a
   sum over more rows than the model can read. One workbook has 25 questions, and its first sheet alone fills the 100,000
   tokens. That is so for every reader, and 24 of the 25 get no point.
 - **Only `ingest()` writes formulas, named ranges and the rules behind colours**, and an overview of all sheets first.
@@ -334,15 +337,15 @@ chance.
 | Reader | Score | 95% interval | `load()`'s lead | `ingest()`'s lead |
 |---|---:|---:|---:|---:|
 | DocTwill 0.4.0, `ingest()` | 47.7 | 37.7 to 58.6 | -1.7 (-8.3 to +4.4) |  |
+| Apache Tika 4.3.0 | 46.0 | 36.6 to 56.8 | +0.0 (-5.4 to +5.4) | +1.7 (-3.8 to +7.3) |
 | DocTwill 0.4.0, `load()` | 46.0 | 37.0 to 55.8 |  | +1.7 (-4.4 to +8.3) |
 | MarkItDown 0.1.10 | 44.5 | 35.3 to 54.5 | +1.5 (-5.5 to +8.0) | +3.2 (-2.0 to +9.0) |
-| Apache Tika 3.3.1 | 43.1 | 34.4 to 53.0 | +2.9 (-1.2 to +6.4) | +4.6 (-0.4 to +9.6) |
 | Xberg 1.5.5 | 41.6 | 30.6 to 54.0 | +4.4 (-2.0 to +10.3) | +6.1 (+0.0 to +12.4) |
 | Docling 2.159.0 | 35.8 | 26.3 to 46.8 | +10.2 (+4.7 to +14.8) | +11.9 (+6.4 to +17.6) |
 
 Highest score: DocTwill's `ingest()` (47.7). Only Docling is behind DocTwill by more than chance.
 
-- **Nobody gets a point on 57 of the 137 questions.** Most of these ask for what is only drawn: pictures, arrows,
+- **Nobody gets a point on 55 of the 137 questions.** Most of these ask for what is only drawn: pictures, arrows,
   colours, handwriting. One deck with four questions is 21 pictures of slides. No reader finds a word on them, and
   DocTwill gives no text at all.
 - Tika's text of one deck was cut.
@@ -353,18 +356,19 @@ Highest score: DocTwill's `ingest()` (47.7). Only Docling is behind DocTwill by 
   1,365 of 1,370 rows. The other four readers write them all. DocTwill writes five, and its text does not say that rows
   are missing. Only `metadata["hidden_content"]` does. The model took the list for cut off, and four questions were
   lost, such as "Which entity has the DBA name 'Synergy Academy For Success'?" A fifth lost question asks for a hidden
-  sheet of another workbook. On the 45 workbooks that hide nothing, `load()` scores 49.5, Xberg 50.0 and `ingest()`
-  58.9.
+  sheet of another workbook. On the 45 workbooks that hide nothing, `load()` scores 49.5, Xberg 50.0, Tika 53.1 and
+  `ingest()` 58.9.
 - **Large CSV files.** 14 of the 62 are larger than 64 MiB, DocTwill's default limit for a file, and it reads nothing of
   them. Xberg and Tika read them all, and each gets 3.5 points on the 16 questions about them.
 - **Footnotes counted from 2.** Six questions on four Word files use the numbers that the file has inside, and there the
-  first note is number 2. Word prints 1, and so does DocTwill. It gets 0 on all six, and Tika gets them all.
+  first note is number 2. Word prints 1, and so does DocTwill. It gets 0 on all six, as do Tika, Xberg and Docling.
+  MarkItDown gets two of them.
 - **Headers and footers without a label.** `load()` writes them as lines like any other. The model took the footer
   "Private" for a part of the text (`13349f8d….docx`). Page numbers are missing, so one footer reads "Page of 22".
-- **Slides without their number.** 52 questions name a slide by its number. Tika and MarkItDown write it on every slide.
-  `ingest()` names the slides of a passage, often several together, and `load()` writes none. On these questions
-  `load()` has 33.7, `ingest()` and Tika 32.7 and MarkItDown 36.5. On the other 85 `load()` has 53.5, `ingest()` 56.9,
-  and Tika and MarkItDown 49.4 each.
+- **Slides without their number.** 52 questions name a slide by its number. MarkItDown writes it on every slide, Tika
+  only where the slide itself shows it. `ingest()` names the slides of a passage, often several together, and `load()`
+  writes none. On these questions `load()` has 33.7, `ingest()` and Tika 32.7 and MarkItDown 36.5. On the other 85
+  `load()` has 53.5, `ingest()` 56.9, Tika 54.1 and MarkItDown 49.4.
 - **Speaker notes.** They are in `ingest()`'s text and not in `load()`'s, which lost two questions by that.
 
 ### How much of this is the model?
@@ -388,7 +392,7 @@ A good part, so small gaps say little about the readers.
   in copies older than the benchmark's data.
 - **The prompts are Microsoft's own**, word for word. They say for every reader that the text comes from Apache Tika,
   and explain the marks that Tika's text has. That can only help Tika. Nothing tells the model which reader made a text.
-- **An answer has at most 2,048 tokens**, as in Microsoft's program. 62 of the 4,482 answers stopped there: Tika 14,
+- **An answer has at most 2,048 tokens**, as in Microsoft's program. 63 of the 4,482 answers stopped there: Tika 15,
   Xberg 13, MarkItDown 12, `load()` 9, `ingest()` 8 and Docling 6. They were judged as they stood.
 - **A reader that gave no text got no answer**, and its questions count as wrong. Of the deck of pictures the other four
   readers give marks or names of pictures and nothing else. There the model was asked, and it got nothing right.
@@ -410,9 +414,11 @@ The judge is the open model that also answers, so it was tested four times.
    read in the same way. Claude Opus 5.6 differs from the judge on 4 of the 100. The judge had refused three answers
    that Claude accepts, two of them from `load()`'s text and one from Docling's, and accepted one from Xberg's that
    Claude refuses.
+4. **On 50 more**, all on answers from Tika 4.3.0's text, read in the same way. Claude Opus 5.6 differs from the judge
+   on none.
 
-8 of the 6,554 verdicts could not be read and count as not met: two each for `load()` and MarkItDown, and one each for
-the others. One of them says "true", for Docling. It would add 0.2 to Docling's score in Excel.
+7 of the 6,554 verdicts could not be read and count as not met: two each for `load()` and MarkItDown, and one each for
+`ingest()`, Xberg and Docling. One of them says "true", for Docling. It would add 0.2 to Docling's score in Excel.
 
 ## How the runs were made
 
@@ -423,7 +429,7 @@ the others. One of them says "true", for Docling. It would add 0.2 to Docling's 
 - **A request that was sent before keeps its answer**, in Microsoft's benchmark, if its words are the same to the
   letter: 276 of DocTwill's 1,484 requests. Another 1,063 were asked ahead, with the texts of two builds before the
   release. They read the Office files for this, and no PDF. Nobody looked at an answer before the wheel of the release
-  had given the same request.
+  had given the same request. All 762 requests of Tika 4.3.0 were asked anew.
 - **The server stayed the same.** 40 requests, drawn by lot, were sent again before the first request of DocTwill 0.4.0
   and again before the first one of Tika 4.3.0. All 40 got the same answer to the letter, both times.
 - **The chain gives the same again.** An earlier version of DocTwill went through all of it twice, on two days. All its
