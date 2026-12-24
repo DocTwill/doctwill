@@ -606,3 +606,38 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **The new numbers take the place of the old ones, whatever they say.** The results page gives both and says that
       this rule came after the results. No second form is tried beside it.
     - **For the questions alone.** The words found and really there and the merged cells are counted as before.
+26. **Nothing is taken off a reader's text.** *Written on 24 December 2026, 14:30, after every result of the rules 21 to
+    24 was known, and before a request of this rule was built.* The owner of DocTwill decided at 14:20: taking the marks
+    off has to go completely, because it is no reasonable process. Whoever uses a reader puts its text into the index as
+    it comes. This rule takes the place of rule 25, which left the marks of tables in the text and took the others off.
+    The replies under rule 25 had just been graded then. Nobody had read a number of them, and its table is not
+    published.
+    - **What changes:** the text of every reader goes into the search and to the answering model exactly as the reader
+      gives it, not one character changed. No mark of HTML leaves it and no address of a link or a picture, `&amp;`
+      stays `&amp;`, and no sign is rewritten in the form NFKC. Runs of blanks and dashes are no longer shortened
+      either. So for the second search rule 16 no longer holds, nor what the rules 21 and 24 say on blanks and on the
+      addresses of pictures. Tika's Markdown, its plain text and `ingest()` are treated like all others.
+    - **What stays:** the files, the questions, the cutter (a window begins with its first word, holds 256 and loses the
+      blanks behind its last), the passages of `ingest()`, the search, the shared text that stands in a request once,
+      the 8,000 characters, the models, the graders, and the conditions for a lead (rules 22 to 24). BM25 reads its
+      words in NFKC and lower case, and every model has a tokenizer of its own. That happens inside them and is the same
+      for all readers.
+    - **What is too long for a model** is treated alike for all readers, as since rule 21: the encoder and the reranker
+      read a text of more than 8,192 tokens in parts, none of it is left out, and its best part counts. The answering
+      model gets the passages in their order until 8,000 characters are full, and the last one is cut there. Such
+      passages exist, because the cutter counts words and not characters: 61,073 of Docling's 722,344 are longer than
+      8,000 characters, the longest has 663,605, from an Excel file. There are addresses of 19,270 characters, too. All
+      this stays in, because a user has it, too.
+    - **Who gains, and what we knew.** All results with the old texts were known, and no set is blind for this rule, not
+      even set F. We do not know whom it helps. We know from the texts whom it can hurt. Docling draws its tables to an
+      even width: 79 % of the characters of its passages were runs of blanks and dashes before rule 21 shortened them,
+      against 0 to 3 % for the others, so they fill its 8,000 characters again. `load()` writes tables with merged cells
+      as HTML, and such a table takes 2.6 times the room with its marks (median over 24,583 tables: 890 characters and
+      342). Tika's Markdown and Xberg write long addresses of pictures and links.
+    - **Who is asked again:** every reader, on all six sets and in both ways, wherever a request changes. A request that
+      stays the same letter for letter keeps its reply and its verdicts. Rule 25 says that `ingest()` was never cleaned.
+      That is true for marks and addresses, but its blanks and dashes were shortened like everybody's; where that
+      changed a passage, it is asked again, too.
+    - **The new numbers take the place of those of rule 24, whatever they say.** The results page gives both and says
+      that this rule came after the results. No second form is tried beside it.
+    - **For the questions alone.** The words found and really there and the merged cells are counted as before.
