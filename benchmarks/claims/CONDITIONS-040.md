@@ -618,10 +618,10 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       either. So for the second search rule 16 no longer holds, nor what the rules 21 and 24 say on blanks and on the
       addresses of pictures. Tika's Markdown, its plain text and `ingest()` are treated like all others.
     - **What stays:** the files, the questions, the cutter (a window begins with its first word, holds 256 and loses the
-      blanks behind its last), the passages of `ingest()`, the search, the shared text that stands in a request once,
-      the 8,000 characters, the models, the graders, and the conditions for a lead (rules 22 to 24). BM25 reads its
-      words in NFKC and lower case, and every model has a tokenizer of its own. That happens inside them and is the same
-      for all readers.
+      blanks behind its last; the signs in front of the first word of a file stand in no window), the units of
+      `ingest()`, the search, the 8,000 characters, the models, and the conditions for a lead (rules 22 to 24). BM25
+      reads its words in NFKC and lower case, and every model has a tokenizer of its own. That happens inside them and
+      is the same for all readers.
     - **What is too long for a model** is treated alike for all readers, as since rule 21: the encoder and the reranker
       read a text of more than 8,192 tokens in parts, none of it is left out, and its best part counts. The answering
       model gets the passages in their order until 8,000 characters are full, and the last one is cut there. Such
@@ -629,6 +629,23 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       4,369,880 characters: a table with next to nothing in it, from a PDF file. Of Docling's 722,344 passages 61,073
       are longer than 8,000 characters. There are addresses of 19,270 characters, too. All this stays in, because a user
       has it, too.
+    - **The chunks go to the model as they are, too.** *Entered at 14:52, before a request was built.* The owner decided
+      at 14:48 that nothing is filtered on the way to the model either. Every hit goes there as the search returned it,
+      whole, one after the other, also where two overlap: a window as the cutter made it, a unit of `ingest()` by the
+      excerpt that `ingest()` gives for it. Rule 21 let the text that two hits share stand there once; that ends. It
+      costs `ingest()` most, because its excerpts overlap most. Only the last chunk is cut, where the 8,000 characters
+      are full: that is the limit of the context and no choice of content. Half a sign of two halves, which no request
+      can hold, becomes a replacement sign.
+    - **Pictures.** No picture file is in the index for anybody. Of its 9,040 files 272 are pictures, and no question
+      asks about one. OCR is off, so `load()` and MarkItDown give one line with the size for such a file, and the others
+      were not run on them.
+    - **Line ends.** Python reads a carriage return as a line feed unless it is told not to, and our programs had not
+      told it. We found that at 14:40. It changed 155 plain texts of Tika's, 306 with macros on, and three each of
+      MarkItDown and PyMuPDF4LLM. The texts are read as bytes now.
+    - **The proof.** [untouched.py](../questions/untouched.py) reads every request that is sent, before the first reply
+      is graded: each passage has to stand in what its reader gave for that file, letter for letter, as one whole chunk.
+      It ends at the first that does not. For 200 files of each reader the texts are made once more with the released
+      packages and compared by their SHA-256.
     - **Who gains, and what we knew.** All results with the old texts were known, and no set is blind for this rule, not
       even set F. We do not know whom it helps. We know from the texts whom it can hurt. Docling draws its tables to an
       even width: 79 % of the characters of its passages were runs of blanks and dashes before rule 21 shortened them,
@@ -642,3 +659,12 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **The new numbers take the place of those of rule 24, whatever they say.** The results page gives both and says
       that this rule came after the results. No second form is tried beside it.
     - **For the questions alone.** The words found and really there and the merged cells are counted as before.
+    - **The grades come from the three models alone.** *Entered at 14:52.* The owner decided at 14:46: two of three
+      decide, and a lead still needs each of the three alone. The fixed program gives no number any more, on no page and
+      in no condition for a lead. So what rule 22 says about its numbers beside those of the models no longer holds. Its
+      verdicts on the first search, which no model graded, stay in the files of that measurement. How often the three
+      agree is given as a number: the share of replies that all three grade alike, and the kappa of Fleiss.
+    - **The graders' program** waits in another way since 14:33 when a service says that its limit is reached: 1, 2, 4
+      ... 128 seconds, then 128 each time, without an end. What the graders are asked, and how a verdict is made from
+      their answers, is that of rule 22. Its SHA-256 is now
+      `0503f7d0fa06b9ac072e88bcc8b66c203532a9926cbc5faa0068f340201e1666`.
