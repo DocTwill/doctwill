@@ -76,7 +76,12 @@ pub(super) fn prepare(
     let whole = package::closed(&xml);
     rewritten |= whole.is_some();
     let xml = whole.unwrap_or(xml);
-    let mut content = containers::Content::new(available, max_archive);
+    // The two style passes share one read of the part. Only the visibility
+    // pass needs the XML afterwards, and only where it names hidden runs.
+    let sheet = crate::tree::text(package, "word/styles.xml").unwrap_or_default();
+    let toggles = super::toggles::Styles::read(&sheet);
+    found.styles = crate::word_pictures::Styles::from_xml(sheet);
+    let mut content = containers::Content::new(available, max_archive, toggles);
     let mut misplaced = false;
     let flat = super::nesting::flatten(&xml, &mut misplaced);
     rewritten |= flat.is_some();
@@ -93,7 +98,6 @@ pub(super) fn prepare(
     // Remove hidden pictures and text-bearing shapes before lifting boxes,
     // joining vanished paragraphs, numbering lists or rewriting links so
     // nothing inside a hidden shape alters numbering or overlaps later edits.
-    found.styles = crate::word_pictures::Styles::read(package);
     let hidden_cuts =
         crate::word_pictures::hidden(&found.styles, &xml, &mut found.pictures, &mut found.shapes);
     let xml = if hidden_cuts.is_empty() {

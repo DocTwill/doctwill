@@ -115,6 +115,7 @@ pub(super) struct Content {
     pub left: u64,
     limit: usize,
     styles: Option<StyleSheet>,
+    toggles: super::toggles::Styles,
     /// Custom XML parts keyed by uppercase `ds:itemID`, loaded lazily on `<w:dataBinding>`.
     custom_xml: Option<std::collections::HashMap<String, String>>,
     /// Ids of notes and comments that tracked-deleted table rows refer to.
@@ -122,11 +123,12 @@ pub(super) struct Content {
 }
 
 impl Content {
-    pub fn new(left: u64, limit: usize) -> Self {
+    pub fn new(left: u64, limit: usize, toggles: super::toggles::Styles) -> Self {
         Self {
             left,
             limit,
             styles: None,
+            toggles,
             custom_xml: None,
             deleted_notes: Default::default(),
         }
@@ -135,6 +137,20 @@ impl Content {
     /// Work on parts of the body, notes and margins in the same way. Only
     /// build a tree for a part with a candidate, never for an ordinary table.
     pub fn rewrite(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        misplaced: bool,
+    ) -> Result<Option<String>> {
+        let parts = self.containers(package, xml, misplaced)?;
+        let text = parts.as_deref().unwrap_or(xml);
+        if let Some(changed) = self.toggles.apply(text, &mut self.left, self.limit)? {
+            return Ok(Some(changed));
+        }
+        Ok(parts)
+    }
+
+    fn containers(
         &mut self,
         package: &mut Package<'_>,
         xml: &str,

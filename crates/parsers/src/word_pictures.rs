@@ -41,6 +41,10 @@ impl Styles {
     pub(crate) fn read<R: Read + Seek>(package: &mut ZipArchive<R>) -> Self {
         // Without readable styles no style hides a run, and every picture stays.
         let sheet = crate::tree::text(package, "word/styles.xml").unwrap_or_default();
+        Self::from_xml(sheet)
+    }
+
+    pub(crate) fn from_xml(sheet: String) -> Self {
         Self {
             sheet: match names(&sheet, &["vanish"]) {
                 true => sheet,

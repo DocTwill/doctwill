@@ -79,6 +79,8 @@ mod text;
 pub(crate) use text::{evident, is_marker, target};
 #[path = "office_titles.rs"]
 mod titles;
+#[path = "office_toggles.rs"]
+mod toggles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
 pub(crate) use text::{comment_marker, note};
