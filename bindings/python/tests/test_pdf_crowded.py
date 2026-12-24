@@ -693,3 +693,69 @@ def test_rows_of_pictures_leave_the_names_above_them_a_table(tmp_path):
     path = draw(tmp_path / "moves.pdf", lines, level, walls, before=drawings)
     found = [cell for *_, cell in sorted(cells(load(path)))]
     assert found == names[0] + names[1]
+
+
+@pytest.mark.parametrize("extends", [[], [220], [56, 130, 220, 310]])
+def test_group_names_above_the_frame_cover_their_columns(tmp_path, extends):
+    lines = [[(170, "Fresh"), (270, "Stored")], line(NAMES), *map(line, BODY)]
+    level = [(n, *SIDES) for n in range(1, 7)]
+    upright = [(x, 0 if x in extends else 1, 6) for x in (56, 130, 170, 220, 270, 310)]
+    doc = load(draw(tmp_path / "groups.pdf", lines, level, upright))
+    assert rows(doc.content)[1:] == [NAMES, *BODY]
+    assert {(1, 2, 1, 2, "Fresh"), (1, 4, 1, 2, "Stored")} <= cells(doc)
+    assert doc.content.count("Fresh") == doc.content.count("Stored") == 1
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        [(208, "Notes on the experiment")],
+        [(170, "First."), (270, "Second.")],
+        [(125, "Left"), (252, "Right")],
+    ],
+)
+def test_a_title_sentence_or_misaligned_label_stays_above_the_frame(tmp_path, head):
+    lines = [head, line(NAMES), *map(line, BODY)]
+    level = [(n, *SIDES) for n in range(1, 7)]
+    upright = [(x, 1, 6) for x in (56, 130, 170, 220, 270, 310)]
+    doc = load(draw(tmp_path / "title.pdf", lines, level, upright))
+    assert rows(doc.content) == [NAMES, *BODY]
+    assert all(doc.content.count(word) == 1 for _, word in head)
+
+
+@pytest.mark.parametrize(
+    "names", [["Method", "Min", "Max", "Net", "Tax"], ["", "2017", "2018", "2019", "2020"]]
+)
+def test_column_names_above_the_first_values_join_the_frame(tmp_path, names):
+    lines = [[(x, name) for x, name in line(names) if name], *map(line, BODY)]
+    level = [(n, *SIDES) for n in range(1, 6)]
+    upright = [(x, 1, 5) for x in (56, 130, 170, 220, 270, 310)]
+    doc = load(draw(tmp_path / "labels.pdf", lines, level, upright))
+    assert rows(doc.content) == [names, *BODY]
+
+
+@pytest.mark.parametrize("divider", [True, False])
+def test_an_extended_divider_distinguishes_groups_with_different_children(tmp_path, divider):
+    names = ["Method", "Min", "Max", "Net", "Tax"]
+    lines = [[(170, "Fresh"), (270, "Stored")], line(names), *map(line, BODY)]
+    level = [(n, *SIDES) for n in range(1, 7)]
+    upright = [(x, 0 if divider and x == 220 else 1, 6) for x in (56, 130, 170, 220, 270, 310)]
+    doc = load(draw(tmp_path / "different.pdf", lines, level, upright))
+    assert doc.content.count("Fresh") == doc.content.count("Stored") == 1
+    if divider:
+        assert {(1, 2, 1, 2, "Fresh"), (1, 4, 1, 2, "Stored")} <= cells(doc)
+    else:
+        assert rows(doc.content) == [names, *BODY]
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+def test_one_group_requires_both_sides_above_the_frame(tmp_path, bounded):
+    lines = [[(220, "Recorded results")], line(NAMES), *map(line, BODY)]
+    level = [(n, *SIDES) for n in range(1, 7)]
+    upright = [(x, 0 if x == 130 or bounded and x == 310 else 1, 6) for x in (56, 130, 170, 220, 270, 310)]
+    doc = load(draw(tmp_path / "one.pdf", lines, level, upright))
+    assert doc.content.count("Recorded results") == 1
+    if bounded:
+        assert (1, 2, 1, 4, "Recorded results") in cells(doc)
+    else:
+        assert rows(doc.content) == [NAMES, *BODY]
