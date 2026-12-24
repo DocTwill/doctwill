@@ -369,7 +369,8 @@ def test_tika_of_the_second_run_is_compared_within_it_and_stands_on_the_scale_of
     assert got["pairs"]["tika|tika-text|docx"]["ratio"] == pytest.approx(3.5 / 4)
     table = got["same_files"]["docx"]
     # without the file that Docling did not finish, the one that Xberg was not given, and the two of the second run
-    assert table["files"] == 19 == evaluate.numbers(results.folder, False)["same_files"]["docx"]["files"] - 2
+    plain = evaluate.numbers(results.folder, False)
+    assert table["files"] == 19 == plain["same_files"]["docx"]["files"] - 2
     assert list(table["seconds"])[:4] == ["doctwill", "doctwill-ingest", "tika", "tika-text"]
     assert table["seconds"]["tika"] == pytest.approx(4 * table["seconds"]["doctwill"])
     assert table["seconds"]["tika-text"] == pytest.approx(3.5 * table["seconds"]["doctwill"])
@@ -378,13 +379,14 @@ def test_tika_of_the_second_run_is_compared_within_it_and_stands_on_the_scale_of
     assert raw["tika"] == pytest.approx(4 * raw["doctwill"])
     assert raw["doctwill"] != pytest.approx(table["seconds"]["doctwill"])
     assert got["timeouts"]["docx"]["tika"] == 1 and got["timeouts"]["docx"]["tika-text"] == 0
-    assert got["tried"]["docx"]["tika"] == 22 and got["given"]["docx"] == 23
+    # the file that is not in the second run counts for no reader
+    assert got["tried"]["docx"]["tika"] == 22 == got["given"]["docx"] == got["files_in_blocks"]["docx"]
+    assert got["tried"]["docx"]["doctwill"] == 22 == plain["tried"]["docx"]["doctwill"] - 1
     assert got["memory"]["docx"]["tika"]["median_mib"] == 200.0
-    # DocTwill's own numbers are those of the first run
-    assert (
-        got["pairs"]["doctwill|xberg|docx"]
-        == evaluate.numbers(results.folder, False)["pairs"]["doctwill|xberg|docx"]
-    )
+    # DocTwill and the other readers keep the times of the first run
+    ours, before = got["pairs"]["doctwill|xberg|docx"], plain["pairs"]["doctwill|xberg|docx"]
+    assert ours["ratio"] == pytest.approx(before["ratio"]) and ours["files"] == 21 == before["files"] - 1
+    assert ours["ours_s"] < before["ours_s"]
 
 
 def test_the_second_run_says_how_far_it_repeats_the_first(results, second):
@@ -410,5 +412,6 @@ def test_the_second_run_says_how_far_it_repeats_the_first(results, second):
 
 def test_the_first_document_of_tika_stands_on_the_scale_of_the_block(results, second):
     got = evaluate.numbers(results.folder, False, second=second.folder)
-    assert got["first_by_format"]["tika|docx|as measured"] == 30.0 == got["first_by_format"]["tika|docx"]
+    # 30 ms in each block, on machines that needed 1, 2 and 0.5 times as long as those of the first run
+    assert got["first_by_format"]["tika|docx"] == 30.0 and "first_measured" in got
     assert got["first_by_format"]["xberg|docx"] == 9.0 and got["warmup_files"]["tika-text|docx"] == 1

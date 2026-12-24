@@ -21,7 +21,8 @@ python evaluate.py numbers FOLDER [--tika FOLDER_2] [--sample] [--before] [--out
     within the second run. Where the seconds of all readers stand side by side, those of Tika are brought to the scale of
     the first run: times the seconds that load() took for the block in the first run, over those that it took in the
     second. `seconds_measured` keeps the sums as they were measured, and `second_run` says how far load() and ingest()
-    repeated their times. Tika's plain text stands beside its Markdown as a reader of its own, `tika-text`.
+    repeated their times. Tika's plain text stands beside its Markdown as a reader of its own, `tika-text`. The files that
+    FOLDER_2 does not hold (218 that our lists leave out, for private data above all) count for no reader.
 python evaluate.py merge RUN FOLDER [--numbers-of RUN_1]
     How FOLDER is made from what the timing machines sent, RUN/results/BLOCK@MACHINE.jsonl.gz. RUN also holds
     blocks-plan.json (from cut.py), facts.jsonl (for each file the readers that did not finish it before), opened.txt
@@ -290,11 +291,13 @@ def in_place(rows, before):
 
 def load(folder, fmt, sample, before=False, second=None):
     """One format as arrays, file x reader: milliseconds, processor time, memory, characters, ok, tried; block and half
-    of each file; the ends. With the folder of a second run Tika comes from there."""
+    of each file; the ends. With the folder of a second run Tika comes from there, and only its files count."""
     index, block, half, rows = {}, [], [], []
     status = collections.defaultdict(collections.Counter)
+    again = list(read_table(second / f"rows-{fmt}.csv.gz")) if second else []
+    there = {(r["block"], r["number"]) for r in again}
     for r in in_place(read_table(folder / f"rows-{fmt}.csv.gz"), before):
-        if sample and not r["block"].startswith("s-"):
+        if sample and not r["block"].startswith("s-") or second and (r["block"], r["number"]) not in there:
             continue
         i = index.setdefault((r["block"], r["number"]), len(index))
         if i == len(block):
@@ -304,7 +307,7 @@ def load(folder, fmt, sample, before=False, second=None):
             continue
         rows.append((i, column(fmt, r["reader"]), r))
         status[r["reader"], r["half"]][r["end"]] += 1
-    for r in read_table(second / f"rows-{fmt}.csv.gz") if second else ():
+    for r in again:
         if sample and not r["block"].startswith("s-"):
             continue
         i = index[r["block"], r["number"]]  # the numbers are those of the first run
@@ -572,7 +575,7 @@ def first_documents(folder, sample, before, second=None, scale=None):
     """From the start of a process to the end of its first file: the median over the processes that read PDF files.
     Only the process that began a block counts; a later one follows a stop. Tika's of a second run stand on the scale of
     the first."""
-    first, by_format, warm = (collections.defaultdict(list) for _ in range(3))
+    first, by_format, warm, measured = (collections.defaultdict(list) for _ in range(4))
     restarts, dropped = collections.Counter(), collections.Counter()
     for r in of_two_runs(folder, second, before):
         if r["reader"] not in USED["readers"] or sample and not r["block"].startswith("s-"):
@@ -586,13 +589,15 @@ def first_documents(folder, sample, before, second=None, scale=None):
         if r["first_document_ms"]:
             ms = float(r["first_document_ms"])
             if second and r["reader"] in ("tika", PLAIN):
-                by_format[f"{r['reader']}|{fmt}|as measured"].append(ms)
+                if fmt == "pdf":
+                    measured[r["reader"]].append(ms)
                 ms *= scale[r["block"]]
             by_format[f"{r['reader']}|{fmt}"].append(ms)
             if fmt == "pdf":
                 first[r["reader"]].append(ms)
     return {
         "first": {e: st.median(v) for e, v in first.items()},
+        **({"first_measured": {e: st.median(v) for e, v in measured.items()}} if second else {}),
         "first_by_format": {k: st.median(v) for k, v in by_format.items()},
         "processes": {e: len(v) for e, v in first.items()},
         "warmup_files": {k: st.median(v) for k, v in warm.items()},
@@ -633,8 +638,10 @@ def numbers(folder, sample, before=False, second=None):
     for (h, _), got in zip(jobs, every(group_numbers, jobs), strict=True):
         for kind, v in got.items():
             parts[h].setdefault(kind, {}).update(v)
+    there = [b for b in read_table((second or folder) / "blocks.csv") if b["machine"]]
+    there = [b for b in there if not sample or b["block"].startswith("s-")]
     in_blocks = {
-        f: sum(int(b["files_open"]) + int(b["files_closed"]) for b in read if b["format"] == f)
+        f: sum(int(b["files_open"]) + int(b["files_closed"]) for b in there if b["format"] == f)
         for f in FORMATS
     }
     # a file that no reader had finished before was given to none: it stands in a block, but it has no row
@@ -666,12 +673,10 @@ def numbers(folder, sample, before=False, second=None):
         "half": {h: parts[h] for h in ("open", "closed")},
     }
     if second:
-        there = [b for b in read_table(second / "blocks.csv") if not sample or b["block"].startswith("s-")]
-        done = [b for b in there if b["machine"]]
         whole["second_run"] = {
-            "machines": len({b["machine"] for b in done}),
-            "blocks": len(done),
-            "files": sum(int(b["files_open"]) + int(b["files_closed"]) for b in done),
+            "machines": len({b["machine"] for b in there}),
+            "blocks": len(there),
+            "files": sum(in_blocks.values()),
             "again": {g: again(DATA[None], g) for g in GROUPS},
             "scale": {b: x for b, x in scale.items() if np.isfinite(x)},
         }
