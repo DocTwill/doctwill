@@ -119,7 +119,7 @@ def listed(blocks) -> set[str]:
         elif (
             len(text) <= _SHORT
             and kind != "table"
-            and _DIGIT.search(text, max(0, len(text) - _END))
+            and (text[-1].isdecimal() or _DIGIT.search(text, len(text) - _END))
             and (found := _word(text))
         ):
             words[i] = [found]
@@ -132,10 +132,13 @@ def listed(blocks) -> set[str]:
             if (run := _contents(blocks, run, known, tabs, last)) is not None:
                 last = run
                 out.update(_whole(blocks, run, _names_contents))
-    words = {i: found for i, found in (entries | words).items() if blocks[i].id not in out}
+    if entries:
+        words = dict(sorted((entries | words).items()))
+    if out:
+        words = {i: found for i, found in words.items() if blocks[i].id not in out}
     if len(words) >= _WORDS:
         last = None
-        for run in _together(blocks, dict(sorted(words.items())), _WIDE):
+        for run in _together(blocks, words, _WIDE):
             goes_on = last is not None and run.places[0] - last <= _WORDS
             if (run := _index(blocks, run, goes_on)) is not None:
                 last = run.places[-1]
@@ -157,8 +160,13 @@ def _entries(text):
 
 def _word(text):
     """The title and the pages of a line without a tab that has a digit near its end."""
+    # A plain last number after a space. After a comma it can be the last of several pages.
+    if text[-1].isdecimal():
+        title, _, page = text.lstrip(" *_").rpartition(" ")
+        if title and len(page) <= 4 and page.isdecimal() and not title.endswith(","):
+            return (title, page) if title[0].isalpha() or any(map(str.isalpha, title)) else None
     text = text.strip(" *_")
-    found = _LAST.search(text, max(0, len(text) - _TAIL))
+    found = _LAST.search(text, len(text) - _TAIL)
     if found and any(map(str.isalpha, title := text[: found.start()])):
         return title, found[1]
 
@@ -167,7 +175,7 @@ def _together(blocks, entries, gap):
     """The entries as runs: only a few short lines stand between two entries of one."""
     run = None
     for i, found in entries.items():
-        if run is not None:
+        if run is not None and i > run.places[-1] + 1:
             between = [b for b in blocks[run.places[-1] + 1 : i] if b.kind not in _BESIDE and b.text]
             if len(between) <= gap and all(
                 len(b.text) <= _SHORT and (b.kind in _LINES or b.kind == "heading") for b in between
@@ -188,6 +196,8 @@ def _together(blocks, entries, gap):
 
 def _contents(blocks, run, known, tabs, before):
     """The contents in a run, else None. `before` are the contents above it, which can go on in it."""
+    if len(run.pages) < _LEAST:
+        return None
     name = _named(blocks, run)
     if not tabs:
         # A number at the end of a line can also belong to its words. The contents begin below their name and end
@@ -200,9 +210,14 @@ def _contents(blocks, run, known, tabs, before):
             or _value(run.pages[last]) < _value(run.pages[last - 1])
         ):
             last -= 1
-        run = run.cut(first, last)
+        if first or last + 1 < len(run.pages):
+            run = run.cut(first, last)
     count = len(run.pages)
-    values = [_value(page) for page in run.pages]
+    # A column of plain numbers needs neither Roman numerals nor the parts of page ranges.
+    if not tabs and all(map(str.isdecimal, run.pages)):
+        values = list(map(int, run.pages))
+    else:
+        values = [_value(page) for page in run.pages]
     falls = sum(b < a for a, b in pairwise(values))
     if count < _LEAST or falls * _FALLS > count:
         return None
@@ -330,10 +345,14 @@ def _index(blocks, run, goes_on):
     count = len(run.pages)
     if count < _WORDS or run.others > 2 * count:
         return None
+    if (
+        not goes_on
+        and not _has_name(blocks, run)
+        and (all(map(str.isdecimal, run.pages)) or _SEVERAL * sum(map(_several, run.pages)) < count)
+    ):
+        return None
     if 3 * sum(_YEAR.search(title) is not None for title in run.titles) > count:
         # The works that a text cites stand in the same order, and end with their pages.
-        return None
-    if _SEVERAL * sum(map(_several, run.pages)) < count and not goes_on and not _has_name(blocks, run):
         return None
     rising = _rising([_only_letters(title) for title in run.titles])
     # In any order about twice the root of their number rise. Words below another one have an order of their own.
