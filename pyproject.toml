@@ -4,24 +4,32 @@ build-backend = "maturin"
 
 [project]
 name = "doctwill"
-description = "Local document extraction and streaming data loading in Rust"
+description = "Reads PDF, Word, Excel, PowerPoint, CAD and Power BI files into Markdown and cited passages for search and RAG"
 requires-python = ">=3.10"
 dynamic = ["version"]
 readme = "PACKAGE.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "bindings/python/python/doctwill/DOC2MARK-LICENSE.txt"]
 authors = [{name = "DocTwill contributors"}]
-keywords = ["pdf", "markdown", "office", "document-processing", "rag"]
+keywords = ["pdf", "docx", "xlsx", "xlsm", "vba", "pptx", "dwg", "dxf", "power-bi", "markdown", "pdf-to-markdown", "document-parser", "text-extraction", "rag", "llm"]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
+    "Topic :: Office/Business",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Indexing",
     "Topic :: Text Processing :: Markup :: Markdown",
 ]
 
 [project.urls]
-Homepage = "https://github.com/DocTwill/doctwill"
+Homepage = "https://www.doctwill.com"
+Benchmark = "https://www.doctwill.com/benchmark"
 Source = "https://github.com/DocTwill/doctwill"
 Issues = "https://github.com/DocTwill/doctwill/issues"
 Documentation = "https://github.com/DocTwill/doctwill#convert-any-document"
