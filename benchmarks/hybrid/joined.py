@@ -1,5 +1,8 @@
-"""What the model gets from the passages of one question, best first, until the budget is full. Text that two of them
-share stands there once, for every reader.
+"""What the model gets from the passages of one question, best first, until the budget is full.
+
+Since rule 26 of claims/CONDITIONS-040.md that is every hit as the search returned it, whole and one after the other:
+`Windows.given`. The rest of this file belongs to the rows made before that rule. There, text that two of the hits share
+stands once, for every reader: `Windows.together` and `excerpts`.
 
 Windows    chunking/rag/prepare.py takes 256 terms and goes on by 224, so a window and the next one of its file share 32.
            Where both are hits they become one text, at the place of the better one. The places of the windows in the
@@ -22,7 +25,7 @@ SIZE, STEP = 256, 224
 
 
 def places(text):
-    """[start, end) of every window that prepare.chunks cuts from this text, which is already free of markup."""
+    """[start, end) of every window that prepare.chunks cuts from this text, exactly as it stands."""
     terms = [found.start() for found in TERM.finditer(text)]
     ends = [(terms[i], terms[i + SIZE]) for i in range(0, len(terms) - SIZE, STEP)]
     if terms:
@@ -42,20 +45,28 @@ def together(kept, new):
 
 
 class Windows:
-    """The windows of a reader's texts, {file: text}: `files[p]` and `passages[p]` are those of window p."""
+    """The windows of a reader's texts, {file: text}: `files[p]` and `passages[p]` are those of window p. The texts are
+    taken as they are (rule 26). `written` is only for the rows made before that rule: it takes a passage and gives it
+    back with its blanks shortened (fusion.short)."""
 
-    def __init__(self, texts, clean):
-        self.texts = {file: clean(text) for file, text in texts.items()}
+    def __init__(self, texts, written=str):
+        self.texts, self.written = texts, written
         self.stretches = [(f, a, b) for f in sorted(self.texts) for a, b in places(self.texts[f])]
         self.files = [file for file, _, _ in self.stretches]
         self.text = functools.lru_cache(100_000)(self._text)
         self.passages = [self._text(*stretch) for stretch in self.stretches]
 
     def _text(self, file, start, end):
-        return fusion.short(self.texts[file][start:end])
+        return self.written(self.texts[file][start:end])
 
     def given(self, hits, budget=fusion.BUDGET):
-        """The texts for the model from these windows, best first, and the file of each text."""
+        """The texts for the model: these windows as they are, best first, and the file of each. The last one is cut
+        where the budget ends."""
+        texts = fusion.filled((self.passages[p] for p in hits), budget)
+        return texts, [self.files[p] for p in hits[: len(texts)]]
+
+    def together(self, hits, budget=fusion.BUDGET):
+        """The same before rule 26: neighbours are one text at the place of the better one."""
         kept = []
         for p in hits:
             if sum(len(self.text(*k)) for k in kept) >= budget:
@@ -94,5 +105,5 @@ def excerpts(hits, budget=fusion.BUDGET):
         if sum(map(len, texts)) >= budget:
             break
         taken.append(({**packet, "id": (file, packet["id"])}, unit))
-        texts = [fusion.short(text) for text, _ in handed(taken)]
+        texts = [text for text, _ in handed(taken)]
     return fusion.filled(texts, budget)

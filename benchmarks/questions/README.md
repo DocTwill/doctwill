@@ -79,10 +79,12 @@ python benchmarks/questions/score.py out --votes votes/votes.csv          # righ
 
 `--index` fetches every file that was searched (5 GB). Without it only the numbers for "the right file" compare with
 ours; leave out what the lists leave out, as we did. The search is the one of [rule 21](../claims/CONDITIONS-040.md):
-harrier-oss-v1-0.6b and BM25 find passages, Qwen3-Reranker-4B puts them in order, and the model gets the first ones up
-to 8,000 characters; passages that share text are joined, so that nothing stands there twice. `generate.py` needs a
-model server with OpenAI's protocol. Ours ran Qwen3.8 Flash Next in the four-bit version of NVIDIA
-(`nvidia/Qwen3.8-Flash-Next-NVFP4`) on vLLM, and another model gives other numbers for every reader.
+harrier-oss-v1-0.6b and BM25 find passages, Qwen3-Reranker-4B puts them in order, and the model gets the first ones as
+they are, up to 8,000 characters. A reader's text is searched and handed over exactly as the reader gives it ([rule
+26](../claims/CONDITIONS-040.md)); [untouched.py](untouched.py) proves that for every passage of every request. The rows
+made before that rule can be repeated with `--cleaned`, that of Tika 4.3.0's Markdown with `--no-picture-addresses`
+beside it. `generate.py` needs a model server with OpenAI's protocol. Ours ran Qwen3.8 Flash Next in the four-bit
+version of NVIDIA (`nvidia/Qwen3.8-Flash-Next-NVFP4`) on vLLM, and another model gives other numbers for every reader.
 
 Three language models grade the replies, and two of three decide ([rule 22](../claims/CONDITIONS-040.md)): Jev 1.16 of
 TypeSafe, Gemini 4 Hydrogen of Google and Qwen3.8 Flash Next. What they are asked stands in
