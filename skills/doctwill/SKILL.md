@@ -4,7 +4,7 @@ description: Read document files into Markdown, JSON or cited passages with the 
 license: MIT OR Apache-2.0
 compatibility: CPython 3.10 or newer on Linux, macOS or Windows. Works offline. Scans and images need Tesseract or a vision model.
 metadata:
-  version: "0.4.0"
+  version: "0.4.1"
   homepage: https://www.doctwill.com
 ---
 
@@ -21,12 +21,16 @@ No other program is needed. Nothing leaves the machine unless you choose a hoste
 The package brings the command `doctwill`; `uvx doctwill` runs it without an installation.
 
 ~~~sh
-doctwill plant.xlsm                                # Markdown
-doctwill plant.xlsm -t json                        # also text, html, xml
+doctwill report.pdf                                # Markdown
+doctwill plant.xlsm -t passages | jq -r .text      # a workbook with its formulas and macros in words
+doctwill report.pdf -t json                        # also text, html, xml
 doctwill inbox/ -o converted/                      # a Markdown file for each document
 doctwill inbox/ -t passages -o passages.jsonl      # one passage with its source on each line
 doctwill scan.pdf --ocr openai                     # pictures read by a model; the key is in OPENAI_API_KEY
 ~~~
+
+The Markdown, text and HTML of a workbook hold its cells alone, and no note says that formulas or macros are missing: for
+XLSX and XLSM take `-t passages`. Without `jq`, read the field `text` of each JSON line.
 
 It ends with 0, with 1 if a file of many could not be read, and with 2 if nothing could be done. Notes stand on standard
 error. `doctwill --help-all` lists every option.
