@@ -526,6 +526,14 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       every block again, one after the other. The ratio of Tika to DocTwill is counted within this run. Where the
       seconds of all readers stand side by side, those of Tika are brought to the scale of the first run by the time that
       `load()` took for the same block in both; the sums as measured are published, too.
+    - **Files that hold private data.** *Entered at 12:06, before a time or a score of 4.3.0 existed.* 218 of the public
+      files are on our lists of files left out: private data of people, an address that names a person or holds a key,
+      spam and copied books. They are read on our own machine alone. Words, merged cells and failures count them as
+      before. Time and memory are counted without them, for every reader. The questions had left them out already (rule
+      21).
+    - **Settings.** Tika is read with the defaults of its library, as 3.3.1 was. Its command line program turns on more
+      (macros, inline images, earlier states of a PDF, deleted text of Word files) and says itself that this is not the
+      default.
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
