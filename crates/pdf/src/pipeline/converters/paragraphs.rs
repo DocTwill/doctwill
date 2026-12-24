@@ -340,7 +340,7 @@ fn within(text: &str) -> bool {
 /// Whether a text ends as no paragraph does, with a comma or with a word of up to three small
 /// letters: such words are articles, prepositions and conjunctions. The last letters of a word can
 /// be `torn` from it.
-fn unfinished(text: &str, torn: bool) -> bool {
+pub(super) fn unfinished(text: &str, torn: bool) -> bool {
     let word = text.rsplit(char::is_whitespace).next().unwrap_or(text);
     let whole = !torn || word.len() < text.len();
     word.ends_with([',', '，', '、', '،'])
