@@ -513,9 +513,19 @@ fn cell(
     written: Written,
 ) -> bool {
     let text = text.trim();
-    if text.is_empty() || is_covered(text) {
+    if text.is_empty() {
         return false;
     }
+    // HTML uses row and column spans for covered cells. An arrow in
+    // such a cell belongs to the document, even on a line of its own.
+    let keep = if is_covered(text) {
+        if escapes != HTML {
+            return false;
+        }
+        Keep::All
+    } else {
+        keep
+    };
     let end = out.len();
     if end > start {
         out.push_str(GAP);
@@ -552,7 +562,12 @@ fn markup(
 ) -> bool {
     let line = line.trim();
     let head = line.starts_with("<tr><t");
-    let tail = line.ends_with("</td></tr>") || line.ends_with("</th></tr>");
+    let tail = line.ends_with("</tr>")
+        && (head
+            || line.contains("<td")
+            || line.contains("<th")
+            || line.ends_with("</td></tr>")
+            || line.ends_with("</th></tr>"));
     let inner = || line.contains("</td><td") || line.contains("</th><t");
     if !(head || first) || !(tail || last) || !(head || tail || inner()) {
         return false;
@@ -595,7 +610,10 @@ fn markup(
         }
         at = close;
     }
-    filled | cell(out, start, &line[from..], HTML, keep(filled), written)
+    // A complete empty row is still a row. Sending it back to the
+    // prose reader would make its cell tags into search terms.
+    filled |= cell(out, start, &line[from..], HTML, keep(filled), written);
+    filled || head && tail
 }
 
 /// The tags of the text of a cell.

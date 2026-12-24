@@ -16,7 +16,7 @@ STARTS = {"<table>", '<table border="1" style="border-collapse: collapse; width:
 # `p < 0.05`.
 _TEXT = r"(?:[^<]|<br>|</?su[bp]>|<(?![A-Za-z/!?]))*"
 _CELL = re.compile(
-    rf'<(th|td)(?: rowspan="([1-9][0-9]{{0,6}})")?(?: colspan="([1-9][0-9]{{0,4}})")?>({_TEXT})</\1>'
+    rf'<(th|td)(?: rowspan="([1-9][0-9]{{0,6}})")?(?: colspan="([1-9][0-9]{{0,4}})")?>({_TEXT})(?:</\1>|(?=<t[dh][ >]|</tr>))'
 )
 
 
@@ -395,7 +395,7 @@ def _first_row(row):
 def _titled(rows, texts, width):
     """Whether the only merged cells of a table below a row that names every column are titles over its whole width."""
     named = len(texts) == width > 1 and all(any(map(str.isalpha, text)) for text in texts[1:])
-    title = re.compile(rf'<tr><(t[dh]) colspan="{width}">{_TEXT}</\1></tr>')
+    title = re.compile(rf'<tr><(t[dh]) colspan="{width}">{_TEXT}(?:</\1>)?</tr>')
     merged = [row for row in rows[1:] if 'span="' in row] if named else []
     return bool(merged) and all(map(title.fullmatch, merged))
 

@@ -240,14 +240,10 @@ fn joined(text: &str, html: bool) -> Cow<'_, str> {
 pub(super) fn fields(line: &str) -> Vec<&str> {
     let mut fields = Vec::new();
     if let Some(line) = line.strip_prefix("<tr>") {
-        // Cell text is escaped, so no `</t` belongs to it.
         let mut rest = line;
-        while let Some(open) = rest.strip_prefix("<t")
-            && let Some((_, text)) = open.split_once('>')
-            && let Some((text, after)) = text.split_once("</t")
-        {
+        while let Some((_, text, after)) = doctwill_core::plain::html_cell(rest) {
             fields.push(text);
-            rest = after.split_once('>').map_or("", |(_, rest)| rest);
+            rest = after;
         }
         return fields;
     }

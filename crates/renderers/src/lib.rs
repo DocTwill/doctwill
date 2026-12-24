@@ -235,7 +235,7 @@ impl Grid {
         let markdown = out.table_style == TableStyle::MarkdownGrid;
         if header {
             match out.table_style {
-                TableStyle::MinimalHtml => out.append("<table>\n")?,
+                TableStyle::MinimalHtml | TableStyle::CompactHtml => out.append("<table>\n")?,
                 TableStyle::StyledHtml => out.append(
                     "<table border=\"1\" style=\"border-collapse: collapse; width: 100%;\">\n",
                 )?,
@@ -337,11 +337,15 @@ impl Grid {
             }
             out.append(">")?;
             cell(out, value, true)?;
-            out.append(if self.row <= self.header_rows {
-                "</th>"
-            } else {
-                "</td>"
-            })?;
+            // Each cell is followed by another cell or by the end of its
+            // row. HTML allows an implicit end tag in both places.
+            if out.table_style != TableStyle::CompactHtml {
+                out.append(if self.row <= self.header_rows {
+                    "</th>"
+                } else {
+                    "</td>"
+                })?;
+            }
         }
         self.header.row(shown.into_iter().take(fields.len()));
         if markdown {

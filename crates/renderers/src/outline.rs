@@ -1542,27 +1542,13 @@ fn row_texts(text: &str) -> Vec<Written<'_>> {
 
 fn html_cells(mut rest: &str) -> Vec<(usize, usize, &str)> {
     let mut cells = Vec::new();
-    while let Some(open) = rest.find("<t") {
-        let tag = &rest[open..];
-        let header = tag.starts_with("<th");
-        if !header && !tag.starts_with("<td") {
-            break;
-        }
-        let Some(close) = tag.find('>') else {
-            break;
-        };
-        let attributes = &tag[3..close];
-        let end = if header { "</th>" } else { "</td>" };
-        let Some(length) = tag[close + 1..].find(end) else {
-            break;
-        };
-        let body = &tag[close + 1..close + 1 + length];
+    while let Some((attributes, body, after)) = doctwill_core::plain::html_cell(rest) {
         cells.push((
             attribute(attributes, "rowspan"),
             attribute(attributes, "colspan"),
             body,
         ));
-        rest = &tag[close + 1 + length + end.len()..];
+        rest = after;
     }
     cells
 }
