@@ -16,6 +16,7 @@ Python 3.10 or newer, in a virtual environment:
 
 ~~~sh
 python -m pip install doctwill
+doctwill report.pdf                  # the command comes with it; or without an installation: uvx doctwill report.pdf
 ~~~
 
 | Call | What you get | Use it for |
@@ -310,18 +311,24 @@ that you choose or by a function of your own. [Video and audio](docs/video.md)
 
 ## Command line and Rust
 
-The command is a program of its own and no part of the Python package. The
+The Python package brings the command `doctwill`. `uvx doctwill report.pdf` runs it without an installation.
+
+~~~sh
+doctwill plant.xlsm                                 # Markdown
+doctwill plant.xlsm -t json -o plant.json           # also text, html and xml
+doctwill inbox -o converted/                        # a Markdown file for each document of a folder or archive
+doctwill inbox -t passages -o passages.jsonl        # passages with their sources, for a search index
+doctwill scan.pdf --ocr openai                      # a model reads the pictures; the key is in OPENAI_API_KEY
+~~~
+
+It can do what the Python calls can do: [all options](docs/convert.md#command-line). Nothing leaves your machine without
+the name of a service behind `--ocr` or `--video`, and one line says before the first request how many pictures go where.
+
+The same command exists as a program of its own that needs no Python. The
 [0.4.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
-with the same tools as a [build from source](#build-from-source). Use your own scan and ZIP for the two names;
-`--ocr` needs Tesseract.
-
-~~~sh
-doctwill plant.xlsm --to xml
-doctwill scan.pdf --ocr --languages eng
-doctwill reports.zip -f batch -w 4 > reports.jsonl
-~~~
+with the same tools as a [build from source](#build-from-source).
 
 `cargo add doctwill` adds the published library to a Rust project. Building it needs the same tools as a build from
 source: CMake, a C and C++ compiler, and NASM on x86. This example reads `examples/inventory.csv` of the repository:

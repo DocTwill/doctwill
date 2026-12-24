@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`pip install doctwill` brings the command `doctwill`,** and `uvx doctwill report.pdf` runs it without an installation. It has every option of the Rust program with the same output, and beside them what the Python calls can do: chunks and passages as JSON Lines, folders and archives into files, pictures written out and their texts brought back, and OCR by a model with `--ocr openai`, `anthropic`, `gemini` or `openai-compatible`. [Command line](docs/convert.md#command-line)
+
 ## 0.4.0 (23 December 2026)
 
 New are headings within slides, formulas of PDFs as LaTeX for those who ask, workbooks of Gnumeric, SYLK and DIF, the lists and tables of Word 6 and 95, and OCR that reads the pictures of a file at the same time. PDFs give more of their tables, forms, columns and titles as the page shows them. Some repairs concern text that nobody should see, so **please update, and rebuild an existing index**.

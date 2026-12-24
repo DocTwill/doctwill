@@ -39,14 +39,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Command line
 
+The Python package brings the command `doctwill`. `uvx doctwill report.pdf` runs it without an installation.
+
 ~~~sh
-cargo install doctwill-cli --locked
-doctwill report.pdf -f json
-doctwill plant.xlsm --to xml
-doctwill reports.zip -f batch
+doctwill report.pdf                                 # Markdown
+doctwill plant.xlsm -t json -o plant.json           # also text, html and xml
+doctwill reports/ -t passages -o passages.jsonl     # a folder or ZIP, for search
+doctwill scan.pdf --ocr openai                      # a model reads the pictures
 ~~~
 
-Ready-made programs for Linux, macOS and Windows are on the [0.4.0 release page](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0). Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 or later on x86. The native converter needs no Python extras. Local OCR uses Tesseract and language data. Hosted OCR needs the matching Python extra and sends the selected images to the provider. [OCR setup](https://github.com/DocTwill/doctwill/blob/v0.4.0/docs/ocr.md)
+The same command exists as a Rust program that needs no Python: `cargo install doctwill-cli --locked`. Ready-made programs for Linux, macOS and Windows are on the [0.4.0 release page](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0). Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 or later on x86. The native converter needs no Python extras. Local OCR uses Tesseract and language data. Hosted OCR needs the matching Python extra and sends the selected images to the provider. [OCR setup](https://github.com/DocTwill/doctwill/blob/v0.4.0/docs/ocr.md)
 
 [Outputs and formats](https://github.com/DocTwill/doctwill/tree/v0.4.0/docs) · [Results against five other readers](https://github.com/DocTwill/doctwill/blob/main/docs/results.md) · [OCR](https://github.com/DocTwill/doctwill/blob/v0.4.0/docs/ocr.md) · [Issues](https://github.com/DocTwill/doctwill/issues)
 
