@@ -25,8 +25,11 @@ export RUSTC_BOOTSTRAP=1
 # Room for deep files: 16 MiB of stack in the memory of the module, and all the memory that 32 bits can name.
 export RUSTFLAGS="-Cpanic=unwind -Zlocation-detail=none -Clink-arg=-zstack-size=16777216 -Clink-arg=--max-memory=4294967296"
 cd "$here/../.."
+# The folders of this machine do not belong into the file.
+RUSTFLAGS+=" --remap-path-prefix=$PWD=doctwill --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)=rust"
 cargo build --locked --profile web -p doctwill-web --lib --target wasm32-wasip1 \
   -Zbuild-std=std,panic_unwind -Zbuild-std-features=optimize_for_size
+if grep -qa "$HOME" "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/web/doctwill_web.wasm"; then echo "a path of this machine is in the file" >&2; exit 1; fi
 mkdir -p "$out"
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/web/doctwill_web.wasm" "$out/doctwill.wasm"
 cp "$here"/js/*.js "$here"/js/*.d.ts "$here/package.json" "$here/README.md" LICENSE-MIT LICENSE-APACHE "$out/"
