@@ -54,18 +54,24 @@ export async function open(source = BESIDE, progress) {
   const response = source instanceof Response ? source : await fetch(source);
   if (!response.ok) throw new DocTwillError(`The server answered with ${response.status}.`, "load");
   const size = response.headers.has("Content-Encoding") ? undefined : Number(response.headers.get("Content-Length")) || undefined;
-  let loaded = 0;
-  const count = new TransformStream({
-    transform(piece, next) {
-      loaded += piece.byteLength;
-      progress?.(loaded, size);
-      next.enqueue(piece);
-    },
-  });
-  let body = response.body.pipeThrough(count);
+  if (!unpack && response.headers.get("Content-Type")?.startsWith("application/wasm")) {
+    // Straight from the server, so that the browser can keep its own code of the module for the next visit.
+    if (progress) counted(response.clone().body, progress, size).pipeTo(new WritableStream()).catch(() => {});
+    return new Reader(await WebAssembly.compileStreaming(response));
+  }
+  let body = counted(response.body, progress, size);
   if (unpack) body = body.pipeThrough(unpack);
-  const whole = new Response(body, { headers: { "Content-Type": "application/wasm" } });
-  return new Reader(await WebAssembly.compileStreaming(whole));
+  return new Reader(await WebAssembly.compileStreaming(new Response(body, { headers: { "Content-Type": "application/wasm" } })));
+}
+
+function counted(body, progress, size) {
+  let loaded = 0;
+  const transform = (piece, next) => {
+    loaded += piece.byteLength;
+    progress?.(loaded, size);
+    next.enqueue(piece);
+  };
+  return body.pipeThrough(new TransformStream({ transform }));
 }
 
 function packed(source) {
