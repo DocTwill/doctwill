@@ -298,6 +298,13 @@ def test_a_method_that_a_test_replaces_is_called(monkeypatch, pages):
         monkeypatch.setattr(OCRAgent, "recognize", lambda self, png, neighbors=(): {"text": "of the test"})
         doc = doctwill.load_bytes("file.pdf", pages, ocr=agent)
         assert doc.content.count("of the test") == 12 and not model.seen
+        monkeypatch.undo()
+        # Also in an object, and when the loader is there already.
+        loader = doctwill.Loader(ocr=agent)
+        agent.recognize = lambda png, neighbors=(): {"text": "of the object"}
+        assert loader.load_bytes("file.pdf", pages).content.count("of the object") == 12 and not model.seen
+        del agent.recognize
+        assert loader.load_bytes("file.pdf", pages).content.count("Picture") == 12 and len(model.seen) == 12
 
 
 def test_failures_have_names_and_sentences():
@@ -412,6 +419,19 @@ def test_what_goes_out_is_told_before(pages, tmp_path):
 
         doctwill.load(path, ocr=model.agent(before_send=note), context_pages=1)
         assert told == [(12, True, False)]
+        # In a folder the whole path stands there, because two files can have one name.
+        (tmp_path / "in" / "b").mkdir(parents=True)
+        for place in ("in/file.pdf", "in/b/file.pdf"):
+            (tmp_path / place).write_bytes(pages)
+        for read in (doctwill.convert_all, doctwill.ingest):
+            named = []
+            list(
+                read(
+                    tmp_path / "in",
+                    ocr=model.agent(before_send=lambda s, named=named: named.append(s["file"])),
+                )
+            )
+            assert sorted(named) == ["b/file.pdf", "file.pdf"], named
     with Model(lambda picture, number: form("Rent 412 a month", legibility="partly")) as model:
         told.clear()
         doctwill.load(path, ocr=model.agent(before_send=note))

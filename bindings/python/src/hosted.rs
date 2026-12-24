@@ -1,7 +1,7 @@
 //! The agent for hosted models as Python sees it. Python gives the settings and, where there are any, a function that
 //! fetches a key, a chat model of the caller's own and a function that wants to hear what goes out. All the rest
 //! happens without the lock of the interpreter.
-use crate::{exception, interrupt, view};
+use crate::{Agent, exception, interrupt, view};
 use doctwill::{
     Answer, Error, PictureRequest, Recognizer,
     hosted::{Complaint, Failure, FailureKind, HostedOcr, Names, Own, Said, Sending, Token},
@@ -27,10 +27,69 @@ pub(crate) struct Hosted {
 }
 
 /// The agent of an OCRAgent whose methods nobody has replaced: the loader asks it without a way through Python.
-pub(crate) fn direct(py: Python<'_>, reader: &Py<PyAny>) -> Option<Arc<dyn Recognizer>> {
+pub(crate) struct Direct {
+    reader: Py<PyAny>,
+    agent: Arc<HostedOcr>,
+}
+
+fn engine(py: Python<'_>, reader: &Py<PyAny>) -> Option<Arc<HostedOcr>> {
     let engine = reader.getattr(py, "_engine").ok()?;
     let engine = engine.bind(py).cast::<Hosted>().ok()?.get();
-    (!engine.chat).then(|| engine.agent.clone() as Arc<dyn Recognizer>)
+    (!engine.chat).then(|| engine.agent.clone())
+}
+
+impl Direct {
+    pub fn of(py: Python<'_>, reader: &Py<PyAny>) -> Option<Self> {
+        let agent = engine(py, reader)?;
+        Some(Self {
+            reader: reader.clone_ref(py),
+            agent,
+        })
+    }
+
+    /// The way through Python, when somebody has put a method of his own into the class or the object after the loader
+    /// was made, as tests do.
+    fn replaced(&self) -> Option<Agent> {
+        Python::attach(|py| match engine(py, &self.reader) {
+            Some(agent) if Arc::ptr_eq(&agent, &self.agent) => None,
+            _ => Some(Agent::new(py, self.reader.clone_ref(py))),
+        })
+    }
+}
+
+impl Recognizer for Direct {
+    fn identity(&self) -> Option<String> {
+        self.agent.identity()
+    }
+    fn profile(&self) -> &str {
+        self.agent.profile()
+    }
+    fn reader(&self) -> (String, String) {
+        self.agent.reader()
+    }
+    fn at_once(&self) -> usize {
+        self.agent.at_once()
+    }
+    fn before_sending(
+        &self,
+        file: &str,
+        pictures: &[PictureRequest],
+        again: bool,
+    ) -> doctwill::Result<()> {
+        self.agent.before_sending(file, pictures, again)
+    }
+    fn recognize(&self, picture: &[u8], neighbors: &[Vec<u8>]) -> doctwill::Result<Answer> {
+        match self.replaced() {
+            Some(agent) => agent.recognize(picture, neighbors),
+            None => self.agent.recognize(picture, neighbors),
+        }
+    }
+    fn recognize_many(&self, pictures: &[PictureRequest]) -> Vec<Option<doctwill::Result<Answer>>> {
+        match self.replaced() {
+            Some(agent) => agent.recognize_many(pictures),
+            None => self.agent.recognize_many(pictures),
+        }
+    }
 }
 
 /// An exception of Python that ends a read, and a batch with all its files.
