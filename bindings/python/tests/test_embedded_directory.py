@@ -73,3 +73,32 @@ def test_concatenated_packages_and_a_prefix_preserve_the_last_workbook():
             # The typed API has always required a workbook header at byte zero.
             with pytest.raises(doctwill.InvalidWorkbookError):
                 doctwill.read_workbook(raw, filename="two.xlsx")
+
+
+@pytest.mark.parametrize(
+    ("fmt", "folder"), [("docx", "word"), ("pptx", "ppt"), ("xlsx", "xl"), ("xlsm", "xl")]
+)
+def test_omitted_packages_are_counted_without_exposing_their_contents(tmp_path, fmt, folder):
+    files = parts(outer("xlsx" if fmt == "xlsm" else fmt))
+    path = tmp_path / ("plan." + fmt)
+    files[f"{folder}/embeddings/"] = b""
+    files[f"{folder}/embeddings/_rels/book.xlsx.rels"] = b"<Relationships/>"
+    path.write_bytes(pack(files))
+    assert "embedded_package_count" not in doctwill.load(path).metadata
+    files[f"{folder}/embeddings/Private.XLSX"] = workbook("Inner")
+    files[f"{folder}/embeddings/Another.xlsx"] = workbook("Inner")
+    files[f"{folder}/embeddings/oleObject1.bin"] = b"Inner"
+    path.write_bytes(pack(files))
+    doc = doctwill.load(path)
+    (item,) = doctwill.ingest(path)
+    for result in (doc, item):
+        assert result.metadata["embedded_packages_omitted"] is True
+        assert result.metadata["embedded_package_count"] == 3
+        assert result.metadata["embedded_package_types"] == {"xlsx": 2, "binary": 1}
+        assert [w for w in result.warnings if w.startswith("Embedded files")] == [
+            "Embedded files were not read separately (1 binary, 2 xlsx)."
+        ]
+        assert "Private" not in str(result.warnings)
+    assert "Outer" in doc.content and "Inner" not in doc.content
+    assert item.chunks and "Inner" not in str(item.chunks)
+    assert item.status == "ok"

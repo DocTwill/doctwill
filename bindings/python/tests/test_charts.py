@@ -379,6 +379,11 @@ def test_charts_that_share_a_workbook_read_it_once():
     assert "Secret" not in shown
 
 
+# A chart may use the workbook to decide which values to display. Its other
+# sheets are still outside the document, even when the chart was read fully.
+EMBEDDED = "Embedded files were not read separately (1 xlsx)."
+
+
 def test_a_workbook_beyond_the_budget_is_named_in_a_warning():
     package, _ = word_charts(1)
     # The sheet of the workbook holds 4 MiB that deflate to a few kilobytes.
@@ -391,7 +396,7 @@ def test_a_workbook_beyond_the_budget_is_named_in_a_warning():
     assert "Secret" not in loaded.content and "North" not in loaded.content
     # With room for the sheet, the same file reads without the warning and without the hidden point.
     roomy = doctwill.load_bytes("charts.docx", package, max_archive_bytes=stored + (8 << 20))
-    assert not roomy.warnings, roomy.warnings
+    assert roomy.warnings == [EMBEDDED]
     assert "Secret" not in roomy.content and "| North | 10 |\n| South | 20 |" in roomy.content
 
 
@@ -423,7 +428,7 @@ def test_points_stay_only_where_no_workbook_could_hide_them(tmp_path):
     broken.write_bytes(changed(package, book, b"no workbook"))
     told = doctwill.load(broken)
     assert not any(point in told.content for point in points)
-    assert len(told.warnings) == 1 and book in told.warnings[0], told.warnings
+    assert book in told.warnings[0] and told.warnings[1:] == [EMBEDDED]
     (read,) = doctwill.ingest(broken)
     text = repr([dict(chunk) for chunk in read.chunks])
     assert read.status == "partial" and "Sales of the year" in text and "Secret" not in text
@@ -442,7 +447,7 @@ def test_charts_leave_out_what_an_old_workbook_hides():
     package, _ = word_charts(1)
     doc = doctwill.load_bytes("chart.docx", changed(package, "word/embeddings/Book1.xlsx", f.getvalue()))
     assert "| North | 10 |\n| South | 20 |" in doc.content and "Secret" not in doc.content
-    assert not doc.warnings
+    assert doc.warnings == [EMBEDDED]
 
 
 def binary_workbook(rows, row_flags=(), columns=()):
@@ -511,10 +516,10 @@ def test_charts_leave_out_what_a_binary_workbook_hides():
 
     # Excel and add-ins of PowerPoint embed this format in ordinary files. Without hidden cells all points stand.
     shown, doc = read(binary_workbook(rows))
-    assert all(shown) and not doc.warnings
+    assert all(shown) and doc.warnings == [EMBEDDED]
     for hides in [{2: (300, 0x10)}, {2: (0, 0x20)}]:
         shown, doc = read(binary_workbook(rows, hides))
-        assert shown == [True, False, True] and "Secret" not in doc.content and not doc.warnings
+        assert shown == [True, False, True] and "Secret" not in doc.content and doc.warnings == [EMBEDDED]
     for column in [(1, 1, 2304, 1), (1, 1, 0, 2)]:
         shown, doc = read(binary_workbook(rows, columns=[column]))
         assert not any(shown) and not any("cannot be read" in warning for warning in doc.warnings)

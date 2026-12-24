@@ -116,6 +116,9 @@ def test_odf(fmt, part):
     doc = doctwill.load_bytes(f"book.{fmt}", data.getvalue())
     assert "Hello 世界" in doc.content and "Sales" not in doc.content
     assert doc.metadata["embedded_packages_omitted"] is True
+    assert doc.metadata["embedded_package_count"] == 1
+    assert doc.metadata["embedded_package_types"] == {"OpenDocument object": 1}
+    assert "Embedded files were not read separately (1 OpenDocument object)." in doc.warnings
 
 
 def test_rtf():
