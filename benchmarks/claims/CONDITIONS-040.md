@@ -504,3 +504,29 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **What every text says once,** where it tells the limits: five of the six sets were known, and partly used, while
       the reader was being developed; and what set F alone shows, the only blind one, whoever leads there.
     - **The numbers of each set** stand in one place, at the end of the results page, and in the appendix of the report.
+24. **Apache Tika 4.3.0 takes the place of 3.3.1.** *Written on 24 December 2026, 11:46, before Tika 4.3.0 had read one
+    file of this benchmark. Every score of 3.3.1 was known.* We published the results of 0.4.0 with Tika 3.3.1 of May
+    2026 and overlooked that Tika 4.0.0 had come out on 22 August and 4.3.0 on 8 December. A writer of the comparison
+    pages found it. Everything that was measured with 3.3.1 is measured again with 4.3.0, and the new numbers take the
+    place of the old ones in the README, on the results page, on the web page and in the report.
+    - **What is measured again:** the words found and really there, the merged cells, the failures, DWG and DXF, time and
+      memory, the three public benchmarks of others that Tika was run on, and all questions of the six sets with the
+      search of rule 21 and the graders of rule 22; Tika with macros on, too.
+    - **What stays:** the files, the questions, the references, the rules for counting, the search, the models, the
+      limits of time and memory, the Java runtime, OCR off, every other setting as installed, and all numbers of the
+      other readers, but for the sets of files that all readers read: these are drawn again, because they depend on Tika.
+    - **Two outputs.** We counted 3.3.1 by its plain text, and its merged cells by its XHTML. Since version 4 the default
+      of Tika is Markdown. So 4.3.0 is read in both: its default Markdown stands in the tables under the name Tika, and
+      its plain text stands beside it on the results page. For merged cells its XHTML is counted as well, and the table
+      takes whichever of the forms keeps more. The Markdown is treated as that of the other readers is: no marks of HTML
+      and no addresses of links count as words or go into the index.
+    - **A lead of DocTwill over Tika is claimed only where it holds against both outputs,** by the conditions that hold
+      today for each. A lead of Tika is said as soon as one of the two shows it.
+    - **Time and memory:** on machines of the same type and by the same program, `load()`, `ingest()` and Tika 4.3.0 read
+      every block again, one after the other. The ratio of Tika to DocTwill is counted within this run. Where the
+      seconds of all readers stand side by side, those of Tika are brought to the scale of the first run by the time that
+      `load()` took for the same block in both; the sums as measured are published, too.
+    - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
+      as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
+    - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
+      sets the first and the second search side by side.
