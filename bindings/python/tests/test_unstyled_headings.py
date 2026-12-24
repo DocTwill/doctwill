@@ -770,3 +770,42 @@ def test_lines_of_a_word_97_file_that_are_set_apart(tmp_path, wide):
         "## Roads",
         MORE,
     ]
+
+
+@pytest.mark.parametrize("gap", [" ∙∙∙∙∙ ", " · · · · ", " •••• ", " ․․․․․ "])
+def test_a_gap_of_middle_dots_before_a_page_number_is_a_contents_entry(gap):
+    title = ("Contents", BOLD + LARGE)
+    entries = [(f"{n}. Section{gap}{n + 2}", BOLD) for n in range(1, 5)]
+    assert headings(TEXT, title, *entries, TEXT) == ["# Contents"]
+    assert [x for x in lines(*entries, styles=STYLES) if x.startswith("#")] == []
+    assert headings(TEXT, ("Loads · distance", BOLD), MORE) == ["# Loads · distance"]
+
+
+def test_a_signature_above_a_new_section_does_not_name_it():
+    signature = ("Head of repairs A.L.Jensen", BOLD)
+    annex = ("Appendix B. Prices", BOLD + LARGE)
+    rows = [("Terms", BOLD), MORE, ("Duties", BOLD), TEXT, signature, annex, MORE]
+    assert [line.strip("# ") for line in headings(*rows)] == ["Terms", "Duties", annex[0]]
+    assert "**Head of repairs A.L.Jensen**" in lines(*rows)
+
+
+def test_an_explicit_heading_above_a_signers_role():
+    styled = ("Elise R. Reed", "", '<w:pStyle w:val="Large"/>')
+    contents = ("4. Expenses ···· 7", "", '<w:pStyle w:val="Plain"/>')
+    annex = ("Annex C. Repairs", "", '<w:pStyle w:val="Blue"/>')
+    code = ("Part 7, U.S. Code", "", '<w:pStyle w:val="Large"/>')
+    rows = [MORE, styled, "Assistant director", contents, annex, "Admin fees", TEXT, code, MORE]
+    assert depths(*rows, styles=STYLES) == {annex[0]: 2, code[0]: 1}
+    assert "Elise R. Reed" in " ".join(lines(*rows, styles=STYLES))
+
+
+def test_signature_and_contents_styles_in_doc_rtf_and_odt(tmp_path):
+    import test_odt_headings as odt
+    import test_rtf_headings as rtf
+    from test_word_headings import old
+
+    name, job, entry, annex = "Bea R. Hayes", "Assistant director", "5.2 Work ..... 6", "Annex C. Rates"
+    rows = [(name, 1), (job, 0), (entry, 1), (annex, 1), (MORE, 0)]
+    assert [s for s in old(tmp_path, *rows) if s.startswith("#")] == ["# " + annex]
+    assert odt.headings(odt.h(name), job, odt.h(entry), odt.h(annex), MORE) == ["# " + annex]
+    assert rtf.headings(*[(rf"\s{n}", val) for val, n in rows], head=rtf.STYLES) == ["# " + annex]

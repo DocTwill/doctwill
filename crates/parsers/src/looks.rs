@@ -868,7 +868,9 @@ impl<'a> Seen<'a> {
             && (part || begins(words))
             && (part || section(words) || can_be_title(words, all, numbered, line.raised))
             && (line.joined.is_some() || !words.contains('\n') || words.chars().count() <= SIGNS)
-            && !caption(text);
+            && !caption(text)
+            && !paged(text)
+            && !signature(text);
         Some(Self {
             strong,
             weak,
@@ -971,6 +973,7 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
         clause: bool,
         stops: bool,
         bullet: bool,
+        merely_text: bool,
         long: bool,
     }
     let mut heads = Vec::new();
@@ -994,6 +997,12 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
         let numbered = !bullet && number_of(line).is_some();
         let title = line.large > line.small || numbered && words <= CLAUSE * 3 / 2 && named;
         let sentence = words > CLAUSE && (stops || sentence_inside(text));
+        let merely_text = paged(text)
+            || signature(text)
+            || person(text)
+                && lines.get(at + 1).is_some_and(|below| {
+                    matches!(below.kind, Kind::Paragraph) && role(below.text())
+                });
         let long = line.is_long() || words > STATED || sentence && !title;
         let level_of = levels.entry(level).or_default();
         level_of.0 += 1;
@@ -1004,6 +1013,7 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
             clause: words > CLAUSE / 2 && stops && !title,
             stops,
             bullet,
+            merely_text,
             long,
         });
     }
@@ -1017,7 +1027,7 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
         // A style that serves for text in one of three cases says little about the others.
         let (all, long) = levels[&head.level];
         let entry = head.bullet && (head.stops || twins(*at) || *at > 0 && twins(at - 1));
-        head.long || long * 3 >= all && head.clause || entry
+        head.merely_text || head.long || long * 3 >= all && head.clause || entry
     };
     let texts = (0..heads.len()).filter(text);
     texts.map(|at| heads[at].at).collect()
@@ -2365,7 +2375,7 @@ fn name(words: &str) -> Option<&str> {
 }
 
 /// Whether words are the name of a person who signs: `Ann B. Doe`.
-fn person(words: &str) -> bool {
+pub(crate) fn person(words: &str) -> bool {
     let initial = |word: &str| {
         let mut signs = word.chars();
         signs.next().is_some_and(char::is_uppercase) && signs.as_str() == "."
@@ -2379,6 +2389,45 @@ fn person(words: &str) -> bool {
     (3..=4).contains(&words.split_whitespace().count())
         && words.split_whitespace().all(name)
         && words.split_whitespace().skip(1).any(initial)
+        && parts::part(words).is_none()
+}
+
+/// A signature can have an office before the name and no spaces in
+/// the initials. Two initials directly joined to the surname distinguish
+/// it from a numbered title such as an appendix or a legal reference.
+pub(crate) fn signature(text: &str) -> bool {
+    if !text.contains('.') {
+        return false;
+    }
+    let Some(last) = text.split_whitespace().next_back() else {
+        return false;
+    };
+    let mut parts = last.split('.');
+    let Some(surname) = parts.next_back() else {
+        return false;
+    };
+    let initial = |word: &str| word.starts_with(char::is_uppercase) && word.chars().count() == 1;
+    surname.starts_with(char::is_uppercase)
+        && surname.contains(char::is_lowercase)
+        && surname
+            .chars()
+            .all(|c| c.is_alphabetic() || "-'’".contains(c))
+        && (2..=4).contains(&parts.clone().count())
+        && parts.all(initial)
+        && !text.contains(char::is_numeric)
+}
+
+/// A short line below a name can give the person's position.
+pub(crate) fn role(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    words
+        .next()
+        .is_some_and(|word| word.starts_with(char::is_uppercase))
+        && (1..=4).contains(&words.clone().count())
+        && words.any(|word| word.starts_with(char::is_lowercase))
+        && text
+            .chars()
+            .all(|c| c.is_alphabetic() || c.is_whitespace() || c == '-')
 }
 
 /// Whether words can be the name below a signature, with titles: `Ann Doe, B.Sc.`
@@ -2490,14 +2539,27 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
 }
 
 /// Whether a line ends with the number of a page behind a gap, as the entries of a table of contents.
-fn paged(text: &str) -> bool {
+pub(crate) fn paged(text: &str) -> bool {
     let words = text.trim_end_matches(|c: char| c.is_ascii_digit() || "ivxlc".contains(c));
     let page = &text[words.len()..];
     let words = words.trim_end_matches(' ');
+    let middle = || {
+        words
+            .chars()
+            .rev()
+            .filter(|c| *c != ' ')
+            .take_while(|c| matches!(c, '∙' | '·' | '•' | '․'))
+            .take(3)
+            .count()
+            == 3
+    };
     let digits = page.bytes().filter(u8::is_ascii_digit).count();
     (1..=5).contains(&page.len())
         && (digits == 0 || digits == page.len())
-        && (words.ends_with(['\t', '…']) || words.ends_with("...") || words.ends_with(". ."))
+        && (words.ends_with(['\t', '…'])
+            || words.ends_with("...")
+            || words.ends_with(". .")
+            || middle())
 }
 
 /// Whether nothing but an amount stands behind a colon.

@@ -50,7 +50,7 @@ pub(super) fn correct(sections: &mut [Section]) {
         let (all, long) = levels[&head.level];
         let spoiled = long * 3 >= all && head.words > SENTENCE / 2 && head.stops && !head.kept;
         let entry = head.bullet && (head.stops || twins(at) || at > 0 && twins(at - 1));
-        head.long || spoiled || entry
+        head.merely_text || head.long || spoiled || entry
     };
     for at in (0..heads.len()).filter(text) {
         let (s, e) = heads[at].place;
@@ -73,6 +73,7 @@ struct Head {
     bullet: bool,
     /// Capitals, or a number and text right below, speak for a title in spite of a stop.
     kept: bool,
+    merely_text: bool,
     long: bool,
 }
 
@@ -94,6 +95,11 @@ impl Head {
                 && words <= SENTENCE * 3 / 2
                 && !matches!(first(below), None | Some(Element::Heading(_)));
         let sentence = words > SENTENCE && (stops || sentence_inside(&typed));
+        let merely_text = looks::paged(&typed)
+            || looks::signature(&typed)
+            || looks::person(&typed)
+                && matches!(first(below), Some(Element::Paragraph(p))
+                if looks::role(&inline_to_text(&p.content)));
         Some(Self {
             place,
             level: heading.level,
@@ -101,6 +107,7 @@ impl Head {
             stops,
             bullet: mark.is_some_and(|mark| !mark.is_empty() && !number(mark)),
             kept,
+            merely_text,
             long: words > WORDS || sentence && !kept,
         })
     }
