@@ -534,6 +534,13 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **Settings.** Tika is read with the defaults of its library, as 3.3.1 was. Its command line program turns on more
       (macros, inline images, earlier states of a PDF, deleted text of Word files) and says itself that this is not the
       default.
+    - **Names of pictures are no words.** *Entered at 12:10, before a score of 4.3.0 existed.* Tika 4 writes a picture as
+      `![](embedded:image4.png)`, Xberg and MarkItDown as `![](Picture2.jpg)`. Our programs took off addresses with
+      http, https and mailto alone, so such names counted as words that the file does not have. From now on the address
+      of a picture counts for no reader. The words really there of Xberg and MarkItDown are counted again by this rule
+      and rise; the results page gives the numbers before and after. In the index for the questions the names of 4.3.0
+      are taken off as well. Those of Xberg and MarkItDown stay in theirs, because their questions are not asked again;
+      the results page says so.
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
