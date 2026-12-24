@@ -25,7 +25,7 @@ doctwill report.pdf                  # the command comes with it; or without an 
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.4.1) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -265,7 +265,8 @@ blind one, in the right file on all five sets together. Questions on formulas an
   version](benchmarks/claims/CONDITIONS-032.md) were written before its first score; every change to them and every exception is dated
   there. About half of the public files, and the score on olmOCR-bench, were also used during development.
 - Measured: DocTwill 0.3.2, Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, PyMuPDF4LLM 2.2 and Docling 2.159.0 (made for a GPU,
-  run without one). The measurement of 0.4.0 follows. [All settings and counts](docs/results.md).
+  run without one). [All settings and counts](docs/results.md). The measurement of 0.4.0 is
+  on [the page of the main branch](https://github.com/DocTwill/doctwill/blob/main/docs/results.md).
 
 ## What happens with broken files?
 

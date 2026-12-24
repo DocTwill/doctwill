@@ -1,5 +1,7 @@
 # DocTwill
 
+[Website](https://www.doctwill.com) · [Benchmark](https://www.doctwill.com/benchmark) · [Source](https://github.com/DocTwill/doctwill)
+
 Convert PDFs, Office documents and archives into Markdown, structured tables and source-aware chunks. DocTwill runs locally and exposes the same Rust engine through a Python extension and a CLI. OCR is optional.
 
 ## Python

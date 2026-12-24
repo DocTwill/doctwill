@@ -169,7 +169,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
@@ -257,7 +257,7 @@ jobs:
           - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin, kind: macos, minimum: "10.12" }
           - { name: windows-x86_64, os: windows-2022, target: x86_64-pc-windows-msvc, kind: windows }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
