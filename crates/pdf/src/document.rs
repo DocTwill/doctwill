@@ -10905,6 +10905,8 @@ impl PdfDocument {
         // Walk entries and assign actions per consecutive same-
         // replacement run.
         let mut declined = 0;
+        let mut codes = crate::replacement::Codes::default();
+        let mut short = Vec::new();
         let mut i = 0usize;
         while i < entries.len() {
             let repl_opt = entries[i].2;
@@ -10960,12 +10962,18 @@ impl PdfDocument {
                 }
                 // Modified by DocTwill: nobody sees the replacement itself, so
                 // one that says more than the glyphs do is not read.
-                if emit_pick.is_some()
-                    && crate::replacement::Glyphs::of_text(&run_glyphs).say_less_than(repl)
-                {
-                    declined += 1;
-                    i = j;
-                    continue;
+                if emit_pick.is_some() {
+                    use crate::replacement::{Choice, Glyphs};
+                    let glyphs = Glyphs::of_text(&run_glyphs);
+                    match codes.judge(&glyphs, repl) {
+                        Choice::Omit => {
+                            declined += 1;
+                            i = j;
+                            continue;
+                        }
+                        check @ Choice::Check(_) => short.push((i..j, check)),
+                        Choice::Keep => {}
+                    }
                 }
                 for entry in &entries[i..j] {
                     if mc_wins.contains(&entry.1) {
@@ -10993,6 +11001,17 @@ impl PdfDocument {
             }
 
             i = j;
+        }
+        // The longer run proving a bad encoding may follow its short run.
+        for (range, choice) in short {
+            if codes.omit(choice) {
+                declined += 1;
+                for (scope, id, _) in &entries[range] {
+                    if !mc_wins.contains(id) {
+                        out.remove(&(scope.clone(), *id));
+                    }
+                }
+            }
         }
         if declined > 0 {
             self.declined_texts.lock_or_recover().insert(page, declined);
