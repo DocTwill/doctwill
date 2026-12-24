@@ -120,6 +120,15 @@ def program():
     return Program(ROOT / "target/release" / ("doctwill.exe" if WINDOWS else "doctwill"))
 
 
+def put(path, text):
+    """Write a text as it is. Windows would give it other line ends and the encoding of its region."""
+    path.write_bytes(text.encode())
+
+
+def got(path):
+    return path.read_bytes().decode()
+
+
 NUMBERS = (
     '{"a":1e16,"b":1e-5,"c":1.5e-7,"d":1e300,"e":123456789012345680.0,"f":-0.0,"g":5e-324,"h":12345678901234567890,'
     '"i":0.0001,"j":1.0,"k":"1e-05 \\"2e-06\\" \\u0001\\u007f\\u2028 \\ud83d\\ude00 /","l":[1.25e-5,-3e-6,true,null]}\n\n[1]\n'
@@ -133,13 +142,14 @@ def files(tmp_path_factory):
     workbook(folder / "plant.xlsm")
     examples = [sys.executable, "-I", str(ROOT / "examples/make_examples.py")]
     subprocess.run(examples, cwd=folder, check=True, capture_output=True)
-    (folder / "parts.csv").write_text("part,count\nA-7,300\nB-9,12\nC-4,8\n", encoding="utf-8")
-    (folder / "half.csv").write_text("part;count\nÄ-7;3,5\n", encoding="cp1252")
-    (folder / "events.jsonl").write_text(NUMBERS, encoding="utf-8")
-    (folder / "bad.jsonl").write_text('{"id":1}\n{bad\n{"id":3}\n', encoding="utf-8")
-    (folder / "plan.pdf").write_text("# Costs\n\n| Item | Cost |\n| --- | --- |\n| Pump | 1,200 |\n")
-    (folder / "page.html").write_text(
-        "<h1>Größe</h1><table><tr><th rowspan=2>A<th>B<tr><td>1</table><p>5 &lt; 6 日本語"
+    put(folder / "parts.csv", "part,count\nA-7,300\nB-9,12\nC-4,8\n")
+    (folder / "half.csv").write_bytes("part;count\nÄ-7;3,5\n".encode("cp1252"))
+    put(folder / "events.jsonl", NUMBERS)
+    put(folder / "bad.jsonl", '{"id":1}\n{bad\n{"id":3}\n')
+    put(folder / "plan.pdf", "# Costs\n\n| Item | Cost |\n| --- | --- |\n| Pump | 1,200 |\n")
+    put(
+        folder / "page.html",
+        "<h1>Größe</h1><table><tr><th rowspan=2>A<th>B<tr><td>1</table><p>5 &lt; 6 日本語",
     )
     (folder / "scan.png").write_bytes(scan("INVOICE 78421"))
     (folder / "photos.docx").write_bytes(docx([scan(f"FIGURE {i}") for i in range(3)], end="The end"))
@@ -151,7 +161,7 @@ def files(tmp_path_factory):
     for name in ("parts.csv", "plant.xlsm", "page.html", "broken.docx"):
         shutil.copyfile(folder / name, many / name)
     shutil.copyfile(folder / "plan.pdf", many / "below/plan.pdf")
-    (many / "notes").write_text("A file whose name says nothing.")
+    put(many / "notes", "A file whose name says nothing.")
     with zipfile.ZipFile(folder / "many.zip", "w") as packed:
         for path in sorted(p for p in many.rglob("*") if p.is_file()):
             packed.write(path, path.relative_to(many).as_posix())
@@ -194,7 +204,7 @@ def test_a_plain_file_loads_nothing_that_it_does_not_need(empty, files):
 
 def program_options():
     """The options of the Rust program, from its source: long name, letter, default, allowed values, needed option."""
-    source = (ROOT / "crates/cli/src/main.rs").read_text(encoding="utf-8")
+    source = got(ROOT / "crates/cli/src/main.rs")
     body = source.split("struct Args {", 1)[1].split("\n}\n", 1)[0]
     values = re.search(r"enum Output \{(.*?)\}", source, re.DOTALL)[1]
     found = {}
@@ -381,19 +391,19 @@ def test_a_folder_becomes_one_file_or_a_folder_of_files(command, files, tmp_path
                 for item in getattr(doctwill, of)(files / source, **({"to": to} if to == "chunks" else {}))
                 for c in ((item.output if to == "chunks" else item.chunks) or [])
             ]
-            assert lines.read_text(encoding="utf-8") == "".join(map(line, expected)) and expected
+            assert got(lines) == "".join(map(line, expected)) and expected
             assert command(source, "-t", to, "-q", cwd=files).out == lines.read_bytes()
     said = command("many", "-t", "passages", "-o", tmp_path / "p.jsonl", cwd=files)
     assert said.code == 1 and "broken.docx" in said.err and said.out == b""
     joined = command("many.tar.gz", "-t", "md", "-o", tmp_path / "all.md", cwd=files)
-    text = (tmp_path / "all.md").read_text(encoding="utf-8")
+    text = got(tmp_path / "all.md")
     assert (
         joined.code == 0
         and text.index("below/plan.pdf") > text.index("parts.csv")
         and "| Pump | 1,200 |" in text
     )
     as_json = command("many.tar.gz", "-t", "json", "-o", tmp_path / "all.jsonl", cwd=files)
-    rows = [json.loads(row) for row in (tmp_path / "all.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(row) for row in got(tmp_path / "all.jsonl").splitlines()]
     assert as_json.code == 0 and [r["path"] for r in rows] == ["parts.csv", "below/plan.pdf"]
     refused = command("many", "-t", "html", "-o", tmp_path / "all.html", cwd=files)
     assert refused.code == 2 and "folder" in refused.err and not (tmp_path / "all.html").exists()
@@ -401,19 +411,19 @@ def test_a_folder_becomes_one_file_or_a_folder_of_files(command, files, tmp_path
 
 def test_the_output_never_takes_the_place_of_the_input(command, files, tmp_path):
     text = tmp_path / "a.md"
-    text.write_text("# Kept\n")
+    put(text, "# Kept\n")
     done = command(text, "-o", text)
-    assert done.code == 2 and "input" in done.err and text.read_text() == "# Kept\n"
+    assert done.code == 2 and "input" in done.err and got(text) == "# Kept\n"
     # A failed read leaves what was there.
     old = tmp_path / "old.md"
-    old.write_text("old")
-    assert command(files / "broken.docx", "-o", old).code == 2 and old.read_text() == "old"
+    put(old, "old")
+    assert command(files / "broken.docx", "-o", old).code == 2 and got(old) == "old"
     assert command(files / "parts.csv", "-o", str(tmp_path / "new") + os.sep).code == 0
-    assert (tmp_path / "new/parts.csv.md").read_text() == doctwill.convert(files / "parts.csv")
+    assert got(tmp_path / "new/parts.csv.md") == doctwill.convert(files / "parts.csv")
     # What a run writes into the folder that it reads is no input of the next one.
     inside = tmp_path / "work"
     inside.mkdir()
-    (inside / "a.csv").write_text("a,b\n1,2\n")
+    put(inside / "a.csv", "a,b\n1,2\n")
     first = command(".", "-t", "passages", "-o", "p.jsonl", cwd=inside)
     kept = (inside / "p.jsonl").read_bytes()
     assert first.code == 0 and kept.count(b"\n") == 1
@@ -427,23 +437,23 @@ def test_the_output_never_takes_the_place_of_the_input(command, files, tmp_path)
 
 
 def test_a_slip_of_the_hand_costs_no_document(command, tmp_path):
-    (tmp_path / "README.md").write_text("# Mine\n")
-    (tmp_path / "a.csv").write_text("a,b\n1,2\n")
+    put(tmp_path / "README.md", "# Mine\n")
+    put(tmp_path / "a.csv", "a,b\n1,2\n")
     for arguments in ([".", "-o", "README.md"], [".", "-t", "chunks", "-o", "a.csv"], [".", "-o", "./"]):
         done = command(*arguments, cwd=tmp_path)
         assert done.code == 2 and "another" in done.err and done.err.count("\n") == 1, done.err
-    assert (tmp_path / "README.md").read_text() == "# Mine\n"
+    assert got(tmp_path / "README.md") == "# Mine\n"
     # Pictures and texts for them that lie in the folder are no documents of it.
     (tmp_path / "scan.png").write_bytes(scan("INVOICE 78421"))
     for _ in range(2):
         done = command(".", "-t", "passages", "--images", "pictures", "-o", "p.jsonl", cwd=tmp_path)
         assert done.code == 0, done.err
-        paths = [json.loads(x)["path"] for x in (tmp_path / "p.jsonl").read_text().splitlines()]
+        paths = [json.loads(x)["path"] for x in got(tmp_path / "p.jsonl").splitlines()]
         assert paths == ["README.md", "a.csv"]
     (picture,) = (tmp_path / "pictures").iterdir()
-    picture.with_suffix(".txt").write_text("INVOICE 78421")
+    put(picture.with_suffix(".txt"), "INVOICE 78421")
     done = command(".", "-t", "passages", "--readings", "pictures", "-o", "p.jsonl", cwd=tmp_path)
-    found = {(x["path"], x["text"]) for x in map(json.loads, (tmp_path / "p.jsonl").read_text().splitlines())}
+    found = {(x["path"], x["text"]) for x in map(json.loads, got(tmp_path / "p.jsonl").splitlines())}
     assert ("scan.png", "INVOICE 78421") in found and len(found) == 3, done.err
 
 
@@ -467,16 +477,16 @@ def test_pictures_go_out_and_their_words_come_back(command, files, tmp_path):
     pictures = tmp_path / "pictures"
     first = command(files / "photos.docx", "--images", pictures, "-o", tmp_path / "photos.md")
     doc = doctwill.load(files / "photos.docx", extract_images=True)
-    assert first.code == 0 and (tmp_path / "photos.md").read_text(encoding="utf-8") == doc.content
+    assert first.code == 0 and got(tmp_path / "photos.md") == doc.content
     ids = [image["id"] for image in doc.images]
     assert len(ids) == 3 and sorted(p.name for p in pictures.iterdir()) == sorted(f"{i}.png" for i in ids)
     assert all((pictures / f"{i}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for i in ids)
     texts = {i: f"Figure read by hand {n}" for n, i in enumerate(ids)}
-    (tmp_path / "words.json").write_text(json.dumps(texts), encoding="utf-8")
+    put(tmp_path / "words.json", json.dumps(texts))
     expected = doctwill.convert(files / "photos.docx", readings=texts)
     assert command(files / "photos.docx", "--readings", tmp_path / "words.json").text == expected
     for name, text in texts.items():
-        (pictures / f"{name}.txt").write_text(text, encoding="utf-8")
+        put(pictures / f"{name}.txt", text)
     assert command(files / "photos.docx", "--readings", pictures).text == expected
     (doc,) = doctwill.ingest(files / "photos.docx", readings=texts)
     packets = "".join(line({"path": "photos.docx", **p, "units": p.units}) for p in doc.chunks)
@@ -526,7 +536,7 @@ WITHOUT = {
 def test_every_parameter_of_the_calls_has_an_option(command):
     shown = command("--help-all").text
     options = set(re.findall(r"^ +(?:-\w, )?(--[\w-]+)", shown, re.MULTILINE)) | {"PATH"}
-    guide = (ROOT / "docs/convert.md").read_text(encoding="utf-8")
+    guide = got(ROOT / "docs/convert.md")
     seen = 0
     for call in ("load", "Loader", "convert", "convert_all", "ingest", "OCR"):
         for name, parameter in inspect.signature(getattr(doctwill, call)).parameters.items():
@@ -546,9 +556,10 @@ def test_every_parameter_of_the_calls_has_an_option(command):
 
 def test_nothing_leaves_without_the_name_of_a_service(command, files, tmp_path):
     fake = tmp_path / "tesseract"
-    fake.write_text(
+    put(
+        fake,
         "#!/bin/sh\nprintf 'INVENTORY\\n' > \"$2.txt\"\n"
-        "printf '5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t80\\t20\\t95\\tINVENTORY\\n' > \"$2.tsv\"\n"
+        "printf '5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t80\\t20\\t95\\tINVENTORY\\n' > \"$2.tsv\"\n",
     )
     fake.chmod(0o755)
     with Models() as models:
@@ -603,7 +614,7 @@ def test_output_is_utf_8_whatever_the_machine_says(command, files):
 @pytest.mark.skipif(WINDOWS, reason="a closed pipe and Ctrl-C of a terminal are made here as POSIX has them")
 def test_a_closed_pipe_and_ctrl_c_end_quietly(command, files, tmp_path):
     rows = "".join(f"{n},abc def,{n * 3}\n" for n in range(60_000))
-    (tmp_path / "long.csv").write_text(rows)
+    put(tmp_path / "long.csv", rows)
     for arguments in (["-f", "rows"], ["-f", "json"], ["-t", "md"], ["-t", "chunks"], ["-f", "batch"]):
         running = command.start("long.csv", *arguments, cwd=tmp_path)
         assert running.stdout.read(20)
@@ -624,7 +635,7 @@ def test_a_terminal_sees_how_far_a_folder_is_and_nothing_of_it_stays(command, fi
     folder = tmp_path / "notes"
     folder.mkdir()
     for n in range(40):
-        (folder / f"{n:02}.txt").write_text(f"note {n}")
+        put(folder / f"{n:02}.txt", f"note {n}")
     (folder / "20.docx").write_bytes(b"PK\x03\x04 not a package")
 
     def seen(*arguments):
