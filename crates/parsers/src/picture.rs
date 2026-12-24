@@ -540,6 +540,16 @@ pub(crate) fn prepared(
     Ok(pieces)
 }
 
+/// The height of the smallest lines of a picture where `prepared` makes use of it: only enlargement and tiling do.
+pub(crate) fn wanted_line(image: &RgbImage, profile: &Profile) -> Option<f32> {
+    let (w, h) = image.dimensions();
+    let wanted = profile.enlarge
+        || w.min(h) < profile.min_side
+        || w.max(h) > profile.useful_side.min(profile.max_side)
+        || u64::from(w) * u64::from(h) > profile.useful_pixels;
+    wanted.then(|| line_height(image)).flatten()
+}
+
 /// The same picture in another size, for a second look: larger where the reader can use that, else
 /// smaller. Where a model guessed, it often guesses in another way then.
 pub(crate) fn other_size(bytes: &[u8], profile: &Profile) -> Option<Vec<u8>> {

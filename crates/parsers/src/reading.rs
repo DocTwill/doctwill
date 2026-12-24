@@ -3,10 +3,12 @@
 //! builder and table renderer, and each block names the picture, reader and
 //! model it came from. Text inside a picture is data: nothing in an answer
 //! changes what is read next.
+use super::ahead::{self, Job, Raw, Ready};
 use super::together::{self, Given};
 use super::{
     Answer, MIN_CONFIDENCE, PictureRequest, Recognizer, Services, Session, digest, doubts, figures,
 };
+use crate::media;
 use crate::picture::{self, Piece};
 use doctwill_core::{
     Builder, Doubt, Error, Found, Kind, ReadStatus, Reading, Result, Sent, Source, callback, marks,
@@ -14,7 +16,10 @@ use doctwill_core::{
 };
 use image::RgbImage;
 use regex::Regex;
-use std::sync::{Arc, LazyLock};
+use std::{
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 /// The reader of a picture whose text the caller gives.
 pub(crate) const CALLER: &str = "caller";
@@ -62,7 +67,7 @@ pub(crate) struct Ask {
 }
 
 impl Ask {
-    fn new(piece: Piece, neighbors: &[Vec<u8>]) -> Self {
+    pub(super) fn new(piece: Piece, neighbors: &[Vec<u8>]) -> Self {
         let mut id = digest(&piece.bytes);
         for page in neighbors {
             id.push_str(&digest(page));
@@ -141,7 +146,7 @@ impl Session<'_> {
         &mut self,
         out: &mut Builder,
         look: Look,
-        place: Place,
+        mut place: Place,
     ) -> Result<Option<String>> {
         let Some(provider) = self.services.ocr.clone() else {
             return Ok(None);
@@ -191,6 +196,16 @@ impl Session<'_> {
             return Ok(None);
         }
         self.seen.insert(sha.clone(), index);
+        if let Look::Pixels(image) = look
+            && place.skip.is_none()
+            && self.gathered.is_some()
+        {
+            let raw = Raw::Pixels(Box::new(image.clone()), sha, place.line, place.png.take());
+            let neighbors = std::mem::take(&mut place.neighbors);
+            self.begin(raw, image.as_raw().len(), neighbors, out)?;
+            reading.status = ReadStatus::Read;
+            return self.stand_in(out, reading);
+        }
         let no_text = || match look {
             Look::Pixels(image) => picture::no_text(image),
             Look::Drawn(_) => None,
@@ -216,23 +231,8 @@ impl Session<'_> {
                     return self.unread(out, reading);
                 };
                 let profile = picture::profile(callback(|| provider.profile()));
-                let pieces = picture::prepared(
-                    image,
-                    // Only enlargement and tiling use the estimated letter height.
-                    place.line.or_else(|| {
-                        (profile.enlarge
-                            || image.width().min(image.height()) < profile.min_side
-                            || image.width().max(image.height())
-                                > profile.useful_side.min(profile.max_side)
-                            || u64::from(image.width()) * u64::from(image.height())
-                                > profile.useful_pixels)
-                            .then(|| picture::line_height(image))
-                            .flatten()
-                    }),
-                    profile,
-                    &out.limits,
-                    place.png,
-                );
+                let line = place.line.or_else(|| picture::wanted_line(image, profile));
+                let pieces = picture::prepared(image, line, profile, &out.limits, place.png);
                 match pieces {
                     Ok(pieces) => (pieces.into_iter())
                         .map(|piece| Ask::new(piece, &place.neighbors))
@@ -432,13 +432,7 @@ impl Session<'_> {
     ) -> Result<std::result::Result<Answer, String>> {
         let id = piece.id.clone();
         let key = self.services.cache("ocr", &id);
-        if let Some(answer) = self
-            .memo
-            .get(&id)
-            .cloned()
-            .or_else(|| self.services.read::<Answer>(&key))
-            .filter(whole)
-        {
+        if let Some(answer) = self.earlier(&id, &key) {
             self.stats.hits += 1;
             if let Some(gathered) = &mut self.gathered {
                 gathered.kept(id, &answer);
@@ -446,7 +440,7 @@ impl Session<'_> {
             return Ok(Ok(answer));
         }
         if let Some(gathered) = &mut self.gathered {
-            gathered.add(id, &piece.bytes, neighbors, provider.as_ref())?;
+            gathered.add(id, piece.bytes.clone(), neighbors, provider.as_ref())?;
             return Ok(Ok(together::stand_in()));
         }
         let given = self.given.take(&id);
@@ -493,6 +487,133 @@ impl Session<'_> {
             self.memo.insert(id, kept);
         }
         Ok(Ok(answer))
+    }
+
+    /// What an earlier read has learned of a piece, out of this file or out of the cache.
+    fn earlier(&self, id: &str, key: &Option<PathBuf>) -> Option<Answer> {
+        let known = self.memo.get(id).cloned();
+        known.or_else(|| self.services.read(key)).filter(whole)
+    }
+
+    /// Gives a picture to the threads beside the first pass over a file, and takes what they have ready.
+    fn begin(
+        &mut self,
+        raw: Raw,
+        size: usize,
+        neighbors: Vec<Vec<u8>>,
+        out: &Builder,
+    ) -> Result<()> {
+        let all = self.wants_all();
+        if let (Some(provider), Some(gathered)) = (&self.services.ocr, &mut self.gathered) {
+            gathered.seen = true;
+            gathered.ahead.begin(Job {
+                raw,
+                all,
+                neighbors,
+                profile: picture::profile(callback(|| provider.profile())),
+                limits: out.limits,
+                size,
+            });
+        }
+        self.settle(false)
+    }
+
+    /// While a file is gone through for its pictures: decodes one beside that. False where it has to go the usual way.
+    pub(crate) fn ahead(
+        &mut self,
+        out: &mut Builder,
+        source: &Source,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<bool> {
+        if self.gathered.is_none() || out.doc.readings.len() >= out.limits.max_entries {
+            return Ok(false);
+        }
+        let Some((width, height)) = ahead::size(bytes) else {
+            return Ok(false);
+        };
+        // A small one is not sent, and it is decoded in no time.
+        if media::small((width, height), self.wants_all()).is_some() {
+            return Ok(false);
+        }
+        let size = 4 * width as usize * height as usize;
+        self.begin(Raw::File(bytes.to_vec(), key.into()), size, Vec::new(), out)?;
+        let start = out.doc.blocks.len();
+        let reading = Reading {
+            source: source.clone(),
+            object: "picture".into(),
+            start_block: start,
+            end_block: start,
+            status: ReadStatus::Read,
+            provider: String::new(),
+            model: String::new(),
+            confidence: None,
+            width,
+            height,
+            // Nobody has seen its pixels yet. The same file again is known by this.
+            sha256: key.into(),
+            sent: Vec::new(),
+            frame: None,
+            same_as: None,
+            reason: None,
+            found: Found::default(),
+        };
+        self.stand_in(out, reading).map(|_| true)
+    }
+
+    /// Something in the place of a text that is not there yet. Nobody sees it.
+    fn stand_in(&mut self, out: &mut Builder, mut reading: Reading) -> Result<Option<String>> {
+        let text = together::stand_in().text;
+        out.reading = Some(out.doc.readings.len());
+        let written = write(out, &text, &reading.source, Marks::None);
+        out.reading = None;
+        written?;
+        reading.end_block = out.doc.blocks.len();
+        out.doc.readings.push(reading);
+        Ok(Some(text))
+    }
+
+    /// Takes the pictures that are ready, in the order of the file, and collects what is sent for them. With `all`
+    /// it waits for every one.
+    pub(super) fn settle(&mut self, all: bool) -> Result<()> {
+        let Some(provider) = self.services.ocr.clone() else {
+            return Ok(());
+        };
+        loop {
+            let Some(gathered) = &mut self.gathered else {
+                return Ok(());
+            };
+            let wait = all || gathered.ahead.full();
+            let Some(ready) = gathered.ahead.next(wait) else {
+                return Ok(());
+            };
+            doctwill_core::cancel::check()?;
+            let Some(Ready {
+                key,
+                known,
+                pieces,
+                neighbors,
+            }) = ready
+            else {
+                // The second pass meets it, and says what is wrong with it.
+                continue;
+            };
+            if known.skip.is_none() {
+                gathered.made(known.drawn.sha256.clone(), &pieces);
+            }
+            if let Some(key) = key {
+                gathered.know(key, known);
+            }
+            for piece in pieces {
+                let kept = self.services.cache("ocr", &piece.id);
+                let kept = self.earlier(&piece.id, &kept);
+                let gathered = self.gathered.as_mut().expect("there just now");
+                match kept {
+                    Some(answer) => gathered.kept(piece.id, &answer),
+                    None => gathered.add(piece.id, piece.bytes, &neighbors, provider.as_ref())?,
+                }
+            }
+        }
     }
 
     /// Tells the recognizer that one picture is about to be sent.

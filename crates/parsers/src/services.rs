@@ -1,4 +1,6 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
+#[path = "ahead.rs"]
+mod ahead;
 #[path = "doubts.rs"]
 mod doubts;
 #[path = "figures.rs"]

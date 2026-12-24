@@ -11,7 +11,7 @@ use doctwill_core::{Builder, Document, Error, Format, Kind, Result, Source, Tabl
 use image::{DynamicImage, metadata::Orientation};
 use std::ops::Range;
 
-pub(super) const EARLY_JPEG: &str = "JPEG data ends early. Some rows may be missing.";
+pub(crate) const EARLY_JPEG: &str = "JPEG data ends early. Some rows may be missing.";
 
 pub(crate) fn check_pixels(out: &Builder, w: u32, h: u32) -> Result<()> {
     picture::check(&out.limits, w, h)
@@ -71,6 +71,13 @@ fn process(
         let mut place = Place::picture(source);
         place.skip = known.skip;
         session.read(out, Look::Drawn(&known.drawn), place)?;
+        session.remember(out, Some(key.clone()), index);
+        return Ok(());
+    }
+    if let Some(key) = &key
+        && !session.hands()
+        && session.ahead(out, &source, key, bytes)?
+    {
         session.remember(out, Some(key.clone()), index);
         return Ok(());
     }
@@ -192,7 +199,7 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
     }
     let image = picture::standard(page.image, page.turn);
     let all = standalone || place.frame.is_some() || session.wants_all();
-    place.skip = small(&image, all);
+    place.skip = small(image.dimensions(), all);
     if session.hands() {
         // The words of a chart are in the text already, so OCR does not get its picture.
         let skip = session.said().then_some(crate::handed::SAID);
@@ -309,8 +316,7 @@ pub(crate) fn unpacked(base64: &str) -> Option<Vec<u8>> {
 }
 
 /// Why OCR is not asked for a small picture inside of a document. `all` asks for these too.
-fn small(image: &image::RgbImage, all: bool) -> Option<&'static str> {
-    let (w, h) = image.dimensions();
+pub(crate) fn small((w, h): (u32, u32), all: bool) -> Option<&'static str> {
     let small = w < 48 || h < 20 || u64::from(w) * u64::from(h) < 4096;
     (small && !all)
         .then_some("it is narrower than 48 pixels, lower than 20 or smaller than 4,096 in all")
@@ -318,7 +324,7 @@ fn small(image: &image::RgbImage, all: bool) -> Option<&'static str> {
 
 /// The same for any picture, also for one in which nothing can be text.
 pub(crate) fn idle(image: &image::RgbImage, all: bool) -> Option<&'static str> {
-    small(image, all).or_else(|| picture::no_text(image))
+    small(image.dimensions(), all).or_else(|| picture::no_text(image))
 }
 
 /// Gives a picture to the caller where nobody reads it. `words` are what somebody wrote about it. Whether
