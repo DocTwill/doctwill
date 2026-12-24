@@ -81,13 +81,21 @@ fn number(text: &str) -> Option<Number<'_>> {
     let dashed = behind.and_then(|text| text.strip_prefix(['-', '–', '—']));
     // Chinese, Japanese and Korean titles need no space behind the full stop. Without one, "12月"
     // is a month and "3年" are three years.
-    let joined = behind.is_some() && after.starts_with(|c: char| c >= '\u{2e80}');
+    // The same omission occurs in "1.Rules" and "A.1.Scope". Require a word after
+    // the stop, as for clauses. "I.Smith" can be a name and "1.E-02" a value.
+    let joined = behind.is_some()
+        && (after.starts_with(|c: char| c >= '\u{2e80}')
+            || (first.is_ascii_digit() || parts > 1) && joined_word(after));
     let apart = after.is_empty() || after.starts_with(char::is_whitespace);
     (apart || joined || dashed.is_some()).then(|| Number {
         parts,
         closed: behind.is_some(),
         title: dashed.unwrap_or(after).trim_start(),
     })
+}
+
+fn joined_word(text: &str) -> bool {
+    text.starts_with(char::is_uppercase) && text.chars().nth(1).is_some_and(char::is_alphabetic)
 }
 
 /// The parts of the number before a clause: 2, 2 and 1 for "2.2.1". A letter in it, as in "2.b.1" and
@@ -106,8 +114,7 @@ pub fn clause(text: &str) -> Option<Vec<u16>> {
         .take_while(|c| c.is_ascii_digit() || *c == b'.')
         .count();
     let (number, title) = text.split_at(digits);
-    let word = title.chars().nth(1).is_some_and(char::is_alphabetic);
-    let joined = number.ends_with('.') && title.starts_with(char::is_uppercase) && word;
+    let joined = number.ends_with('.') && joined_word(title);
     let text = if joined { number } else { text };
     let text = text.strip_suffix(['.', ')', ':']).unwrap_or(text);
     if text.len() > 16 || text.starts_with("0.") {
@@ -884,6 +891,14 @@ mod tests {
         assert_eq!(counts, [Some(4), Some(4), Some(19), Some(8), None]);
         assert_eq!(["2. Method", "2.1 Method"].map(depth), [Some(1), Some(2)]);
         assert_eq!(["15 Litres", "2.1 days"].map(depth), [None; 2]);
+        assert_eq!(
+            ["1.Setup", "2.1.Équipe", "E.2.1.Scope"].map(depth),
+            [Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(
+            ["1.E-02", "2.1.units", "1.Closed.", "I.Smith", "12.May 2020"].map(depth),
+            [None; 5]
+        );
     }
 
     #[test]
