@@ -611,16 +611,23 @@ def test_output_is_utf_8_whatever_the_machine_says(command, files):
         assert missing.code == 2 and missing.err.rstrip().endswith("日本.pdf")
 
 
-@pytest.mark.skipif(WINDOWS, reason="a closed pipe and Ctrl-C of a terminal are made here as POSIX has them")
-def test_a_closed_pipe_and_ctrl_c_end_quietly(command, files, tmp_path):
-    rows = "".join(f"{n},abc def,{n * 3}\n" for n in range(60_000))
-    put(tmp_path / "long.csv", rows)
+def long_table(folder):
+    put(folder / "long.csv", "".join(f"{n},abc def,{n * 3}\n" for n in range(60_000)))
+
+
+def test_a_closed_pipe_ends_the_command_quietly(command, tmp_path):
+    long_table(tmp_path)
     for arguments in (["-f", "rows"], ["-f", "json"], ["-t", "md"], ["-t", "chunks"], ["-f", "batch"]):
         running = command.start("long.csv", *arguments, cwd=tmp_path)
         assert running.stdout.read(20)
         running.stdout.close()
         said = running.stderr.read()
         assert (running.wait(30), said) == (0, b""), arguments
+
+
+@pytest.mark.skipif(WINDOWS, reason="Ctrl-C of a terminal is made here as POSIX has it")
+def test_ctrl_c_ends_the_command_quietly(command, tmp_path):
+    long_table(tmp_path)
     # Nobody reads on, so it waits in the middle of its output.
     running = command.start("long.csv", "-f", "rows", cwd=tmp_path)
     assert running.stdout.read(20)
