@@ -113,7 +113,7 @@ class PypiJob(unittest.TestCase):
 class Verification(unittest.TestCase):
     def test_crates_verify_builds_without_any_secret(self):
         body = "\n".join(J["crates-verify"])
-        self.assertIn("cargo publish --workspace --exclude doctwill-python --dry-run --locked", body)
+        self.assertIn("cargo publish --workspace --exclude doctwill-python --exclude doctwill-web --dry-run --locked", body)
         self.assertNotIn("environment:", body)
         self.assertNotIn("secrets.", body)
         self.assertNotIn("id-token", body)
