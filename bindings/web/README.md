@@ -58,8 +58,9 @@ Every read has a module of its own, so a fault ends with the file that caused it
 The policy of the page needs `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'`, also for
 `worker.js`, which follows the policy of its own answer. Send `doctwill.wasm` as `application/wasm`, packed: with brotli
 it has about a quarter of its size. Where a server cannot do that, give `open()` or `Background` the packed files, as
-`{ brotli: ADDRESS, gzip: ADDRESS }`: the page unpacks them. It needs WebAssembly with exception handling and SIMD:
-Chrome 95, Firefox 113, Safari 16.4 or newer.
+`{ brotli: ADDRESS, gzip: ADDRESS }`: the page unpacks them, Chrome only the gzip file. All of it runs in Chrome 95,
+Firefox 114 and Safari 16.4 or newer: they have exception handling and SIMD in WebAssembly, `DecompressionStream` and
+modules in workers.
 
 ## Building it
 
