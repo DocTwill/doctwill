@@ -25,7 +25,7 @@ from ._native import (
 )
 from ._units import _whole
 from .layers import ChunkPacket
-from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
+from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, _split, read_layout
 from .structure import naming_tables
 
 
@@ -802,8 +802,36 @@ class AgentDocument:
                         packet.pop("program")
                 yield from self._fit(packet, max_size, text_budget, measure)
             return
+        optional = ("drawing", "context", "program", "data")
+        # A tab can share one token with fifteen others, but each costs a token
+        # in JSON. When even the bare passage overflows, cut its text again
+        # counting both forms. Only a single unplaced citation covers every part.
+        text = item["text"]
+        if (
+            getattr(measure, "_counter", None) is not None
+            and len(item["evidence"]) == 1
+            and "span" not in item["evidence"][0]
+            and not item.get("figures")
+            and len(text) > text_budget
+            and not _fits({k: v for k, v in item.items() if k not in optional}, max_size, measure)
+            and measure(_encode(text)) > text_budget
+        ):
+
+            def escaped(part):
+                return max(measure(part), measure(_encode(part)))
+
+            for number, part in enumerate(_split(text, "", text_budget, escaped), 1):
+                packet = {
+                    **item,
+                    "id": f"{item['id']}.{number}",
+                    "text": part,
+                    "evidence": [dict(item["evidence"][0])],
+                    "limitations": list(item["limitations"]),
+                }
+                yield from self._fit(packet, max_size, text_budget, measure)
+            return
         item["limitations"].append("incomplete evidence: increase max_size before answering")
-        for field in ("drawing", "context", "program", "data"):
+        for field in optional:
             if field not in item:
                 continue
             item.pop(field)

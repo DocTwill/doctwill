@@ -14,7 +14,7 @@ use std::cell::RefCell;
 /// within this workbook only, without retaining any complete rows.
 pub(super) fn measure() -> impl Fn(&str) -> usize {
     let counter = RefCell::new(Counter::default());
-    move |text| counter.borrow_mut().tokens(text).unwrap_or(text.len())
+    move |text| counter.borrow_mut().tokens(text)
 }
 
 pub(super) fn read(
