@@ -906,3 +906,43 @@ def test_a_form_that_nobody_has_filled_in_keeps_its_lines(tmp_path, rows, merges
     lines = [line for block in found for line in block]
     texts = [text for row in rows[:-1] for text in row if text]
     assert not any(f"{text} {name}" in line for line in lines for text in texts for name in rows[-1] if name)
+
+
+@pytest.mark.parametrize("frozen", [0, 2])
+@pytest.mark.parametrize("colon", [":", "："])
+def test_form_fields_are_not_merged_into_the_names_of_frozen_columns(tmp_path, frozen, colon):
+    names = ["Code", "Stock", "Price", "Count", "Total"]
+    top = [f"Site{colon} East", None, f"Amount{colon}", None, 9430]
+    rows = [top, names, ["CB", "Cable", 10, 5, 50], ["KT", "Kit", 15, 4, 60]]
+    path = book(tmp_path / "stock.xlsx", rows, ["A1:B1", "C1:D1"], frozen=frozen)
+    assert doctwill.load(path).tables[0]["headers"] == names
+    text = "\n".join(line for block in blocks(path) for line in block)
+    assert "\nCode | Stock | Price | Count | Total\nCB | Cable | 10 | 5 | 50" in text
+    for field in [top[0], top[2], "9430"]:
+        assert text.count(field) == 1 and text.index(field) < text.index("Code")
+
+
+def test_repeated_names_still_keep_the_groups_that_distinguish_them(tmp_path):
+    rows = [
+        ["Site: North", None, "Site: South", None],
+        ["Amount", "Count", "Amount", "Count"],
+        [4, 8, 2, 6],
+        [17, 19, 21, 28],
+    ]
+    path = book(tmp_path / "groups.xlsx", rows, ["A1:B1", "C1:D1"], frozen=2)
+    text = "\n".join(line for block in blocks(path) for line in block)
+    assert "Site: North Amount | Site: North Count | Site: South Amount | Site: South Count" in text
+
+
+def test_an_unfilled_field_cannot_take_another_label_as_its_value(tmp_path):
+    rows = [
+        ["Department:", None, "Unit:", None, 17],
+        ["Code", "Stock", "Price", "Count", "Total"],
+        ["CB", "Cable", 10, 5, 50],
+        ["KT", "Kit", 15, 4, 60],
+    ]
+    path = book(tmp_path / "stock.xlsx", rows, ["A1:B1", "C1:D1"], frozen=2)
+    text = "\n".join(line for block in blocks(path) for line in block)
+    assert "Department:" in text and "Unit:" in text and "17" in text
+    assert "Department: Unit:" not in text
+    assert "Code | Stock | Price | Count | Total" in text
