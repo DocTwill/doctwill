@@ -1046,6 +1046,7 @@ fn build(
         region.turn(columns);
     } else {
         adjacent::head(&mut region, texts, &v, ys[0] - ys[1], limit);
+        adjacent::foot(&mut region, texts, &ys, page, limit);
     }
     Some(region)
 }

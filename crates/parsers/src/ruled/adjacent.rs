@@ -124,3 +124,100 @@ pub(super) fn head(region: &mut Region, texts: &Texts, walls: &[Edge], height: f
     merges.append(&mut region.merges);
     region.merges = merges;
 }
+
+/// A final row outside all the rules needs the same pitch, baselines and
+/// column edges as the preceding rows. This keeps footnotes outside.
+pub(super) fn foot(region: &mut Region, texts: &Texts, ys: &[f32], rules: &[Edge], limit: usize) {
+    let xs = &region.column_rules;
+    let width = xs.len() - 1;
+    let rows = region.fields.len();
+    if !(3..=64).contains(&width)
+        || rows < 3
+        || ys.len() < 4
+        || (rows + 1) * width > limit.min(50_000)
+        || region.fields[rows - 1].len() != width
+        || region.merges.iter().any(|m| m.row + m.rowspan > rows - 1)
+    {
+        return;
+    }
+    let n = ys.len() - 1;
+    let height = ys[n - 1] - ys[n];
+    if height < 6. || (ys[n - 2] - ys[n - 1] - height).abs() > height * 0.2 {
+        return;
+    }
+    let low = ys[n] - height;
+    let first = rules.partition_point(|e| e.axis.round() < low.round());
+    let mut below = rules[first..]
+        .iter()
+        .take_while(|e| e.axis.round() < ys[n].round());
+    if below.any(|e| e.hi > xs[0] && e.lo < xs[width]) {
+        return;
+    }
+    let at = |p: &super::Point| p.x >= xs[0] && p.x <= xs[width] && p.y >= low && p.y < ys[n - 2];
+    let span = texts
+        .band(low, ys[n - 2])
+        .filter(|(p, s)| at(p) && !s.text.trim().is_empty());
+    let spans: Vec<_> = span.take(769).collect();
+    if spans.len() > 768
+        || !spans.iter().any(|(p, _)| p.y < ys[n])
+        || spans
+            .iter()
+            .any(|(_, s)| s.is_invisible || s.wmode != 0 || s.rotation_degrees.abs() > 0.5)
+    {
+        return;
+    }
+    let mut bands = Vec::new();
+    for (base, top) in [(ys[n - 1], ys[n - 2]), (ys[n], ys[n - 1]), (low, ys[n])] {
+        let runs = spans
+            .iter()
+            .filter(|(p, _)| p.y >= base && p.y < top)
+            .map(|(_, s)| *s);
+        let col = |p: super::Point| {
+            xs.partition_point(|x| *x <= p.x)
+                .saturating_sub(1)
+                .min(width - 1)
+        };
+        let band = paint::fields(runs, xs, width, col);
+        if band.iter().enumerate().any(|(c, own)| {
+            own.is_empty()
+                || own.len() > 2
+                || c > 0 && (own.len() != 1 || !super::subrows::amount(&own[0].text()))
+                || own
+                    .iter()
+                    .any(|line| line.x0 < xs[c] - 1. || line.x1 > xs[c + 1] + 1.)
+        }) {
+            return;
+        }
+        bands.push(band);
+    }
+    for rows in bands.windows(2) {
+        for (above, below) in rows[0].iter().zip(&rows[1]) {
+            if above.len() != below.len() {
+                return;
+            }
+            for (a, b) in above.iter().zip(below) {
+                let error = 0.35 * a.em.min(b.em);
+                let aligned = (a.x0 - b.x0).abs() < error
+                    || (a.x1 - b.x1).abs() < error
+                    || (a.x0 + a.x1 - b.x0 - b.x1).abs() < 2. * error;
+                if !aligned
+                    || (a.y - b.y - height).abs() > error
+                    || (a.em - b.em).abs() > 0.15 * a.em
+                {
+                    return;
+                }
+            }
+        }
+    }
+    let label = &bands[2][0][0].text();
+    if !label.contains(char::is_alphabetic)
+        || label.ends_with(['.', ':', '!', '?'])
+        || table_label(label).is_some()
+    {
+        return;
+    }
+    region.bbox.y = low;
+    region.bbox.height += height;
+    let row = bands.remove(2).into_iter().map(paint::lines_text).collect();
+    region.fields.push(row);
+}

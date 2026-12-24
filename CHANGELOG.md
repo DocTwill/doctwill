@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A final row below an incomplete PDF grid stays in the table when its values, spacing and column edges match the preceding rows. [#120](https://github.com/DocTwill/doctwill/issues/120)
 - EMF and WMF drawings in Office files keep minus signs and Greek letters written in Symbol. Glyph indices and unknown symbol encodings still trigger a warning. [#146](https://github.com/DocTwill/doctwill/issues/146)
 - When an embedded EMF or WMF reaches the drawing work limit during OCR, the reader keeps the warning and recovers the visible text records without sending an image. [#53](https://github.com/DocTwill/doctwill/issues/53)
 - PDF tables can take column names from just above the frame, including centered group headings supported by repeated labels or extended dividers. [#14](https://github.com/DocTwill/doctwill/issues/14)
