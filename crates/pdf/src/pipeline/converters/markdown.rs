@@ -332,25 +332,8 @@ fn escape_stray_leading_pipes(s: &str) -> String {
     out
 }
 
-/// Heuristic for the 2-fragment wrapped-heading case used by
-/// `merge_consecutive_same_level_headings` (issue #4). Returns true
-/// when the two heading fragments visually look like ONE heading split
-/// across two lines (wrap), as opposed to two distinct same-level
-/// sections.
-///
-/// Generic, script-agnostic signals (no English word lists):
-///   1. First fragment does NOT end with a sentence-terminating
-///      punctuation (`.`, `?`, `!`, and their CJK/Arabic equivalents
-///      `。`, `？`, `！`, `؟`). Sentence-end is the strong split
-///      signal across scripts.
-///   2. AND one of:
-///      a) first ends with continuation punctuation (`,`, `;`, `、`,
-///         `；` — comma / semicolon variants), OR
-///      b) second fragment opens with a Unicode-lowercase letter
-///         (`\p{Ll}`). A wrapped heading's continuation is virtually
-///         always lowercase (or non-cased in scripts that lack case)
-///         while a distinct following heading typically begins with a
-///         capitalized word.
+/// Adjacent headings can be one title where the first ends with continuation
+/// punctuation or the second starts in lower case.
 fn looks_like_heading_wrap(first: &str, second: &str) -> bool {
     let first_trim = first.trim_end();
     if let Some(last) = first_trim.chars().last() {
@@ -363,22 +346,13 @@ fn looks_like_heading_wrap(first: &str, second: &str) -> bool {
             return true;
         }
     }
-    // Lowercase opener on the second fragment, Unicode-aware via
-    // char.is_lowercase() (matches `\p{Ll}`).
-    let second_first = second.trim_start().chars().next();
-    if let Some(c) = second_first {
-        if c.is_lowercase() {
-            return true;
-        }
-    }
-    false
+    second
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(doctwill_core::parts::small_letter)
 }
 
-/// Issue #1 + #4 fix. Merge runs of consecutive same-level markdown
-/// headings into a single heading when the run is unambiguously ONE
-/// logical heading. See `looks_like_heading_wrap` for the 2-fragment
-/// wrapped-heading rule; otherwise require 3+ fragments each <= 2
-/// words (canonical PowerPoint word-per-heading pattern).
 /// Is `line` a Markdown list-item marker line (`- `, `* `, `+ `, or an ordered
 /// `N.`/`N)` marker)? Used to tighten lists.
 fn is_md_list_item_line(line: &str) -> bool {
@@ -428,87 +402,64 @@ fn tighten_list_items(s: &str) -> String {
     out.join("\n")
 }
 
+/// Join adjacent lines of a wrapped heading. Word count alone does not show
+/// a wrap, particularly in scripts that use no spaces between words.
 fn merge_consecutive_same_level_headings(s: &str) -> String {
-    let lines: Vec<&str> = s.split('\n').collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    fn heading(line: &str) -> Option<(usize, &str)> {
+        let line = line.trim_start();
+        let level = line.bytes().take_while(|&b| b == b'#').count();
+        if !(1..=6).contains(&level) {
+            return None;
+        }
+        Some((level, line[level..].strip_prefix(' ')?.trim()))
+    }
+
+    let lines: Vec<_> = s.split('\n').collect();
+    let mut out = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        let trimmed = line.trim_start();
-        // Capture leading `#`s, require space after.
-        let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-        let is_heading =
-            (1..=6).contains(&level) && trimmed.as_bytes().get(level).copied() == Some(b' ');
-        if !is_heading {
-            out.push(line.to_string());
-            i += 1;
+        i += 1;
+        let Some((level, mut first)) = heading(line) else {
+            out.push(line.to_owned());
             continue;
-        }
-
-        // Accumulate consecutive same-level headings separated only by
-        // blank lines. No word-count gate here — policy decision is
-        // made AFTER collection so the wrapped-2-fragment case (which
-        // tolerates longer fragments) is reachable.
-        let mut texts: Vec<String> = vec![trimmed[level + 1..].trim().to_string()];
-        let mut j = i + 1;
+        };
+        let mut merged = String::new();
+        let short = |text: &str| text.split_whitespace().nth(2).is_none();
+        let mut all_short = short(first);
         loop {
-            // Skip blank lines.
+            let mut j = i;
             while j < lines.len() && lines[j].trim().is_empty() {
                 j += 1;
             }
-            if j >= lines.len() {
+            let Some((next_level, next)) = lines.get(j).and_then(|line| heading(line)) else {
+                break;
+            };
+            // Only short fragments can run over more than two lines. A new
+            // section or a chapter of a law always begins a heading.
+            all_short &= short(next);
+            if level != next_level
+                || !looks_like_heading_wrap(first, next)
+                || !merged.is_empty() && !all_short
+                || next.split_whitespace().nth(15).is_some()
+                || sections::depth(next).is_some()
+                || sections::law(next).is_some()
+            {
                 break;
             }
-            let next_trim = lines[j].trim_start();
-            let next_level = next_trim.bytes().take_while(|&b| b == b'#').count();
-            let next_is_heading =
-                next_level == level && next_trim.as_bytes().get(next_level).copied() == Some(b' ');
-            if !next_is_heading {
-                break;
+            if merged.is_empty() {
+                merged = format!("{} {first}", "#".repeat(level));
             }
-            let next_text = next_trim[next_level + 1..].trim().to_string();
-            // Modified by DocTwill: a numbered title begins a section of its own, and so does the
-            // chapter of a law: "第一章 总则" has no more words than a line of a slide.
-            if sections::depth(&next_text).is_some() || sections::law(&next_text).is_some() {
-                break;
-            }
-            // Hard guard: refuse to even ATTEMPT merge if any single
-            // fragment is implausibly long for a heading (> 15 words).
-            // That cap is high enough that no real wrapped heading
-            // exceeds it, while still preventing pathological fusion.
-            if next_text.split_whitespace().count() > 15 {
-                break;
-            }
-            texts.push(next_text);
-            j += 1;
+            merged.push(' ');
+            merged.push_str(next);
+            first = next;
+            i = j + 1;
         }
-
-        // Two policies that both prove the run is one logical heading:
-        //   A) 3+ fragments AND each <= 2 words — canonical PowerPoint
-        //      word-per-heading pattern.
-        //   B) Exactly 2 fragments AND the FIRST ends with a
-        //      continuation-strength punctuation (`,` or `;`) or no
-        //      sentence-terminator (`.`, `?`, `!`, `:`). The second
-        //      fragment must visually look like a continuation: start
-        //      lowercase or with a connector word ("and"/"or"/"the"/
-        //      "with"/"of"/...). This matches the reporter's wrapped-
-        //      heading shape `## Despite seasonal slowdown,` +
-        //      `## warehouse operations maintained...` while still
-        //      keeping `# First Heading` / `# Second Heading` apart
-        //      (no trailing comma, second word "Second" is capitalized
-        //      and not a connector).
-        let three_plus_short =
-            texts.len() >= 3 && texts.iter().all(|t| t.split_whitespace().count() <= 2);
-        let wrapped_two = texts.len() == 2 && looks_like_heading_wrap(&texts[0], &texts[1]);
-        if three_plus_short || wrapped_two {
-            let merged = texts.join(" ");
-            let hashes = "#".repeat(level);
-            out.push(format!("{} {}", hashes, merged));
-            i = j;
+        out.push(if merged.is_empty() {
+            line.to_owned()
         } else {
-            out.push(line.to_string());
-            i += 1;
-        }
+            merged
+        });
     }
     out.join("\n")
 }
@@ -4636,6 +4587,18 @@ fn isolate_a_single_rule_without_slicing_past_it() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_only_continuing_fragments_of_headings() {
+        let lines = "# Conditions\n\n# for\n\n# action\n\n# Equipment\n\n# Setup\n\n# Results";
+        let expected = "# Conditions for action\n\n# Equipment\n\n# Setup\n\n# Results";
+        assert_eq!(merge_consecutive_same_level_headings(lines), expected);
+        let lines = "## Terms,\n\n## Conditions\n\n## 2.1 Duties\n\n## 2.2 Rights";
+        let expected = "## Terms, Conditions\n\n## 2.1 Duties\n\n## 2.2 Rights";
+        assert_eq!(merge_consecutive_same_level_headings(lines), expected);
+        let lines = "# შესავალი\n\n# მეთოდი\n\n# შედეგები";
+        assert_eq!(merge_consecutive_same_level_headings(lines), lines);
+    }
 
     /// Wherever the last find was, a table shows the same runs.
     #[test]
