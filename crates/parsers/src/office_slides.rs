@@ -232,6 +232,10 @@ fn one(
                 text = updated;
                 changed = true;
             }
+            if let Some(updated) = note_boxes(&text, limits.max_archive_bytes)? {
+                text = updated;
+                changed = true;
+            }
             if changed {
                 parts.insert(name, text);
             }
@@ -350,6 +354,142 @@ fn spoken(
         .filter(|(range, _)| worded(&xml[range.clone()], true));
     hidden.shapes += words.count();
     (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// The shared reader takes only the first body placeholder of a notes page. Give it
+/// the paragraphs of all visible boxes in shape-tree order, after hidden shapes and
+/// alternate renderings have been taken out. Leave an ordinary notes body alone.
+fn note_boxes(xml: &str, limit: usize) -> Result<Option<String>> {
+    let doc = match crate::tree::parse(xml) {
+        Ok(doc) => doc,
+        Err(error @ Error::Limit(..)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let mut trees = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "spTree");
+    let Some(tree) = trees.next().filter(|_| trees.next().is_none()) else {
+        return Ok(None);
+    };
+    let mut fields = Edits::new();
+    let mut boxes = Vec::new();
+    let mut ordinary = 0;
+    let mut stack = vec![tree.children()];
+    while let Some(shapes) = stack.last_mut() {
+        let Some(shape) = shapes.next() else {
+            stack.pop();
+            continue;
+        };
+        let kind = shape.tag_name().name();
+        match kind {
+            // Also follow the cells of a table, in the order of its rows.
+            "grpSp" | "graphicFrame" | "graphic" | "graphicData" | "tbl" | "tr" => {
+                stack.push(shape.children());
+                continue;
+            }
+            "sp" | "cxnSp" | "tc" => {}
+            _ => continue,
+        }
+        let role = shape
+            .children()
+            .find(|n| n.tag_name().name().starts_with("nv"))
+            .and_then(|nv| nv.descendants().find(|n| n.tag_name().name() == "ph"))
+            .and_then(|ph| ph.attribute("type"));
+        if matches!(role, Some("sldImg" | "sldNum" | "dt" | "hdr" | "ftr")) {
+            continue;
+        }
+        let Some(body) = shape.children().find(|n| n.tag_name().name() == "txBody") else {
+            continue;
+        };
+        let named = stack.len() == 1 && kind == "sp" && role == Some("body");
+        ordinary += usize::from(named);
+        let mut words = false;
+        for node in body.descendants() {
+            match node.tag_name().name() {
+                "fld"
+                    if node.attribute("type").is_some_and(|t| {
+                        t.eq_ignore_ascii_case("slidenum") || t.starts_with("datetime")
+                    }) =>
+                {
+                    fields.push((node.range(), String::new()))
+                }
+                "t" if fields
+                    .last()
+                    .is_none_or(|(r, _)| node.range().start >= r.end) =>
+                {
+                    words |= node.text().is_some_and(|s| !s.trim().is_empty());
+                }
+                _ => {}
+            }
+        }
+        if words {
+            boxes.push((body, named));
+        }
+    }
+    if boxes.is_empty() || ordinary == 1 && matches!(&boxes[..], [(_, true)]) {
+        return Ok((!fields.is_empty()).then(|| package::splice(xml, fields)));
+    }
+    // Move just the text bodies, keeping the pictures and other shapes for the media pass.
+    let Some(first) = tree.first_element_child().map(|n| n.range().start) else {
+        return Ok(None);
+    };
+    let mut edits: Edits = boxes
+        .iter()
+        .map(|(body, _)| (body.range(), String::new()))
+        .collect();
+    let p = package::prefix(tree);
+    let mut merged =
+        format!(r#"<{p}sp><{p}nvSpPr><{p}nvPr><{p}ph type="body"/></{p}nvPr></{p}nvSpPr>"#,);
+    // Keep the bindings of prefixes that were declared locally on a shape or group.
+    let append = |node: Node<'_, '_>, out: &mut String| -> Result<()> {
+        let range = node.range();
+        let raw = &xml[range.clone()];
+        let opening = raw.split('>').next().unwrap_or_default();
+        let at = opening
+            .find([' ', '\t', '\r', '\n', '/'])
+            .unwrap_or(opening.len());
+        out.push_str(&raw[..at]);
+        for ns in node.namespaces() {
+            let name = ns.name();
+            if name == Some("xml")
+                || tree.lookup_namespace_uri(name) == Some(ns.uri())
+                || has_xmlns_decl(opening, name)
+            {
+                continue;
+            }
+            out.push_str(" xmlns");
+            if let Some(name) = name {
+                out.push(':');
+                out.push_str(name);
+            }
+            out.push_str("=\"");
+            out.push_str(&escape(ns.uri()));
+            out.push('"');
+            if out.len() > limit {
+                return Err(Error::Limit("max_archive_bytes", limit));
+            }
+        }
+        package::piece(xml, &fields, range.start + at..range.end, out);
+        Ok(())
+    };
+    if let [(body, _)] = &boxes[..] {
+        append(*body, &mut merged)?;
+    } else {
+        merged.push_str(&format!("<{p}txBody>"));
+        for (body, _) in boxes {
+            for line in body.children().filter(|n| n.tag_name().name() == "p") {
+                append(line, &mut merged)?;
+            }
+        }
+        merged.push_str(&format!("</{p}txBody>"));
+    }
+    merged.push_str(&format!("</{p}sp>"));
+    edits.push((first..first, merged));
+    let updated = package::splice(xml, edits);
+    if updated.len() > limit {
+        return Err(Error::Limit("max_archive_bytes", limit));
+    }
+    Ok(Some(updated))
 }
 
 /// The number that each slide shows, by the name of its part. Slides that do not show count too.

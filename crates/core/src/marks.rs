@@ -336,7 +336,8 @@ impl Page<'_> {
             return;
         };
         if columns > 3 {
-            if !first {
+            // A writer can own the indentation itself, as in a line of a fenced program.
+            if !first || self.owned(line.start).is_some() {
                 return;
             }
             self.edits.push((line.start, indent));
@@ -1726,6 +1727,8 @@ mod tests {
             ("one ` and {`` a`b ``}", r"one \` and `` a`b ``"),
             ("{- }5 °C", "- 5 °C"),
             ("{- }    {**}one{**}", "- **one**"),
+            ("{    keep}", "    keep"),
+            ("    {**}trim{**}", "**trim**"),
             ("{- }- 5 °C", r"- \- 5 °C"),
             ("{## }C #", r"## C \#"),
             ("{## }# 5", "## # 5"),

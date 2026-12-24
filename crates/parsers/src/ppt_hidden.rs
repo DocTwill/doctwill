@@ -35,6 +35,9 @@ const WORDED: [u16; 2] = [0x00C0, 0x03A9];
 pub(crate) const UNREAD: usize = usize::MAX - 1;
 
 const TEXT_BOX: u16 = 0xF00D;
+const TEXT_HEADER: u16 = 0x0F9F;
+const NOTES: u32 = 2;
+const OTHER: u32 = 4;
 /// What makes a shape move: in its own data, and the one that an animation of its page names.
 const ANIMATION: u16 = 0x1014;
 const MOVED: u16 = 0x2AFB;
@@ -105,6 +108,50 @@ impl<'a> Page<'a> {
                 .is_some_and(|own| self.moving().contains(&own))
     }
 
+    /// A saved page number can be a literal in an ordinary box where the
+    /// notes master puts a page number. Require a narrow corner of the page,
+    /// a single decimal number, and no explicit role for the box.
+    fn corner_number(&self, shape: &[u8]) -> bool {
+        let Some(anchor) = records(shape).find(|r| r.2 == CLIENT_ANCHOR) else {
+            return false;
+        };
+        let Some([left, top, right, bottom]) = sides_on_slide(anchor.3, None) else {
+            return false;
+        };
+        let [width, height] = self.size;
+        // Boxes may run past the edge of the page. Only their intersection
+        // with the page determines whether they are in a margin.
+        let (left, right) = (left.max(0), right.min(width));
+        let (top, bottom) = (top.max(0), bottom.min(height));
+        let corner = right <= width / 2 || left >= width / 2;
+        let margin = bottom <= height / 12 || top >= height - height / 12;
+        if !corner || !margin || left >= right || top >= bottom || placeholder(shape) {
+            return false;
+        }
+        let mut digits = false;
+        for (_, _, kind, data) in records(shape)
+            .filter(|r| r.2 == TEXT_BOX)
+            .flat_map(|r| records(r.3))
+        {
+            match kind {
+                TEXT_HEADER if number(data) != Some(OTHER) => return false,
+                TEXT_BYTES | TEXT_CHARS => {
+                    if digits || data.len() > 16 {
+                        return false;
+                    }
+                    let text = decode(kind, data);
+                    let text = text.trim();
+                    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                        return false;
+                    }
+                    digits = true;
+                }
+                _ => {}
+            }
+        }
+        digits
+    }
+
     fn moving(&self) -> &HashSet<u32> {
         self.moving.get_or_init(|| {
             let (mut named, mut open) = (HashSet::new(), vec![self.records]);
@@ -146,6 +193,10 @@ pub(crate) enum Place {
 #[derive(Default)]
 pub(crate) struct Covered {
     records: Vec<Range<usize>>,
+    /// TextHeaderAtoms on notes pages that need a different type in the copy for the reader.
+    notes: Vec<(usize, u32)>,
+    /// Stars in notes that stand for the date, slide number, header or footer.
+    fields: Vec<usize>,
     /// The hidden shapes and groups with words on slides.
     shapes: HashSet<usize>,
     /// The words of those on masters. A deck has a copy of them for each layout.
@@ -194,6 +245,55 @@ pub(crate) fn speaks(slide: &[u8], outline: bool) -> bool {
 }
 
 impl Covered {
+    /// The shared reader keeps only Tx_TYPE_NOTES on a notes page. A plain text box there is
+    /// often Tx_TYPE_OTHER. Tell the reader the role of each box, preserving its runs and order.
+    pub(crate) fn note(&mut self, shape: &[u8], base: usize, page: Option<&Page<'_>>) {
+        if page.is_some_and(|page| page.corner_number(shape)) {
+            return;
+        }
+        // [MS-PPT] PlaceholderEnum: the slide image on a master or a page, date, number, foot
+        // and head. RoundTripHFPlaceholder12Atom also stands for a header or footer.
+        let data = records(shape).filter(|r| r.2 == CLIENT_DATA);
+        let aside = data.flat_map(|r| records(r.3)).any(|(_, _, kind, body)| {
+            kind == ROUND_TRIP_PLACEHOLDER
+                || kind == PLACEHOLDER && matches!(body.get(4), Some(5 | 7..=11))
+        });
+        let mut at = 0;
+        while let Some((_, _, kind, text, next)) = record(shape, at) {
+            if kind == TEXT_BOX {
+                let role = if aside { OTHER } else { NOTES };
+                let start = base + at + 8;
+                let mut pos = 0;
+                let mut words = None;
+                while let Some((_, _, kind, body, end)) = record(text, pos) {
+                    let offset = start + pos + 8;
+                    match kind {
+                        TEXT_HEADER => {
+                            words = None;
+                            if number(body).is_some_and(|own| own != role) {
+                                self.notes.push((offset, role));
+                            }
+                        }
+                        TEXT_CHARS | TEXT_BYTES => words = Some((offset, body, kind == TEXT_CHARS)),
+                        0x0FD8 | 0x0FF7..=0x0FFA | 0x1015 if !aside => {
+                            // Field offsets count UTF-16 units, or bytes for a TextBytesAtom.
+                            if let (Some((from, text, wide)), Some(index)) = (words, number(body)) {
+                                let star: &[u8] = if wide { b"*\0" } else { b"*" };
+                                let at = (index as usize).saturating_mul(star.len());
+                                if text.get(at..).is_some_and(|s| s.starts_with(star)) {
+                                    self.fields.push(from + at);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    pos = end;
+                }
+            }
+            at = next;
+        }
+    }
+
     /// Cover a shape whose body begins at `base`. `unit` is the shape that hides it, or the group if it
     /// stands in a hidden one.
     pub(crate) fn hide(
@@ -300,7 +400,9 @@ pub(crate) fn conceal(
     if covered.complete && (hides || !covered.spoken) {
         covered.records.extend(covered.scheme.take());
     }
-    if covered.records.is_empty() || deck.encrypted() {
+    if deck.encrypted()
+        || covered.records.is_empty() && covered.notes.is_empty() && covered.fields.is_empty()
+    {
         return true;
     }
     let fixed: HashSet<_> = covered.fixed.into_values().collect();
@@ -311,6 +413,12 @@ pub(crate) fn conceal(
     }
     // An older slide may show what the last save hides.
     let told = covered.complete || covered.shapes.is_empty();
+    for (at, kind) in covered.notes {
+        deck.main[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+    }
+    for at in covered.fields {
+        deck.main[at] = b' ';
+    }
     for own in covered.records {
         blank(&mut deck.main, own);
     }
@@ -323,6 +431,9 @@ pub(crate) fn conceal(
         out.field("incomplete", true);
         out.warn("Left out the text: the file is damaged and hides some of it.".into());
         return false;
+    } else {
+        out.field("incomplete", true);
+        out.warn("Some text boxes on notes pages could not be read.".into());
     }
     true
 }

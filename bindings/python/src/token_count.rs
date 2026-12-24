@@ -7,7 +7,7 @@ use super::{
     json_size, o200k,
     o200k_tables::{LETTER, LOWER, NUMBER, SPACE, UPPER},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use pyo3::{prelude::*, types::PyDict};
 use std::hash::BuildHasher;
 
 // Bound stored text independently of the input. A miss is always measured,
@@ -156,76 +156,66 @@ impl Counter {
         Self::default()
     }
 
-    fn __call__(&mut self, py: Python<'_>, text: &str) -> PyResult<usize> {
-        py.detach(|| self.known(text).or_else(|| self.tokens(text)))
-            .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
+    fn __call__(&mut self, py: Python<'_>, text: &str) -> usize {
+        py.detach(|| self.known(text).unwrap_or_else(|| self.tokens(text)))
     }
 
-    /// Whether the text fits. A text that cannot be measured does not.
+    /// Whether the text fits.
     fn proves_fit(&mut self, py: Python<'_>, text: &str, limit: usize) -> bool {
-        py.detach(|| self.within(text, limit) == Some(true))
+        self.fits(py, text, limit)
     }
 
-    fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> PyResult<bool> {
+    fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> bool {
         py.detach(|| self.within(text, limit))
-            .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
 
     /// Whether the JSON of a packet fits. Nothing where only the Python encoder can write it.
-    fn fits_json(&mut self, packet: &Bound<'_, PyDict>, limit: usize) -> PyResult<Option<bool>> {
+    fn fits_json(&mut self, packet: &Bound<'_, PyDict>, limit: usize) -> Option<bool> {
         if !self.long && json_size::_fits_bytes(packet, limit) {
-            return Ok(Some(true));
+            return Some(true);
         }
         let mut text = std::mem::take(&mut self.json);
         if json_size::packet(packet, &mut text).is_none() {
             self.keep(text);
-            return Ok(None);
+            return None;
         }
-        let found = packet.py().detach(|| self.json_within(text, limit));
-        found
-            .map(Some)
-            .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
+        Some(packet.py().detach(|| self.json_within(text, limit)))
     }
 
     /// The tokens of each line of a text, and one for each line break.
-    fn lines(&mut self, py: Python<'_>, text: &str) -> PyResult<usize> {
+    fn lines(&mut self, py: Python<'_>, text: &str) -> usize {
         py.detach(|| {
-            let mut total = 0;
-            for line in text.split('\n') {
-                total += 1 + self.line(line)?;
-            }
-            Some(total - 1)
+            text.split('\n')
+                .map(|line| 1 + self.line(line))
+                .sum::<usize>()
+                - 1
         })
-        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
 }
 
 impl Counter {
     /// Whether the text has no more tokens than this. A large program can be far beyond a budget,
     /// and most packets are far below it, so the count ends where the answer is certain.
-    fn within(&mut self, text: &str, limit: usize) -> Option<bool> {
+    fn within(&mut self, text: &str, limit: usize) -> bool {
         // No token is shorter than a byte.
         if text.len() <= limit {
-            return Some(true);
-        }
-        if refused(text) {
-            return None;
+            return true;
         }
         let (mut at, mut total) = (0, 0);
         while total <= limit && total + (text.len() - at) > limit {
             let (end, count) = self.next(text, at);
             (at, total) = (end, total + count);
         }
-        Some(total <= limit)
+        total <= limit
     }
 
     /// The same for the JSON of a packet. What it has in common with the last one is not counted again.
-    fn json_within(&mut self, text: String, limit: usize) -> Option<bool> {
+    fn json_within(&mut self, text: String, limit: usize) -> bool {
         let short = text.len() <= limit;
         self.long = text.len() > limit / 2;
-        if short || refused(&text) {
+        if short {
             self.keep(text);
-            return short.then_some(true);
+            return true;
         }
         let last = std::mem::take(&mut self.last);
         let mut marks = last.start(&text).to_vec();
@@ -249,7 +239,7 @@ impl Counter {
         if text.capacity() <= ROOM {
             self.last = Measured { text, marks };
         }
-        Some(total <= limit)
+        total <= limit
     }
 
     /// Keep the room for the next packet, but not that of a huge one.
@@ -275,9 +265,7 @@ impl Counter {
         if let Some(n) = key.and_then(|key| self.rows.get(key)) {
             return n;
         }
-        let Some(n) = self.tokens(text) else {
-            return text.len();
-        };
+        let n = self.tokens(text);
         if let Some(key) = key {
             self.rows.put(key, n);
         }
@@ -285,17 +273,17 @@ impl Counter {
     }
 
     /// The same for a line of a passage. A short one is counted as soon as it is found.
-    fn line(&mut self, text: &str) -> Option<usize> {
+    fn line(&mut self, text: &str) -> usize {
         if text.len() < 32 {
             return self.tokens(text);
         }
         let key = self.rows.key(text);
         if let Some(n) = self.rows.get(key) {
-            return Some(n);
+            return n;
         }
-        let n = self.tokens(text)?;
+        let n = self.tokens(text);
         self.rows.put(key, n);
-        Some(n)
+        n
     }
 
     /// Whether there is room for another long piece.
@@ -305,16 +293,13 @@ impl Counter {
         fits
     }
 
-    pub(super) fn tokens(&mut self, text: &str) -> Option<usize> {
-        if refused(text) {
-            return None;
-        }
+    pub(super) fn tokens(&mut self, text: &str) -> usize {
         let (mut at, mut total) = (0, 0);
         while at < text.len() {
             let (end, count) = self.next(text, at);
             (at, total) = (end, total + count);
         }
-        Some(total)
+        total
     }
 
     /// The end of the piece that starts here, or of all digits, and its tokens.
@@ -348,14 +333,14 @@ impl Counter {
 }
 
 /// The tokens of a text, without a cache.
-pub(super) fn ordinary(text: &str) -> Option<usize> {
+pub(super) fn ordinary(text: &str) -> usize {
     let mut count = 0;
-    pieces(text, |piece| count += o200k::count(piece))?;
-    Some(count)
+    pieces(text, |piece| count += o200k::count(piece));
+    count
 }
 
 /// The ends of the tokens of a text, in order.
-pub(super) fn ends(text: &str, mut end: impl FnMut(usize)) -> Option<()> {
+pub(super) fn ends(text: &str, mut end: impl FnMut(usize)) {
     let mut start = 0;
     pieces(text, |piece| {
         o200k::ends(piece, |at| end(start + at));
@@ -363,33 +348,13 @@ pub(super) fn ends(text: &str, mut end: impl FnMut(usize)) -> Option<()> {
     })
 }
 
-fn pieces(text: &str, mut each: impl FnMut(&[u8])) -> Option<()> {
-    if refused(text) {
-        return None;
-    }
+fn pieces(text: &str, mut each: impl FnMut(&[u8])) {
     let mut at = 0;
     while at < text.len() {
         let end = boundary(text, at);
         each(&text.as_bytes()[at..end]);
         at = end;
     }
-    Some(())
-}
-
-/// The regular expression of the tokenizer gives up at this many spaces in a row, unless a line
-/// break ends them. A text with so many has never had a count, so it gets none here.
-const SPACES: usize = 999_999;
-
-fn refused(text: &str) -> bool {
-    let space = |c: char| c.is_whitespace() && !matches!(c, '\r' | '\n');
-    // So many of them cover one of these places.
-    (SPACES - 1..text.len()).step_by(SPACES).any(|at| {
-        let (before, behind) = text.split_at(text.floor_char_boundary(at));
-        let start = before.trim_end_matches(space).len();
-        let behind = behind.trim_start_matches(space);
-        let run = &text[start..text.len() - behind.len()];
-        !behind.starts_with(['\r', '\n']) && run.chars().count() >= SPACES
-    })
 }
 
 // The table of kinds below knows of each character what the pattern of o200k asks about it. One
@@ -545,7 +510,7 @@ mod tests {
         let encoder = o200k_base_singleton();
         let tokens = encoder._decode_native_and_split(encoder.encode_ordinary(text));
         let mut found = Vec::new();
-        ends(text, |end| found.push(end)).unwrap();
+        ends(text, |end| found.push(end));
         let mut end = 0;
         let expected: Vec<_> = tokens
             .map(|token| {
@@ -554,8 +519,8 @@ mod tests {
             })
             .collect();
         assert_eq!(found, expected, "{text:?}");
-        assert_eq!(ordinary(text), Some(expected.len()), "{text:?}");
-        assert_eq!(Counter::default().tokens(text), Some(expected.len()));
+        assert_eq!(ordinary(text), expected.len(), "{text:?}");
+        assert_eq!(Counter::default().tokens(text), expected.len());
     }
 
     /// Numbers that are the same in each run.
@@ -575,9 +540,9 @@ mod tests {
         let mut counter = Counter::default();
         let long = "ABC\u{4e2d}DEFGHIJKLMNOPQRSTUVWXYZ".repeat(3);
         for text in [format!("{long} 1, 2, 3"), format!("{long}q 1, 2, 3")] {
-            let tokens = ordinary(&text).unwrap();
-            assert_eq!(counter.json_within(text.clone(), tokens - 1), Some(false));
-            assert_eq!(counter.json_within(text, tokens), Some(true));
+            let tokens = ordinary(&text);
+            assert!(!counter.json_within(text.clone(), tokens - 1));
+            assert!(counter.json_within(text, tokens));
         }
         let parts = [
             "ABC\u{4e2d}",
@@ -614,10 +579,10 @@ mod tests {
             let more: Vec<_> = more.collect();
             chosen.splice(a..b, more);
             let text = chosen.concat();
-            let tokens = ordinary(&text).unwrap();
+            let tokens = ordinary(&text);
             for limit in [tokens / 2, tokens.saturating_sub(1), tokens] {
                 let found = counter.json_within(text.clone(), limit);
-                assert_eq!(found, Some(tokens <= limit), "{text:?} {limit}");
+                assert_eq!(found, tokens <= limit, "{text:?} {limit}");
             }
         }
     }
@@ -639,7 +604,7 @@ mod tests {
             // A part of a row, or two rows, have a count of their own.
             for other in [&row[1..], &format!("{row}\n{row}")] {
                 assert_eq!(counter.known(other), None);
-                assert_eq!(Some(counter.table(other)), ordinary(other));
+                assert_eq!(counter.table(other), ordinary(other));
             }
         }
         assert_eq!(counter.rows.counts.len(), ROWS + 4);
@@ -768,23 +733,18 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_the_tokenizer_gives_up_on_has_no_count() {
-        let encoder = o200k_base_singleton();
-        let mut counter = Counter::default();
-        for (before, space, behind) in [("", " ", ""), ("a\n", "\t", "b"), ("水", "\u{3000}", "!")]
-        {
-            let text = |n: usize| format!("{before}{}{behind}", space.repeat(n));
-            assert!(!refused(&text(SPACES - 1)));
-            let text = text(SPACES);
-            assert_eq!(ordinary(&text), None);
-            assert_eq!(counter.tokens(&text), None);
-            assert_eq!(counter.within(&text, text.len()), Some(true));
-            assert_eq!(counter.within(&text, 9), None);
-            assert!(doctwill::quietly(|| encoder.count_ordinary(&text)).is_err());
+    fn padding_and_every_possible_tail_match_the_encoder() {
+        // At a million blanks the regular expression of the reference encoder gives up.
+        // Compare shorter runs with all possible remainders, including before another piece.
+        for space in [" ", "\t", "\u{a0}", "\u{3000}"] {
+            for n in 384..=512 {
+                let padding = space.repeat(n);
+                alike(&padding);
+                alike(&format!("水{padding}West"));
+            }
+            let padding = space.repeat(2000);
+            alike(&format!("a{padding}\n"));
+            alike(&format!("1{padding}\t{padding}2"));
         }
-        // One less has a count, and a line break ends them, wherever they begin.
-        let less = " ".repeat(SPACES - 1);
-        assert_eq!(ordinary(&less), Some(encoder.count_ordinary(&less)));
-        assert!(!refused(&format!("ab{}\nc", " ".repeat(2 * SPACES))));
     }
 }

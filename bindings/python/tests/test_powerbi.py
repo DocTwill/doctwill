@@ -246,6 +246,19 @@ def test_binary_catalogue_with_overflow_and_hidden_model_objects(tmp_path):
     assert any(p["category"] == "program" and "SUM(Store[Units])" in p["text"] for p in item.chunks)
 
 
+def test_formula_indentation_after_empty_lines_is_part_of_the_code():
+    dax = 'VAR Label = "Line one\n\n    Line two"\n\n    RETURN Label'
+    query = "let\n\n\tUnits = 3\n\nin Units"
+    table = {
+        "name": "Rates",
+        "measures": [{"name": "Label", "expression": dax}],
+        "partitions": [{"source": {"type": "m", "expression": query}}],
+    }
+    doc = doctwill.load_bytes("model.bim", json.dumps({"model": {"tables": [table]}}).encode())
+    assert dax in doc.content
+    assert query in doc.content
+
+
 def test_credential_checks_allow_formatting_and_filter_parameters():
     expressions = [
         ("Style", '-- Design tokens\nRETURN "animation: signatureFadeOut"'),

@@ -622,7 +622,8 @@ impl Hidden {
     }
 
     pub fn strip(&self, ir: &mut office_oxide::DocumentIR, out: &mut Builder) {
-        let (mut removed, mut objects) = (0, false);
+        let mut removed = 0;
+        let mut objects = crate::properties::Embedded::default();
         // The shared reader puts the pictures of Data at the end, and behind them a name of its own
         // for each embedded object, such as "Embedded OLE Object". Nobody wrote it, and it stands at
         // no place of the page, so the metadata tells of the object. Keep every paragraph.
@@ -632,14 +633,14 @@ impl Hidden {
                     return true;
                 };
                 let picture = image.data.is_some();
-                objects |= !picture;
+                if !picture {
+                    objects.add("OLE object");
+                }
                 removed += usize::from(picture && self.blocked);
                 picture && !self.blocked
             });
         }
-        if objects {
-            out.field("embedded_packages_omitted", true);
-        }
+        objects.publish(out);
         if self.blocked {
             out.warn(
                 "All DOC pictures were omitted because hidden pictures could not be isolated."

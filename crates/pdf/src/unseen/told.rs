@@ -372,6 +372,114 @@ fn number_of(doc: &PdfDocument, scope: &Scope, operands: &[u8]) -> Option<u32> {
 }
 
 impl Walk<'_> {
+    /// A text layer may be paired with a picture of one colour. In this case
+    /// the soft mask, not the colour samples, draws the letters. Only accept
+    /// a whole line whose position, extent and number of letters agree with
+    /// the ink. The ordinary checks for clipping and hidden layers still apply.
+    pub(super) fn masked_letters(&mut self, scanned: &mut [Option<Vec<bool>>]) {
+        if !self.pictured {
+            return;
+        }
+        let mut lines = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+        for (index, (run, found)) in self.runs.iter().zip(scanned.iter()).enumerate() {
+            if !found.as_ref().is_some_and(|read| !read.contains(&true))
+                || run.frame != 0
+                || run.points.is_some()
+                || run.core.size() <= 0.0
+            {
+                continue;
+            }
+            let ground = self.ground(&run.core);
+            let Some((turn, top)) = ground.0.first() else {
+                continue;
+            };
+            let paint = top.paint();
+            let Some(picture) = &paint.picture else {
+                continue;
+            };
+            let Source::Object(id) = picture.source else {
+                continue;
+            };
+            let m = picture.place;
+            // The advance of the last letter includes its side bearing. Allow
+            // its very edge outside the picture, but not a whole glyph.
+            let Area([left, bottom, right, top]) = run.core;
+            let inset = (0.1 * run.size()).min((right - left) * 0.2);
+            let inside = Area([left + inset, bottom, right - inset, top]);
+            if paint.covers(&inside)
+                && paint.mark.alone().is_some()
+                && m.b == 0.0
+                && m.c == 0.0
+                && m.a > 0.0
+                && (1.0..=1.5).contains(&(m.d / run.size()))
+                && self.doc.is_small_masked_picture(id)
+            {
+                lines.entry(turn / 2).or_default().push(index);
+            }
+        }
+        for (index, runs) in lines {
+            let Some(Picture {
+                source: Source::Object(id),
+                place: m,
+                ..
+            }) = self.paints[index].picture.clone()
+            else {
+                continue;
+            };
+            let Some(stencil) = self.stencil(id) else {
+                continue;
+            };
+            let Some(shown) = self.shapes(stencil, &m) else {
+                continue;
+            };
+            let mut extent = Area::NONE;
+            let mut text = String::new();
+            for &i in &runs {
+                let Some(letters) = self.glyphs(&self.runs[i..=i]) else {
+                    return;
+                };
+                text += &letters.text;
+                extent = extent.join(&self.runs[i].core);
+            }
+            let [start, end] = shown.ink.map(|x| m.e + x * m.a);
+            let [left, _, right, _] = extent.0;
+            // The fallback font of the text layer can be narrower than
+            // the printed font. Require matching starts and enough ink
+            // for the whole text, without accepting a dense texture.
+            if !can_show(&text, shown.count)
+                || shown.count[2] < 2
+                || shown.count[2] > 2 * text.chars().count()
+                || (start - left).abs() > m.d * WIDE
+                || right > end + m.d * WIDE
+                || end - start > 2.0 * (right - left)
+            {
+                continue;
+            }
+            // The top paint must be the picture alone, on a known
+            // contrasting background. A later cover invalidates the match.
+            let ground = self.ground(&extent);
+            if ground.0.first().is_none_or(|(turn, _)| *turn / 2 != index) {
+                continue;
+            }
+            let background = match ground.paints().nth(1) {
+                None => super::WHITE,
+                Some(paint) => {
+                    let Some(colour) = paint.opaque().filter(|_| paint.covers(&extent)) else {
+                        continue;
+                    };
+                    colour
+                }
+            };
+            if !near(stencil.colour, background) && self.may(0) {
+                for i in runs {
+                    if let Some(read) = &mut scanned[i] {
+                        read.fill(true);
+                    }
+                }
+            }
+        }
+    }
+
     /// Judge the text that the tags tell for a picture of the page.
     pub(super) fn tell(
         &mut self,

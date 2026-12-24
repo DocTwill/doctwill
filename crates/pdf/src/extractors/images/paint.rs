@@ -341,15 +341,19 @@ impl Plane {
             let data = &self.data;
             let mut bytes = match filter {
                 FlateDecode if last => {
-                    use std::io::Read;
-                    let mut pixels = Vec::new();
-                    let decoded = flate2::read::ZlibDecoder::new(&data[..])
-                        .take(cap as u64)
-                        .read_to_end(&mut pixels);
-                    if decoded.is_ok() || pixels.len() == cap {
+                    if let Some(pixels) = decoders::FlateDecoder::image(data, cap) {
                         pixels
                     } else {
-                        decoders::FlateDecoder::with_limit(cap as u64 + 1).decode(data)?
+                        use std::io::Read;
+                        let mut pixels = Vec::new();
+                        let decoded = flate2::read::ZlibDecoder::new(&data[..])
+                            .take(cap as u64)
+                            .read_to_end(&mut pixels);
+                        if decoded.is_ok() || pixels.len() == cap {
+                            pixels
+                        } else {
+                            decoders::FlateDecoder::with_limit(cap as u64 + 1).decode(data)?
+                        }
                     }
                 }
                 FlateDecode => decoders::FlateDecoder::with_limit(cap as u64 + 1).decode(data)?,

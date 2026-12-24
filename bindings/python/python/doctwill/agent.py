@@ -6,7 +6,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 
 from ._beside import apart
@@ -25,7 +25,7 @@ from ._native import (
 )
 from ._units import _whole
 from .layers import ChunkPacket
-from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
+from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, _split, read_layout
 from .structure import naming_tables
 
 
@@ -353,12 +353,14 @@ class AgentDocument:
         self._naming = {}
         if graph._tables or graph._shown:
             self._naming = naming_tables(graph, self._nodes)
-        self._formulas = {
-            (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
-        }
         # A drawing's occurrences; its native model is read object by object, as packets cite them.
         self._occurrences = doc._cad_occurrences()
         self._native = None
+
+    @cached_property
+    def _formulas(self):
+        # A graph of macros and controls has no physical rows to look up.
+        return {(cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])}
 
     def _table_cells(self, index):
         """A table cut into whole rows without spans already gives each value in its text."""
@@ -802,8 +804,36 @@ class AgentDocument:
                         packet.pop("program")
                 yield from self._fit(packet, max_size, text_budget, measure)
             return
+        optional = ("drawing", "context", "program", "data")
+        # A tab can share one token with fifteen others, but each costs a token
+        # in JSON. When even the bare passage overflows, cut its text again
+        # counting both forms. Only a single unplaced citation covers every part.
+        text = item["text"]
+        if (
+            getattr(measure, "_counter", None) is not None
+            and len(item["evidence"]) == 1
+            and "span" not in item["evidence"][0]
+            and not item.get("figures")
+            and len(text) > text_budget
+            and not _fits({k: v for k, v in item.items() if k not in optional}, max_size, measure)
+            and measure(_encode(text)) > text_budget
+        ):
+
+            def escaped(part):
+                return max(measure(part), measure(_encode(part)))
+
+            for number, part in enumerate(_split(text, "", text_budget, escaped), 1):
+                packet = {
+                    **item,
+                    "id": f"{item['id']}.{number}",
+                    "text": part,
+                    "evidence": [dict(item["evidence"][0])],
+                    "limitations": list(item["limitations"]),
+                }
+                yield from self._fit(packet, max_size, text_budget, measure)
+            return
         item["limitations"].append("incomplete evidence: increase max_size before answering")
-        for field in ("drawing", "context", "program", "data"):
+        for field in optional:
             if field not in item:
                 continue
             item.pop(field)

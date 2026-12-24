@@ -11,7 +11,7 @@ import pytest
 from lxml import etree
 from pptx import Presentation
 from test_hidden_pictures import ppt_holder, ppt_record
-from test_ppt_hidden_shapes import build_deck, chars, text_header, text_shape
+from test_ppt_hidden_shapes import HIDE, build_deck, chars, group_shape, text_header, text_shape
 from test_ppt_lists import LETTER, PERIOD, numbers, tag
 
 SPACES = (
@@ -208,3 +208,149 @@ def test_slides_that_share_a_page_of_notes_stay_within_the_output_limit(tmp_path
     assert notes == [(i, "Pump " * 100) for i in range(1, 5)]
     with pytest.raises(doctwill.LimitError, match="max_output_bytes"):
         doctwill.Loader(max_output_bytes=1900)._noted("a.pptx", shared)
+
+
+@pytest.mark.parametrize("ext", ["pptx", "ppt", "pps"])
+@pytest.mark.parametrize("with_body", [False, True])
+def test_plain_boxes_on_a_notes_page_are_read_in_order_and_counted_once(tmp_path, ext, with_body):
+    if ext == "pptx":
+
+        def box(text, kind=None, hidden=False):
+            holder = f'<p:ph type="{kind}"/>' if kind else ""
+            return (
+                f'<p:sp><p:nvSpPr><p:cNvPr hidden="{int(hidden)}"/><p:nvPr>{holder}</p:nvPr>'
+                f"</p:nvSpPr><p:txBody>{line(text)}</p:txBody></p:sp>"
+            )
+
+        def on_page(xml):
+            original = body_of(xml)
+            aside = "<p:grpSp>" + box("Ask about costs") + "</p:grpSp>"
+            margins = "".join(box("Margin", k) for k in ("sldImg", "dt", "sldNum", "hdr", "ftr"))
+            number = box("42").replace("<a:r>", '<a:fld type="slidenum">').replace("</a:r>", "</a:fld>")
+            boxes = box("Open with a question") + margins + number + (original if with_body else "")
+            return xml.replace(original, boxes + box("Secret", hidden=True) + aside)
+
+        path = talk(tmp_path, line("Read the chart", BULLET), change=on_page)
+    else:
+
+        def placeholder(role):
+            holder = ppt_record(0x0BC3, struct.pack("<iBBH", -1, role, 0, 0))
+            return ppt_holder(
+                0xF004, ppt_holder(0xF011, holder), ppt_holder(0xF00D, text_header(4), chars("Margin"))
+            )
+
+        notes = [text_shape("Open with a question"), *map(placeholder, [5, 7, 8, 9, 10, 11])]
+        number = ppt_holder(0xF00D, text_header(4), chars("*"), ppt_record(0x0FD8, bytes(4)))
+        notes.append(ppt_holder(0xF004, number))
+        if with_body:
+            notes.append(spoken(("Read the chart", 0, True, 0), entries=[None]))
+        notes += [text_shape("Secret", HIDE), group_shape(text_shape("Ask about costs"))]
+        path = tmp_path / f"talk.{ext}"
+        path.write_bytes(build_deck(slide_shapes=[text_shape("Zeitplan")], notes_shapes=notes))
+
+    found, item = heard(path)
+    assert found == ["Open with a question", *(["- Read the chart"] if with_body else []), "Ask about costs"]
+    doc = doctwill.load(path)
+    assert doc.metadata["hidden_content"]["notes"] == item.hidden_content["notes"] == 1
+    assert "Open with" not in doc.content and "Secret" not in repr(item)
+    (note,) = [e for packet in item.chunks for e in packet["evidence"] if e["type"] == "notes"]
+    assert note["slide"] == 1
+    with pytest.raises(doctwill.LimitError, match="max_output_bytes"):
+        doctwill.Loader(max_output_bytes=24)._noted(path.name, path.read_bytes())
+
+
+def test_blank_and_hidden_boxes_and_margin_placeholders_alone_give_no_notes(tmp_path):
+    def on_page(xml):
+        original = body_of(xml)
+        hidden = re.sub(r"<p:cNvPr ", '<p:cNvPr hidden="1" ', original).replace('<p:ph type="body"', "<p:ph")
+        margin = original.replace('type="body"', 'type="ftr"')
+        empty = original.replace("Private", "   ").replace('type="body"', 'type="obj"')
+        return xml.replace(original, hidden + empty + margin)
+
+    found, item = heard(talk(tmp_path, line("Private"), change=on_page))
+    assert not found and "notes" not in item.hidden_content and "Private" not in repr(item)
+
+
+def test_plain_notes_on_a_hidden_slide_are_counted_but_stay_private(tmp_path):
+    from test_speaker_notes import HIDDEN, PRIVATE, pptx
+
+    path = tmp_path / "boxes.pptx"
+    data = rewritten(pptx(), r"ppt/notesSlides/notesSlide\d.xml", lambda xml: xml.replace('type="body"', ""))
+    path.write_bytes(data)
+    (item,) = doctwill.ingest(path)
+    assert item.hidden_content == {"slides": 1, "notes": 2}
+    assert PRIVATE in item.chunks[0]["text"] and HIDDEN not in repr(item)
+    assert PRIVATE not in doctwill.load(path).content
+
+
+def test_margins_among_the_words_of_a_box_and_empty_body_before_the_real_one(tmp_path):
+    def on_page(xml):
+        body = body_of(xml)
+        empty = body.replace("Main words", " ")
+        before = '<p:sp xmlns:x="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody>'
+        before += '<x:p><x:fld type="slidenum"><x:t>44</x:t></x:fld><x:r><x:t>Greeting</x:t></x:r>'
+        before += '<x:fld type="datetime1"><x:t>Yesterday</x:t></x:fld></x:p></p:txBody></p:sp>'
+        return xml.replace(body, empty + before + body)
+
+    found, _ = heard(talk(tmp_path, line("Main words"), change=on_page))
+    assert found == ["Greeting", "Main words"]
+
+
+def test_a_binary_note_loses_only_the_signs_that_name_fields(tmp_path):
+    text = ppt_holder(
+        0xF00D,
+        text_header(4),
+        chars("*Price * 3*"),
+        ppt_record(0x0FD8, struct.pack("<I", 0)),
+        ppt_record(0x0FF7, struct.pack("<I", 10)),
+    )
+    path = tmp_path / "talk.ppt"
+    path.write_bytes(
+        build_deck(slide_shapes=[text_shape("Zeitplan")], notes_shapes=[ppt_holder(0xF004, text)])
+    )
+    found, _ = heard(path)
+    assert found == ["Price * 3"]
+
+
+def test_notes_include_table_cells_in_order_without_hidden_shapes(tmp_path):
+    def on_page(xml):
+        body = body_of(xml)
+        cells = "".join(f"<a:tc><a:txBody>{line(word)}</a:txBody></a:tc>" for word in ("Sunrise", "Lakeside"))
+        table = (
+            "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>"
+            f"<a:tr>{cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+        )
+        hidden = '<p:sp><p:nvSpPr><p:cNvPr hidden="1"/></p:nvSpPr>'
+        hidden += f"<p:txBody>{line('ReviewOnly')}</p:txBody></p:sp>"
+        return xml.replace(body, body + table + hidden)
+
+    path = talk(tmp_path, line("Opening"), change=on_page)
+    found, item = heard(path)
+    assert found == ["Opening", "Sunrise", "Lakeside"]
+    assert "ReviewOnly" not in repr(item)
+    assert "Lakeside" not in doctwill.load(path).content
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_binary_note_page_numbers_need_a_margin_and_no_explicit_role(tmp_path, wide):
+    def box(text, top, role=4, right=4600):
+        anchor = ppt_record(0xF010, struct.pack("<4h", top, 3000, right, top + 230))
+        data = chars(text) if wide else ppt_record(0x0FA8, text.encode())
+        return ppt_holder(0xF004, anchor, ppt_holder(0xF00D, text_header(role), data))
+
+    shapes = [
+        box("17", 5720),
+        box("18", 5790, right=4620),
+        box("73", 3000),
+        box("98", 5720, 2),
+        box("Check 4", 5720),
+    ]
+    data = build_deck(slide_shapes=[text_shape("Zeitplan")], notes_shapes=shapes, size=(6400, 3600))
+    # DocumentAtom has the slide size and the independent notes page size.
+    slides = struct.pack("<ii", 6400, 3600)
+    path = tmp_path / "margin.ppt"
+    path.write_bytes(data.replace(slides + bytes(8), slides + struct.pack("<ii", 4600, 6000), 1))
+    found, _ = heard(path)
+    assert found == ["73", "98", "Check 4"]
+    path.write_bytes(data)
+    assert heard(path)[0] == ["17", "18", "73", "98", "Check 4"]

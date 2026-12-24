@@ -686,12 +686,26 @@ impl<'a> Scene<'a> {
         let shows: Vec<[f64; 4]> = shows.collect();
         let opens = || self.shared.opens(package, &self.part);
         let heads = texts.heads(shapes, title, &shows, size[1], opens);
+        let captions: Vec<_> = if heads.is_empty() {
+            slide_heads::table_captions(&texts.all, size[1])
+                .into_iter()
+                .map(|(at, grid)| (texts.from[at].0, texts.from[grid].0))
+                .filter(|&(at, _)| !holder(at) && title.is_none_or(|title| title.at != at))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let look = (&*spots, &gone, &texts, title);
         let (mut order, heads) = slide_heads::settle(
             &texts.all,
             |text| texts.from[text].0,
             heads,
             |pairs| {
+                let pairs = if captions.len() >= 2 {
+                    &captions
+                } else {
+                    pairs
+                };
                 let order = self.order(package, xml, shapes, look, pairs, size);
                 let read = order.as_ref().map(slide_order::flat);
                 let read = read.unwrap_or_else(|| (0..shapes.len()).collect());

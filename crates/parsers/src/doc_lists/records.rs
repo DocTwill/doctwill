@@ -932,6 +932,9 @@ pub(super) fn paragraphs(
     let mut budget = doc.len().saturating_add(table.len());
     let mut visible = false;
     let mut hidden_text = false;
+    // Some files put the preceding paragraph mark in the run of hidden words.
+    // Keep the start of those words only while the same character run continues.
+    let mut hidden_start = None;
     let mut fields = Vec::new();
     let mut instructions = 0;
     let runs = || chars.0.iter().map(|r| &r.2);
@@ -1117,6 +1120,7 @@ pub(super) fn paragraphs(
                 }
                 let (kind, story, slot) = stories.at(cp - 1)?;
                 let state = pictures.state((doc, table), kind, slot);
+                let mut hidden_after_mark = false;
                 let mut stretch = false;
                 for (range, size, piece) in spans.drain(..) {
                     let mut pos = range.start;
@@ -1131,6 +1135,7 @@ pub(super) fn paragraphs(
                         }
                         if boxed || run.hidden() {
                             hidden_text = true;
+                            hidden_after_mark |= run.veiled() && hidden_start == Some((story, pos));
                             let deleted = run.deleted == Some(true);
                             if kind != Part::Body || direct.deleted != Some(true) {
                                 if !scanned {
@@ -1180,13 +1185,20 @@ pub(super) fn paragraphs(
                 }
                 let empty = cp - first == 1;
                 first = cp;
-                let mark = chars.at(fc).resolve(extra, props, &styles);
+                let (end, mark) = chars.run(fc);
+                let mark = mark.resolve(extra, props, &styles);
+                let after = fc as usize + width;
+                hidden_start = (unit == 13
+                    && !empty
+                    && mark.veiled()
+                    && end.is_some_and(|end| end as usize > after))
+                .then_some((story, after));
                 // A hidden stand-alone mark may advance a counter without
                 // printing it (§2.4.6.4). A removed item, or one with all
                 // of its text and the mark hidden, never enters the list.
                 // Neither does a paragraph that is only the end of a section.
                 props.removed = mark.deleted == Some(true)
-                    || (!visible && hidden_text && mark.hidden())
+                    || (!visible && hidden_text && (mark.hidden() || hidden_after_mark))
                     || (boundary && empty);
                 emit(
                     kind,

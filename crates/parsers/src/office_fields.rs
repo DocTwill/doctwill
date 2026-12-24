@@ -183,7 +183,7 @@ fn instructions(
 }
 
 /// Whether the code of a field, as it stands in the markup, is that of a link.
-fn is_link(code: &str) -> bool {
+pub(super) fn is_link(code: &str) -> bool {
     let plain = match memchr::memchr(b'&', code.as_bytes()) {
         Some(_) => quick_xml::escape::unescape(code).unwrap_or(code.into()),
         None => code.into(),

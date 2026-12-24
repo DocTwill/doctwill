@@ -221,6 +221,7 @@ fn read(
             format,
             Format::Xlsx | Format::Xlsm | Format::Docx | Format::Pptx
         );
+        let mut embedded = crate::properties::Embedded::default();
         let mut check = package.has_duplicate_names();
         let mut times = false;
         for i in 0..package.len() {
@@ -238,16 +239,7 @@ fn read(
                 };
                 times |= time(part.header_start(), 10) != time(part.central_header_start(), 12);
             }
-            // A chart or a document inside of an OpenDocument file has a
-            // folder of its own with another content.xml.
-            let embedded = match format {
-                Format::Docx => name.starts_with(b"word/embeddings/"),
-                Format::Odt | Format::Odp | Format::Ods => name.ends_with(b"/content.xml"),
-                _ => false,
-            };
-            if embedded {
-                out.field("embedded_packages_omitted", true);
-            }
+            embedded.member(format, name);
             if original && office && !check {
                 check = opc::unusual(name);
             }
@@ -259,6 +251,7 @@ fn read(
                 body = part.size();
             }
         }
+        embedded.publish(out);
         let most = out.limits.max_archive_bytes as u64;
         // Only a document or a slide deck is read together with its pictures.
         let crowded = unpacked > most && matches!(format, Format::Docx | Format::Pptx);
@@ -536,6 +529,7 @@ fn read(
                         && let Ok(name) = std::str::from_utf8(part.name_raw())
                         && let Some(folder) = name.strip_suffix("/content.xml")
                         && !folder.is_empty()
+                        && folder != "."
                     {
                         candidates
                             .push((name.to_owned(), folder.trim_start_matches("./").to_owned()));
@@ -547,8 +541,13 @@ fn read(
                         && let Some(rendered) = crate::markup::mathml(&part_xml)
                     {
                         formulas.insert(key, rendered);
+                    } else {
+                        // A rendered MathML object is part of the page, not a
+                        // separate document left out of the reading.
+                        embedded.add("OpenDocument object");
                     }
                 }
+                embedded.publish(out);
             }
             let metafiles = matches!(format, Format::Odt | Format::Odp)
                 && (0..package.len()).any(|i| {

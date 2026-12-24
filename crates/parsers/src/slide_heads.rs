@@ -334,6 +334,63 @@ fn abreast(one: [f64; 4], other: [f64; 4]) -> bool {
     within(one, other) && within(other, one)
 }
 
+/// Short captions above neighbouring tables belong with their tables even on a slide
+/// with no prose. Require a row of alike captions, each unambiguously over one grid.
+/// This changes the order of reading only, without promoting captions to headings.
+pub(crate) fn table_captions(texts: &[Text], height: f64) -> Vec<(usize, usize)> {
+    let table = |text: &Text| text.lines.is_empty() && text.level;
+    if !(4..=TEXTS).contains(&texts.len())
+        || texts.iter().filter(|text| table(text)).nth(1).is_none()
+    {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    let mut named = vec![0; texts.len()];
+    for (at, text) in texts.iter().enumerate() {
+        let [line] = &text.lines[..] else {
+            continue;
+        };
+        if !text.level
+            || line.listed
+            || line.formula
+            || line.rows > ROWS
+            || !letters(&line.text)
+            || words(&line.text) > WORDS
+            || address(&line.text)
+            || marked(&line.text)
+        {
+            continue;
+        }
+        let others = texts.iter().enumerate().filter(|(i, _)| *i != at);
+        let Some(next) = below_it(text.seen, others.map(|(i, t)| (i, t.seen)), height) else {
+            continue;
+        };
+        let grid = texts[next].seen;
+        let width = text.seen[2] - text.seen[0];
+        if table(&texts[next])
+            && width > 0.0
+            && shared(text.seen, grid) >= 0.9 * width
+            && !beside(texts, at, next)
+        {
+            named[next] += 1;
+            candidates.push((at, next));
+        }
+    }
+    // Two labels above one grid can be column names. Never read a grid twice.
+    candidates.retain(|&(_, grid)| named[grid] == 1);
+    let paired = |&(at, grid): &(usize, usize)| {
+        let head = &texts[at];
+        candidates.iter().any(|&(other, next)| {
+            grid != next
+                && shared(texts[grid].seen, texts[next].seen) == 0.0
+                && abreast(texts[grid].seen, texts[next].seen)
+                && abreast(head.seen, texts[other].seen)
+                && same(&head.lines[0], &texts[other].lines[0])
+        })
+    };
+    candidates.iter().copied().filter(paired).collect()
+}
+
 /// The columns of the headings that name a text of its own, by the place of each among the headings: all
 /// texts in it from above, down to the next heading there or to what stands in several columns.
 fn columns(texts: &[Text], heads: &[Head]) -> BTreeMap<usize, Vec<usize>> {

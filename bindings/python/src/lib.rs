@@ -1273,15 +1273,14 @@ fn archive(data: &[u8]) -> Option<&'static str> {
 
 /// Ordinary text only. The vocabulary is compiled in, with no tokenizer download.
 #[pyfunction]
-fn count_tokens(py: Python<'_>, text: &str) -> PyResult<usize> {
+fn count_tokens(py: Python<'_>, text: &str) -> usize {
     py.detach(|| token_count::ordinary(text))
-        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
 }
 
 /// Where each token of `count_tokens` ends in the text, counted in characters. A token that ends inside
 /// a character ends after it, so every offset can cut the text.
 #[pyfunction]
-fn token_ends(py: Python<'_>, text: &str) -> PyResult<Vec<usize>> {
+fn token_ends(py: Python<'_>, text: &str) -> Vec<usize> {
     py.detach(|| {
         let mut ends = Vec::new();
         let mut chars = 0;
@@ -1291,9 +1290,8 @@ fn token_ends(py: Python<'_>, text: &str) -> PyResult<Vec<usize>> {
                 chars += 1;
             }
             ends.push(chars);
-        })
-        .map(|()| ends)
-        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
+        });
+        ends
     })
 }
 
@@ -1452,8 +1450,7 @@ fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec
     let names: Vec<_> = names.iter().map(|name| &**name).collect();
     let fits = |names: &[String]| {
         let row = format!("| {} |", names.join(" | "));
-        // Text that has no token count takes one token per byte, the most there is.
-        token_count::ordinary(&row).unwrap_or(row.len()) <= room
+        token_count::ordinary(&row) <= room
     };
     py.detach(|| doctwill::shorter_names(&names, fits))
 }

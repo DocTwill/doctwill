@@ -1268,6 +1268,9 @@ def test_odf_embedded_mathml_formulas_are_read_and_hidden_ones_stay_out():
     doc = pack("odt", odt_body, {"Object 1/content.xml": math_emc, "Object 2/content.xml": math_hid})
     assert "Energy E=mc^{2}." in doc.content
     assert "SecretFormula" not in doc.content and not doc.warnings
+    assert "embedded_packages_omitted" not in doc.metadata
+    mixed = pack("odt", odt_body, {"Object 1/content.xml": math_emc, "Object 2/content.xml": "<chart/>"})
+    assert mixed.metadata["embedded_package_types"] == {"OpenDocument object": 1}
 
     odp_body = (
         '<draw:page draw:name="s1"><draw:frame>'
