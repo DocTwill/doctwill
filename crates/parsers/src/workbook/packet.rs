@@ -1025,7 +1025,7 @@ impl<'m> Maker<'m> {
                 packet.units = self.units_of(&packet.text);
             }
             let promised = PROMISED.min(self.size);
-            // With what each one takes, and whether that proves that it keeps the promise.
+            // With what each one takes, and whether it is known to keep the promise.
             let mut joined: Vec<(Unit, usize, bool)> = Vec::new();
             for unit in take(&mut packet.units) {
                 let total = self.tally.total(&unit.text);
@@ -1037,22 +1037,25 @@ impl<'m> Maker<'m> {
                 if !over.is_empty() {
                     cost = cost.saturating_sub(self.count(over));
                 }
-                match joined.last_mut() {
-                    Some((last, used, keeps))
-                        if !unit.group
-                            && *used + cost < self.unit
-                            && near(
-                                &packet.text[last.span.start..unit.span.end.max(last.span.end)],
-                            ) =>
-                    {
-                        last.text.push_str("\n\n");
-                        last.text.push_str(&packet.rest(&unit.text, over));
+                let both = joined.last().and_then(|(last, used, _)| {
+                    let stretch = last.span.start..unit.span.end.max(last.span.end);
+                    let short = *used + cost < self.unit && near(&packet.text[stretch]);
+                    // Where the sum proves nothing the text is measured: a unit that breaks the
+                    // promise loses its end, and no search finds the words there.
+                    (short && !unit.group)
+                        .then(|| format!("{}\n\n{}", last.text, packet.rest(&unit.text, over)))
+                        .filter(|text| self.within(text, promised))
+                });
+                match (joined.last_mut(), both) {
+                    (Some((last, used, keeps)), Some(text)) => {
+                        last.text = text;
                         last.span.end = unit.span.end.max(last.span.end);
                         last.cites.end = unit.cites.end.max(last.cites.end);
                         *used += cost + 1;
-                        *keeps = false;
+                        *keeps = true;
                     }
-                    _ => joined.push((unit, cost, proven(total, promised))),
+                    // A unit that stands alone says the title above it itself.
+                    _ => joined.push((unit, total.0, proven(total, promised))),
                 }
             }
             let count = joined.len();
