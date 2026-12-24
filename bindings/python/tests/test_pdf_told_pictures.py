@@ -555,3 +555,68 @@ def test_a_mask_is_not_enough_to_reveal_hidden_words(tmp_path, case):
     doc, texts = read(page.write(tmp_path / "layer.pdf"))
     assert all("Garden" not in item and "above" in item and "below" in item for item in texts)
     assert doc.metadata["hidden_content"]["text"] == 1
+
+
+class Pictures:
+    """A stand-in for OCR that counts what it gets."""
+
+    provider, model, markdown = "stand-in", "count", False
+
+    def __init__(self):
+        self.count = 0
+
+    def recognize(self, picture, neighbors):
+        self.count += 1
+        return {"text": f"PICTURE {self.count}", "confidence": 95.0}
+
+
+def layers(path, *masks, letters=None):
+    """Lines of an unpainted text layer, each under a picture whose mask shows other letters, or the same."""
+    page = Page()
+    if letters:
+        page.letters(730, letters)
+    for n, (text, shown) in enumerate(masks):
+        page.content.append(f"BT /F 10 Tf 3 Tr 60 {703 - 20 * n} Td ({text}) Tj 0 Tr ET")
+        page.picture(60, 700 - 20 * n, None, shape(shown, tail=0), long=5.5 * len(text))
+    # Enough ink for a page that is worth a look.
+    page.content.append("0 g 60 400 200 60 re f 80 300 9 40 re f 120 300 9 40 re f 160 300 9 40 re f")
+    return page.write(path)
+
+
+GARDEN, HARBOUR = ("Garden", "Garden"), ("Harbour", "H")
+
+
+def test_a_page_tells_of_the_masks_that_were_not_read(tmp_path: Path):
+    """One line agrees with its mask, the other one does not."""
+    path = layers(tmp_path / "both.pdf", GARDEN, HARBOUR)
+    doc, texts = read(path)
+    assert all("Garden" in text and "Harbour" not in text for text in texts)
+    assert doc.warnings == ["Words drawn as pictures on page 1 were not read. OCR may be required."]
+    assert next(doctwill.ingest(path)).status == "partial"
+
+
+def test_a_page_whose_masks_are_all_read_tells_nothing(tmp_path: Path):
+    path = layers(tmp_path / "all.pdf", GARDEN, ("Harbour", "Harbour"))
+    doc, texts = read(path)
+    assert all("Garden" in text and "Harbour" in text for text in texts)
+    assert not doc.warnings and next(doctwill.ingest(path)).status == "ok"
+
+
+@pytest.mark.parametrize("masks", [(GARDEN, HARBOUR), (GARDEN, ("Harbour", "Harbour"))], ids=["both", "all"])
+def test_ocr_reads_a_page_of_masks_once_and_whole(tmp_path: Path, masks):
+    """The line that the text layer could tell must not stand beside what OCR reads."""
+    path = layers(tmp_path / "page.pdf", *masks)
+    reader = Pictures()
+    doc = doctwill.load(path, ocr=reader)
+    assert (reader.count, doc.content.split()) == (1, ["PICTURE", "1"])
+    assert doctwill.load(path, estimate_ocr=True).metadata["ocr_candidates"] == 1
+    handed = doctwill.load(path, extract_images=True)
+    assert len(handed.images) == 1 and "Garden" not in handed.content
+
+
+def test_ocr_reads_each_mask_once_beside_letters(tmp_path: Path):
+    path = layers(tmp_path / "beside.pdf", GARDEN, HARBOUR, letters="The letters above the pictures")
+    reader = Pictures()
+    doc = doctwill.load(path, ocr=reader)
+    assert "letters above" in doc.content and "Garden" not in doc.content
+    assert reader.count == doc.content.count("PICTURE") == 2

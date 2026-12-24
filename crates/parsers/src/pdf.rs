@@ -1750,11 +1750,13 @@ struct Prepared {
 }
 
 /// Rendering and OCR must see the same fonts, text layer and page turns.
+/// `masked` is for a reader of the text alone, see `pdf_unseen::shown`.
 fn prepare(
     pdf: PdfDocument,
     pages: usize,
     (actual, content): (bool, usize),
     limits: &Limits,
+    masked: bool,
 ) -> Prepared {
     let super::pdf_fonts::Corrected {
         pdf,
@@ -1771,7 +1773,7 @@ fn prepare(
     };
     let work = content.saturating_add(fonts * super::pdf_ahead::FONT);
     let threads = steady && work >= super::pdf_ahead::HIDDEN;
-    let (pdf, unseen, looks) = super::pdf_unseen::shown(pdf, pages, threads);
+    let (pdf, unseen, looks) = super::pdf_unseen::shown(pdf, pages, threads, masked);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages, looks);
@@ -1822,7 +1824,7 @@ pub(super) fn render_pages(
         return Err(invalid(format!("Page {}: {reason}.", i + 1)));
     }
     let known = (checked.actual, checked.content);
-    let prepared = prepare(checked.pdf, pages, known, limits);
+    let prepared = prepare(checked.pdf, pages, known, limits, false);
     let pdf = &prepared.document.pdf;
     let mut layers = super::pdf_layers::Layers::new(pdf, rebuilt);
     for i in 0..pages {
@@ -1885,7 +1887,11 @@ pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<(
         steady,
         unverified,
         mut unseen,
-    } = prepare(pdf, pages, (actual, content), &out.limits);
+    } = {
+        // Where pictures are read, handed out or counted, words behind masks stay pictures.
+        let masked = !session.media() && !session.options.estimate_ocr;
+        prepare(pdf, pages, (actual, content), &out.limits, masked)
+    };
     let hidden = std::mem::take(&mut unseen.pages);
     unseen.tell(out, session, &mut skipped);
     if unverified > 0 {

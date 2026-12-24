@@ -186,8 +186,10 @@ pub struct ShownForm {
 
 impl PdfDocument {
     /// The page without the text that it does not show, and with that of its
-    /// pictures. `None` when it stays as it is.
-    pub fn shown_page(&self, page: usize) -> Option<ShownPage> {
+    /// pictures. `None` when it stays as it is. With `masked`, a text layer counts
+    /// where the soft mask of a picture draws its letters. Who reads the pictures
+    /// has these words from them.
+    pub fn shown_page(&self, page: usize, masked: bool) -> Option<ShownPage> {
         let content = self.cached_page_content(page).unwrap_or_default();
         let entries = self.get_page(page).ok()?;
         let drawings = drawings(self, &entries);
@@ -222,7 +224,9 @@ impl PdfDocument {
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
         let mut scanned: Vec<_> = scanned.collect();
-        walk.masked_letters(&mut scanned);
+        if masked {
+            walk.masked_letters(&mut scanned);
+        }
         // Letters that no picture shows may be drawn as lines, and so may others.
         let unread = scanned.iter().flatten().any(|read| read.contains(&false));
         let asked = unread || walk.runs.iter().any(|run| walk.veiled(run));
