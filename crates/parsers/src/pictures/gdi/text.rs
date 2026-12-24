@@ -315,8 +315,31 @@ impl Drawing<'_> {
             return Err(Error::Limit("max_blocks", self.limits.max_blocks));
         }
         if self.scene.is_some() {
-            let letters = text.letters(font.charset);
-            return self.keep(&text, letters);
+            // A glyph index names a place in a particular font program.
+            // Only character codes can use the shared Office symbol table.
+            let indices = text.flags & 0x10 != 0;
+            let face = font.name.trim_start_matches('@');
+            let symbol =
+                crate::symbol_fonts::Font::named(face).filter(|f| !indices && f.name() == "Symbol");
+            let letters = text.letters(if symbol.is_some() { 2 } else { font.charset });
+            if let Some(symbol) = symbol {
+                let sign = |c: char| {
+                    let code = u32::from(c);
+                    symbol.sign(if crate::symbol_fonts::is_code(c) {
+                        code - 0xf000
+                    } else {
+                        code
+                    })
+                };
+                if let Some(signs) = letters.chars().map(sign).collect::<Option<String>>() {
+                    return self.keep(&text, signs, false);
+                }
+            }
+            return self.keep(
+                &text,
+                letters,
+                indices || font.charset == 2 || symbol.is_some(),
+            );
         }
         let t = self.matrix()?;
         let height = if font.height == 0. {

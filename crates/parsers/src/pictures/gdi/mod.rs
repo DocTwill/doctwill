@@ -829,7 +829,7 @@ impl Drawing<'_> {
     /// A run of text and where it stands, when the words are gathered. It counts only when it
     /// says which characters it draws and starts on the drawing; what else may hide it is
     /// looked at once the whole drawing is known.
-    fn keep(&mut self, text: &text::Text<'_>, letters: String) -> Result<()> {
+    fn keep(&mut self, text: &text::Text<'_>, letters: String, unread: bool) -> Result<()> {
         if self.scene.is_none() {
             return Ok(());
         }
@@ -868,7 +868,6 @@ impl Drawing<'_> {
         } else {
             text.at
         };
-        let unread = text.flags & 0x10 != 0 || font.charset == 2;
         self.unread += usize::from(unread);
         // Such a run still covers what stood there before.
         let blank = unread || letters.trim().is_empty();

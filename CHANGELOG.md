@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- EMF and WMF drawings in Office files keep minus signs and Greek letters written in Symbol. Glyph indices and unknown symbol encodings still trigger a warning. [#146](https://github.com/DocTwill/doctwill/issues/146)
 - When an embedded EMF or WMF reaches the drawing work limit during OCR, the reader keeps the warning and recovers the visible text records without sending an image. [#53](https://github.com/DocTwill/doctwill/issues/53)
 - PDF tables can take column names from just above the frame, including centered group headings supported by repeated labels or extended dividers. [#14](https://github.com/DocTwill/doctwill/issues/14)
 - Hand-formatted subheadings stay under their numbered sections even when they use larger type or capitals. Numbered provisions retain their division, and Roman numeral sequences can continue past XLIX. [#173](https://github.com/DocTwill/doctwill/issues/173)
