@@ -2,7 +2,7 @@
 //!
 //! A placeholder takes its place from the layout or the master, and the members of a group count in
 //! the space of their group. With both resolved it can be told which shapes stand wholly beside the
-//! slide, and which texts lie wholly under an opaque picture or box: an old version, the prompts of a
+//! slide, and which texts or pictures lie wholly under an opaque cover: an old version, the prompts of a
 //! template, what somebody parked beside the slide. What an animation names can come to show.
 use super::{
     letters::{self, Said, Style},
@@ -143,6 +143,22 @@ impl Spot {
         let ([a, b, c, d], [p, q, r, s]) = (self.sides, other.sides);
         let shared = (c.min(r) - a.max(p)).max(0.0) * (d.min(s) - b.max(q)).max(0.0);
         shared / self.area().max(1.0)
+    }
+
+    /// Even a narrow strip may show part of a picture. A slightly turned box may leave
+    /// the corners of its bounding rectangle open.
+    fn inside(&self, cover: &Self) -> bool {
+        let [a, b, c, d] = self.sides;
+        let [left, top, right, bottom] = cover.sides;
+        let [_, down, across, ..] = cover.space.0;
+        down == 0.0
+            && across == 0.0
+            && a < c
+            && b < d
+            && left <= a
+            && top <= b
+            && right >= c
+            && bottom >= d
     }
 
     fn beside(&self, [width, height]: [f64; 2]) -> bool {
@@ -899,13 +915,30 @@ impl<'a> Scene<'a> {
             covers.sort_by_key(|(at, spot)| Reverse((spot.area() as u128, *at)));
             covers.truncate(COVERS);
         }
+        // Only solid boxes hide pictures here. Opening more images for this would spend the
+        // deck's pixel allowance and could bring back hidden words on a later slide.
+        let boxes: Vec<_> = covers
+            .iter()
+            .filter(|(at, _)| shapes[*at].kind == Kind::Text && shapes[*at].cover == Cover::Colour)
+            .filter(|(at, _)| shapes[*at].square == Some(true))
+            .collect();
         // A picture is opened when it lies on words or on a table, and once.
         let mut solid = vec![None; covers.len()];
         for (at, spot) in spots.iter().enumerate() {
-            let says = shapes[at].filled || shapes[at].kind == Kind::Other;
-            let (Some(spot), true) = (spot, still(at) && !gone[at] && says) else {
+            let (Some(spot), true) = (spot, still(at) && !gone[at] && speaks(&shapes[at])) else {
                 continue;
             };
+            if shapes[at].kind == Kind::Picture {
+                // An embedded object's preview belongs to its outer frame.
+                let own = shapes[at]
+                    .owner
+                    .is_none_or(|i| shapes[i].kind == Kind::Group);
+                gone[at] = own
+                    && boxes
+                        .iter()
+                        .any(|(over, cover)| *over > at && spot.inside(cover));
+                continue;
+            }
             let mut words = None;
             // The picture of an embedded object stands in its frame.
             gone[at] = covers.iter().zip(&mut solid).any(|((over, cover), solid)| {

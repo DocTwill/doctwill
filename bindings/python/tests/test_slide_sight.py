@@ -8,6 +8,7 @@ import zlib
 
 import doctwill
 import pytest
+from test_hidden_pictures import Reader, hidden, shown
 from test_office_text import deck, group, read, replaced, shape
 
 WIDTH, HEIGHT = 9144, 6858
@@ -168,6 +169,70 @@ def test_what_an_animation_moves_can_show(number):
     # Another shape that moves shows nothing of this one.
     other = read(slides(shape("LEAK", BOX) + picture(OVER), timing=moved(41)), "a.pptx")
     assert "LEAK" not in other.content
+
+
+@pytest.mark.parametrize("reuse", [False, True], ids=["distinct images", "same image"])
+def test_only_the_visible_picture_is_extracted_and_sent_to_ocr(reuse):
+    covered = picture(BOX).replace("name='x'", "name='x' descr='LEAK'")
+    data = slides(covered + box(BOX, "Plan"), picture(BOX), image=shown())
+    if not reuse:
+        part = "ppt/slides/_rels/slide1.xml.rels"
+        out = io.BytesIO(replaced(data, part, lambda xml: xml.replace("image1.png", "old.png")))
+        with zipfile.ZipFile(out, "a") as archive:
+            archive.writestr("ppt/media/old.png", hidden())
+        data = out.getvalue()
+
+    plain = doctwill.load_bytes("a.pptx", data)
+    assert "Plan" in plain.content and "LEAK" not in plain.content
+    assert plain.metadata["hidden_content"] == {"pictures": 1}
+
+    reader = Reader()
+    doc = doctwill.load_bytes("a.pptx", data, ocr=reader, extract_images=True)
+    assert reader.seen == ["SHOWN"]
+    assert "PICTURE 1" in doc.content and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"pictures": 1}
+    (image,) = doc.images
+    (reading,) = doc.to_dict()["readings"]
+    assert image["source"] == reading["source"] == {"type": "slide", "slide": 2}
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        picture(BOX) + box(OVER),
+        moved_group((0, 0, WIDTH, HEIGHT), picture(BOX)) + box(OVER),
+        picture(BOX) + moved_group((0, 0, WIDTH, HEIGHT), box(OVER)),
+    ],
+)
+def test_a_covered_picture_never_reaches_ocr(shapes):
+    data = slides(shape("Plan", (0, 0, 900, 500)) + shapes, image=hidden())
+    reader = Reader()
+    doc = doctwill.load_bytes("a.pptx", data, ocr=reader, extract_images=True)
+    assert not reader.seen and not doc.readings and not doc.images
+    assert doc.content == "Plan" and doc.metadata["hidden_content"] == {"pictures": 1}
+
+
+@pytest.mark.parametrize(
+    ("shapes", "timing"),
+    [
+        (box(OVER) + picture(BOX), ""),
+        (picture(BOX) + box((1001, 2000, 3000, 1000)), ""),  # A narrow strip shows.
+        (picture(BOX) + box(BOX, more=' rot="1000"'), ""),
+        (picture(BOX) + box(OVER, outline=RECT.replace("rect", "ellipse")), ""),
+        (picture(BOX) + box(OVER, fill="<a:noFill/>"), ""),
+        (picture(BOX) + box(OVER, outline=""), ""),
+        (picture(BOX) + box(OVER).replace("id='8'", "id='8' hidden='1'"), ""),
+        (picture(BOX) + box(OVER, fill=FILL.replace("/>", '><a:alpha val="90000"/></a:srgbClr>')), ""),
+        (picture(BOX) + box(OVER), moved(7)),
+        (picture(BOX) + box(OVER), moved(8)),
+    ],
+)
+def test_a_picture_that_may_show_reaches_ocr(shapes, timing):
+    reader = Reader()
+    data = slides(shapes, image=shown(), timing=timing)
+    doc = doctwill.load_bytes("a.pptx", data, ocr=reader, extract_images=True)
+    assert len(reader.seen) == len(doc.images) == 1 and "PICTURE 1" in doc.content
+    assert "pictures" not in doc.metadata.get("hidden_content", {})
 
 
 def test_a_picture_hides_words_where_no_pixel_lets_them_through():
