@@ -117,7 +117,7 @@ MAIN, OWN, NEUTRAL = "main", "own", "neutral"
 UNSEEN = "unseen"  # tokens that leave the main kinds: a reader that prints them is charged
 EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-040.md)
 HALVES = "halves"  # tokens of the main kinds, two by two, that a reader may write as one word (rule 19)
-INSIDE = "inside"  # the kind with the words of the files inside a document (rule 24, harvest/inside.py): neutral
+INSIDE = "inside"  # what stands in the file but not on its pages (rule 24, words/aside.py): neutral
 _SHEET = {
     "cells": MAIN,
     "shapes": OWN,

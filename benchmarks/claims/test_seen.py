@@ -645,12 +645,12 @@ def test_the_kinds_have_the_roles_of_the_conditions():
         "smartart",
     }
     neutral = {  # shown only on request, or not settled by the file: neither rewarded nor charged
-        "docx": {"comments", "white", "labels", "values", "alt"},
-        "pptx": {"notes", "comments", "labels", "values", "alt"},
-        "xlsx": {"comments", "print", "white", "left", "values", "alt"},
-        "xlsm": {"comments", "print", "white", "left", "values", "alt"},
+        "docx": {"comments", "white", "labels", "values", "alt", "inside"},
+        "pptx": {"notes", "comments", "labels", "values", "alt", "inside"},
+        "xlsx": {"comments", "print", "white", "left", "values", "alt", "inside"},
+        "xlsm": {"comments", "print", "white", "left", "values", "alt", "inside"},
         "html": {"title", "options", "alt"},
-        "pdf": set(),
+        "pdf": {"inside"},  # what stands in the file but not on its pages (rule 24 of CONDITIONS-040.md)
     }
     for fmt in seen.FORMATS:
         assert {k for k, role in seen.KINDS[fmt].items() if role == seen.NEUTRAL} == neutral[fmt]
@@ -658,7 +658,7 @@ def test_the_kinds_have_the_roles_of_the_conditions():
     # unseen words leave the text; so do later copies of running heads, which are neutral then (CONDITIONS-040.md)
     # and a reader may join the halves of the words that the end of a line divides
     roles = {"text": seen.MAIN, "unseen": seen.UNSEEN, "copies": seen.EXEMPT, "divided": seen.HALVES}
-    assert seen.KINDS["pdf"] == roles
+    assert seen.KINDS["pdf"] == {**roles, "inside": seen.NEUTRAL}
     exempt = {(fmt, k) for fmt in seen.FORMATS for k, role in seen.KINDS[fmt].items() if role == seen.EXEMPT}
     assert exempt == {("pdf", "copies"), ("pptx", "covered")}
 
