@@ -19780,8 +19780,18 @@ impl PdfDocument {
                 .get_or_init(|| crate::structure::table_extractor::TableIndex::new(struct_tree));
             let table_elems = index.on_page(struct_tree, page_index as u32);
             if !table_elems.is_empty() {
+                let written: HashSet<_> = spans
+                    .iter()
+                    .filter(|s| s.mcid.is_some() && !s.text.trim().is_empty())
+                    .filter_map(|s| s.mcid)
+                    .collect();
                 let mut tables = Vec::new();
+                let mut unplaced = false;
                 for tagged in table_elems {
+                    if !tagged.has_text(page_index as u32, &written) {
+                        unplaced |= tagged.has_grid(page_index as u32);
+                        continue;
+                    }
                     match crate::structure::extract_table_from_spans_on_page(
                         tagged.elem,
                         spans,
@@ -19829,7 +19839,10 @@ impl PdfDocument {
                         _ => {}
                     }
                 }
-                if !tables.is_empty() {
+                // A missing tagged grid is not a reason to reinterpret the
+                // other paragraphs as cells. Keep their reading order and
+                // remove only the grid for which there was no text.
+                if unplaced || !tables.is_empty() {
                     log::debug!(
                         "Found {} table(s) via structure tree for page {}",
                         tables.len(),
@@ -19848,8 +19861,7 @@ impl PdfDocument {
         }
 
         self.tag_tables.lock_or_recover().remove(&page_index);
-        // Spatial tables require text. A tagged empty grid, if one
-        // exists, was handled above. A region filter can hide text
+        // Spatial tables require text. A region filter can hide text
         // still used by the unfiltered word reader, so keep that path.
         if spans.is_empty()
             && options.include_region.is_none()

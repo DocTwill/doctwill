@@ -341,6 +341,57 @@ def test_a_frame_around_text_is_no_table(tmp_path, rows):
     assert doc.content.split() == " ".join([*rows, "Below the frame."]).split()
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_table_tags_without_matching_words_do_not_print_empty_rows(tmp_path, marked):
+    # A cover page can have the tags of many tables but none of the text of their cells.
+    empty = [("TD", c, "", "") for c in range(5)]
+    title = "Maintenance schedule for the current year."
+    rows = [empty] * 30
+    if not marked:
+        rows = [[("Artifact", 0, title, "")], *rows]
+    after = [[(60, 740, title)]] if marked else []
+    path = tagged(tmp_path / "cover.pdf", [rows], after=after)
+    doc = doctwill.load(path, max_output_bytes=256)
+    assert not doc.tables
+    assert "|" not in doc.content and title in doc.content
+    assert doctwill.convert(path) == doc.content
+    (result,) = doctwill.ingest(path)
+    assert result.status == "ok"
+    assert not any("|" in chunk["text"] for chunk in result.chunks)
+
+
+def test_a_missing_table_does_not_turn_two_lists_into_a_replacement_table(tmp_path):
+    # The printed paragraphs are separate from the table in the structure
+    # tree. The second column follows the first in the reading order.
+    blank = [("TD", c, "", "") for c in range(3)]
+    paragraphs = [
+        [(x, 720 - 19 * i, f"{name}{i}")]
+        for x, name in [(52, "Service "), (302, "Step 0-")]
+        for i in range(4)
+    ]
+    path = tagged(tmp_path / "lists.pdf", [[blank] * 6], after=paragraphs)
+    doc = doctwill.load(path)
+    assert "|" not in doc.content
+    assert doc.content.split() == [word for line in paragraphs for word in line[0][2].split()]
+
+
+def test_a_tagged_form_with_a_heading_keeps_its_empty_rows(tmp_path):
+    names = ["Station", "Start", "End", "Notes"]
+    header = [("TH", c, name, "") for c, name in enumerate(names)]
+    empty = [("TD", c, "", "") for c in range(len(names))]
+    doc = doctwill.load(tagged(tmp_path / "log.pdf", [[header, *([empty] * 15)]]))
+    assert rows_of(doc) == [names, *([[""] * len(names)] * 15)]
+
+
+def test_table_tags_of_another_page_do_not_hide_the_real_rows(tmp_path):
+    empty = [("TD", c, "", "") for c in range(5)]
+    path = tagged(tmp_path / "schedule.pdf", [[empty] * 20, GROUPED], after=[[(60, 740, "Annual report.")]])
+    doc = doctwill.load(path, include_table_cells=True)
+    assert "Annual report." in doc.content
+    assert not any(b["kind"] == "table" and b["source"]["page"] == 1 for b in doc.blocks)
+    assert grid(doc)[3, 1] == "Depot Aldby"
+
+
 def test_a_table_in_a_frame_is_a_table(tmp_path):
     """Some forms put each part of a page into a table of one cell."""
     inner = [
