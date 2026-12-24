@@ -68,7 +68,7 @@ def office(path):
                     for field in re.findall(rb"<w:instrText[^>]*>([^<]*)<", z.read(name)):
                         if b"HYPERLINK" in field.upper() and b"\\l" not in field:
                             code = text(field).replace("\u201c", '"').replace("\u201d", '"')
-                            out["addresses"].update(re.findall(r'HYPERLINK\s+"([^"]+)"', code, re.I))
+                            out["addresses"].update(re.findall(r'HYPERLINK\s+"([^"]+)"', code, re.IGNORECASE))
                 elif low == "xl/workbook.xml":
                     for tag in re.findall(rb"<(?:\w+:)?sheet\b[^>]*>", z.read(name)):
                         if (attribute(tag, b"state") or "visible") == "visible":

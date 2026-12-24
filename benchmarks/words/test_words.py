@@ -139,7 +139,7 @@ def test_a_file_that_an_object_carries(inside):
 def test_shares_and_leads_from_rows():
     pytest.importorskip("numpy")
     recount = load("recount")
-    row = lambda maker, ours, theirs: {  # noqa: E731
+    row = lambda maker, ours, theirs: {
         "half": 1, "maker": maker, "expected": 10,
         "doctwill_written": 10, "doctwill_there": ours, "doctwill_found": ours,
         "tika_written": 20 if theirs else 0, "tika_there": theirs, "tika_found": theirs,
