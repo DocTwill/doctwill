@@ -688,9 +688,10 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       with titles read generously, and before the tables that others offer as data. A lead of another reader is told as
       soon as recall or F1 shows it.
     - **Answers.** Accuracy is the share of right answers among all questions that have an answer in their file, as
-      before. Precision is the share of right ones among the answers given: a refusal, an unreadable reply or a question
-      without a passage is no answer. F1 is made of precision and accuracy. For the five formats together, precision is
-      the mean of the five, each format alike, as accuracy is, and F1 is made of the two means.
+      before. Precision is the share of right ones among the answers given: a refusal or a question without a passage is
+      no answer. F1 is made of precision and accuracy. For the five formats together, precision is the mean of the five,
+      each format alike, as accuracy is, and F1 is made of the two means. The questions on merged cells count alike, so
+      there precision is that of all of them together, as accuracy is.
     - **Search.** Recall is the share of questions for which at least one passage that the model got comes from the file
       that holds the answer. Whether the passages hold the evidence itself is not given as a recall: the evidence is a
       text in the words of the file, and a reader that writes a number or a table in another form would lose without
@@ -703,5 +704,24 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       repaired after results were known; what is against us there is told.
     - **Without the rules that help us.** Rules 17, 18 and 19 say what counts as a word, for every reader alike, and they
       help DocTwill most. Recall, precision and F1 are given without these three as well, with everything else as it is.
+    - **What stands in a file beside its pages (metadata).** *This point and the next two entered on 24 December 2026,
+      15:29, after the count.* The owner asked for it at 14:45. Counted on 12,214 public files drawn by lot from those that
+      have such things, the same files for every reader: the addresses of links, the names of picture files and of other
+      files inside, the names of sheets, the bookmarks of a PDF and the names of its form fields. They are taken from the
+      file itself, by a program that is none of the readers. What the pages show is text and is not counted here. The rest
+      is given when its words stand in a row in the text that a reader returns. What a reader gives in fields beside the
+      text is not counted, for any reader. This is a recall alone. A precision would have to say which of the words that a
+      reader writes beside the pages are right, and they may come from anywhere in the file. The numbers of pages, slides
+      and footnotes are left out, because a number is found everywhere.
+    - **Two decisions on metadata came after a first count.** An address that the page shows without `mailto:`, `http://`
+      or `www.` is text, and `%20` is the blank that it stands for, in the file and in every reader's text. The first count
+      had called such addresses missing. The change helps those who write only what the page shows, DocTwill most: in Word
+      it takes `load()` from 41.9 to 83.5 %, MarkItDown from 46.2 to 81.7 and Xberg from 55.0 to 76.4, and Docling from
+      69.5 to 67.4 and Tika from 98.6 to 97.6.
+    - **How much of a reader's text is form (markup).** The share that is gone when tags, the marks of headings, lists and
+      emphasis, the bars and dashes of tables, the marks and addresses of links and pictures, and runs of blanks are taken
+      off, in tokens and in characters, on 12,435 public files drawn by lot from all. A model has to read the form and is
+      paid for it, and the marks also help it. So a high share is told, and it is neither better nor worse.
     - **What the numbers are made with:** [recount.py](../words/recount.py) makes all of the text from the public rows,
-      [merged_sums.py](merged_sums.py) those of merged cells.
+      [merged_sums.py](merged_sums.py) those of merged cells, and [recount.py](../metadata/recount.py) those of metadata
+      and markup.
