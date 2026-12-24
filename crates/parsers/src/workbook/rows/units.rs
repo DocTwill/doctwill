@@ -15,6 +15,13 @@ use std::{iter, ops::Range};
 /// Bytes of a column name that stands with a word.
 const NAME: usize = 80;
 
+fn starts_with_name(value: &str, name: &str) -> bool {
+    name.is_empty()
+        || value
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
 /// A line below what stands above it.
 fn below(above: &str, line: &str) -> String {
     match (above, line) {
@@ -36,7 +43,7 @@ struct Piece {
 struct Said {
     /// The words alone, and with the names of their columns where these were asked for.
     words: [String; 2],
-    /// The filled columns, and whether the words say what they hold.
+    /// The filled columns, and whether the words already include the column name.
     columns: Vec<(usize, bool)>,
 }
 
@@ -68,8 +75,12 @@ impl<'a> Frame<'a> {
                 continue;
             }
             let speaks = self.speaks(i, cell);
+            let beside = i >= self.table.labels && !row.loose;
             if named {
-                said.columns.push((i, speaks));
+                // Row labels are given without their column names. Keep those names once per
+                // unit too, unless the value itself says the name ("Station 7").
+                let says = speaks && (beside || starts_with_name(shown, self.sought(i)));
+                said.columns.push((i, says));
             }
             if !speaks {
                 continue;
@@ -77,7 +88,6 @@ impl<'a> Frame<'a> {
             let text = flat(shown);
             put(&mut said.words[0], "", Some(&text));
             if named {
-                let beside = i >= self.table.labels && !row.loose;
                 let name = if beside { self.sought(i) } else { "" };
                 put(&mut said.words[1], name, Some(&text));
             }
@@ -340,12 +350,22 @@ impl<'a> Frame<'a> {
     ) -> Vec<Unit> {
         let table = self.table;
         let labels = row.cells.iter().take_while(|&&(i, _)| i < table.labels);
+        let names = labels.clone().filter_map(|&(i, cell)| {
+            let name = self.sought(i);
+            let shown = table.sheet.shown(cell);
+            (!row.loose && !shown.is_empty() && !starts_with_name(shown, name)).then_some(name)
+        });
+        let names = names.collect::<Vec<_>>().join(" | ");
         let labels = labels.map(|&(_, cell)| clip(table.sheet.shown(cell), REPEAT));
         let label = labels.filter(|text| !text.is_empty()).collect::<Vec<_>>();
         let label = label.join(" | ");
         let whole = below(above, &label);
         // The label before the titles, where a unit has no room for both.
-        let heads = iter::once(whole.clone()).chain(self.fewer(&whole));
+        let named = (!names.is_empty()).then(|| below(&below(above, &names), &label));
+        let heads = named
+            .into_iter()
+            .chain(iter::once(whole.clone()))
+            .chain(self.fewer(&whole));
         let heads = heads.chain([label]);
         let mut heads = heads.filter(|head| maker.line(head) * 2 <= maker.unit);
         let head = heads.next().unwrap_or_default();

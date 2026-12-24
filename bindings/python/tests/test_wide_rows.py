@@ -375,3 +375,27 @@ def test_the_top_of_a_passage_is_in_its_first_unit(tmp_path):
         (first, stretch), *others = units(packet)
         assert stretch.startswith("Siatka") and "Pomiary grubości" in stretch.split("\n")[0]
         assert all("Pomiary grubości" in index for index, _ in [(first, stretch), *others])
+
+
+@pytest.mark.parametrize("width", [45, 90])
+def test_wide_macro_workbook_units_name_the_columns_of_the_row_labels(tmp_path, width):
+    """The label columns identify both whole rows and a slice in the middle of a row."""
+    import io
+
+    from test_macro_passages import project
+
+    path = tmp_path / "readings.xlsm"
+    with writer.Workbook(path) as book:
+        book.add_vba_project(io.BytesIO(project("Sub Store()\r\nEnd Sub")), is_stream=True)
+        sheet = book.add_worksheet("Stock")
+        names = ["Depot code", "Storage place", *(f"Sensor position {i}" for i in range(width))]
+        sheet.write_row("A1", names)
+        for i in range(1, 15):
+            sheet.write_row(i, 0, [f"K-{i}", f"Park {i}", *(i * 100 + j for j in range(width))])
+
+    (doc,) = doctwill.ingest(path)
+    found = [index for packet in rows(doc) for index, _ in units(packet) if "Park " in index]
+    assert len(found) > 2
+    assert all("Depot code" in index and "Storage place" in index for index in found)
+    assert any("Park 14" in index and "Sensor position" in index for index in found)
+    assert all("1439" not in index for index in found)  # The amounts stay in the passage.
