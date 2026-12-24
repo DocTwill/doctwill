@@ -339,6 +339,10 @@ struct Flow {
     runs: Vec<Run>,
     pieces: Pieces,
     label: String,
+    /// The paragraph contains words withheld by \v.
+    hidden_words: bool,
+    /// Corrections to stored numbers, by list and level in this story.
+    skipped: std::collections::HashMap<(i32, usize), Skipped>,
     tables: Vec<Table>,
     blocks: Vec<Block>,
     lines: Lines,
@@ -350,6 +354,53 @@ struct Flow {
     margin: bool,
     /// Whether the paragraph holds the number of its page, and the count of all pages
     numbered: (bool, bool),
+}
+
+struct Skipped {
+    number: u32,
+    count: u32,
+    sign: char,
+    width: usize,
+}
+
+impl Flow {
+    /// The cached \listtext may still count an item whose words and paragraph mark
+    /// are both hidden. Correct only consecutive decimal labels of the same form.
+    /// An explicit restart or a number already adjusted by the writer ends the run.
+    fn renumber(&mut self, paragraph: Paragraph, label: &str, hidden: bool) -> Option<String> {
+        // RTF list overrides run from 1 through 2000. Bound the map even for broken files.
+        if !(1..=2000).contains(&paragraph.list) || (!hidden && self.skipped.is_empty()) {
+            return None;
+        }
+        let key = (paragraph.list, paragraph.level);
+        let previous = self.skipped.remove(&key);
+        if !crate::office::is_marker(label) {
+            return None;
+        }
+        let (digits, suffix) = label.split_at(label.len() - 1);
+        let number = digits.parse::<u32>().ok()?;
+        let sign = suffix.chars().next()?;
+        let previous = previous.filter(|old| old.sign == sign && number == old.number + 1);
+        let count = previous.as_ref().map_or(0, |old| old.count) + u32::from(hidden);
+        if count == 0 {
+            return None;
+        }
+        let width = if digits.starts_with('0') {
+            digits.len()
+        } else {
+            previous.map_or(0, |old| old.width)
+        };
+        self.skipped.insert(
+            key,
+            Skipped {
+                number,
+                count,
+                sign,
+                width,
+            },
+        );
+        (!hidden).then(|| format!("{:0width$}{sign}", number - count))
+    }
 }
 
 #[derive(Default)]
@@ -1185,6 +1236,9 @@ impl Reader<'_> {
             _ if self.flat.concealed()
                 || self.state.place == Place::Body && (look.hidden || look.deleted) =>
             {
+                if self.state.place == Place::Body && look.hidden && !text.trim().is_empty() {
+                    self.flow().hidden_words = true;
+                }
                 if !self.hiding && !text.trim().is_empty() {
                     self.hidden += 1;
                     self.hiding = true;
@@ -2456,6 +2510,10 @@ impl Reader<'_> {
             return Err(full);
         };
         self.room = room;
+        let hidden =
+            std::mem::take(&mut flow.hidden_words) && self.state.look.hidden && text.is_empty();
+        let adjusted = flow.renumber(paragraph, label, hidden);
+        let label = adjusted.as_deref().unwrap_or(label);
         if flow.margin && numbered.0 && numbers_its_page(&text, numbered.1) {
             text.clear();
         }
