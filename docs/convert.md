@@ -152,13 +152,16 @@ By default four workers read ahead, or one when you pass your own recognizer or 
 
 ~~~sh
 doctwill report.pdf                                 # Markdown
-doctwill plant.xlsm -t json -o plant.json           # also text, html and xml
+doctwill plant.xlsm -t passages | jq -r .text       # a workbook with its formulas and macros in words
+doctwill report.pdf -t json -o report.json          # also text, html and xml
 doctwill reports/ -o converted/                     # a Markdown file for each document of a folder or archive
 doctwill reports/ -t passages -o passages.jsonl     # passages with their sources, for a search index
 doctwill scan.pdf --ocr                             # Tesseract on this machine reads the pictures
 doctwill scan.pdf --ocr openai                      # a model reads them; its key is in OPENAI_API_KEY
 curl -sL https://example.org/a.pdf | doctwill - -t text
 ~~~
+
+The Markdown, text and HTML of a workbook hold its cells alone, and no note says what is missing. `-t passages` and `-t chunks` explain its formulas and macros in words, one JSON line for each passage.
 
 `PATH` is a file, a folder, a ZIP, TAR, TAR.GZ or TGZ archive, or `-` for standard input. `doctwill --help` shows the options that are used most, `doctwill --help-all` all of them.
 
