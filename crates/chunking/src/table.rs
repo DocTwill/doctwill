@@ -503,14 +503,35 @@ impl<'a> Sample<'a> {
         sample
     }
 
-    /// Whether no two rows have the same cells in the first columns.
-    fn apart(&self, columns: usize) -> bool {
+    /// Whether these columns distinguish the sampled rows.
+    fn apart(&self, columns: Range<usize>) -> bool {
         let rows = self.keys.iter().map(|row| {
-            let cells = row.iter().take_while(|cell| cell.column < columns);
+            let cells = row.iter().filter(|cell| columns.contains(&cell.column));
             let cells = cells.map(|cell| (cell.column, cell.text.as_ref()));
             cells.collect::<Vec<_>>()
         });
         rows.collect::<HashSet<_>>().len() == self.keys.len()
+    }
+
+    /// A number can be a unique key without saying what the row is about.
+    /// After it and a repeated group, keep a short name that distinguishes
+    /// the rows without the number. Never treat a measure as such a name.
+    fn name_after_number(&self, c: usize) -> bool {
+        let n = self.keys.len();
+        n >= 2
+            && self.columns[0].whole == n
+            && self.columns[c].words == n
+            && self.keys.iter().all(|row| {
+                row.iter()
+                    .find(|cell| cell.column == c)
+                    .is_some_and(|cell| {
+                        cell.right == c
+                            && cell.words().chars().take(NAME + 1).count() <= NAME
+                            && cell.words().contains(char::is_alphabetic)
+                    })
+            })
+            && !self.apart(1..c)
+            && self.apart(1..c + 1)
     }
 }
 
@@ -553,7 +574,10 @@ impl Widths<'_> {
             let more = match found {
                 0 => true,
                 1 if most_are(column.words) => true,
-                _ => most_are(column.words + column.whole) && !sample.apart(c),
+                _ => {
+                    most_are(column.words + column.whole)
+                        && (!sample.apart(0..c) || sample.name_after_number(c))
+                }
             };
             if !more {
                 break;
@@ -1153,7 +1177,7 @@ impl<'a> Filler<'a> {
                 false => Vec::new(),
             };
             let values = (labels..all.end).filter(|&c| own(c)).count();
-            if groups.len() > 1 && (values >= groups.len() * VALUES || sample.apart(labels)) {
+            if groups.len() > 1 && (values >= groups.len() * VALUES || sample.apart(0..labels)) {
                 let (names, cells) = widths.of(0..labels);
                 let repeated = widths.size(names + cells) * (groups.len() - 1);
                 // One below the other, if that leaves room for more than one row.
