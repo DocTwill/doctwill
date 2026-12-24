@@ -1203,11 +1203,13 @@ struct Frame<'a> {
 }
 
 struct WalkCtx<'a> {
+    /// A page of notes in the last save, not a master or an earlier version.
+    notes: bool,
     hidden: Option<usize>,
     slide: Option<usize>,
     drawing: bool,
     allow_shown: bool,
-    /// The slide or the master, if the size of the slides is known.
+    /// A slide, master or notes page, if its dimensions are known.
     page: Option<Page<'a>>,
 }
 
@@ -1316,6 +1318,8 @@ fn walk_container(
                         _ => Place::Aside,
                     };
                     (shapes.covered).hide(body, base, unit, covers.is_some(), place);
+                } else if ctx.notes {
+                    shapes.covered.note(body, base, page);
                 }
                 let none = zero_size || !shape_has_anchor(body) || shape_zero_size(body);
                 let crop = if none { Some(None) } else { shape_crop(body) };
@@ -1503,6 +1507,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                 sbody,
                 off + 8,
                 WalkCtx {
+                    notes: false,
                     hidden: hides,
                     slide: Some(idx),
                     drawing: true,
@@ -1556,6 +1561,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                 mbody,
                 off + 8,
                 WalkCtx {
+                    notes: false,
                     hidden: hides,
                     slide: None,
                     drawing: true,
@@ -1568,6 +1574,9 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
         shapes.ground = false;
 
         // 3. Live notes (SlideListWithText instance 2): never shown on slides.
+        // DocumentAtom gives the size of the notes page after that of the slide.
+        let notes_size = atom.and_then(|atom| Some([read_i32(atom.3, 8)?, read_i32(atom.3, 12)?]));
+        let notes_size = notes_size.filter(|size| size.iter().all(|side| *side > 0));
         for &pid in &live_notes {
             if let Some((off, (0xF, NOTES, nbody, _))) = part(pid)
                 && live_offsets.insert(off)
@@ -1579,11 +1588,12 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                     nbody,
                     off + 8,
                     WalkCtx {
+                        notes: true,
                         hidden: Some(SLIDE_HIDES),
                         slide: None,
                         drawing: true,
                         allow_shown: false,
-                        page: None,
+                        page: notes_size.map(|size| Page::new(nbody, size)),
                     },
                 );
             }
@@ -1604,6 +1614,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                     rbody,
                     at + 8,
                     WalkCtx {
+                        notes: false,
                         hidden: Some(SLIDE_HIDES),
                         slide: None,
                         drawing: false,
@@ -1629,6 +1640,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
         stream,
         0,
         WalkCtx {
+            notes: false,
             hidden: None,
             slide: None,
             drawing: false,
