@@ -15,6 +15,8 @@ own and is never charged. A neutral kind, text shown only on request or whose vi
 neither rewarded nor charged. An exempt kind names words of the main kinds that are neutral as well (rules 17 and 18 of
 CONDITIONS-040.md), and a kind of halves the words of the main kinds that a reader may join (rule 19); `score --as-032`
 counts without both, as 0.3.2 was counted. Text that nobody sees is in no kind, so a reader that writes it is charged.
+In every format but HTML a neutral kind `inside` can hold what stands in the file but not on its pages: the words of
+files inside it, names of pictures, addresses of links, bookmarks, labels (rule 24; words/aside.py adds the kind).
 
 - DOCX: main `body` (the paragraphs without hidden text, without text moved away or deleted under tracked changes and
   without the legacy copy of a drawing; a line break or tab parts words, a non-breaking hyphen is a hyphen, white text

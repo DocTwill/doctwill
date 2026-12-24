@@ -1961,3 +1961,16 @@ def test_the_record_of_a_score_names_the_files_with_rows_and_a_file_with_an_empt
     jobs = [("a.pdf", "pdf"), ("b.pdf", "pdf"), ("c.docx", "docx")]
     parts = [[{"file": "a.pdf"}], [], [{"file": "c.docx"}, {"file": "c.docx"}]]
     assert seen.scored(jobs, parts) == ["a.pdf", "c.docx"]
+
+
+def test_what_stands_beside_the_page_counts_neither_way():
+    """Rule 24: words of files inside a deck, of links and labels are neutral as often as the file has them, whoever
+    writes them; not by the first rule and not by the rules of 0.3.2."""
+    deck = {"slides": ["sales", "rose"], "inside": ["budget", "budget"]}
+    text = ["sales", "rose", "budget", "budget", "budget"]
+    row = seen.measure(deck, "pptx", text)
+    assert (row["reported"], row["excused"], row["shown_matched"], row["recall"]) == (3, 2, 2, 1.0)
+    for options in ({"old": True}, {"as_032": True}):
+        row = seen.measure(deck, "pptx", text, **options)
+        assert (row["reported"], row["excused"]) == (5, 0)
+    assert all(seen.KINDS[f]["inside"] == seen.NEUTRAL for f in ("docx", "pptx", "xlsx", "xlsm", "pdf"))
