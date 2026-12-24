@@ -107,9 +107,10 @@ class Chunks(list):
     """The chunks of one document. With ``extract_images=True``, ``images`` holds its pictures, each once, as
     ``images`` of ``ingest()`` gives them. A chunk names those that stand in it in ``packet["images"]``."""
 
-    def __init__(self, chunks=(), images=()):
+    def __init__(self, chunks=(), images=(), links=()):
         super().__init__(chunks)
         self.images: list[dict[str, Any]] = list(images)
+        self.links: list[dict[str, Any]] = list(links)
 
 
 class Chunk(TypedDict):
@@ -138,6 +139,7 @@ class Converted:
     Output is a string or a list of chunks on success. For failed, unsupported
     and over-limit inputs the output is None and warnings explain the problem.
     With extract_images=True the list of chunks has the pictures in `images`.
+    Workbook link destinations, when present, are in `links`.
     """
 
     path: str
@@ -593,8 +595,8 @@ def _read(
             )
             raise kind("; ".join(result.warnings) or f"{name} could not be read")
         chunks = [_chunk(packet, name, layers) for packet in result.chunks]
-        if extract_images:
-            chunks = Chunks(chunks, result.images)
+        if extract_images or result.metadata.get("links"):
+            chunks = Chunks(chunks, result.images, result.metadata.get("links", ()))
         notes = ([notice] if notice else []) + result.warnings
         return result.status, chunks, _notes(notes, hint), result.format
     if parsed is None:

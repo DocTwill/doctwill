@@ -240,6 +240,21 @@ def _cells_in(cells, rows, columns, most):
     return found
 
 
+def _selected_cells(cells, rows, columns, most, slices):
+    if not slices or len(slices) == 1:
+        return _cells_in(cells, rows, columns, most)
+    selected = {}
+    for span, group in slices:
+        part = _cells_in(cells, span, group, most)
+        if part is None:
+            return None
+        for cell in part:
+            selected[_place(cell)] = cell
+            if len(selected) > most:
+                return None
+    return [selected[k] for k in sorted(selected)]
+
+
 def _without_cells(packet):
     """The same without the cells of the tables whose rows the text shows. They only use the room that is left."""
     found = tables_of(packet)
@@ -632,7 +647,11 @@ class AgentDocument:
             # Of several small tables, each is told by its own lines.
             data = [
                 self._table_data(
-                    table, *ends, text[slice(*chunk.places[table.id])] if chunk.more else chunk.text, most
+                    table,
+                    *ends,
+                    text[slice(*chunk.places[table.id])] if chunk.more else chunk.text,
+                    most,
+                    (chunk._slices or {}).get(table.id),
                 )
                 for table, *ends in shown
             ]
@@ -658,7 +677,7 @@ class AgentDocument:
                 item["limitations"].append("unparsed record")
         return item
 
-    def _table_data(self, b, rows, columns, text, most):
+    def _table_data(self, b, rows, columns, text, most, slices):
         """What the packet of a table tells about it: its number and size, the rows that name its columns, the rows
         that the text shows and their cells."""
         data = {
@@ -688,7 +707,9 @@ class AgentDocument:
                 # passages, one can show less than that.
                 shown = len(text) // 2
                 cells = self._table_cells(index) or []
-                cells = _cells_in(cells, rows, columns, shown if most is None else min(shown, most))
+                cells = _selected_cells(
+                    cells, rows, columns, shown if most is None else min(shown, most), slices
+                )
                 if cells is not None:
                     data["cells"] = cells
         elif coords := {(int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", text)}:
@@ -854,6 +875,7 @@ class AgentDocument:
         index_titles=False,
         pack_neighbors=False,
         _kinds=None,
+        _sheet_columns=None,
     ):
         """Yield evidence packets within a compact JSON budget.
 
@@ -937,6 +959,13 @@ class AgentDocument:
                         ready, text_budget, titled=titled, tall=tall, headings=self.graph._headings
                     )
                     ready._left = rest
+                    if _sheet_columns is not None and chunk._slices:
+                        # Keep the column slices until the finished packet can take links.
+                        # Even a table that dropped its optional cells still cites its rows.
+                        for block, source in zip(chunk.block_ids, chunk.sources, strict=True):
+                            index = source.get("table_index")
+                            if index is not None and (spans := chunk._slices.get(block)):
+                                _sheet_columns[ready["id"], f"table:{index + 1}"] = spans
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):

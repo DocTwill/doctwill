@@ -406,6 +406,7 @@ type TablePassage = (
     Option<(usize, usize)>,
     Option<Vec<(usize, usize)>>,
     Option<usize>,
+    Option<Vec<(usize, usize)>>,
 );
 
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
@@ -738,8 +739,10 @@ impl PyDocument {
             _ => None,
         };
         let passage = |piece: doctwill::Piece| {
-            let (own, above): (Vec<_>, Vec<_>) =
-                piece.blocks.iter().partition(|block| own.contains(block));
+            let (mut own, above): (Vec<usize>, Vec<_>) = piece
+                .blocks
+                .into_iter()
+                .partition(|block| own.contains(block));
             let ends = (own.iter().min().copied()).zip(own.iter().max().copied());
             let number = |block: usize| (block - start + 1).saturating_sub(extra).max(1);
             let rows = ends.map(|(first, last)| (number(first), number(last)));
@@ -748,7 +751,20 @@ impl PyDocument {
                 let ends = ranges.into_iter().map(|range| (range.start + 1, range.end));
                 ends.collect()
             });
-            (piece.text, above, rows, source, columns, piece.above)
+            // A column group skips rows without values in that group.
+            // Its first and last row alone would include unrelated labels.
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            if columns.is_some() && rows.is_some_and(|(a, b)| b - a + 1 > own.len()) {
+                own.sort_unstable();
+                for at in own.into_iter().map(number) {
+                    match runs.last_mut() {
+                        Some((_, end)) if at <= *end + 1 => *end = at,
+                        _ => runs.push((at, at)),
+                    }
+                }
+            }
+            let runs = (runs.len() > 1).then_some(runs);
+            (piece.text, above, rows, source, columns, piece.above, runs)
         };
         Ok(pieces.into_iter().map(passage).collect())
     }

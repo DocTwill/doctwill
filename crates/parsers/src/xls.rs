@@ -219,7 +219,7 @@ fn table(
     let mut spans = bands::apart(out, name, merges(sheet));
     let moved = uncover(&mut spans, shown);
     let mut links = Links::default();
-    for link in shown.links.iter().filter(|_| !out.plain_cells) {
+    for link in &shown.links {
         let [top, bottom, left, right] = link.area;
         let area = Dimensions {
             start: (top, left),
@@ -305,7 +305,7 @@ fn table(
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
     budget.remaining = (bands.iter()).fold(budget.remaining, |n, b| n.saturating_sub(b.area()));
-    let ((unseen, held), end) = room::sheet(out, end, |out, end| {
+    let ((unseen, held), end) = room::sheet(out, end, &mut budget.links, |out, end, catalog| {
         if let Some(end) = end {
             bands::cut(&mut bands, end.row);
         }
@@ -318,7 +318,7 @@ fn table(
                 unseen.under(first);
             }
         }
-        let written = (looks, sheet, &links);
+        let written = (looks, sheet, &links, catalog);
         self::written(out, written, name, shown, &bands, unseen, behind)
     })?;
     if let Some(end) = end {
@@ -336,7 +336,7 @@ fn table(
 #[allow(clippy::too_many_arguments)]
 fn written(
     out: &mut Builder,
-    (looks, sheet, links): (&Looks, &Sheet, &Links),
+    (looks, sheet, links, catalog): (&Looks, &Sheet, &Links, &mut crate::sheet_links::Catalog),
     name: &str,
     shown: &Shown,
     bands: &[Band],
@@ -351,6 +351,7 @@ fn written(
         for &r in &band.rows {
             let mut room = out.limits.max_output_bytes;
             let mut values = Vec::new();
+            let first = catalog.len();
             let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
             for (c, value) in row.iter().enumerate() {
                 if !filled(value) || shown.column(c as u32) {
@@ -361,7 +362,12 @@ fn written(
                 let Some((text, stored)) = looks.text(&mut unseen, sheet, at, value, cells) else {
                     continue;
                 };
-                let text = links.on((r, c as u32), text);
+                links.record(catalog, name, (r, c as u32), &text);
+                let text = if out.plain_cells {
+                    text
+                } else {
+                    links.on((r, c as u32), text)
+                };
                 let Some(rest) = room.checked_sub(text.len()) else {
                     return Ok(Err(gauge.full(r)));
                 };
@@ -371,6 +377,7 @@ fn written(
             if let Some(end) = writer.fits(out, &mut values, &mut gauge, r, behind)? {
                 return Ok(Err(end));
             }
+            writer.locate(out, catalog.since(first));
         }
         if let Some(end) = writer.ends(out, &mut names, &gauge)? {
             return Ok(Err(end));
@@ -595,6 +602,7 @@ impl<'a> Sheets<'a> {
             room::missing(out, "note", &format!("sheet {name}"), count, limit);
         }
         std::mem::take(&mut self.budget.lost).report(out);
+        self.budget.links.finish(out);
     }
 
     /// Writes the tables of a sheet in place of the one that office_oxide made.

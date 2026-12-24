@@ -7,7 +7,10 @@ use super::{
     json_size, o200k,
     o200k_tables::{LETTER, LOWER, NUMBER, SPACE, UPPER},
 };
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{
+    prelude::*,
+    types::{PyDict, PyList, PyString},
+};
 use std::hash::BuildHasher;
 
 // Bound stored text independently of the input. A miss is always measured,
@@ -169,6 +172,54 @@ impl Counter {
 
     fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> PyResult<bool> {
         crate::stream::text(py, text, || self.within(text, limit))
+    }
+
+    /// Upper bound on the tokens added by replacing the empty array in
+    /// a worksheet packet with its plain cells. Other shapes go through
+    /// the ordinary JSON counter. The two ends of this array touch only
+    /// the punctuation after "cells" and before "context_nodes".
+    #[staticmethod]
+    fn cell_bound(cells: &Bound<'_, PyList>) -> Option<usize> {
+        // Count the entire punctuation runs at the two edges in bytes:
+        // at most 5 before the first key and 6 before the next packet key.
+        let mut total = 11usize;
+        for item in cells {
+            let row = item.cast_exact::<PyDict>().ok()?;
+            if row.is_empty() {
+                return None;
+            }
+            for (key, value) in row {
+                let key = key.cast_exact::<PyString>().ok()?.to_str().ok()?;
+                if !matches!(key, "cell" | "value" | "field") {
+                    return None;
+                }
+                let value = value.cast_exact::<PyString>().ok()?.to_str().ok()?;
+                let bytes = value.as_bytes();
+                if !bytes.first()?.is_ascii_alphanumeric()
+                    || !bytes.last()?.is_ascii_alphanumeric()
+                    || bytes.iter().any(|&b| b < 32 || matches!(b, b'"' | b'\\'))
+                {
+                    return None;
+                }
+                // With a letter or digit at each end of the string the
+                // punctuation stays separate. A key, its colon and the
+                // separator between fields (or cells) cost one token each.
+                let digits = bytes
+                    .iter()
+                    .rev()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let cost = if digits > 1
+                    && (digits == bytes.len() || bytes[bytes.len() - digits - 1].is_ascii())
+                {
+                    bytes.len() - digits + digits.div_ceil(3)
+                } else {
+                    bytes.len()
+                };
+                total = total.checked_add(3 + cost)?;
+            }
+        }
+        Some(total)
     }
 
     /// Whether the JSON of a packet fits. Nothing where only the Python encoder can write it.

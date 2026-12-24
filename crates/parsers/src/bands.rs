@@ -2754,6 +2754,24 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// A passage of an older workbook cites the table, not the cell address on the
+    /// sheet. Resolve the cells of the row just written while both are known.
+    pub fn locate(&self, out: &Builder, links: &mut [(u32, serde_json::Value)]) {
+        if links.is_empty() {
+            return;
+        }
+        for &i in &self.open {
+            let region = &self.regions[i];
+            let first = links.partition_point(|&(c, _)| c < region.left);
+            let end = links.partition_point(|&(c, _)| c <= region.right);
+            for (column, link) in &mut links[first..end] {
+                link["table_index"] = (out.doc.tables.len() + i).into();
+                link["row"] = (self.at - region.rows.start).into();
+                link["column"] = (region.index(*column) + 1).into();
+            }
+        }
+    }
+
     /// Writes the next row. Returns where the sheet has to end if it does not fit.
     pub fn fits(
         &mut self,

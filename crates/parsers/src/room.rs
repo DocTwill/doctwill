@@ -4,6 +4,7 @@
 //! first row that is missing. What stands behind a sheet that does not fit gets a part of the room
 //! too: a small sheet behind a large one often says what that is about. A file that fits is never
 //! cut.
+use crate::sheet_links::Catalog;
 use doctwill_core::{Builder, Error, Limits, Result};
 use std::io::Cursor;
 use zip::ZipArchive;
@@ -157,12 +158,18 @@ pub(super) fn whole(
 pub(super) fn sheet<T>(
     out: &mut Builder,
     mut end: Option<End>,
-    mut write: impl FnMut(&mut Builder, &mut Option<End>) -> Result<std::result::Result<T, End>>,
+    links: &mut Catalog,
+    mut write: impl FnMut(
+        &mut Builder,
+        &mut Option<End>,
+        &mut Catalog,
+    ) -> Result<std::result::Result<T, End>>,
 ) -> Result<(T, Option<End>)> {
     let begin = out.place();
+    let rewind = links.checkpoint();
     let mut tries = 0;
     loop {
-        let over = match write(out, &mut end)? {
+        let over = match write(out, &mut end, links)? {
             Ok(done) => return Ok((done, end)),
             Err(over) => over,
         };
@@ -171,6 +178,7 @@ pub(super) fn sheet<T>(
         let row = if tries < 4 { over.row } else { 0 };
         end = Some(End { row, ..over });
         out.back(begin);
+        rewind(links);
     }
 }
 
@@ -183,6 +191,7 @@ pub(super) struct Budget {
     /// How many of them may go to empty rows and columns that join two tables.
     pub spare: usize,
     pub merged: Merged,
+    pub links: Catalog,
     pub lost: Lost,
 }
 
@@ -193,6 +202,7 @@ impl Budget {
             remaining: limits.max_cells,
             spare: limits.max_cells / 8,
             merged: Merged::new(limits),
+            links: Catalog::new(limits),
             lost: Lost::default(),
         }
     }

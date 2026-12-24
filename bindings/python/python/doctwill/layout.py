@@ -59,6 +59,9 @@ class LayoutChunk:
     rows: tuple[int, int] | None = field(default=None, kw_only=True)
     # The columns that it shows of these rows, as first and last ones, where these are not all of them.
     columns: list[tuple[int, int]] | None = field(default=None, kw_only=True)
+    # The row runs of each column group. Joining fragments must not turn
+    # their union into a rectangle containing cells from other passages.
+    _slices: dict[str, list[tuple]] | None = field(default=None, kw_only=True, repr=False)
     # Where each block stands in the text, [start, end), in a passage of a small table with the text beside it.
     places: dict[str, tuple[int, int]] | None = field(default=None, kw_only=True)
     # So many lines at its start are titles and labels, in a part of a row that is too long for one passage.
@@ -775,13 +778,14 @@ class DocumentGraph:
         counter, unit = getattr(measure, "_counter", None), getattr(measure, "_unit", 0)
         parts = native._table_passages(index, max_size, lead, count, counter, unit=unit, **beside)
         chunks = []
-        for text, above, rows, places, columns, lines in parts:
+        for text, above, rows, places, columns, lines, runs in parts:
             refs = [lookup[ids[i]] for i in above if i in ids]
             source = {**b.source, **(dict(zip(("row", "last_row"), places, strict=True)) if places else {})}
             keys, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
-            chunks.append(
-                LayoutChunk(text, keys, sources, b.parent, 0, rows=rows, columns=columns, _above=lines)
-            )
+            chunk = LayoutChunk(text, keys, sources, b.parent, 0, rows=rows, columns=columns, _above=lines)
+            if columns is not None and rows:
+                chunk._slices = {b.id: [(span, columns) for span in runs or [rows]]}
+            chunks.append(chunk)
         return chunks
 
 

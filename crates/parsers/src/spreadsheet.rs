@@ -7,7 +7,7 @@ use super::{
     office::sheet_title,
     room::{self, End, Gauge, Lost, Merged},
     services::Session,
-    sheet_links::Links,
+    sheet_links::{Catalog, Links},
     unseen::{Unseen, secret},
     usual_cells::{Next, Sheets},
     visibility::{Hidden, WorksheetIndex, worksheets},
@@ -456,6 +456,7 @@ fn read(
     let mut merged = Merged::new(&out.limits);
     let mut lost = Lost::default();
     let mut row_links = Vec::new();
+    let mut catalog = Catalog::new(&out.limits);
     let mut total = 0usize;
     let mut formulas = Vec::new();
     let mut listed = true;
@@ -540,12 +541,7 @@ fn read(
         let cells = usual.cells(&mut book, name, hidden)?;
         let look = || self::sides(cells.styles());
         hidden.frames.look(|| sides.get_or_init(look).clone());
-        // The passages of a workbook have the words of a link alone.
-        let linked = session.book.is_none() && !out.plain_cells;
-        let mut places = match linked {
-            true => Links::read(&hidden.rest, &hidden.relations),
-            false => Links::default(),
-        };
+        let mut places = Links::read(&hidden.rest, &hidden.relations);
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
@@ -596,7 +592,7 @@ fn read(
                 if let Some(f) = formula.as_ref() {
                     if !shows {
                         empty_text.insert((r, c));
-                    } else if linked {
+                    } else {
                         places.formula((r, c), f);
                     }
                     if let Some(book) = &mut session.book {
@@ -723,7 +719,7 @@ fn read(
             below,
             bands,
         };
-        let ((unseen, held), end) = room::sheet(out, end, |out, end| {
+        let ((unseen, held), end) = room::sheet(out, end, &mut catalog, |out, end, catalog| {
             if let Some(end) = end {
                 found.cut(end.row);
             }
@@ -735,7 +731,7 @@ fn read(
                 *end = Some(full);
             }
             let looks = (&styles, &opts);
-            let written = found.write(out, session, &mut book, &usual, looks, &behind)?;
+            let written = found.write(out, session, &mut book, &usual, looks, catalog, &behind)?;
             if let (Err(_), Some(book)) = (&written, &mut session.book) {
                 book.again();
             }
@@ -881,6 +877,7 @@ fn read(
         ));
     }
     lost.report(out);
+    catalog.finish(out);
     if !worksheet_merges.is_empty() {
         out.field("worksheet_merges", Value::Object(worksheet_merges));
     }
@@ -942,6 +939,7 @@ impl Found<'_> {
     /// Writes the tables. Returns what they keep to themselves and how many cells they hold or,
     /// where a limit is reached, the row that the sheet has to end with. What is written is of no
     /// use then. All sheets share the `styles` of the workbook, which the first one reads.
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
         out: &mut Builder,
@@ -949,6 +947,7 @@ impl Found<'_> {
         book: &mut Book<'_>,
         usual: &Sheets<'_>,
         (styles, opts): (&OnceCell<Vec<Style>>, &FormatOptions),
+        catalog: &mut Catalog,
         behind: &dyn Fn() -> usize,
     ) -> Result<std::result::Result<(Unseen, usize), End>> {
         let cells = usual.cells(book, self.name, self.hidden)?;
@@ -958,7 +957,8 @@ impl Found<'_> {
         let styles = styles.get_or_init(|| self::styles(cells.styles()));
         let mut unseen = Unseen::new(self.spans.clone(), secret(self.hidden, cells.styles()));
         self.below.iter().for_each(|&first| unseen.under(first));
-        cells.styled(|cells| self.tables(out, session, cells, styles, unseen, opts, behind))
+        cells
+            .styled(|cells| self.tables(out, session, cells, styles, unseen, opts, catalog, behind))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -970,6 +970,7 @@ impl Found<'_> {
         styles: &[Style],
         mut unseen: Unseen,
         opts: &FormatOptions,
+        catalog: &mut Catalog,
         behind: &dyn Fn() -> usize,
     ) -> Result<std::result::Result<(Unseen, usize), End>> {
         let (name, hidden) = (self.name, self.hidden);
@@ -1029,6 +1030,9 @@ impl Found<'_> {
                             if let Some(formula) = formula.filter(|_| unseen.tells((r, c))) {
                                 text += formula;
                             }
+                            if !self.links.is_empty() && unseen.tells((r, c)) {
+                                self.links.record(catalog, name, (r, c), &text);
+                            }
                             match &mut session.book {
                                 Some(book) => {
                                     match unseen.words.get(&(r, c)) {
@@ -1050,7 +1054,11 @@ impl Found<'_> {
                                     let stored = stored.and_then(|value| {
                                         display::stored(value, look, opts, &text)
                                     });
-                                    let text = self.links.on((r, c), text);
+                                    let text = if out.plain_cells {
+                                        text
+                                    } else {
+                                        self.links.on((r, c), text)
+                                    };
                                     let Some(rest) = room.checked_sub(text.len()) else {
                                         return Ok(Err(gauge.full(r)));
                                     };
