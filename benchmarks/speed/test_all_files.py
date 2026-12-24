@@ -158,6 +158,17 @@ def test_the_release_before_stands_beside_the_new_one_and_goes_first_in_every_se
             assert sum(after) == 0  # in the next full turn it is the other way round
 
 
+def test_the_second_run_keeps_the_order_and_turns_the_two_outputs_of_tika():
+    three = ("doctwill", "doctwill-ingest", "tika")
+    for fmt, ways in evaluate.WAYS.items():
+        orders = [cut.second_order(fmt, i) for i in range(2 * len(ways))]
+        for i, o in enumerate(orders):
+            assert sorted(o) == ["doctwill", "doctwill-ingest", "tika", "tika-text"]
+            assert [w for w in o if w in three] == [w for w in cut.order(fmt, i) if w in three]
+        after = [o.index("tika-text") - o.index("tika") for o in orders]
+        assert set(after) == {1, -1} and sum(after) == 0
+
+
 def test_the_longest_blocks_of_the_run_before_go_out_first(tmp_path):
     lines = ["block,began,ended", "b-pdf-001,2026-12-22T23:59:00Z,2026-12-23T01:00:30Z"]
     (tmp_path / "blocks.csv").write_text(
