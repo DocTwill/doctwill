@@ -12,7 +12,7 @@ const { markdown, passages, warnings } = await read(bytes, "plant.xlsm");
 console.log(passages[0].cite, passages[0].text);
 ```
 
-`read()` opens `doctwill.wasm`, which lies beside the script, once: 34 MB, 7.9 with brotli. `open(source)` opens it from
+`read()` opens `doctwill.wasm`, which lies beside the script, once: 29 MB, 7.7 with brotli. `open(source)` opens it from
 elsewhere, and gives a reader with the same `read()`.
 
 A read keeps its thread busy until it ends. In a page, read in a worker, which can be stopped:

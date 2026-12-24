@@ -27,7 +27,8 @@ export RUSTFLAGS="-Cpanic=unwind -Zlocation-detail=none -Clink-arg=-zstack-size=
 cd "$here/../.."
 # The folders of this machine do not belong into the file.
 RUSTFLAGS+=" --remap-path-prefix=$PWD=doctwill --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)=rust"
-cargo build --locked --profile web -p doctwill-web --lib --target wasm32-wasip1 \
+# Named alone, because Cargo leaves the optimisation over all crates out, without a word, where a library is an rlib as well.
+cargo rustc --locked --profile web -p doctwill-web --lib --crate-type cdylib --target wasm32-wasip1 \
   -Zbuild-std=std,panic_unwind -Zbuild-std-features=optimize_for_size
 built=${CARGO_TARGET_DIR:-target}/wasm32-wasip1/web/doctwill_web.wasm
 for path in "$PWD/" "${CARGO_HOME:-$HOME/.cargo}/"; do
