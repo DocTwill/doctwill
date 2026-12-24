@@ -102,11 +102,11 @@ export class Reader {
     // Each file has a module of its own: its memory is free again afterwards, and a fault ends with it.
     const said = [];
     const system = {};
-    const instance = await WebAssembly.instantiate(this.module, surroundings(this.module, system, said));
-    const door = (system.exports = instance.exports);
     const settings = { ...options };
     for (const output of ["markdown", "passages", "json"]) settings[output] = outputs.includes(output);
     try {
+      const instance = await WebAssembly.instantiate(this.module, surroundings(this.module, system, said));
+      const door = (system.exports = instance.exports);
       door._initialize?.();
       const encoder = new TextEncoder();
       const given = [encoder.encode(name), new Uint8Array(bytes.buffer ?? bytes, bytes.byteOffset ?? 0, bytes.byteLength), encoder.encode(JSON.stringify(settings))];
@@ -138,7 +138,10 @@ const MEMORY = "This file needs more memory than a browser gives to one page.";
 /** Says in words why the module stopped. */
 function named(error, said) {
   if (error instanceof DocTwillError) return error;
-  if (/memory allocation of \d+ bytes failed/.test(said)) return new DocTwillError(MEMORY, "memory");
+  // Rust says so before it stops. A browser says it where even an empty module or a long text finds no room.
+  if (/memory allocation of \d+ bytes failed/.test(said) || /memory|allocation|string length/i.test(error?.message)) {
+    return new DocTwillError(MEMORY, "memory");
+  }
   // V8 and Safari raise a RangeError, Firefox an InternalError.
   if (error instanceof RangeError || error?.name === "InternalError" || /call stack|recursion/i.test(error?.message)) {
     return new DocTwillError("The parts of this file are nested deeper than a browser can follow.", "depth");

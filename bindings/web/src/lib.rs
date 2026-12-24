@@ -95,6 +95,9 @@ pub fn read(name: &str, data: Vec<u8>, settings: &Settings) -> Result<Answer> {
     if data.len() > limits.max_input_bytes {
         return Err(Error::Limit("max_input_bytes", limits.max_input_bytes));
     }
+    if settings.passages && settings.max_chars == 0 {
+        return Err(Error::Option("maxChars must be positive".into()));
+    }
     // The passages of a workbook have a reader of their own, which explains formulas and macros.
     let own = settings.passages
         && doctwill::route(Path::new(name), &data).is_ok_and(|route| is_workbook(route.format));
@@ -257,6 +260,34 @@ mod tests {
             "{button}"
         );
         assert!(answer.markdown.contains("| P-100 | Shaft seal 40 mm |"));
+    }
+
+    #[test]
+    fn passages_of_any_size_come_to_an_end_and_keep_to_it() {
+        let file = include_bytes!("../tests/files/plant.xlsm");
+        for (name, data) in [
+            ("plant.xlsm", &file[..]),
+            ("a.md", b"# Pumps\n\nTwo of them.\n"),
+        ] {
+            for max_chars in [0, 1, 3, 10, 40, 200] {
+                let settings = Settings {
+                    max_chars,
+                    ..Settings::default()
+                };
+                let read = read(name, data.to_vec(), &settings);
+                if max_chars == 0 {
+                    assert!(matches!(read, Err(Error::Option(_))));
+                    continue;
+                }
+                let passages: Vec<Value> = serde_json::from_str(&read.unwrap().passages).unwrap();
+                assert!(!passages.is_empty(), "{name} {max_chars}");
+                let long = |p: &Value| p["text"].as_str().unwrap().chars().count();
+                assert!(
+                    passages.iter().all(|p| long(p) <= max_chars),
+                    "{name} {max_chars}"
+                );
+            }
+        }
     }
 
     #[test]

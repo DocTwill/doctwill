@@ -91,9 +91,26 @@ test("a fault is told in words, and the next file is read all the same", async (
   assert.equal(broken.kind, "invalid");
   const large = await failed(files.get("parts.csv"), "parts.csv", { maxInputBytes: 8 });
   assert.deepEqual([large.kind, large.limit], ["limit", "max_input_bytes"]);
+  for (const name of ["parts.csv", "plant.xlsm"]) assert.equal((await failed(files.get(name), name, { maxChars: 0 })).kind, "option");
   const folder = await failed(new Uint8Array([0x50, 0x4b, 5, 6, ...new Array(18).fill(0)]), "empty.zip");
   assert.equal(folder.kind, "unsupported");
   assert.match((await reader.read(files.get("pump.txt"), "pump.txt")).markdown, /shaft seal/);
+});
+
+test("where there is no room, that is what is said", async () => {
+  const real = WebAssembly.instantiate;
+  const without = async (message, kind) => {
+    WebAssembly.instantiate = async () => {
+      throw new RangeError(message);
+    };
+    try {
+      await assert.rejects(reader.read(files.get("pump.txt"), "pump.txt"), { name: "DocTwillError", kind });
+    } finally {
+      WebAssembly.instantiate = real;
+    }
+  };
+  await without("WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance", "memory");
+  await without("Maximum call stack size exceeded", "depth");
 });
 
 test("of a list the first source that comes is taken, packed or not", async () => {
