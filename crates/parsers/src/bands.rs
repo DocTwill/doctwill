@@ -2368,10 +2368,11 @@ pub(crate) struct Names {
 }
 
 struct Named {
-    /// Which table has the header, how many columns it names, and whether this one is its first.
+    /// Which table has the header, how many columns it names, and which ones are its edges.
     table: usize,
     width: usize,
     first: bool,
+    last: bool,
     name: String,
     /// What stands below the name.
     kinds: u8,
@@ -2470,6 +2471,7 @@ impl Names {
                     table,
                     width,
                     first: Some(column) == left,
+                    last: Some(column) == right,
                     name: name.to_owned(),
                     kinds,
                 };
@@ -2481,12 +2483,14 @@ impl Names {
 
     /// The table whose header names the columns of one without, and the names. `rows` are the first and
     /// the last one of that table, `columns` says what each column holds, and `text` whether it begins
-    /// with a text.
+    /// with a text. Where the passage reader skips blank columns, two complete data rows
+    /// must confirm that the remaining columns recur together.
     pub fn over(
         &mut self,
         rows: [u32; 2],
         columns: &[(u32, u8)],
         text: impl Fn(u32) -> bool,
+        repeats: impl FnOnce() -> bool,
     ) -> Option<(usize, Vec<String>)> {
         self.seen += columns.len();
         let values = || columns.iter().filter(|(_, kinds)| kinds & VALUES != 0);
@@ -2536,10 +2540,20 @@ impl Names {
         }
         // One column of values fits below many headers, so the rows must be as wide as that table.
         let (table, width) = header?;
-        let same =
-            columns.len() == width && columns.iter().all(|(column, _)| known(column).is_some());
-        if values().nth(1).is_none() && !same {
-            return None;
+        if values().nth(1).is_none() {
+            // Passages skip entirely blank columns. A gap in the middle leaves the same
+            // physical span when both edges match a header that named every column.
+            let (left, right) = (columns.first()?.0, columns.last()?.0);
+            let spans = columns.len() < width
+                && (right - left) as usize + 1 == width
+                && known(&left).is_some_and(|name| name.first)
+                && known(&right).is_some_and(|name| name.last)
+                && repeats();
+            if !(columns.len() == width || spans)
+                || columns.iter().any(|(column, _)| known(column).is_none())
+            {
+                return None;
+            }
         }
         let name = |(column, _): &(u32, u8)| known(column).map_or("", |named| &named.name);
         let size: usize = columns.iter().map(|column| name(column).len()).sum();
@@ -2596,7 +2610,15 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
     let band = region.own.as_deref().unwrap_or(band);
     let at = out.doc.tables.len() - 1;
     let table = &out.doc.tables[at];
-    let kinds = |c| band.columns.get(&c).map_or(0, |column| column.kinds);
+    // Column kinds describe cells below the head. A title on its own has none, so keep its
+    // actual kind when deciding whether a line of names can reach past it.
+    let kinds = |c| {
+        if band.head.is_none() && band.lone == TEXT {
+            TEXT
+        } else {
+            band.columns.get(&c).map_or(0, |column| column.kinds)
+        }
+    };
     let columns: Vec<_> = region.columns().map(|c| (c, kinds(c))).collect();
     let own = columns.iter().zip(&table.headers);
     let own = own.map(|(&(c, kinds), name)| (c, kinds, &**name));
@@ -2605,7 +2627,7 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
         return;
     }
     let text = |c| (band.head.as_ref()).is_some_and(|head| head.kind(c) & TEXT != 0);
-    if let Some((from, found)) = names.over([first, last], &columns, text) {
+    if let Some((from, found)) = names.over([first, last], &columns, text, || false) {
         let Some(mut table) = out.doc.tables.pop() else {
             return;
         };
@@ -2621,8 +2643,10 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
         let own = own.map(|(&(c, _), name)| (c, &**name));
         let own = own.filter(|(_, name)| !name.trim().is_empty());
         if own.clone().all(|(_, name)| !name.trim_end().ends_with(':')) && own.clone().count() > 1 {
-            let text = columns.iter().any(|(_, kinds)| kinds & TEXT != 0);
-            names.alone(at, last, text, own);
+            let words = columns
+                .iter()
+                .any(|(c, kinds)| kinds & TEXT != 0 || text(*c));
+            names.alone(at, last, words, own);
         }
     }
 }
@@ -3091,7 +3115,7 @@ mod tests {
             let mut names = Names::default();
             let header = columns.iter().map(|&(column, kinds)| (column, kinds, name));
             assert!(names.add(0, header));
-            let mut parts = (0..most).map(|_| names.over([1, 2], &columns, |_| false));
+            let mut parts = (0..most).map(|_| names.over([1, 2], &columns, |_| false, || false));
             parts.by_ref().take_while(Option::is_some).count()
         };
         assert_eq!(repeats("Net weight of the goods", 10_000), 10_000);
@@ -3105,9 +3129,13 @@ mod tests {
             let line = [(0, "Group"), (1, "Theft"), (2, "Fraud")];
             names.alone(4, 2, text, line.into_iter());
             // A title between the two changes nothing.
-            assert!(names.over([4, 4], &[(0, TEXT)], |_| false).is_none());
+            assert!(
+                names
+                    .over([4, 4], &[(0, TEXT)], |_| false, || false)
+                    .is_none()
+            );
             names
-                .over(rows, columns, |_| false)
+                .over(rows, columns, |_| false, || false)
                 .map(|(table, names)| (table, names.join(" ")))
         };
         let named = Some((4, "Group Theft Fraud".to_owned()));

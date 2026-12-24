@@ -1007,3 +1007,28 @@ def test_a_search_excerpt_starting_inside_a_group_keeps_the_whole_heading(tmp_pa
     units = [u for c in item.chunks if c["kind"] == "row" for u in c.units if "Reading " in u["excerpt"]]
     assert len(units) > 10
     assert all(GROUP in u["excerpt"] for u in units)
+
+
+def test_a_separate_multilevel_header_supplies_all_names_below_the_section_title(tmp_path):
+    rows = [
+        ["Site", "Volume", None, "Cost", None],
+        [None, "Plan", "Actual", "Plan", "Actual"],
+        [],
+        ["Northern region"],
+        [],
+        ["South", 55, 67, 70, 80],
+        ["East", 53, 74, 40, 66],
+    ]
+    path = book(tmp_path / "plans.xlsx", rows, ["A1:A2", "B1:C1", "D1:E1"], frozen=2)
+    first, _, last = doctwill.load(path).tables
+    assert last["header_table"] == 0 and last["headers"] == first["headers"]
+    (item,) = doctwill.ingest(path)
+    (data,) = [p for p in item.chunks if "South" in p["text"]]
+    assert (
+        "Site | Volume Plan | Volume Actual | Cost Plan | Cost Actual\nSouth | 55 | 67 | 70 | 80"
+        in data["text"]
+    )
+    (target,) = [e for e in data["evidence"] if e.get("table") == "A6:E7"]
+    assert target["header_rows"] == [1, 2]
+    fields = {cell["cell"]: cell.get("field") for cell in data["data"]["cells"]}
+    assert fields["C6"] == "Volume Actual" and fields["E6"] == "Cost Actual"

@@ -394,6 +394,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
         }
     }
     found.extend(waiting);
+    reader.continued_pairs(&mut found);
     pass_names(&mut found);
     reader.pass_title(&mut found);
     reader.pass_cards(&mut found);
@@ -417,6 +418,33 @@ fn pass_names(tables: &mut [Table<'_>]) {
             if names.add(at, own) {
                 continue;
             }
+            // A detached header with several tiers already has all its names. The
+            // last line alone loses the groups and the labels merged down beside them.
+            if table.header.len() > 1 && table.header.end == table.lines.len() {
+                let headers = table.headers();
+                let mut cells = headers.iter().flat_map(|line| line.cells);
+                let named = table
+                    .columns
+                    .iter()
+                    .copied()
+                    .zip(&table.names)
+                    .filter(|(_, name)| !name.is_empty());
+                if cells.clone().all(is_label)
+                    && named.clone().count() > 1
+                    && !named
+                        .clone()
+                        .any(|(_, name)| name.trim_end().ends_with([':', '：']))
+                {
+                    let text = cells.any(|cell| cell.kind == Kind::Text);
+                    names.alone(
+                        at,
+                        headers.last().unwrap().row,
+                        text,
+                        named.map(|(c, name)| (c, name.as_str())),
+                    );
+                    continue;
+                }
+            }
         }
         let head = table.lines[first..]
             .iter()
@@ -431,7 +459,23 @@ fn pass_names(tables: &mut [Table<'_>]) {
             kinds = table.kinds(body);
         }
         let rows = [0, table.lines.len() - 1].map(|line| table.lines[line].row);
-        let mut found = names.over(rows, &kinds, text);
+        let repeats = || {
+            // Do not replace a local header or read a form as a continuation just
+            // because its outer columns happen to line up with a wider table.
+            let complete = |line: &&Line<'_>| {
+                line.cells.len() == table.columns.len()
+                    && !header_like(line)
+                    && !table
+                        .sheet
+                        .plain(&line.cells[0])
+                        .trim_end()
+                        .ends_with([':', '：'])
+            };
+            table.header.is_empty()
+                && head.is_some_and(|line| !header_like(line))
+                && body.iter().take(SAMPLE).filter(complete).nth(1).is_some()
+        };
+        let mut found = names.over(rows, &kinds, text, repeats);
         if let Some(line) = table.only_names() {
             let shown = |cell: &Cell| {
                 let words = table.sheet.shown(cell).split_whitespace();
@@ -447,8 +491,8 @@ fn pass_names(tables: &mut [Table<'_>]) {
         if let Some((from, found)) = found {
             let from = &tables[from];
             let above = match from.only_names() {
-                Some(line) => vec![*line],
-                None => from.headers().to_vec(),
+                Some(line) if from.header.is_empty() => vec![*line],
+                _ => from.headers().to_vec(),
             };
             let table = &mut tables[at];
             (table.header, table.body) = (first..first, first);
@@ -461,6 +505,55 @@ fn pass_names(tables: &mut [Table<'_>]) {
 impl<'a> Reader<'a, '_> {
     fn look(&self, cell: &Cell) -> Look {
         self.book.look(cell)
+    }
+
+    /// Two plain columns can be a list of fields. A second group of the same kind without
+    /// its own names is evidence for a table: at least two rows on each side have a number
+    /// in the same column, and the sheet reader finds a line of names over them.
+    fn continued_pairs(&self, tables: &mut [Table<'a>]) {
+        for at in 1..tables.len() {
+            let (above, below) = tables.split_at_mut(at);
+            let (first, next) = (&mut above[at - 1], &below[0]);
+            if first.columns.len() != 2
+                || first.columns != next.columns
+                || !first.header.is_empty()
+                || !next.header.is_empty()
+                || first.lines.last().unwrap().row >= next.lines[0].row
+            {
+                continue;
+            }
+            let [head, rows @ ..] = &first.lines[first.body..] else {
+                continue;
+            };
+            let words = |cell: &Cell| {
+                let name = self.sheet.plain(cell).trim();
+                cell.kind == Kind::Text
+                    && name.contains(char::is_alphabetic)
+                    && !name.ends_with([':', '：'])
+            };
+            let numbers = |column: usize, rows: &[Line<'_>]| {
+                rows.len() >= 2
+                    && rows.iter().take(SAMPLE).all(|line| {
+                        line.cells.len() == 2
+                            && line.cells[column].kind == Kind::Number
+                            && words(&line.cells[1 - column])
+                    })
+            };
+            if head.cells.len() != 2
+                || !head.cells.iter().all(words)
+                || !(0..2).any(|i| numbers(i, rows) && numbers(i, &next.lines[next.body..]))
+            {
+                continue;
+            }
+            let (header, merges) = self.as_loaded(first, first.body);
+            let (_, names) = header.read(&merges, 0, None);
+            if names == [1] {
+                first.header = first.body..first.body + 1;
+                first.body += 1;
+                self.name_columns(first);
+                self.count_labels(first);
+            }
+        }
     }
 
     /// The title above the first table of a sheet is that of the sheet. It stands above the tables
