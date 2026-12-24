@@ -121,7 +121,8 @@ def main(argv=None):
         or (v != published[k]["value"] if isinstance(v, str) else abs(v - published[k]["value"]) > 1e-9)
     ]
     print(f"\n{len(made)} values compared, {len(wrong)} different")
-    print("\n".join(wrong[:20]))
+    for line in wrong[:20]:
+        print(line)
     return bool(wrong)
 
 
