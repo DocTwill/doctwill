@@ -39,6 +39,7 @@ struct Shared<'py> {
     // At most 512 KiB of keys in each pool, independent of file size.
     names: Strings<'py, 1024, 512>,
     values: Strings<'py, 4096, 128>,
+    cells: Option<(Bound<'py, PyDict>, Bound<'py, PyDict>)>,
 }
 
 /// The sheet tally caches short words. Longer words and whole units can
@@ -71,6 +72,13 @@ pub(super) fn packets<'py>(py: Python<'py>, book: &mut Workbook) -> PyResult<Bou
     );
     let schema = intern!(py, "doctwill.chunk.v1");
     let mut shared = Shared::default();
+    // The cost of preparing a shared layout is only worthwhile for larger tables.
+    if packets.iter().map(|p| p.cells.len()).sum::<usize>() >= 1024 {
+        shared.cells = py
+            .import("doctwill._cell_records")?
+            .call_method0("templates")?
+            .extract()?;
+    }
     for (n, packet) in packets.into_iter().enumerate() {
         let item = PyDict::new(py);
         let document = PyDict::new(py);
@@ -148,7 +156,11 @@ fn cells<'py>(
     let mut names: Vec<Option<Bound<'py, PyString>>> = vec![None; packet.names.len()];
     let list = PyList::empty(py);
     for (index, cell) in book.cells(packet).enumerate() {
-        let item = PyDict::new(py);
+        let item = match &shared.cells {
+            Some((plain, _)) if cell.shown.is_none() && cell.source.is_none() => plain.copy()?,
+            Some((_, detailed)) => detailed.copy()?,
+            None => PyDict::new(py),
+        };
         item.set_item(intern!(py, "cell"), cell.address)?;
         // A continued value belongs only to the last cell. The first
         // piece may have its title and column heading as evidence too.
