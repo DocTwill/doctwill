@@ -116,6 +116,8 @@ what an archive may unpack to.
 
 - The exact layout of difficult PDF pages, with a layout model: Docling.
 - Every word of a PDF with all page numbers and repeated headers: Apache Tika.
+- What stands in a document inside another one, such as a workbook in a slide deck: Apache Tika.
+- The bookmarks, the names of picture files and every address of a link, in the text itself: Apache Tika.
 - What a macro does when it runs: DocTwill reads the code and runs nothing.
 
 ## More
