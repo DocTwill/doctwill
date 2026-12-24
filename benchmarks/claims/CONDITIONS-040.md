@@ -541,6 +541,13 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       and rise; the results page gives the numbers before and after. In the index for the questions the names of 4.3.0
       are taken off as well. Those of Xberg and MarkItDown stay in theirs, because their questions are not asked again;
       the results page says so.
+    - **Three habits more.** *Entered at 12:24, before a score of 4.3.0 existed.* We looked for other things that a reader
+      writes by habit and that our count takes for words of the file. (1) The marks `<u>` and `<mark>`, also written as
+      `\<u\>`, are marks of HTML like those of rule 16 and count for no reader; Xberg, MarkItDown and PyMuPDF4LLM write
+      them. (2) The words in the brackets of a picture, `![Picture 4](…)`, count neither for nor against a reader,
+      whether the author wrote them as a description or the program took the name of the shape. (3) `NaN` and `Unnamed: 3`
+      in the tables of MarkItDown stay as they are: they are text that its user gets, and the results page says that they
+      hold its share down. Where a number changes, the results page gives it before and after.
     - **What we expect:** more right answers and far more kept merged cells for Tika than with 3.3.1, because tables come
       as tables. If the lead of `ingest()` in right answers falls within the error, no text claims it any more.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
