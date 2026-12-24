@@ -450,6 +450,13 @@ fn av1(mut data: &[u8], declared: (u32, u32), limits: &Limits) -> Result<()> {
     Ok(())
 }
 
+/// The size of the picture before it is turned or cut.
+#[cfg(target_family = "wasm")]
+pub(super) fn avif_size(bytes: &[u8], limits: &Limits) -> Result<(u32, u32)> {
+    let meta = metadata(bytes, limits)?;
+    size(&properties(&meta, meta.primary, limits)?)
+}
+
 pub(super) fn avif<'a>(
     bytes: &'a [u8],
     limits: &Limits,

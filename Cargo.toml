@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "bindings/python"]
+members = ["crates/*", "bindings/python", "bindings/web"]
 resolver = "2"
 
 [workspace.package]

@@ -10,6 +10,8 @@ mod jpeg_ls;
 mod legacy;
 mod light;
 mod modern;
+#[cfg(target_family = "wasm")]
+pub(crate) use modern::avif_size;
 mod opaque;
 mod patches;
 pub(crate) mod png;
@@ -362,14 +364,16 @@ fn uncovered(im: &mut DynamicImage) {
 /// ordinary Rust thread, or the 512 KiB of some systems. Who called us decides how much is there, so the
 /// work gets a thread with room.
 fn roomy<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
-    std::thread::scope(|scope| {
+    // A browser starts no thread. How much stack there is was set when the program was linked.
+    #[cfg(target_family = "wasm")]
+    let done = std::io::Result::Ok(quietly(work));
+    #[cfg(not(target_family = "wasm"))]
+    let done = std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(16 << 20);
         let thread = thread.spawn_scoped(scope, || quietly(work))?;
-        match thread.join() {
-            Ok(Ok(result)) => result,
-            _ => Err(invalid("the decoder panicked")),
-        }
-    })
+        std::io::Result::Ok(thread.join().and_then(|done| done))
+    });
+    done?.unwrap_or_else(|_| Err(invalid("the decoder panicked")))
 }
 
 /// Frames that the first picture of a JPEG XL file can be painted on. The decoder calls itself for

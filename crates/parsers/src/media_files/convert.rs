@@ -1,11 +1,11 @@
 //! The one external media decoder. Only inherited, seekable descriptors
 //! are allowed. In particular a local file path is not a permitted protocol.
 use super::container::Header;
+use crate::programs::ChildExt;
 use doctwill_core::Limits;
 use std::io::{Read, Seek, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use wait_timeout::ChildExt;
 
 pub(super) const MAX_SECONDS: f64 = 600.;
 const TIMEOUT: Duration = Duration::from_secs(90);

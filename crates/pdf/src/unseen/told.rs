@@ -57,12 +57,12 @@ const JOINED: usize = 1;
 /// The pixels of the masks that are looked at in a document. Each page has the same share
 /// of them, as pages are read side by side, between a least and a most. The public file
 /// that needs most has 2,500 million, and the largest page 78 million.
-const PIXELS: usize = 1 << 33;
-const SHARE: [usize; 2] = [1 << 22, 1 << 27];
+const PIXELS: u64 = 1 << 33;
+const SHARE: [u64; 2] = [1 << 22, 1 << 27];
 
 /// The pixels of masks that a page of a document with so many pages may look at.
 pub(super) fn share(pages: usize) -> usize {
-    (PIXELS / pages.max(1)).clamp(SHARE[0], SHARE[1])
+    (PIXELS / pages.max(1) as u64).clamp(SHARE[0], SHARE[1]) as usize
 }
 
 /// A picture that can show letters.
