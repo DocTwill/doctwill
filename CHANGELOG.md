@@ -95,6 +95,33 @@ New is a short reading of one file for one reader: `doctwill plant.xlsm --explai
 - **`ingest()` of XLSX files needs less memory:** 398 MiB for the middle file, where it was 447. The other formats and `load()` stay about the same.
 - The Python package is 0.2 MB larger, the Rust program 5 MB, by the list of words with which `--explain` counts. `import doctwill` takes as long as before.
 
+### The benchmark
+
+DocTwill 0.5.0 went through the whole benchmark again, and the other readers keep their numbers ([rule 29](benchmarks/claims/CONDITIONS-050.md)). 0.4.1 reads files as 0.4.0 does and was not measured. Over all 3,625 questions the accuracy is that of 0.4.0: `ingest()` 87.2 % searching all files and 88.4 % in the right file, `load()` 84.2 and 86.3 %. No set of questions is blind for 0.5.0: all six were public before it was finished. Every number stands on the [results page](docs/results.md); only here does 0.5.0 stand beside 0.4.0, and what fell stands first.
+
+**Worse, with `ingest()`:**
+
+- **Set F, the newest questions:** 87.7 % after 88.4 searching all files, 87.5 after 88.3 in the right file. In the right file five answers were lost and none won, all five on Excel files.
+- **Formulas and macros, searching all files:** 58.2 % after 59.5. The gap to the plain text of Tika with macros on, +7.6 points after +8.9, is no longer clear with each of the three graders. In the right file the accuracy is 62.0 % as before.
+- **Excel with macros:** 80.2 % after 80.5 searching all files, 85.1 after 85.2 in the right file. There we no longer say that it is ahead of Xberg: it has 10.8 points more, but set F alone does not show that with two of the three graders.
+- **PowerPoint:** 92.0 % after 92.4 searching all files, 92.5 after 92.7 in the right file. Searching all files Tika has the highest accuracy now, 92.1 %.
+- **Excel in the right file:** 87.6 % after 87.7, and 85.9 after 86.3 for old `.xls` files. That is one answer fewer each.
+- **Questions that the file does not answer:** it says so for 97.1 % of 341 after 97.9, searching all files.
+- **Search:** text of the right file reaches the model for 97.1 % of the questions after 97.2. The two that lack it now ask about workbooks with macros, where every row of a wide sheet begins with the names of its label columns.
+- **Precision of the words:** PowerPoint 98.0 % after 98.1, because the text on notes pages is not on the slide. On PDF, with `load()` too, on Excel and on Excel with macros it fell by 0.04 points or less.
+- **Merged cells, F1:** Excel with macros 77.90 % after 77.96, Excel 82.61 after 82.64.
+- **Time on `.xls` files:** 1.17 times as long, because their formulas are read and explained now. Tika's plain text is quicker there, which it was not before.
+
+**Better, with `ingest()`:**
+
+- **Questions about merged cells:** 83.3 % after 80.0 searching all files and 84.4 after 81.1 in the right file, three more of 90 each time. It is ahead of Xberg there now, both ways.
+- **Word:** 95.9 % after 95.4 searching all files, 94.9 after 94.7 in the right file. Excel searching all files 86.4 after 86.3, PDF in the right file 81.7 after 81.6.
+- **Words left out without a notice, per 1,000:** PowerPoint 0.36 after 0.37, and 0.43 after 0.45 with `load()`.
+
+**How much of this is chance:** 60 right answers of `ingest()` became wrong and 57 wrong ones right; no answer of `load()` changed sides. When 2,000 stored requests were asked once more, unchanged, the share of right answers moved by −0.1 points (−0.7 to +0.5).
+
+**As before:** the recall of the words in every format, the 39 of 81,852 files that fail, and the three public PDF benchmarks: olmOCR-bench 41.3, opendataloader-bench 0.884 and ParseBench 2 52.8. The results page also keeps the times and the memory of 0.4.0, because one control of the new run missed its limit; how long 0.5.0 takes beside 0.4.0 stands above, under "Speed and memory".
+
 ### Worse than in 0.4.1, and known limits
 
 - **Search texts of workbooks are longer:** XLSX by 3 %, XLSM and XLS by 1 %, because each part of a wide table names its rows and columns. No file of our collections grew to twice its size, and the other formats moved by 0.4 % or less.
