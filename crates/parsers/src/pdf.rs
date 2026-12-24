@@ -2319,6 +2319,8 @@ fn write<'p>(
             session.incomplete |= !read;
             let hint = if read {
                 "Used OCR for the page."
+            } else if empty && pdf.has_unmapped_type3(i) {
+                "A Type 3 font draws the letters without a Unicode map. OCR may be required."
             } else {
                 "OCR may be required."
             };
