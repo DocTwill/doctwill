@@ -185,7 +185,7 @@ for doc in doctwill.ingest("incoming"):
 
 `--output` (`-o`) names a file or a folder. A folder gets one file for each document, called like the document with `.md`, `.txt`, `.html`, `.xml`, `.json` or `.jsonl` behind its own name: `reports/a.docx` becomes `converted/a.docx.md`. Markdown, text and JSON of many files can also go into one file: `doctwill reports/ -o all.md` puts the name of each file above its text, and JSON gives one line for each file. What the command writes below the folder that it reads is never read as an input. It refuses to write over the file that it reads.
 
-`--format` (`-f`) has the outputs of the older command: `markdown` (the default), `json`, `agent`, `rows`, `records` and `batch`. `--to json` automatically includes formulas, table cells and workflows; `--format json` lets you ask for each. Rows, records and batches are JSON Lines. `--to` and `--format` exclude each other.
+`--format` (`-f`) takes `markdown` (the default), `json`, `agent` for [one document](agent-output.md), `rows` and `records` for [the lines of a data file](loaders.md#streaming-rows-and-records), and `batch` for every file of a folder or archive. `--to json` automatically includes formulas, table cells and workflows; `--format json` lets you ask for each. Rows, records and batches are JSON Lines. `--to` and `--format` exclude each other.
 
 Notes of the reader go to standard error, one line each. `--quiet` (`-q`) leaves them out. The command ends with 0 on success, with 1 if a file of many could not be read or a service read none of the pictures that it got, and with 2 for a wrong line, one file that cannot be read, or a service that takes no request.
 
