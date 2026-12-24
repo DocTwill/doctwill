@@ -990,6 +990,10 @@ pub struct PdfDocument {
     pub(crate) without_fields: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how many filled fields a viewer hides, by page.
     pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
+    /// Modified by DocTwill: field labels and visible answers, at most 256 KiB
+    /// per page while the layout passes work ahead of the document writer.
+    pub(crate) named_fields:
+        Mutex<BoundedEntryCache<usize, Arc<crate::extractors::forms::NamedFields>>>,
     /// Modified by DocTwill: how many replacement texts of the tags say more than
     /// their glyphs, by page.
     declined_texts: Mutex<HashMap<usize, usize>>,
@@ -1828,6 +1832,7 @@ impl PdfDocument {
             divided: Arc::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
+            named_fields: Mutex::new(BoundedEntryCache::new(16)),
             declined_texts: Mutex::default(),
             hidden_notes: Mutex::default(),
             has_form: std::sync::OnceLock::new(),

@@ -66,6 +66,7 @@ impl Shape {
 #[derive(Default)]
 struct Found {
     shapes: Vec<Shape>,
+    pictures: Vec<(Option<(u32, u32)>, String)>,
     /// The cells of the diagrams that show, and the relationships of the parts with their text.
     diagrams: Vec<(Option<(u32, u32)>, String)>,
     /// How many objects with text or a macro are hidden. A hidden group counts once.
@@ -293,9 +294,10 @@ fn diagrams<R: Read + Seek>(
 }
 
 /// The shapes of a drawing, and what it says about its pictures.
-fn drawing(xml: &str, folds: &Folds, found: &mut Found) -> Result<()> {
+fn drawing(xml: &str, folds: &Folds, pictures: &Folds, found: &mut Found) -> Result<()> {
     // Most drawings only have charts and pictures.
     if !xml.contains("txBody")
+        && !xml.contains("blip")
         && !xml.contains("relIds")
         && !says(xml, "macro")
         && !says(xml, "descr")
@@ -304,12 +306,15 @@ fn drawing(xml: &str, folds: &Folds, found: &mut Found) -> Result<()> {
     }
     let doc = crate::tree::parse(xml)?;
     let (mut anchor, mut at, mut folded) = (doc.root_element(), None, folds.hide(None));
+    let mut hidden_picture = pictures.hide(None);
     for node in Once::below(anchor) {
         match node.tag_name().name() {
             "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor" => {
                 anchor = node;
                 at = corner(node, "from");
-                folded = folds.hide(moves_with_cells(node));
+                let moves = moves_with_cells(node);
+                folded = folds.hide(moves);
+                hidden_picture = pictures.hide(moves);
             }
             "sp" | "cxnSp" | "pic" | "graphicFrame" => {
                 let mut lines = child(node, "txBody").map_or_else(Vec::new, paragraphs);
@@ -321,6 +326,13 @@ fn drawing(xml: &str, folds: &Folds, found: &mut Found) -> Result<()> {
                 }
                 if stands_in(node) {
                     continue;
+                }
+                if picture
+                    && hider(node, anchor, hidden_picture).is_none()
+                    && let Some(blip) = child(node, "blipFill").and_then(|fill| child(fill, "blip"))
+                    && let Some(id) = attribute(blip, "embed")
+                {
+                    found.pictures.push((at, id.to_owned()));
                 }
                 let hider = hider(node, anchor, folded);
                 if let Some(data) = diagram(node) {
@@ -679,16 +691,32 @@ pub(super) fn read(
 ) -> Result<(Vec<Vec<Shape>>, bool)> {
     let mut all: Vec<Vec<Shape>> = names.iter().map(|_| Vec::new()).collect();
     let mut media = crate::media_files::Inventory::new(session);
+    let mut references = crate::office::references::References::new(&out.limits);
+    let mut inline = None;
     let (mut zip, mut seen, mut whole) = (None, HashSet::new(), true);
     for (name, shapes) in names.iter().zip(&mut all) {
         let sheet = sheets.get(name);
-        let Some(sheet) = sheet.filter(|sheet| sheet.cut || sheet.rest.contains("rawing")) else {
+        let Some(sheet) = sheet
+            .filter(|sheet| sheet.cut || sheet.rest.contains("rawing") || !sheet.rich.is_empty())
+        else {
             continue;
         };
         let zip = match &mut zip {
             Some(zip) => zip,
             none => none.insert(ZipArchive::new(bytes[..].into()).map_err(invalid)?),
         };
+        if !sheet.rich.is_empty() && !sheet.unclear {
+            let inline =
+                inline.get_or_insert_with(|| crate::sheet_media::in_cell(zip).unwrap_or_default());
+            for &(id, r, c) in &sheet.rich {
+                if !sheet.contains(r, c)
+                    && let Some(path) = inline.get(&id)
+                    && crate::sheet_media::find(zip, path).is_some()
+                {
+                    references.on_sheet(name, Some((r, c)), path);
+                }
+            }
+        }
         let (mut found, mut lost) = (Found::default(), Vec::new());
         match relations(zip, &sheet.part) {
             Ok(links) => {
@@ -698,6 +726,7 @@ pub(super) fn read(
                     HashMap::new()
                 });
                 let folds = sheet.folds();
+                let pictures = sheet.folds_of_pictures();
                 for link in &links {
                     let old = link.kind == "vmlDrawing";
                     // A drawing belongs to one sheet.
@@ -710,7 +739,22 @@ pub(super) fn read(
                         true => controls(&xml, &folds, &captions, &mut found),
                         false => {
                             media.sheet(zip, &out.limits, &link.part, &xml, name, sheet);
-                            drawing(&xml, &folds, &mut found)
+                            drawing(&xml, &folds, &pictures, &mut found)?;
+                            let visible = std::mem::take(&mut found.pictures);
+                            if !visible.is_empty()
+                                && !sheet.unclear
+                                && let Ok(files) =
+                                    crate::sheet_media::links(zip, &link.part, "image")
+                            {
+                                for (cell, id) in visible {
+                                    if let Some(path) = files.get(&id)
+                                        && crate::sheet_media::find(zip, path).is_some()
+                                    {
+                                        references.on_sheet(name, cell, path);
+                                    }
+                                }
+                            }
+                            Ok(())
                         }
                     });
                     let read = read.and_then(|()| {
@@ -742,6 +786,7 @@ pub(super) fn read(
         *shapes = found.shapes;
     }
     media.report(out, session, &bytes.clone().into());
+    references.finish(out);
     Ok((all, whole))
 }
 

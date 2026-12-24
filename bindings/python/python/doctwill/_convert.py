@@ -103,14 +103,23 @@ class Embedding(_Span):
     text: str
 
 
+def _references(meta: dict) -> dict:
+    """Document-level evidence that does not have to be repeated in search text."""
+    names = ("links", "bookmarks", "form_fields", "pictures", "links_truncated", "references_truncated")
+    return {name: meta[name] for name in names if name in meta}
+
+
 class Chunks(list):
     """The chunks of one document. With ``extract_images=True``, ``images`` holds its pictures, each once, as
-    ``images`` of ``ingest()`` gives them. A chunk names those that stand in it in ``packet["images"]``."""
+    ``images`` of ``ingest()`` gives them. A chunk names those that stand in it in ``packet["images"]``.
+    ``metadata`` keeps document references such as PDF bookmarks. The ``links``
+    list resolves zero-based ``link_refs`` on dense worksheet packets."""
 
-    def __init__(self, chunks=(), images=(), links=()):
+    def __init__(self, chunks=(), images=(), metadata=None):
         super().__init__(chunks)
         self.images: list[dict[str, Any]] = list(images)
-        self.links: list[dict[str, Any]] = list(links)
+        self.metadata: dict[str, Any] = metadata or {}
+        self.links: list[dict[str, Any]] = self.metadata.get("links", [])
 
 
 class Chunk(TypedDict):
@@ -139,7 +148,8 @@ class Converted:
     Output is a string or a list of chunks on success. For failed, unsupported
     and over-limit inputs the output is None and warnings explain the problem.
     With extract_images=True the list of chunks has the pictures in `images`.
-    Workbook link destinations, when present, are in `links`.
+    Chunks with navigation or form references keep those in `metadata`. Workbook link destinations
+    are in `links`. Use JSON or extract_images=True for the names of pictures alone.
     """
 
     path: str
@@ -595,8 +605,10 @@ def _read(
             )
             raise kind("; ".join(result.warnings) or f"{name} could not be read")
         chunks = [_chunk(packet, name, layers) for packet in result.chunks]
-        if extract_images or result.metadata.get("links"):
-            chunks = Chunks(chunks, result.images, result.metadata.get("links", ()))
+        references = _references(result.metadata)
+        # A document with only pictures still gives a plain list without picture export.
+        if extract_images or any(name != "pictures" for name in references):
+            chunks = Chunks(chunks, result.images, references)
         notes = ([notice] if notice else []) + result.warnings
         return result.status, chunks, _notes(notes, hint), result.format
     if parsed is None:

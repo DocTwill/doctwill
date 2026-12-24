@@ -89,6 +89,19 @@ impl Links {
         &self.addresses
     }
 
+    /// Addresses of links whose rectangles intersect the visible part of a page.
+    pub fn visible(&self, (x0, y0, x1, y1): (f32, f32, f32, f32)) -> impl Iterator<Item = &str> {
+        self.areas.iter().filter_map(move |(area, id)| {
+            let visible = area.width > 0.0
+                && area.height > 0.0
+                && area.x < x0.max(x1)
+                && area.x + area.width > x0.min(x1)
+                && area.y < y0.max(y1)
+                && area.y + area.height > y0.min(y1);
+            visible.then(|| self.address(*id))
+        })
+    }
+
     /// The address of an area.
     pub fn address(&self, at: usize) -> &str {
         &self.addresses[at]

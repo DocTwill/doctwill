@@ -57,6 +57,8 @@ mod paper;
 pub(crate) use package::{aligned, ampersands};
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
+#[path = "office_references.rs"]
+pub(crate) mod references;
 #[path = "office_reports.rs"]
 mod reports;
 #[path = "office_salvage.rs"]
@@ -194,6 +196,7 @@ fn read(
     let mut master_bullets = Vec::new();
     // The pictures of each slide.
     let mut pages = Vec::new();
+    let mut references = references::References::new(&out.limits);
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
         format,
@@ -244,6 +247,9 @@ fn read(
                 check = opc::unusual(name);
             }
             unpacked = unpacked.saturating_add(part.size());
+            if matches!(format, Format::Docx | Format::Pptx) && part.size() != 0 {
+                references.part(name, (part.crc32(), part.size()));
+            }
             if held::picture(name).is_some() {
                 pictures = pictures.saturating_add(part.size());
             }
@@ -723,12 +729,19 @@ fn read(
     let old = |file| shapes.without(file);
     let mut document = names::open(package, runs, kind, &settings, name, old, &mut fixed);
     // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
+    if let Some(guesses) = guesses.as_mut() {
+        references.short = std::mem::take(&mut guesses.short);
+    }
     let checked = guesses.map(held::Guesses::check).transpose();
     session.drawings = checked.as_ref().ok().cloned().flatten().flatten();
     if let Err(photos) = checked
         && let Some(whole) = whole
     {
-        let (package, guesses) = held::thin(whole, Some(photos), &out.limits, false);
+        let (package, mut guesses) = held::thin(whole, Some(photos), &out.limits, false);
+        references.short = guesses
+            .as_mut()
+            .map(|g| std::mem::take(&mut g.short))
+            .unwrap_or_default();
         session.drawings = guesses.and_then(|guesses| guesses.check().ok().flatten());
         session.package = Some(package.clone());
         deck = deck.map(|_| package.clone());
@@ -1050,6 +1063,9 @@ fn read(
                 continue;
             }
             let source = location.clone().unwrap_or(Source::Element { element });
+            if matches!(kind, Office::Pptx | Office::Docx) {
+                references.visit(&source, &item);
+            }
             if location.is_none() {
                 let pictures = out.doc.pictures.get_or_insert_default();
                 pictures.extend(pictures::holds(&item).then_some(element));
@@ -1162,6 +1178,7 @@ fn read(
     if let Some(deck) = &deck {
         silent.backdrops(deck.view());
     }
+    references.finish(out);
     silent.report(out, session, &mut writer, slides)
 }
 
