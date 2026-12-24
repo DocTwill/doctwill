@@ -19,13 +19,16 @@ use std::{
 
 /// How long a step that cannot be ended from outside goes unlooked at.
 const LOOK: Duration = Duration::from_millis(40);
+/// No wait on a socket goes on longer without a look whether the read has ended. On Windows a wait that has begun does
+/// not notice that another thread shuts the socket down.
+const PIECE: Duration = Duration::from_millis(100);
 /// After so long without a connection the next address of a name is tried beside the first one.
 const NEXT_ADDRESS: Duration = Duration::from_millis(250);
 
 /// Ends the waiting of the requests of one read, wherever they stand.
 #[derive(Default)]
 pub(super) struct Stop {
-    ended: AtomicBool,
+    ended: Arc<AtomicBool>,
     sockets: Mutex<Vec<Arc<TcpStream>>>,
 }
 
@@ -51,11 +54,19 @@ impl Stop {
         }
     }
 
+    /// The end as a wait on Windows meets it.
+    #[cfg(test)]
+    pub fn only_say_so(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
     fn sockets(&self) -> std::sync::MutexGuard<'_, Vec<Arc<TcpStream>>> {
         self.sockets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn watch(&self, stream: Arc<TcpStream>) -> Result<Watched<'_>, Trouble> {
+    pub fn watch(&self, socket: &mut Socket) -> Result<Watched<'_>, Trouble> {
+        socket.ended = self.ended.clone();
+        let stream = socket.stream.clone();
         self.sockets().push(stream.clone());
         let watched = Watched { stop: self, stream };
         // An end that came before the socket was on the list has not seen it.
@@ -72,10 +83,13 @@ impl Drop for Watched<'_> {
     }
 }
 
-/// A socket whose reads and writes end at `until`.
+/// A socket whose reads and writes end at `until`, or when the read that it belongs to has ended.
 pub(super) struct Socket {
     stream: Arc<TcpStream>,
     pub until: Instant,
+    ended: Arc<AtomicBool>,
+    /// Whether it waits for bytes at all.
+    patient: bool,
 }
 
 impl Socket {
@@ -89,27 +103,49 @@ impl Socket {
         Ok(Self {
             stream: Arc::new(stream),
             until,
+            ended: Arc::default(),
+            patient: true,
         })
     }
 
-    pub fn stream(&self) -> Arc<TcpStream> {
-        self.stream.clone()
-    }
-
-    fn left(&self) -> io::Result<Option<Duration>> {
+    /// How long the next piece of a wait may be.
+    fn piece(&self) -> io::Result<Duration> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(ErrorKind::ConnectionAborted.into());
+        }
         match self.until.saturating_duration_since(Instant::now()) {
             left if left.is_zero() => Err(ErrorKind::TimedOut.into()),
-            left => Ok(Some(left)),
+            left => Ok(left.min(PIECE)),
         }
     }
 }
 
-/// Systems disagree about the name of a wait that is over.
-fn over(error: io::Error) -> io::Error {
-    match error.kind() {
-        ErrorKind::WouldBlock => ErrorKind::TimedOut.into(),
-        _ => error,
+impl Socket {
+    /// Windows does not say how much of a write is done when its time is over. So nothing waits in a write there: what
+    /// the system does not take at once is offered again.
+    pub fn offer(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.set_nonblocking(true)?;
+        let mut pause = Duration::from_millis(1);
+        let written = loop {
+            match (&*self.stream).write(bytes) {
+                Err(error) if on(&error) => {}
+                written => break written,
+            }
+            match self.piece() {
+                Ok(piece) => thread::sleep(pause.min(piece)),
+                Err(error) => break Err(error),
+            }
+            pause = (2 * pause).min(Duration::from_millis(10));
+        };
+        self.stream.set_nonblocking(false)?;
+        written
     }
+}
+
+/// Whether a piece of a wait is over, for which systems have different names, or was disturbed.
+fn on(error: &io::Error) -> bool {
+    use ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(error.kind(), Interrupted | TimedOut | WouldBlock)
 }
 
 impl Read for Socket {
@@ -117,10 +153,14 @@ impl Read for Socket {
         loop {
             // macOS refuses a new time limit for a connection that the server has closed. Its last bytes can
             // still be read.
-            let _ = self.stream.set_read_timeout(self.left()?);
-            match (&*self.stream).read(buffer) {
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                read => return read.map_err(over),
+            let _ = self.stream.set_read_timeout(Some(self.piece()?));
+            // Windows does not say what becomes of bytes that come when a wait for them ends. A look takes none, and
+            // what it has seen can be read without a wait.
+            match self.stream.peek(&mut [0]) {
+                Err(error) if on(&error) && self.patient => {}
+                Err(error) if on(&error) => return Err(ErrorKind::TimedOut.into()),
+                Err(error) => return Err(error),
+                Ok(_) => return (&*self.stream).read(buffer),
             }
         }
     }
@@ -128,11 +168,14 @@ impl Read for Socket {
 
 impl Write for Socket {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if cfg!(windows) {
+            return self.offer(bytes);
+        }
         loop {
-            let _ = self.stream.set_write_timeout(self.left()?);
+            let _ = self.stream.set_write_timeout(Some(self.piece()?));
             match (&*self.stream).write(bytes) {
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                written => return written.map_err(over),
+                Err(error) if on(&error) => {}
+                written => return written,
             }
         }
     }
@@ -178,7 +221,10 @@ impl Wire {
     pub fn is_open(&mut self) -> bool {
         let socket = self.socket();
         socket.until = Instant::now() + Duration::from_secs(1);
-        let stream = socket.stream();
+        // The read that it served before has gone.
+        socket.ended = Arc::default();
+        socket.patient = false;
+        let stream = socket.stream.clone();
         if stream.set_nonblocking(true).is_err() {
             return false;
         }
@@ -187,6 +233,7 @@ impl Wire {
             Err(error) => error.kind() == ErrorKind::TimedOut,
             Ok(_) => false,
         };
+        self.socket().patient = true;
         stream.set_nonblocking(false).is_ok() && quiet
     }
 }
@@ -426,7 +473,7 @@ pub(super) fn tls_by(
     let mut client = ClientConnection::new(config, name)
         .map_err(|error| Trouble::Unreached(format!("TLS cannot begin ({error})")))?;
     wire.until(until);
-    let watched = stop.watch(wire.socket().stream())?;
+    let watched = stop.watch(wire.socket())?;
     while client.is_handshaking() {
         if let Err(error) = client.complete_io(&mut wire) {
             stop.check()?;
@@ -447,22 +494,33 @@ fn distrust(error: &io::Error) -> String {
             _ => "it ended the connection when TLS began".into(),
         };
     };
+    unproven(why)
+}
+
+/// What is wrong with a certificate, in words.
+pub(super) fn unproven(why: &CertificateError) -> String {
+    const UNKNOWN: &str = "its certificate comes from an authority that this machine does not know; if it is one of \
+                           your own, name its file in SSL_CERT_FILE";
+    const EXPIRED: &str = "its certificate has expired";
+    const EARLY: &str = "its certificate is not valid yet; look at the clock of this machine";
     match why {
         CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
             "its certificate is for another name".into()
         }
-        CertificateError::UnknownIssuer => {
-            "its certificate comes from an authority that this machine does not \
-             know; if it is one of your own, name its file in SSL_CERT_FILE"
-                .into()
-        }
-        CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
-            "its certificate has expired".into()
-        }
-        CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
-            "its certificate is not valid yet; look at the clock of this machine".into()
-        }
+        CertificateError::UnknownIssuer => UNKNOWN.into(),
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } => EXPIRED.into(),
+        CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => EARLY.into(),
         CertificateError::Revoked => "its certificate was withdrawn".into(),
+        // macOS says it in the language of the user, with a number of its own at the end.
+        CertificateError::Other(why) => {
+            let why = why.to_string();
+            match why.rsplit(' ').next() {
+                Some("-67818") => EXPIRED.into(),
+                Some("-67819") => EARLY.into(),
+                Some("-67843") => UNKNOWN.into(),
+                _ => format!("its certificate cannot be verified ({why})"),
+            }
+        }
         why => format!("its certificate cannot be verified ({why})"),
     }
 }

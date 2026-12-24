@@ -99,7 +99,7 @@ impl Proxy {
         if !target.tls {
             return Ok(wire);
         }
-        let watched = stop.watch(wire.socket().stream())?;
+        let watched = stop.watch(wire.socket())?;
         wire.until(until);
         let answer = tunnel(&mut wire, target, self.word());
         stop.check()?;
