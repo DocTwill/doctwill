@@ -1,13 +1,17 @@
 """three_graders.py on made-up replies and votes; nothing is asked."""
 
+import concurrent.futures
+import io
 import json
 import sys
+import threading
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from three_graders import NO_ANSWER, NOTE, clean, join, key_of, pairs, two_of_three
+from three_graders import NO_ANSWER, NOTE, Limit, clean, join, key_of, pairs, patient, two_of_three
 
 
 @pytest.mark.parametrize(
@@ -120,3 +124,106 @@ def test_equal_replies_are_asked_once_and_no_reader_is_named(tmp_path):
         "reply": "17, 12",
         "note": NOTE,
     }
+
+
+def refusal(code):
+    return urllib.error.HTTPError("https://example.org", code, "", {}, io.BytesIO(b"no"))
+
+
+def test_at_the_limit_the_waits_double_up_to_128_seconds_and_go_on_at_128(tmp_path):
+    waits, left = [], [13]
+    limit = Limit(waits.append)
+
+    def call():
+        left[0] -= 1
+        if left[0] >= 0:
+            raise refusal(429)
+        return "answer"
+
+    assert patient(call, tmp_path / "PAUSE", limit) == "answer"
+    assert waits == [1, 2, 4, 8, 16, 32, 64, 128, 128, 128, 128, 128, 128]
+    # After an answer the next wait is one second again.
+    left[0], waits[:] = 2, []
+    assert patient(call, tmp_path / "PAUSE", limit) == "answer"
+    assert waits == [1, 2]
+
+
+def test_a_thousand_refusals_do_not_end_the_waiting(tmp_path):
+    waits, left = [], [1000]
+
+    def call():
+        left[0] -= 1
+        if left[0] >= 0:
+            raise refusal(429)
+        return "answer"
+
+    assert patient(call, tmp_path / "PAUSE", Limit(waits.append)) == "answer"
+    assert len(waits) == 1000 and set(waits[7:]) == {128}
+
+
+def test_at_the_limit_one_request_tries_and_the_others_wait(tmp_path):
+    waits, lock, state = [], threading.Lock(), {"under way": 0, "most": 0, "asked": 0}
+    all_sent, refused_once = threading.Barrier(6, timeout=10), threading.Semaphore(0)
+
+    class Counted(Limit):
+        def leave(self, tried, reached):
+            super().leave(tried, reached)
+            if not tried and reached:
+                refused_once.release()
+
+    def sleep(seconds):
+        if not waits:  # a second is long enough for the refusals of all six
+            assert all(refused_once.acquire(timeout=10) for _ in range(6))
+        waits.append(seconds)
+
+    limit = Counted(sleep)
+
+    def call():
+        with lock:
+            state["asked"] += 1
+            first = state["asked"] <= 6
+            state["under way"] += not first
+            if not first and state["asked"] <= 10:
+                state["most"] = max(state["most"], state["under way"])
+            refused = state["asked"] <= 10
+        if first:
+            all_sent.wait()  # six are under way when the limit is reached
+        with lock:
+            state["under way"] -= not first
+        if refused:
+            raise refusal(429)
+        return "answer"
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        asked = [pool.submit(patient, call, tmp_path / "PAUSE", limit) for _ in range(6)]
+        got = [one.result(20) for one in asked]
+    assert got == ["answer"] * 6
+    # Six refusals at once are one refusal, and only the one that tries makes the wait longer.
+    assert waits == [1, 2, 4, 8, 16]
+    assert state["most"] == 1
+
+
+def test_a_fault_of_one_request_does_not_hold_the_others(tmp_path):
+    waits, limit, faults = [], None, [ConnectionResetError(), refusal(503), KeyError("candidates")]
+    limit = Limit(waits.append)
+
+    def call():
+        if faults:
+            assert limit.seconds == 0
+            raise faults.pop(0)
+        return "answer"
+
+    assert patient(call, tmp_path / "PAUSE", limit) == "answer"
+    assert waits == [1, 2, 4]
+
+
+def test_a_wrong_request_ends_the_run_and_lets_the_others_go(tmp_path):
+    limit = Limit(lambda seconds: None)
+    limit.leave(False, True)
+
+    def call():
+        raise refusal(400)
+
+    with pytest.raises(SystemExit, match="HTTP 400"):
+        patient(call, tmp_path / "PAUSE", limit)
+    assert not limit.trying
