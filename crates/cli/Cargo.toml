@@ -13,7 +13,8 @@ keywords = ["pdf", "docx", "xlsx", "markdown", "converter"]
 include = ["/src/**", "/tests/**", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [dependencies]
-doctwill.workspace = true
+doctwill = { workspace = true, features = ["hosted-ocr"] }
+serde.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 mimalloc = { version = "0.1", default-features = false }

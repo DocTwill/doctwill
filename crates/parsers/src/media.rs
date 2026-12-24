@@ -59,6 +59,21 @@ fn process(
     }
     session.met.extend(key.clone());
     let index = out.doc.readings.len();
+    if let Some(key) = &key
+        && !session.hands()
+        && let Some(known) = session.known(key)
+    {
+        // The file was gone through before, and nothing in the picture has changed since.
+        for warning in known.warnings {
+            session.incomplete = true;
+            out.warn(format!("{source:?}: {warning}"));
+        }
+        let mut place = Place::picture(source);
+        place.skip = known.skip;
+        session.read(out, Look::Drawn(&known.drawn), place)?;
+        session.remember(out, Some(key.clone()), index);
+        return Ok(());
+    }
     // Where nobody asks for the pixels, the size that the file tells is enough.
     #[cfg(target_family = "wasm")]
     if !session.media() && pictures::identify(bytes) == Some(Format::Avif) {
@@ -107,7 +122,14 @@ fn process(
                     out.field("width", picture.stored.0);
                     out.field("height", picture.stored.1);
                 }
+                let told = key.as_ref().filter(|_| !multiple && !session.hands());
+                let told = told.map(|key| (key, picture.warnings.clone()));
                 present(out, session, picture, place)?;
+                if let Some((key, warnings)) = told
+                    && out.doc.readings.len() == index + 1
+                {
+                    session.decoded(key, warnings, out);
+                }
             }
             Err(err) if multiple => {
                 session.skipped_image(out, &place.source, format!("page {page}: {err}"))

@@ -43,15 +43,6 @@ class OCRResult:
     metadata: dict = field(default_factory=dict)
 
 
-def split_llm_settings(llm_class, settings):
-    fields = getattr(llm_class, "model_fields", {})
-    names = set(fields) | {f.alias for f in fields.values() if getattr(f, "alias", None)}
-    return (
-        {k: v for k, v in settings.items() if k in names},
-        {k: v for k, v in settings.items() if k not in names},
-    )
-
-
 class BaseOCR(ABC):
     """Adapt an existing batch provider to DocTwill's native hook."""
 

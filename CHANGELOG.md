@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.1 (24 December 2026)
+
+New are the command `doctwill` in the Python package and OCR by a hosted model without any other package. What DocTwill reads from a file without OCR is the same as in 0.4.0, so **your index stays as it is**. If you have given settings of LangChain to DocTwill, read [the third part](#settings-of-langchain).
+
+### The command
+
+- **`pip install doctwill` brings the command `doctwill`,** and `uvx doctwill report.pdf` runs it without an installation. It has every option of the Rust program with the same output, and beside them what the Python calls can do: chunks and passages as JSON Lines, folders and archives into files, pictures written out and their texts brought back, and OCR by a model with `--ocr openai`, `anthropic`, `gemini` or `openai-compatible`. [Command line](docs/convert.md#command-line)
+- **The Rust program sends pictures to a model, too,** with the same options, and has `--context-pages`, `--estimate-ocr`, `--cache-ttl` and `--quiet`. A key comes from the environment and never stands in the command line, and one line says before the first request how many pictures of which file go where.
+- When a reader closes the pipe, as in `doctwill report.pdf -f json | head`, the Rust program ends without an error. Signs that move the cursor of a terminal are shown as numbers in its messages: names in an archive come from strangers.
+
+### OCR by a model
+
+- **OpenAI, Anthropic, Gemini and servers with the API of OpenAI need nothing but `pip install doctwill`.** The requests are made in Rust now, and LangChain and the packages of the makers are gone. The extras `openai`, `anthropic` and `gemini` are empty names, so that old install lines work. `vertex-gemini` and `vertex-anthropic` install `google-auth` alone, for the sign-in at Google.
+- **`OCR(..., before_send=function)`** hears before the pictures of a file leave your machine: the file, how many they are, the provider, the host and the model. An exception that the function raises ends the read, and nothing is sent.
+- **Nothing goes to LangSmith.** Where `LANGSMITH_TRACING` was set, and only there, 0.4.0 sent a copy of every picture and answer to that service.
+- **A read ends with one sentence when every other picture would meet the same:** a wrong key, now for Gemini as well, a model that is unknown or cannot see, a wrong address, and a machine without a network, where a folder of scans tried again for each file. An account without quota ends it at the first answer; 0.4.0 asked eight times.
+- **What a service withholds is told as a refusal.** Most of the reasons that Gemini gives, a blocked request and the filter of OpenAI's Responses were taken for a picture without words. An answer that Claude broke off because its context was full is told as cut; its beginning came out as the text.
+- **Claude may answer as long as its model can,** 128,000 tokens from version 4.6 on, unless you set `max_tokens`. 0.4.0 stopped Opus 5.6 and Sonnet 5.6 at 4,096, too few for a dense page.
+- **A server on your machine or in a private network needs no `api_key`,** and none is sent. `api_key` can be a function that gives the key.
+- The `reason` in `readings` is a sentence, `api.openai.com answered 500 (internal server error)`, where it was `the OCR provider raised InternalServerError`.
+- **Less time and memory of our own:** the first picture is on its way 0.05 s after the start of Python, where it took 1.19 s; 200 pictures sent by the agent need 96 MB of memory instead of 185; and a Word file with 200 photos takes 3.5 s instead of 7.7 (64 ARM cores, a server on the same machine that answers at once). How long a model thinks does not change.
+- **Rust:** `doctwill::HostedOcr` does the same behind the feature `hosted-ocr`. Without the feature the crate has no network code.
+
+### Settings of LangChain
+
+- **LangChain is not installed any more.** A program that imports `langchain_openai`, `langchain_anthropic` or `langchain_google_genai` itself has to install it itself.
+- **A chat model of your own goes on working:** `OCRAgent(chat_model, model_id="...")`, with the package that it comes from.
+- **What LangChain used for itself is refused with one sentence before anything is sent:** `callbacks`, `tags`, `metadata`, `verbose`, `cache`, `rate_limiter`, `name`, `profile`, `output_version`, `disabled_params`, `vertexai` and some more. Give them to a chat model of your own.
+- **A client of your own is refused as well:** `http_client`, `client_options`, `transport` and others. A proxy comes from `HTTPS_PROXY`, also in the place of `openai_proxy` and `anthropic_proxy`, an authority for certificates from `SSL_CERT_FILE`. `base_url`, `timeout`, `max_retries` and `default_headers` stay.
+- **`streaming`, `stream_usage` and what belongs to them are refused.** An answer comes in one piece.
+- **`user_profile_id` of Anthropic** is a field of the request now that you write yourself, with `default_headers`.
+- **Errors have classes of their own:** `recognize()` raises an `OCRRequestError` of `doctwill.ocr` with the status under `status_code`, where it raised those of `openai`, `anthropic` or `google.genai`. The names in `doctwill.ocr.errors` tell what happened, such as `NoConnection`, `TooManyRequests` and `ServerError`.
+- **Certificates are checked against the authorities of the system,** no longer against those of `certifi`. A container without any needs the package `ca-certificates`. Proxies that speak SOCKS are not supported.
+- **Gemini:** `default_headers` and `media_resolution` reach the service, which 0.4.0 dropped without a word, and `api_version` is a setting. `max_retries` counts the repeats, as with the others; it counted all requests.
+- **Servers with the API of OpenAI** get settings that DocTwill does not know, such as `top_k`, in the request.
+- **Vertex AI:** `vertex-gemini` without a location asks `global`, where 0.4.0 sent the request to an address without a path. `vertex-anthropic` takes a `temperature`.
+- **A server that sends its callers on to another address is not followed,** because the pictures and the key would go along. The sentence names the address.
+
 ## 0.4.0 (23 December 2026)
 
 New are headings within slides, formulas of PDFs as LaTeX for those who ask, workbooks of Gnumeric, SYLK and DIF, the lists and tables of Word 6 and 95, and OCR that reads the pictures of a file at the same time. PDFs give more of their tables, forms, columns and titles as the page shows them. Some repairs concern text that nobody should see, so **please update, and rebuild an existing index**.

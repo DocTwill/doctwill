@@ -75,7 +75,14 @@ impl<T> Drop for Batch<T> {
 impl<T> Iterator for Batch<T> {
     type Item = Result<BatchItem<T>>;
     fn next(&mut self) -> Option<Self::Item> {
-        self.window.next(None).expect("no timeout")
+        // Signals are the matter of a caller in Rust. An agent that wants to send pictures does not wait for a
+        // look at them, as it does for Python's main thread.
+        self.window.outside(true);
+        loop {
+            if let Ok(item) = self.window.next(None) {
+                return item;
+            }
+        }
     }
 }
 

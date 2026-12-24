@@ -14,7 +14,7 @@ for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of f
     print(item.path, item.status, item.output)
 ~~~
 
-These examples run with `pip install doctwill`. The converter needs no Python extras. Install Tesseract and language data for local OCR, or the appropriate Python extra for hosted OCR. [OCR providers](ocr.md#choose-one-provider)
+These examples run with `pip install doctwill`. The converter needs no Python extras. Install Tesseract and language data for OCR on your machine. OCR by a hosted model needs its key and nothing else, apart from the two services on Google Cloud, which sign in with an extra. [OCR providers](ocr.md#choose-one-provider)
 
 ## What goes in
 
@@ -148,12 +148,99 @@ By default four workers read ahead, or one when you pass your own recognizer or 
 
 ## Command line
 
+`pip install doctwill` brings the command `doctwill`. `uvx doctwill report.pdf` runs it without an installation, and `python -m doctwill` is the same program.
+
 ~~~sh
-doctwill plant.xlsm --to xml
-doctwill report.pdf -t text > report.txt
+doctwill report.pdf                                 # Markdown
+doctwill plant.xlsm -t json -o plant.json           # also text, html and xml
+doctwill reports/ -o converted/                     # a Markdown file for each document of a folder or archive
+doctwill reports/ -t passages -o passages.jsonl     # passages with their sources, for a search index
+doctwill scan.pdf --ocr                             # Tesseract on this machine reads the pictures
+doctwill scan.pdf --ocr openai                      # a model reads them; its key is in OPENAI_API_KEY
+curl -sL https://example.org/a.pdf | doctwill - -t text
 ~~~
 
-`--to` (`-t`) accepts `markdown` (`md`), `text` (`txt`), `html`, `xml` and `json`. `--format` (`-f`) accepts `markdown` (the default), `json`, `agent`, `rows`, `records` and `batch`. The switches are mutually exclusive. `--to json` automatically includes formulas, table cells and workflows. `--format json` lets you request those separately. Rows, records and batches write JSON Lines. The command exits with 0 on success, 1 for failed batch members or 2 for a command or container error. [Loader options](loaders.md#loader-options)
+`PATH` is a file, a folder, a ZIP, TAR, TAR.GZ or TGZ archive, or `-` for standard input. `doctwill --help` shows the options that are used most, `doctwill --help-all` all of them.
+
+### Outputs
+
+| `--to` (`-t`) | What it writes |
+| --- | --- |
+| `markdown` (`md`), `text` (`txt`), `html`, `xml`, `json` | What `convert()` gives, byte for byte |
+| `chunks` | One JSON line for each chunk of `convert(..., to="chunks")`, with the `path` of its file in front |
+| `passages` | One JSON line for each packet of [`ingest()`](ingestion.md), with the `path` of its file in front and its [search units](ingestion.md#search-units) under `units` at the end |
+| `png` | The pages of a PDF, or a picture, as [PNG files](ocr.md#any-image-as-png) |
+
+The lines of `chunks` and `passages` are what Python writes like this:
+
+~~~python
+import json
+
+import doctwill
+
+for doc in doctwill.ingest("incoming"):
+    for packet in doc.chunks:
+        line = json.dumps({"path": doc.path, **packet, "units": packet.units}, ensure_ascii=False, separators=(",", ":"))
+~~~
+
+`--output` (`-o`) names a file or a folder. A folder gets one file for each document, called like the document with `.md`, `.txt`, `.html`, `.xml`, `.json` or `.jsonl` behind its own name: `reports/a.docx` becomes `converted/a.docx.md`. Markdown, text and JSON of many files can also go into one file: `doctwill reports/ -o all.md` puts the name of each file above its text, and JSON gives one line for each file. What the command writes below the folder that it reads is never read as an input. It refuses to write over the file that it reads.
+
+`--format` (`-f`) takes `markdown` (the default), `json`, `agent` for [one document](agent-output.md), `rows` and `records` for [the lines of a data file](loaders.md#streaming-rows-and-records), and `batch` for every file of a folder or archive. `--to json` automatically includes formulas, table cells and workflows; `--format json` lets you ask for each. Rows, records and batches are JSON Lines. `--to` and `--format` exclude each other.
+
+Notes of the reader go to standard error, one line each. `--quiet` (`-q`) leaves them out. The command ends with 0 on success, with 1 if a file of many could not be read or a service read none of the pictures that it got, and with 2 for a wrong line, one file that cannot be read, or a service that takes no request.
+
+### Pictures and OCR
+
+`--ocr` alone reads pictures with Tesseract on this machine. `--ocr NAME` sends them to a service: `openai`, `anthropic`, `gemini`, `openai-compatible`, `vertex-gemini` or `vertex-anthropic`. `NAME:MODEL` or `--ocr-model` chooses the model. The word behind `--ocr` counts as a service only if it is one of these names, so `doctwill --ocr scan.pdf` reads `scan.pdf` with Tesseract.
+
+~~~sh
+doctwill scan.pdf --ocr anthropic:claude-opus-5-5
+doctwill scans/ --ocr gemini -t passages -o scans.jsonl
+doctwill scan.pdf --ocr openai-compatible --ocr-url http://localhost:11434/v1 --ocr-model qwen3-vl   # Ollama
+~~~
+
+- **Nothing leaves the machine without the name of a service**, also with a key in the environment. Before the first request of a file one line says what is sent: `note: 5 pictures of scan.pdf go to openai (api.openai.com), model gpt-6.3-astra.`
+- **A key is never an argument**, because other users of a machine see the arguments of a program. It comes from the variable of the [provider](ocr.md), or from the one that `--ocr-key-env` names. The key of one service is never sent to the address of another. A server on your own machine or in a private network needs none; for another server without a key write `--ocr-key-env none`.
+- `--ocr-set NAME=VALUE` gives any other setting of [OCR](ocr.md), as often as you need it: `--ocr-set max_tokens=4000 --ocr-set reasoning_effort=low`.
+- `--images FOLDER` writes the pictures of the documents as PNG files instead, and the text has a sign where each stands. Read them with whatever you have, write `img-3f9c2a81b04d.txt` beside `img-3f9c2a81b04d.png`, and `--readings FOLDER` puts the texts in their places. `--readings` also takes a JSON file with a text for each id. [Pictures without OCR](ocr.md#pictures-without-ocr)
+- `--cache-dir FOLDER` keeps documents and answers, so that a second run asks for nothing again.
+
+### Every parameter has an option
+
+| In Python | On the command line |
+| --- | --- |
+| `source`, `path` | `PATH` |
+| `to` | `--to` |
+| `size`, `chunk_size` | `--size` |
+| `layers` | `--layers content,scope` |
+| `math` | `--math latex` |
+| `limits` and the limits of `Loader` | `--max-input-bytes`, `--max-output-bytes`, `--max-archive-bytes`, `--max-entries`, `--max-blocks`, `--max-cells`, `--max-media-bytes`, `--max-pixels` |
+| `workers`, `max_batch_bytes` | `--workers` (`-w`), `--max-batch-bytes` |
+| `extract_images`, `readings`, `image_references` | `--extract-images` or `--images FOLDER`, `--readings`, `--image-references` |
+| `include_formulas`, `include_workflows`, `include_macro_source`, `include_table_cells` | `--include-formulas`, `--include-workflows`, `--include-macro-source`, `--include-table-cells` |
+| `delimiter`, `encoding`, `strict_jsonl`, `table_style`, `location_markers` | `--delimiter`, `--encoding`, `--strict-jsonl`, `--table-style`, `--location-markers` |
+| `cache_dir`, `cache_ttl` | `--cache-dir`, `--cache-ttl` |
+| `ocr`, `languages`, `force_ocr`, `context_pages`, `estimate_ocr`, `timeout` | `--ocr`, `--languages`, `--force-ocr`, `--context-pages`, `--estimate-ocr`, `--ocr-timeout` |
+| `OCR(provider, model=, language=, scope=)` | `--ocr`, `--ocr-model`, `--languages`, `--ocr-scope` |
+| `OCR(before_send=)` | the line before the first request, which `--quiet` leaves out |
+| `OCR(config=, **settings)` | `--ocr-requests` for `max_concurrency`, `--ocr-url` for `base_url`, `--ocr-key-env` for `api_key`, `--ocr-timeout`, and `--ocr-set` for every other one |
+| `video`, `max_video_seconds`, `max_video_calls` | `--video NAME[:MODEL]`, `--max-video-seconds`, `--max-video-calls`, with `--video-key-env` and `--video-set` for the settings of `Video` |
+| `load_bytes(name, data)` | `-` and `--name` |
+| `to_png(source, dpi=)` | `--to png`, `--dpi` |
+| `rows(path, table=)`, `records(path)`, `batch(path)` | `--format rows`, `--table`, `--format records`, `--format batch` |
+
+A command line cannot have these:
+
+| Only in Python | Why |
+| --- | --- |
+| a recognizer or a chat model of your own for `ocr` | it is a Python object |
+| a function for `video` or `api_key` | it is a Python function |
+| `api_key` | other users of a machine see the arguments of a program |
+| `credentials` of Google | they are a Python object. The command takes those of the machine, or a token from the variable that `--ocr-key-env` names |
+
+### The Rust program
+
+The [release page](https://github.com/DocTwill/doctwill/releases) has a program of the same name that needs no Python, and `cargo install doctwill-cli --locked` builds it. Every option that both have means the same and writes the same bytes. It sends pictures to the same services, with two differences: it does not sign in at Google, so `vertex-gemini` and `vertex-anthropic` need a token in the variable that `--ocr-key-env` names, and it takes a proxy from `HTTPS_PROXY` alone, not from the settings of Windows or macOS. `doctwill --version` says which of the two you call.
 
 ## Rust
 

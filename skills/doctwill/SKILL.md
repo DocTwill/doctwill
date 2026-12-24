@@ -16,6 +16,21 @@ python -m pip install doctwill
 
 No other program is needed. Nothing leaves the machine unless you choose a hosted model for OCR, video or audio.
 
+## From a shell
+
+The package brings the command `doctwill`; `uvx doctwill` runs it without an installation.
+
+~~~sh
+doctwill plant.xlsm                                # Markdown
+doctwill plant.xlsm -t json                        # also text, html, xml
+doctwill inbox/ -o converted/                      # a Markdown file for each document
+doctwill inbox/ -t passages -o passages.jsonl      # one passage with its source on each line
+doctwill scan.pdf --ocr openai                     # pictures read by a model; the key is in OPENAI_API_KEY
+~~~
+
+It ends with 0, with 1 if a file of many could not be read, and with 2 if nothing could be done. Notes stand on standard
+error. `doctwill --help-all` lists every option.
+
 ## Choose the call
 
 | You need | Call |

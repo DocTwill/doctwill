@@ -1,5 +1,16 @@
 # Migrating to DocTwill
 
+## Changes since 0.4.0
+
+Your index stays as it is. If you read pictures with OpenAI, Anthropic, Gemini or Vertex AI, look at these points:
+
+- **Extras.** `doctwill[openai]`, `doctwill[anthropic]` and `doctwill[gemini]` are empty names; `pip install doctwill` is enough. `vertex-gemini` and `vertex-anthropic` install `google-auth` alone. If your own program imports LangChain or the package of a maker, install it yourself.
+- **Settings of LangChain** and clients of your own, such as `callbacks`, `metadata` or `http_client`, are refused with a sentence that says what to use instead. A chat model that you make yourself goes on working: `OCRAgent(chat_model, model_id="...")`.
+- **Errors** of `recognize()` are those of `doctwill.ocr.errors`, no longer those of `openai`, `anthropic` or `google.genai`.
+- **Network.** A proxy comes from `HTTPS_PROXY`, certificates are checked against the authorities of the system or of `SSL_CERT_FILE`, and a server that sends its callers on is not followed.
+
+Details: [0.4.1 in the changelog](../CHANGELOG.md#041-24-december-2026).
+
 ## Changes since 0.3.3
 
 Rebuild your index: passages and search units change in PDFs, slide decks, workbooks, Word, RTF and ODT files, in web pages and mails with raised or hidden text, in files read with OCR, and in every file that holds `²`, `₂`, `㎡` or `℃`. In code, look at these points:

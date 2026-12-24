@@ -4,7 +4,7 @@ Use `load(path, **options)` for the document model, visible text, warnings and s
 
 ## Loader options
 
-All Python `Loader` arguments are keyword-only. Use the same keywords on `load` and `load_bytes`. In Rust, configure `loader.options`, its `limits`, and `loader.services`. The CLI exposes a subset through `doctwill --help`.
+All Python `Loader` arguments are keyword-only. Use the same keywords on `load` and `load_bytes`. In Rust, configure `loader.options`, its `limits`, and `loader.services`. The command `doctwill` of the Python package has [an option for each](convert.md#every-parameter-has-an-option). The Rust program has a subset, which its `--help` shows.
 
 | Python keyword | Default | Effect |
 | --- | --- | --- |
