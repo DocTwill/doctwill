@@ -9,6 +9,8 @@ repository's own question and answer examples, public since 0.1.0. A gate refuse
 text in a question, query, prompt, answer or gold column or a text cell that ends in a question mark, or when a document
 file lies outside the generated fixture archive of benchmarks/rules (matched.zip, generated from field groups per
 benchmarks/rules/README.md). Only the lists that benchmarks/questions/SHA256SUMS names pass, with the hashes it gives.
+The rows of a graded run name a question by its id alone. An id passes there: that of a question in one of these lists, or
+of one that the row itself calls withheld. No text does, and no id of a set whose questions are not public.
 Dated at the commit time, sorted."""
 
 import csv
@@ -77,6 +79,9 @@ DOCUMENTS = {
 FIXTURES = {"benchmarks/rules/matched.zip"}
 PUBLISHED = "benchmarks/questions/"  # its SHA256SUMS names the question lists that are public
 ASK = re.compile(r"question|query|queries|prompt|answer|gold", re.IGNORECASE)
+ID = re.compile(
+    r"^[a-z]+[0-9]*-held-[0-9]{4}[a-z]?$"
+)  # new4-held-0001, unseen-held-0012b: the shape of a question's id
 NUMBERS = re.compile(
     r"^([-+0-9.,%:;/ eE]*|[0-9a-f]{16,})$"
 )  # counts, rates, page lists, or a hash that names a question
@@ -121,10 +126,21 @@ def rows_of(name, blob):
     return None
 
 
-blobs = {}
-for path in kept:
-    blob = git("show", f"{sha}:{path}")
-    blobs[path] = blob
+blobs = {path: git("show", f"{sha}:{path}") for path in kept}
+ids = {
+    row.get("id")
+    for path in sorted(set(public) & set(kept))
+    if path.endswith("/questions.jsonl")
+    for row in rows_of(path, blobs[path])
+}
+
+
+def only_an_id(row, value):
+    """A question named without its text."""
+    return value in ids or (row.get("withheld") == "1" and bool(ID.match(value)))
+
+
+for path, blob in blobs.items():
     ext = path.rsplit(".", 1)[-1].lower()
     if ext in DOCUMENTS:
         problems.append(f"document file {path}")
@@ -142,7 +158,7 @@ for path in kept:
         for col, value in row.items():
             value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
             value = (value or "").strip()
-            if ASK.search(str(col)) and value and not NUMBERS.match(value):
+            if ASK.search(str(col)) and value and not NUMBERS.match(value) and not only_an_id(row, value):
                 problems.append(f"text in column {col!r} of {path}: {value[:40]!r}")
                 break
             if len(value) >= 20 and value.endswith(("?", "？")):

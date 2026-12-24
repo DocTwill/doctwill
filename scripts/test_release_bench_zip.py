@@ -119,6 +119,45 @@ class Archive(unittest.TestCase):
         (self.repo / LISTS / "x/answers.jsonl").unlink()
         self.refused(f"names {LISTS}x/answers.jsonl, which is not there")
 
+    def graded(self, rows, folder=LISTS + "graded-1/"):
+        """A published list with one question, and the rows of a graded run beside it."""
+        self.write(LISTS + "y/questions.jsonl", QUESTION.replace("x-1", "new-held-0001"))
+        self.sums("x/answers.jsonl", "x/questions.jsonl", "y/questions.jsonl")
+        self.write(folder + "y.csv", "question,withheld,reader,right\n" + rows)
+
+    def test_rows_that_name_a_question_by_its_id_are_in_it(self):
+        rows = "new-held-0001,0,load(),1\nnew-held-0001,0,Tika,0\n"
+        self.graded(rows)
+        held, said = self.pack()
+        self.assertIsNotNone(held, said)
+        self.assertTrue(held[LISTS + "graded-1/y.csv"].decode().endswith(rows))
+
+    def test_the_id_of_a_withheld_question_is_in_it(self):
+        self.graded("new-held-0001,0,load(),1\nnew-held-0002,1,load(),0\n")
+        held, said = self.pack()
+        self.assertIsNotNone(held, said)
+
+    def test_a_sentence_among_the_ids_is_refused(self):
+        for text in (
+            "How many doors does the plan show",
+            "Doors?",
+            "\u6709\u5e7e\u6247\u9580",
+            "new-held-0001 doors",
+        ):
+            for withheld in "01":
+                with self.subTest(text=text, withheld=withheld):
+                    self.graded(f"new-held-0001,0,load(),1\n{text},{withheld},load(),1\n")
+                    self.refused(f"text in column 'question' of {LISTS}graded-1/y.csv: {text!r}")
+
+    def test_the_id_of_a_set_that_is_not_public_is_refused(self):
+        self.graded("new-held-0001,0,load(),1\nnew9-held-0001,0,load(),1\n")
+        self.refused(f"text in column 'question' of {LISTS}graded-1/y.csv: 'new9-held-0001'")
+
+    def test_an_answer_beside_an_id_is_refused(self):
+        self.graded("new-held-0001,0,load(),1\n")
+        self.write(LISTS + "graded-1/z.csv", "question,answer\nnew-held-0001,twelve doors\n")
+        self.refused(f"text in column 'answer' of {LISTS}graded-1/z.csv: 'twelve doors'")
+
     def test_a_document_among_the_lists_is_refused(self):
         self.write(LISTS + "x/plan.pdf", "%PDF-1.4\n")
         self.sums("x/answers.jsonl", "x/plan.pdf", "x/questions.jsonl")
