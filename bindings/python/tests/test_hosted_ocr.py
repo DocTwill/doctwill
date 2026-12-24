@@ -656,6 +656,8 @@ def test_a_refusal_before_the_picture_is_through_is_read_over_tls_as_well():
             except OSError:
                 return
             count.append(1)
+            # Without this its answer can still wait in its own system when it closes, and is thrown away there.
+            stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with context.wrap_socket(stream, server_side=True) as secure:
                 secure.recv(1000)
                 secure.sendall(b"HTTP/1.1 413 No\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
