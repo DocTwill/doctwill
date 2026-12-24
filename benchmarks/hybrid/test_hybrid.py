@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "chunking/rag")]
+sys.path[:0] = [str(HERE), str(HERE.parent / "chunking/rag"), str(HERE.parent / "questions")]
+import ask
 import bm25
 import find
 import fusion
@@ -197,20 +198,37 @@ def test_the_places_of_the_windows():
             assert cut == list(prepare.chunks(text, False))
 
 
-def test_neighbouring_windows_share_nothing():
+def test_neighbouring_windows_shared_nothing_before_rule_26():
     word = [str(i) for i in range(1000, 3000)]
-    windows = joined.Windows({"b.pdf": " ".join(word), "a.pdf": "short  text"}, lambda text: text)
-    assert windows.files == ["a.pdf", *["b.pdf"] * 9] and windows.passages[0] == "short text"
+    windows = joined.Windows({"b.pdf": " ".join(word), "a.pdf": "short  text"})
+    assert windows.files == ["a.pdf", *["b.pdf"] * 9] and windows.passages[0] == "short  text"
+    assert joined.Windows({"a.pdf": "short  text"}, fusion.short).passages == ["short text"]
     assert windows.passages[1].split() == word[:256] and windows.passages[2].split() == word[224:480]
     everything = 100_000
-    texts, files = windows.given([3, 0, 5, 2], everything)
+    texts, files = windows.together([3, 0, 5, 2], everything)
     assert files == ["b.pdf", "a.pdf", "b.pdf"]  # 2 joins 3 at the better place; 5 has no neighbour
     assert texts[0].split() == word[224:704] and texts[2].split() == word[896:1152]
-    texts, files = windows.given([1, 0, 3, 2], everything)  # 2 closes the gap between 1 and 3
+    texts, files = windows.together([1, 0, 3, 2], everything)  # 2 closes the gap between 1 and 3
     assert files == ["b.pdf", "a.pdf"] and texts[0].split() == word[:704]
     apart = len(windows.passages[1]) + len(windows.passages[2])
-    texts, files = windows.given([1, 2, 0, 5], apart)  # the next hits fill the room of the 32 shared words
+    texts, files = windows.together([1, 2, 0, 5], apart)  # the next hits fill the room of the 32 shared words
     assert files == ["b.pdf", "a.pdf", "b.pdf"] and sum(map(len, texts)) == apart
+    assert windows.together([], 10) == ([], [])
+
+
+def test_every_hit_goes_to_the_model_as_it_is():
+    word = [str(i) for i in range(1000, 3000)]
+    windows = joined.Windows({"b.pdf": " ".join(word), "a.pdf": "short  text"})
+    texts, files = windows.given([3, 0, 2, 5], 100_000)  # 2 and 3 overlap, and both stand there whole
+    assert texts == [windows.passages[p] for p in (3, 0, 2, 5)] and files == [
+        "b.pdf",
+        "a.pdf",
+        "b.pdf",
+        "b.pdf",
+    ]
+    room = len(windows.passages[3]) + 11 + 5
+    texts, files = windows.given([3, 0, 2, 5], room)
+    assert texts == [windows.passages[3], "short  text", windows.passages[2][:5]] and len(files) == 3
     assert windows.given([], 10) == ([], [])
 
 
@@ -306,14 +324,49 @@ def test_ask_with_the_new_search(tmp_path, monkeypatch, capsys):
     ]  # no question on the left-out file
     assert not any(gone in c["documents"] or "secret" in str(c["passages"]) for c in control)
     first = found["0", "known"]
-    assert first["documents"] == ["a.pdf"] and "| x | y |\n|---|---|" in first["passages"][0]
+    assert first["documents"] == ["a.pdf"] and "| x        | y |\n|----------|---|" in first["passages"][0]
     assert sum(map(len, found["1", "known"]["passages"])) == fusion.BUDGET
     assert found["1", "global"]["documents"][0] == "a.pdf"  # the reranker likes the letters z
     assert not found["3", "known"]["sent"] and found["3", "global"]["sent"]
     assert len((out / "tasks.jsonl").read_text(encoding="utf-8").splitlines()) == sum(
         c["sent"] for c in control
     )
+    given[3] = str(tmp_path / "cleaned")
+    monkeypatch.setattr(sys, "argv", [*given, "--search", "new", "--reranker", str(model), "--cleaned"])
+    ask.main()  # as before rule 26
+    lines = (tmp_path / "cleaned/control.jsonl").read_text(encoding="utf-8").splitlines()
+    older = {(c["question_id"], c["scope"]): c for c in map(json.loads, lines)}
+    assert "| x | y |\n|---|---|" in older["0", "known"]["passages"][0]
     monkeypatch.setattr(sys, "argv", [*given, "--search", "new"])
     with pytest.raises(SystemExit):
         ask.main()
     assert "--search new needs --reranker" in capsys.readouterr().err
+
+
+def test_a_text_is_searched_and_given_exactly_as_the_reader_wrote_it():
+    text = (
+        'Total&nbsp;1\r\n<table><tr><td colspan="2">a &amp; b</td></tr></table>\r'
+        "| \ufb01rst      | x |\n|------------|---|\n![](embedded:image4.png) [d](https://e.org/f) CO<sub>2</sub>"
+    )
+    windows = joined.Windows({"a.pdf": text})
+    assert windows.passages == [text] and windows.given([0]) == ([text], ["a.pdf"])
+
+
+def test_line_ends_stay_and_the_older_rows_can_be_repeated(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"one\r\ntwo\rthree\n")
+    assert ask.text_of(tmp_path / "a.txt", exact=True) == "one\r\ntwo\rthree\n"
+    assert ask.text_of(tmp_path / "a.txt", exact=False) == "one\ntwo\nthree\n"
+    assert (tmp_path / "a.txt").read_text() == "one\ntwo\nthree\n"
+
+
+def test_addresses_of_pictures_leave_and_descriptions_stay():
+    text = "a ![](embedded:image4.png) b ![a house](img/house.png) [c](https://e.org/c) [d](embedded:x.bin)"
+    assert ask.no_picture_addresses(text) == "a ![] b ![a house] [c](https://e.org/c) [d]"
+
+
+@pytest.mark.parametrize("more", (["--cleaned"], ["--search", "new", "--no-picture-addresses"]))
+def test_the_older_rows_are_no_option_of_another_search(more, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["ask.py", "data", "texts", "out", "--encoder", "model", *more])
+    with pytest.raises(SystemExit):
+        ask.main()
+    assert "--cleaned belongs to --search new" in capsys.readouterr().err

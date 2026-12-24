@@ -19,15 +19,19 @@ checked. Needs Python 3.12 or later, numpy and model2vec; the README names the v
 
 The second search (--search new) is that of rule 21 of benchmarks/claims/CONDITIONS-040.md; its programs are in
 benchmarks/hybrid, whose README names the two models and the packages. Vectors, BM25 and a reranker order the windows,
-and the answer model gets the first ones until 8,000 characters are full; what two windows share stands there once. It
-leaves out the files that our public lists mark "left out", with their questions. What it computes is kept in OUT/work,
-so a run that stopped goes on.
+and the answer model gets the first ones as they are, one after the other, until 8,000 characters are full. It leaves
+out the files that our public lists mark "left out", with their questions. What it computes is kept in OUT/work, so a
+run that stopped goes on. The text of a reader is searched and handed over exactly as it is (rule 26). --cleaned repeats
+the rows made before that rule: marks of HTML and addresses of links leave the text, runs of blanks and dashes are
+shortened, and what two windows share stands in a request once. The row of Tika 4.3.0's Markdown was made with
+--no-picture-addresses, too (rule 24).
 """
 
 import argparse
 import hashlib
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -101,20 +105,38 @@ def first_search(a, panel, texts, files, asked, fmt):
     )
 
 
+def text_of(path, exact):
+    """The reader's text as it stands in the file. Before rule 26 its line ends were read as line feeds, as Python does
+    unasked, whatever they were."""
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    return text if exact else re.sub(r"\r\n?", "\n", text)
+
+
+def no_picture_addresses(text):
+    """The text without the addresses of pictures, as in ![](embedded:image4.png) and ![a house](img/house.png). The
+    description in the brackets stays."""
+    text = re.sub(r"(?<=\])\(embedded:[^()\n]{1,4096}\)", "", text)
+    return re.sub(r"(!\[[^\]\n]*\])\([^()\n]+\)", r"\1", text)
+
+
 def new_search(a, panel, texts, files, asked, fmt):
     """The same from benchmarks/hybrid: every place that its search finds, best first."""
     import prepare
 
     sys.path.insert(0, str(BASE / "hybrid"))
     import find
+    import fusion
     import joined
 
     read = {f: t for f, t in texts.items() if f.rsplit(".", 1)[-1] not in panel.IMAGE}
-    windows = joined.Windows(read, lambda text: prepare.text_clean(text, not a.plain))
+    if a.cleaned:
+        ready = no_picture_addresses if a.no_picture_addresses else str
+        read = {f: prepare.text_clean(ready(t), not a.plain) for f, t in read.items()}
+    windows = joined.Windows(read, fusion.short if a.cleaned else str)
     place = {f: i for i, f in enumerate(files)}
     owners = [place[f] for f in windows.files]
     order = find.find(windows.passages, owners, files, asked, a.encoder, a.reranker, a.out / "work")
-    return order, len(windows.passages), windows.given
+    return order, len(windows.passages), windows.together if a.cleaned else windows.given
 
 
 def main():
@@ -127,7 +149,13 @@ def main():
     p.add_argument("--reranker", type=Path, metavar="MODEL", help="for --search new: Qwen3-Reranker-4B")
     p.add_argument("--name", default="my-reader", help="the reader's name in the tables")
     p.add_argument("--plain", action="store_true", help="the texts are plain text, not Markdown")
+    p.add_argument("--cleaned", action="store_true", help="for --search new: as before rule 26")
+    p.add_argument(
+        "--no-picture-addresses", action="store_true", help="with --cleaned: for Markdown of Tika 4.3.0"
+    )
     a = p.parse_args()
+    if a.cleaned and a.search != "new" or a.no_picture_addresses and not a.cleaned:
+        p.error("--cleaned belongs to --search new, and --no-picture-addresses to --cleaned")
     if (a.search == "new") != bool(a.reranker):
         p.error("--search new needs --reranker, and the first search has none")
 
@@ -141,7 +169,7 @@ def main():
     if not asked:
         raise SystemExit(f"No question in {a.data / 'questions.jsonl'}")
     texts = {
-        f: (a.texts / f"{f}.txt").read_text(encoding="utf-8", errors="replace")
+        f: text_of(a.texts / f"{f}.txt", exact=a.search == "new" and not a.cleaned)
         for f in files
         if (a.texts / f"{f}.txt").exists()
     }
