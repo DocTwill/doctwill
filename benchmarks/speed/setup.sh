@@ -6,7 +6,7 @@
 #                                                   from the wheel DOCTWILL_BEFORE_WHEEL
 #
 # One CPython 3.12.12 environment per engine. The competitors come from the pins in benchmarks/engines/versions/,
-# DocTwill from a wheel built here from this worktree, Tika from its pinned jar on a complete Temurin runtime, and
+# DocTwill from a wheel built here from this worktree, Tika from its pinned zip on a complete Temurin runtime, and
 # Docling's two models from its own download command. Every download is checked against a SHA-256 written here or
 # published beside it; a mismatch stops the script. Run it again to repair: finished parts are kept.
 set -euo pipefail
@@ -15,8 +15,11 @@ B=${BENCH_TARGET:-$W/target/bench}
 ENVS=$B/envs PINS=$B/pins HOMEDIR=$B/home
 export UV_CACHE_DIR=${UV_CACHE_DIR:-$B/uv-cache} UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$B/python}
 PY=3.12.12
-TIKA_JAR=https://repo.maven.apache.org/maven2/org/apache/tika/tika-app/3.3.1/tika-app-3.3.1.jar
-TIKA_JAR_SHA256=0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103
+# Tika 4 is a zip with a small jar and its libraries beside it. Maven Central has the jars one by one, Apache the zip;
+# a newer release moves it from the first address to the second.
+TIKA_ZIP=tika-app-4.3.0.zip
+TIKA_ZIP_SHA256=274a0766f9ffc98e28d7e5fa0f2e4f8165d24b8bbd71ef3e8145bdb5974e980b
+TIKA_FROM="https://dlcdn.apache.org/tika/4.3.0 https://archive.apache.org/dist/tika/4.3.0"
 JRE_RELEASE=https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2
 HERON_SHA256=00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c
 TABLEFORMER_SHA256=2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9
@@ -98,17 +101,19 @@ doctwill_before() {
 }
 
 tika() {
-  # jdk4py's runtime lacks jdk.charsets (Word files in Big5 and other extended sets fail), so the worker prefers the
-  # complete Temurin runtime in <env>/jre; jdk4py stays as the pinned fallback.
+  # jdk4py's runtime lacks jdk.charsets (Word files in Big5 and other extended sets fail), so the worker takes the
+  # complete Temurin runtime in <env>/jre.
   venv tika
   printf 'jdk4py==25.0.5.1\njpype1==1.8.1\npsutil==7.2.2\npackaging\n' > "$PINS/tika.txt"
   install tika "$PINS/tika.txt"
-  if [ ! -f "$ENVS/tika/tika-app-3.3.1.jar" ]; then
-    curl -fsSL -o "$B/downloads/tika-app-3.3.1.jar" "$TIKA_JAR"
-    check "$B/downloads/tika-app-3.3.1.jar" "$TIKA_JAR_SHA256"
-    cp "$B/downloads/tika-app-3.3.1.jar" "$ENVS/tika/"
+  if [ ! -d "$ENVS/tika/tika-app-4.3.0" ]; then
+    for from in $TIKA_FROM; do
+      [ -s "$B/downloads/$TIKA_ZIP" ] || curl -fsSL -o "$B/downloads/$TIKA_ZIP" "$from/$TIKA_ZIP" || true
+    done
+    check "$B/downloads/$TIKA_ZIP" "$TIKA_ZIP_SHA256"
+    mkdir "$ENVS/tika/tika-app-4.3.0"
+    "$ENVS/tika/bin/python" -I -m zipfile -e "$B/downloads/$TIKA_ZIP" "$ENVS/tika/tika-app-4.3.0"
   fi
-  check "$ENVS/tika/tika-app-3.3.1.jar" "$TIKA_JAR_SHA256"
   if [ -z "$(find "$ENVS/tika/jre" -path '*/bin/java' -type f 2>/dev/null | head -1)" ]; then
     case "$(uname -s)-$(uname -m)" in
       Darwin-arm64) name=OpenJDK25U-jre_aarch64_mac_hotspot_25.0.5.1_2.tar.gz ;;

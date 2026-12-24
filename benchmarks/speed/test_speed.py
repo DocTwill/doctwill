@@ -1110,3 +1110,14 @@ def test_adopt_takes_the_other_readers_times_of_an_older_run_on_the_same_machine
                 **{**vars(args), "source": tmp_path / "half", "engines": ["tika"], "out": tmp_path / "fourth"}
             )
         )
+
+
+def test_the_outputs_of_tika_share_one_environment_and_one_reader():
+    """Rule 24 of claims/CONDITIONS-040.md: the default Markdown stands under `tika`, the plain text beside it."""
+    worker = run.local("worker")
+    ways = ("tika", "tika-text", "tika-macros", "tika-text-macros")
+    assert {run.ENV_OF.get(e, e) for e in ways} == {"tika"}
+    assert ["Markdown" in worker.SETTINGS[e]["call"] for e in ways] == [True, False, True, False]
+    assert ["macros" in worker.SETTINGS[e] for e in ways] == [False, False, True, True]
+    assert {worker.version(e) for e in ways} == {"4.3.0"}
+    assert set(worker.SETTINGS) == set(run.ENGINES + run.EXTRA)

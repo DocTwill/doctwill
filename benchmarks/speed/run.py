@@ -68,11 +68,16 @@ def local(name):
 has_text = local("worker").has_text
 
 ENGINES = ("doctwill", "tika", "xberg", "markitdown", "pymupdf4llm", "docling")
-EXTRA = ("doctwill-ingest", "tika-macros", "doctwill-before", "doctwill-ingest-before")
+TIKA_WAYS = ("tika-text", "tika-macros", "tika-text-macros")  # beside `tika`, its default Markdown
+EXTRA = ("doctwill-ingest", *TIKA_WAYS, "doctwill-before", "doctwill-ingest-before")
 PDF_ONLY = {"pymupdf4llm"}
 # doctwill-before is the DocTwill release before the one that is measured, from its published wheel, in an environment of
 # its own (setup.sh): the changelog compares the two on the same machines and files.
-ENV_OF = {"doctwill-ingest": "doctwill", "tika-macros": "tika", "doctwill-ingest-before": "doctwill-before"}
+ENV_OF = {
+    "doctwill-ingest": "doctwill",
+    **dict.fromkeys(TIKA_WAYS, "tika"),
+    "doctwill-ingest-before": "doctwill-before",
+}
 SEED = 20261216
 DEV = frozenset("0123")
 WARMUP_FORMATS = ("pdf", "docx", "xlsx", "pptx")
@@ -1333,46 +1338,6 @@ def folder_input(args, rows):
     return target
 
 
-def tika_folder(args, source, out_dir, log, loads, load):
-    """tika-app's batch mode: text of every file, with the defaults of the command line."""
-    env_dir = (args.envs / "tika").absolute()
-    java_home = next((p.parent.parent for p in (env_dir / "jre").rglob("bin/java")), None)
-    if java_home is None:
-        raise SystemExit("Install a Java runtime in <envs>/tika/jre for the folder run")
-    home = args.home.resolve()
-    env = {
-        "HOME": str(home),
-        "PATH": f"{java_home / 'bin'}:/usr/bin:/bin",  # the batch parent starts child JVMs from PATH
-        "JAVA_HOME": str(java_home),
-        "LANG": "en_US.UTF-8",
-        "TMPDIR": str(home / "tmp"),
-    }
-    command = [
-        str(java_home / "bin/java"),
-        "-jar",
-        str(env_dir / "tika-app-3.3.1.jar"),
-        "-t",
-        "-i",
-        str(source),
-        "-o",
-        str(out_dir),
-    ]
-    if args.offline:
-        command = no_network(command)
-    began = time.monotonic()
-    with open(log, "a") as err:
-        proc = subprocess.Popen(command, env=env, cwd=home, stdout=err, stderr=err, start_new_session=True)
-        load.attach(proc.pid, loads)
-        code = proc.wait()
-    wall = time.monotonic() - began
-    load.detach()
-    outputs = {}
-    for p in out_dir.rglob("*.txt"):
-        text = p.read_text(errors="replace")
-        outputs[p.name[: -len(".txt")]] = text
-    return wall, code, outputs
-
-
 def cmd_folder(args, load):
     rows = corpus_rows(args)
     source = folder_input(args, rows)
@@ -1382,7 +1347,10 @@ def cmd_folder(args, load):
     device = args.out / "device.json"
     if args.docling_device == "measured":
         args.docling_device = json.loads(device.read_text())["faster"] if device.exists() else "auto"
-    called = [e for e in args.engines if e in FOLDER_ENGINES]
+    # Tika's folder call was timed with 3.3.1. Version 4 has another one, which has not been tried here.
+    called = [e for e in args.engines if e in FOLDER_ENGINES and e != "tika"]
+    if "tika" in args.engines:
+        print("tika: no folder run, the call of version 4 has not been tried here", flush=True)
     for engine in called:
         result_path = base / f"{engine}.json"
         if result_path.exists():
@@ -1395,63 +1363,51 @@ def cmd_folder(args, load):
         for f in (log, loads, docs):
             f.unlink(missing_ok=True)
         print(f"{engine}: own folder interface over {len(rows)} files", flush=True)
-        if engine == "tika":
-            out_dir = base / "tika-output"
-            wall, code, outputs = tika_folder(args, source, out_dir, log, loads, load)
-            for r in rows:
-                text = outputs.get(r["file"])
-                status = "missing" if text is None else ("ok" if has_text(text) else "empty")
-                record = {"file": r["file"], "status": status}
-                if text is not None:
-                    record["sha"] = hashlib.sha256(text.encode()).hexdigest()
-                append(docs, record)
-            info = {"exit_code": code, "settings": "java -jar tika-app-3.3.1.jar -t -i IN -o OUT (defaults)"}
-        else:
-            env_dir = args.envs / ENV_OF.get(engine, engine)
-            command = [
-                str(env_dir.absolute() / "bin/python"),
-                "-I",
-                str(HERE / "worker.py"),
-                engine,
-                "--folder",
-                str(source),
-                "--workers",
-                str(args.workers),
-                "--device",
-                args.docling_device if engine == "docling" else "auto",
-            ]
-            home = args.home.resolve()
-            env = worker_env(args, engine)
-            if args.offline:
-                command = no_network(command)
-            began = time.monotonic()
-            info = {}
-            with open(log, "a") as err:
-                proc = subprocess.Popen(
-                    command,
-                    env=env,
-                    cwd=home,
-                    stdout=subprocess.PIPE,
-                    stderr=err,
-                    text=True,
-                    start_new_session=True,
-                )
-                load.attach(proc.pid, loads)
-                for line in proc.stdout:
-                    answer = json.loads(line)
-                    if answer.get("event") in ("ready", "done"):
-                        info[answer["event"]] = answer
-                    else:
-                        append(docs, answer)
-                code = proc.wait()
-            wall = time.monotonic() - began
-            load.detach()
-            info["exit_code"] = code
-            info["settings"] = {
-                "doctwill": f"Loader().batch(folder, workers={args.workers}), as in the README",
-                "xberg": "extract_batch(all files), default concurrency",
-                "docling": f"DocumentConverter.convert_all once per file type, one converter, device {args.docling_device}",
-            }[engine]
+        env_dir = args.envs / ENV_OF.get(engine, engine)
+        command = [
+            str(env_dir.absolute() / "bin/python"),
+            "-I",
+            str(HERE / "worker.py"),
+            engine,
+            "--folder",
+            str(source),
+            "--workers",
+            str(args.workers),
+            "--device",
+            args.docling_device if engine == "docling" else "auto",
+        ]
+        home = args.home.resolve()
+        env = worker_env(args, engine)
+        if args.offline:
+            command = no_network(command)
+        began = time.monotonic()
+        info = {}
+        with open(log, "a") as err:
+            proc = subprocess.Popen(
+                command,
+                env=env,
+                cwd=home,
+                stdout=subprocess.PIPE,
+                stderr=err,
+                text=True,
+                start_new_session=True,
+            )
+            load.attach(proc.pid, loads)
+            for line in proc.stdout:
+                answer = json.loads(line)
+                if answer.get("event") in ("ready", "done"):
+                    info[answer["event"]] = answer
+                else:
+                    append(docs, answer)
+            code = proc.wait()
+        wall = time.monotonic() - began
+        load.detach()
+        info["exit_code"] = code
+        info["settings"] = {
+            "doctwill": f"Loader().batch(folder, workers={args.workers}), as in the README",
+            "xberg": "extract_batch(all files), default concurrency",
+            "docling": f"DocumentConverter.convert_all once per file type, one converter, device {args.docling_device}",
+        }[engine]
         found = read_jsonl(docs)
         counts = collections.Counter(d["status"] for d in found)
         result = {

@@ -25,8 +25,17 @@ import sys
 import time
 from pathlib import Path
 
-TIKA_VERSION = "3.3.1"
-TIKA_JAR_SHA256 = "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103"
+TIKA_VERSION = "4.3.0"  # the SHA-256 of its jars stands in engines/tika4.py, that of its zip in setup.sh
+
+# Tika 4 through engines/tika4.py: its default Markdown and its plain text, each with and without the macros.
+MARKDOWN = "AutoDetectParser.parse, BodyContentHandler(ToMarkdownContentHandler): Markdown, its default"
+PLAIN = "AutoDetectParser.parse, BodyContentHandler: plain text"
+TIKA = {
+    "ocr": "no text recognizer; pdf-parser pages.text EXTRACT",
+    "jvm": "defaults (no -Xmx, no processor cap)",
+    "threads": "parses on the calling thread; the JVM adds its own (garbage collector, compiler), as by default",
+}
+MACROS = {"macros": "extractMacros of ooxml-parser and office-parser, off by default since Tika 1.15"}
 
 # The settings each engine runs with. They are recorded in every run, and README.md gives the reason for each.
 SETTINGS = {
@@ -47,19 +56,10 @@ SETTINGS = {
         "call": "doctwill.ingest(path), every passage",
         "threads": "as that release sets them (0.3.2: PDFs of 4 or more pages on up to 4 threads, every other file on one)",
     },
-    "tika": {
-        "call": "AutoDetectParser.parse, BodyContentHandler(-1)",
-        "ocr": "PDFParserConfig NO_OCR, TesseractOCRConfig skipOcr",
-        "jvm": "defaults (no -Xmx, no processor cap)",
-        "threads": "parses on the calling thread; the JVM adds its own (garbage collector, compiler), as by default",
-    },
-    "tika-macros": {
-        "call": "AutoDetectParser.parse, BodyContentHandler(-1)",
-        "ocr": "PDFParserConfig NO_OCR, TesseractOCRConfig skipOcr",
-        "macros": "OfficeParserConfig.setExtractMacros(true), off by default since Tika 1.15",
-        "jvm": "defaults (no -Xmx, no processor cap)",
-        "threads": "parses on the calling thread; the JVM adds its own (garbage collector, compiler), as by default",
-    },
+    "tika": {"call": MARKDOWN, **TIKA},
+    "tika-text": {"call": PLAIN, **TIKA},
+    "tika-macros": {"call": MARKDOWN, **MACROS, **TIKA},
+    "tika-text-macros": {"call": PLAIN, **MACROS, **TIKA},
     "xberg": {
         "call": "xberg.extract(uri), output_format=markdown",
         "ocr": "disable_ocr=True",
@@ -255,67 +255,22 @@ def gpu_meter(engine):
     return torch.cuda.reset_peak_memory_stats, lambda: round(torch.cuda.max_memory_allocated() / 1048576, 1)
 
 
-def java_runtime():
-    """A complete Java runtime in `<env>/jre`, else jdk4py's.
+def tika(name):
+    """Apache Tika 4.3.0 through engines/tika4.py, the one reader of every measurement, with the JVM as it starts by
+    itself. The jars, the classes and the settings are loaded here, before the first file. With `-macros` Office macros
+    are extracted too, an option that Tika has turned off by default since 1.15; the macro text is never run."""
+    import importlib.util
 
-    jdk4py's runtime has no `jdk.charsets` module, so POI cannot open Word files that use Big5 or other extended
-    character sets. Tika's users run it on a complete JDK or JRE.
-    """
-    for lib in sorted((Path(sys.prefix) / "jre").rglob("libjvm.*")):
-        if lib.name in {"libjvm.dylib", "libjvm.so"} and lib.parent.name == "server":
-            return lib
-    import jdk4py
-
-    return next(p for p in jdk4py.JAVA_HOME.rglob("libjvm.*") if p.name in {"libjvm.dylib", "libjvm.so"})
-
-
-def tika(macros=False):
-    """Tika's AutoDetectParser as tika-app runs it. With `macros`, Office macros are extracted too, an option that
-    Tika has turned off by default since 1.15; the macro text is never run."""
-    import jpype
-
-    jar = Path(sys.prefix) / f"tika-app-{TIKA_VERSION}.jar"
-    if hashlib.sha256(jar.read_bytes()).hexdigest() != TIKA_JAR_SHA256:
-        raise ValueError("Unexpected Tika JAR")
-    lib = java_runtime()
-    jpype.startJVM(str(lib), classpath=[str(jar)])
-    runtime = jpype.JClass("java.lang.System")
-    SETTINGS["tika-macros" if macros else "tika"]["java"] = (
-        f"{runtime.getProperty('java.vendor')} {runtime.getProperty('java.runtime.version')}"
-    )
-    cls = jpype.JClass
-    parser = cls("org.apache.tika.parser.AutoDetectParser")()
-    pdf = cls("org.apache.tika.parser.pdf.PDFParserConfig")
-    ocr = cls("org.apache.tika.parser.ocr.TesseractOCRConfig")
-    context = cls("org.apache.tika.parser.ParseContext")
-    handler = cls("org.apache.tika.sax.BodyContentHandler")
-    metadata = cls("org.apache.tika.metadata.Metadata")
-    stream = cls("java.io.FileInputStream")
-    parser_class = cls("org.apache.tika.parser.Parser").class_
-    office = cls("org.apache.tika.parser.microsoft.OfficeParserConfig")
-
-    def convert(path):
-        options = context()
-        pdf_settings = pdf()
-        pdf_settings.setOcrStrategy(pdf.OCR_STRATEGY.NO_OCR)
-        options.set(pdf.class_, pdf_settings)
-        images = ocr()
-        images.setSkipOcr(True)
-        options.set(ocr.class_, images)
-        options.set(parser_class, parser)  # read embedded files as tika-app does
-        if macros:
-            office_settings = office()
-            office_settings.setExtractMacros(True)
-            options.set(office.class_, office_settings)
-        out = handler(-1)
-        data = stream(str(path))
-        try:
-            parser.parse(data, out, metadata(), options)
-            return str(out.toString())
-        finally:
-            data.close()
-
-    return convert
+    source = Path(__file__).resolve().parents[1] / "engines/tika4.py"
+    spec = importlib.util.spec_from_file_location("tika4", source)
+    tika4 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tika4)
+    if tika4.VERSION != TIKA_VERSION:
+        raise ValueError(f"engines/tika4.py reads with Tika {tika4.VERSION}")
+    reader = tika4.Tika(macros=name.endswith("-macros"))
+    form = "text" if name.startswith("tika-text") else "markdown"
+    SETTINGS[name]["java"] = f"{reader.vendor} {reader.java}"
+    return lambda path: reader.convert(path, form)
 
 
 def docling_lost(result):
@@ -383,10 +338,8 @@ def converter(engine, device):
         return (lambda path: loader.load(path).content), "doctwill"
     if engine in ("doctwill-ingest", "doctwill-ingest-before"):
         return doctwill_ingest(), None
-    if engine == "tika":
-        return tika(), None
-    if engine == "tika-macros":
-        return tika(macros=True), None
+    if engine.startswith("tika"):
+        return tika(engine), None
     if engine == "docling":
         convert, _ = docling(device)
         return convert, "docling"
@@ -418,7 +371,7 @@ def converter(engine, device):
 
 
 def version(engine):
-    if engine in ("tika", "tika-macros"):
+    if engine.startswith("tika"):
         return TIKA_VERSION
     return importlib.metadata.version(engine.split("-")[0])
 
