@@ -1,5 +1,6 @@
 """A font that only numbers its glyphs. The order of the glyphs tells the letters, and their forms must prove it."""
 
+import json
 import random
 import time
 import zlib
@@ -283,6 +284,29 @@ def test_names_that_the_forms_do_not_prove(tmp_path, build):
     text, warnings = read(tmp_path / "shuffled.pdf", font, shown(TEXT, codes), more)
     assert not text
     assert any("no Unicode mapping" in w for w in warnings)
+
+
+@pytest.mark.parametrize("build", [type3, cff])
+@pytest.mark.parametrize("other_text", [False, True])
+def test_an_empty_page_explains_why_drawn_letters_need_ocr(tmp_path, build, other_text):
+    codes, names = names_of(TEXT, b"C%d")
+    random.Random(1).shuffle(names)
+    font, more = build(TEXT, names)
+    operators = shown(TEXT, codes)
+    if other_text:
+        operators += b" /Plain 12 Tf 0 -40 Td (Leaf) Tj"
+    path = page(tmp_path / "glyphs.pdf", font, operators, more)
+    doc = doctwill.load(path)
+    with pytest.warns(doctwill.IncompleteWarning, match="no Unicode mapping"):
+        converted = json.loads(doctwill.convert(path, to="json"))
+    (entry,) = doctwill.ingest(path)
+    assert entry.status == ("partial" if other_text else "needs_ocr")
+    assert bool(entry.chunks) == other_text
+    assert doc.content.removeprefix("# ").strip() == ("Leaf" if other_text else "")
+    for warnings in (doc.warnings, converted["warnings"], entry.warnings):
+        (reason,) = [w for w in warnings if "no Unicode mapping" in w]
+        assert "OCR may be required" in reason
+        assert ("Type 3" in reason) == (build is type3 and not other_text)
 
 
 def test_a_few_letters_prove_nothing(tmp_path):

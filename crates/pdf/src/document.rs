@@ -416,6 +416,8 @@ type UnmappedRuns = std::collections::BTreeMap<Option<(u32, u16)>, UnreadableTex
 
 struct UnreadableText {
     count: usize,
+    /// At least one missing letter is a Type 3 drawing without a character map.
+    unmapped_type3: bool,
     fonts: Vec<String>,
     adjacent: bool,
     /// Modified by DocTwill: where these signs are painted.
@@ -11897,6 +11899,14 @@ impl PdfDocument {
         (count, fonts)
     }
 
+    /// Whether visible text was omitted from a Type 3 font without a Unicode map.
+    pub fn has_unmapped_type3(&self, page: usize) -> bool {
+        self.unmapped_fonts
+            .lock_or_recover()
+            .get(&page)
+            .is_some_and(|sources| sources.values().any(|source| source.unmapped_type3))
+    }
+
     /// Modified by DocTwill: the middles of the runs of a page whose signs have no letter.
     pub(crate) fn unread_signs(&self, page_index: usize) -> Vec<crate::geometry::Point> {
         let pages = self.unmapped_fonts.lock_or_recover();
@@ -11981,6 +11991,7 @@ impl PdfDocument {
         let mut missing = Vec::new();
         let mut count = 0;
         let mut adjacent = false;
+        let mut unmapped_type3 = false;
         let mut places = Vec::new();
         let mut end: Option<(f32, f32, f32)> = None;
         spans.retain_mut(|span| {
@@ -12011,12 +12022,12 @@ impl PdfDocument {
                     end = Some((b.x + b.width, b.y, span.font_size.abs()));
                 }
             }
+            let font = fonts.get(span.sequence).and_then(Option::as_ref);
+            unmapped_type3 |= font.is_some_and(|f| f.subtype == "Type3" && f.to_unicode.is_none());
             // Bound the size of a diagnostic even for files with a new font
             // per word or excessively long PDF names (Annex C, 127 bytes).
             if missing.len() < 16 {
-                let name: String = fonts
-                    .get(span.sequence)
-                    .and_then(Option::as_ref)
+                let name: String = font
                     .map(|f| f.base_font.as_str())
                     .filter(|b| !b.is_empty() && *b != "Unknown")
                     .unwrap_or(&span.font_name)
@@ -12050,6 +12061,7 @@ impl PdfDocument {
                     appearance.map(|id| (id.id, id.r#gen)),
                     UnreadableText {
                         count,
+                        unmapped_type3,
                         fonts: missing,
                         adjacent,
                         places,
