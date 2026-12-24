@@ -174,6 +174,54 @@ by side, the one in front in one block and the other in the next.
 - **Not given again.** Tika 4.3.0 got every file, as 0.4.0 did. The other readers were not given what they had not
   finished in the reading of all files, so the numbers of files over 300 seconds are not comparable.
 
+## The third run: DocTwill 0.5.0 beside 0.4.0 (25 December 2026)
+
+DocTwill 0.5.0 was measured alone, by [rule 29](../claims/CONDITIONS-050.md). `load()` and `ingest()` of 0.5.0, from
+PyPI's wheel, and of 0.4.0, from the package of the first run, read all 424 blocks again on 32 machines of the same
+type, the two versions side by side and in turn first and second. Tika 4.3.0 read 88 of the blocks by its Markdown, as
+a control.
+
+**One control missed its limit, so no time of 0.5.0 stands beside another reader.** The seconds of 0.4.0 had to come
+within 3 % of those of the first run over the five formats, and within 7 % on each format. Over the five they did,
+0.996 times for `load()` and 0.999 times for `ingest()`, and on the blocks of Tika its ratio to `load()` was 1.002
+times that of the second run. But on DWG `ingest()` took 1.073 times as long. The rule was written before the run and
+says what follows: every table of all readers keeps the times and the memory of 0.4.0, and only the ratio of 0.5.0 to
+0.4.0 is given. No block was read again. Why DWG moved is open: 16 of its 19 blocks were the first of a machine, a
+minute after its start, but blocks of XLSM in the same place were not slower.
+
+Seconds of 0.5.0 over those of 0.4.0, on the files from which both got text. Over 1 is slower:
+
+| Format | Files | `load()` | `ingest()` |
+|---|---|---|---|
+| **the five formats** | 77,757 | 1.012 (1.010 to 1.013) | 1.000 (0.998 to 1.003) |
+| PDF | 26,404 | 1.000 (0.998 to 1.001) | 0.999 (0.997 to 1.000) |
+| DOCX | 19,858 | 1.008 (1.005 to 1.011) | 1.004 (1.002 to 1.006) |
+| PPTX | 9,172 | 1.012 (1.009 to 1.015) | 1.004 (1.000 to 1.007) |
+| XLSX | 14,962 | 1.014 (1.010 to 1.018) | 1.023 (1.014 to 1.034) |
+| XLSM | 7,361 | 1.059 (1.053 to 1.067) | 0.981 (0.977 to 0.984) |
+| DOC | 4,993 | 1.000 (0.995 to 1.005) | 0.997 (0.989 to 1.006) |
+| XLS | 4,924 | 1.048 (1.039 to 1.056) | 1.171 (1.138 to 1.206) |
+| PPT | 2,989 | 1.005 (1.001 to 1.010) | 1.011 (1.000 to 1.024) |
+| DWG | 4,466 | 0.997 (0.991 to 1.001) | 1.001 (0.988 to 1.011) |
+| DXF | 4,789 | 1.001 (0.997 to 1.005) | 0.998 (0.991 to 1.005) |
+
+- **`ingest()` on XLS** is slower through the formulas that it now reads and explains: the 1,849 files whose text got
+  longer bring 99 % of the difference, the other 3,144 take 1.004 times as long.
+- **`load()` on XLSM** is slower on nearly every file, 6.7 milliseconds where it was 5.7 for the middle one. We have
+  not found out which change it is.
+- **Memory** is about the same. For the middle XLSX file `ingest()` needs 398 MiB, where it was 447.
+
+**Rows.** [results/0.5.0-beside-0.4.0](results/0.5.0-beside-0.4.0) (7 MB) has the form of the other folders, and a
+file has the same block and number. `doctwill` and `doctwill-ingest` are 0.5.0, `doctwill-before` and
+`doctwill-ingest-before` 0.4.0:
+
+```sh
+python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/0.5.0-beside-0.4.0 --out numbers.json
+```
+
+The pairs `doctwill|doctwill-before` and `doctwill-ingest|doctwill-ingest-before` hold the seconds of 0.4.0 over those
+of 0.5.0, so the values above are one divided by them.
+
 ## Comparing engines
 
 `report.py` compares two engines only over the files that **both** read. For each pair, each format and in total it

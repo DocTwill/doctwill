@@ -19,7 +19,10 @@ It needs NumPy and takes about ten seconds. The rows name no file.
 | `READER_found` | how many of the words of the pages the reader has |
 | `READER_order`, `READER_numbers` | how many of the groups of three, and of the numbers |
 
-`tika` is Apache Tika 4.3.0 by its default Markdown, `tika-text` its plain text. PyMuPDF4LLM reads PDF files alone.
+`doctwill` and `doctwill-ingest` are `load()` and `ingest()` of DocTwill 0.5.0. A file from which they get the same
+text as 0.4.0 keeps its row; 342 of the 77,207 rows are other ones now. The columns of the other readers are those of
+24 December 2026, and none of them was run again ([rule 29](../claims/CONDITIONS-050.md)). `tika` is Apache Tika 4.3.0
+by its default Markdown, `tika-text` its plain text. PyMuPDF4LLM reads PDF files alone.
 
 - **Recall** is found divided by expected. What a reader leaves out lowers it.
 - **Precision** is there divided by written. What a reader makes up, writes twice or takes from where nobody sees it lowers
@@ -54,6 +57,12 @@ reader:
 - `NaN`, `None` and `Unnamed: 3` where nothing stands (MarkItDown);
 - the title of a section that `ingest()` repeats in each passage, and its own sentences on conditional formats and hidden
   cells;
+- since 0.5.0, text boxes and tables on the notes pages of slides, which `ingest()` reads now, and the shortened name
+  of its column that it sets before each value of a wide row (`… 3: 12`);
+- also since 0.5.0, words that a page of a PDF shows as pictures of its letters. `load()` and `ingest()` take them
+  from the text that lies unseen behind the pictures. A person can read these words on the page, but the list of its
+  words is taken from what is painted as text and lacks them. We looked at three such files, and in two of them nearly
+  all words of the reader count as not there;
 - values that Docling repeats in each cell of a merged area;
 - dates written another way than Excel shows them, such as `2020-01-02` for 1/2/2020: in 75 of 1,500 workbooks by `load()`, in
   161 by Xberg, 165 by MarkItDown and 200 by Docling (we did not look at the others);
