@@ -264,8 +264,24 @@ fn guessed(codes: &[(usize, Vec<u8>)]) -> Option<u16> {
             );
         }
     }
-    (words.len() >= WORDS)
-        .then(|| codepage::from_encoding(crate::route::guess_encoding(&sample)))?
+    if words.len() >= WORDS {
+        return codepage::from_encoding(crate::route::guess_encoding(&sample));
+    }
+    // Even a short prompt can name a password. Require an actual non-ASCII
+    // credential word in a lossless reading, never just a plausible language.
+    if words.is_empty() {
+        return None;
+    }
+    let pages = [
+        65001, 932, 936, 949, 950, 874, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258,
+    ];
+    pages.into_iter().find(|&page| {
+        let Some(encoding) = codepage::to_encoding_no_replacement(page) else {
+            return false;
+        };
+        let candidate = encoding.decode_without_bom_handling_and_without_replacement(&sample);
+        candidate.is_some_and(|text| super::values::foreign(&text))
+    })
 }
 
 pub(super) fn read(bytes: Vec<u8>) -> Option<Project> {

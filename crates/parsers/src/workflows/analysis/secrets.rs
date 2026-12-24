@@ -42,6 +42,10 @@ impl Ask {
     fn used(self) -> bool {
         self.0 & 0x55 != 0
     }
+    /// A command takes the value itself, not merely something compared with it.
+    fn direct(self) -> bool {
+        self.always().0 & Self::USED.0 != 0
+    }
     /// What is new in it. `known` has all of it then.
     fn beyond(self, known: &mut Self) -> Option<Self> {
         let new = self.0 & !known.0;
@@ -217,6 +221,17 @@ enum Bit {
     Literal(u32),
     Node(u32),
     Call(u32),
+    /// An unresolved call can also be a list lookup. Keep each call's inputs separate.
+    Input {
+        list: u32,
+        value: u32,
+    },
+}
+/// A collection also accepts positions for named items. A dictionary only accepts keys.
+#[derive(Clone, Copy, PartialEq)]
+enum ListKind {
+    Collection,
+    Dictionary,
 }
 /// Something that holds a value: a variable, a parameter, a field, an entry of a list, or what a
 /// function gives.
@@ -236,6 +251,8 @@ struct Node {
     /// The list that it is an entry of, and its own entries.
     list: Option<u32>,
     entries: Vec<u32>,
+    indexed: bool,
+    kind: Option<ListKind>,
     /// Its name says that it holds a password.
     named: bool,
 }
@@ -277,9 +294,6 @@ struct Flow<'s> {
     own: String,
     local: HashSet<String>,
     lists: HashSet<String>,
-    /// Lists that are known as collections, and those that are known as dictionaries.
-    collections: HashSet<String>,
-    dictionaries: HashSet<String>,
     chosen: Vec<Option<u32>>,
     line: usize,
     words: Vec<usize>,
@@ -292,11 +306,41 @@ enum Stop {
     Value(u32),
     Node(u32),
 }
-type Work = VecDeque<(Stop, Ask, usize)>;
+/// An unknown index can reach every entry of a list. For its sources we can
+/// still follow assignments, but a second ambiguous choice can reach unrelated
+/// callers or every use of a shared variable.
+#[derive(Clone, Copy)]
+enum Way {
+    Known(usize),
+    Entry,
+    Source,
+}
+impl Way {
+    fn next(self) -> Self {
+        match self {
+            Self::Known(n) => Self::Known(n + 1),
+            Self::Entry | Self::Source => Self::Source,
+        }
+    }
 
-/// How many variables, functions and fields a password can go through, if a command uses it, and if
-/// only a name speaks of one. Longer ways lead to everything that a large project does.
-const WAY: usize = 8;
+    fn follows(self, ask: Ask, node: &Node) -> bool {
+        match self {
+            Self::Known(_) if ask.direct() => true,
+            Self::Known(n) if ask.used() => n <= COMPARED_WAY,
+            Self::Known(n) => n <= NAMED_WAY,
+            Self::Entry => ask.used(),
+            Self::Source => {
+                let local = node.own.is_some() && node.param.is_none() && node.list.is_none();
+                ask.direct() && (node.from.len() == 1 || local && !node.from.is_empty())
+            }
+        }
+    }
+}
+type Work = VecDeque<(Stop, Ask, Way)>;
+
+/// Bound indirect evidence. For direct uses each new bit of evidence visits a node
+/// once, even if assignments or calls form a cycle.
+const COMPARED_WAY: usize = 8;
 const NAMED_WAY: usize = 4;
 /// A project with more of them is no work of people.
 const MOST: usize = 1 << 22;
@@ -391,8 +435,6 @@ fn walk<'s>(modules: &'s [Module], symbols: &'s Symbols, entries: &'s [Procedure
         own: String::new(),
         local: HashSet::new(),
         lists: HashSet::new(),
-        collections: HashSet::new(),
-        dictionaries: HashSet::new(),
         chosen: vec![],
         line: 0,
         words: vec![],
@@ -420,8 +462,6 @@ impl<'s> Flow<'s> {
         (self.standard, self.form) = (module.standard, module.form);
         (self.at, self.base) = (None, 0);
         self.fields.clear();
-        self.collections.clear();
-        self.dictionaries.clear();
     }
 
     /// One line of the code.
@@ -516,12 +556,12 @@ impl<'s> Flow<'s> {
             ("type" | "enum" | "declare" | "event" | "end", _) => (),
             (first, _) if first == "dim" || shares => {
                 let names = if first == "dim" { &t[1..] } else { t };
-                self.kinds(names);
                 if !self.standard {
                     let names = declared(names).into_iter();
                     self.fields
                         .extend(names.map(|(name, ..)| name.key.to_string()));
                 }
+                self.kinds(names);
             }
             _ => (),
         }
@@ -530,11 +570,13 @@ impl<'s> Flow<'s> {
     fn kinds(&mut self, t: &Words) {
         for one in list(t) {
             let kind = &one[one.len().saturating_sub(1)..];
-            match kind.key(0) {
-                "collection" => _ = self.collections.insert(one.key(0).to_owned()),
-                "dictionary" => _ = self.dictionaries.insert(one.key(0).to_owned()),
-                _ => (),
-            }
+            let kind = match kind.key(0) {
+                "collection" => ListKind::Collection,
+                "dictionary" => ListKind::Dictionary,
+                _ => continue,
+            };
+            let place = self.variable(one.raw(0), one.key(0));
+            self.nodes[place as usize].kind = Some(kind);
         }
     }
     /// `Const a = "x", b As String = "y"`
@@ -619,17 +661,17 @@ impl<'s> Flow<'s> {
         if rest.key(0) == "=" {
             let value = &rest[1..];
             self.compares(value);
-            let made = value.raw(value.len().saturating_sub(1)).to_lowercase();
-            if value.key(0) == "new" && made == "collection" {
-                self.collections.insert(t.key(0).to_owned());
-            } else if value.key(0) == "new" && made == "dictionary"
-                || value.key(0) == "createobject" && value.raw(2).ends_with("Dictionary\"")
-            {
-                self.dictionaries.insert(t.key(0).to_owned());
-            }
             let Some(place) = self.place(t, &chain.parts) else {
                 return;
             };
+            let made = value.raw(value.len().saturating_sub(1)).to_lowercase();
+            if value.key(0) == "new" && made == "collection" {
+                self.nodes[place as usize].kind = Some(ListKind::Collection);
+            } else if value.key(0) == "new" && made == "dictionary"
+                || value.key(0) == "createobject" && value.raw(2).ends_with("Dictionary\"")
+            {
+                self.nodes[place as usize].kind = Some(ListKind::Dictionary);
+            }
             // The code counts these from 0, or from what `Option Base` says.
             if value.key(0) == "array" && value.key(1) == "(" && value.after(1) == value.len() {
                 for (n, one) in list(value[1..].arguments().0).into_iter().enumerate() {
@@ -662,13 +704,13 @@ impl<'s> Flow<'s> {
             return self.fill(entry, one);
         }
         // A collection has the entry first and then its key, a dictionary the other way round.
-        if self.collections.contains(t.key(0)) {
+        if self.nodes[place as usize].kind == Some(ListKind::Collection) {
             let entry = self.keyed(place, second);
             return self.fill(entry, first);
         }
         let entry = self.keyed(place, first);
         self.fill(entry, second);
-        if !self.dictionaries.contains(t.key(0)) {
+        if self.nodes[place as usize].kind != Some(ListKind::Dictionary) {
             let entry = self.entry(place, "", None);
             self.fill(entry, first);
         }
@@ -903,12 +945,26 @@ impl<'s> Flow<'s> {
             self.node(ALL, raw, &paths::member(owner, key))
         };
         Some(match item.or(open) {
-            Some(open) => self.keyed(place, t[open..].arguments().0),
+            Some(open) => {
+                let key = t[open..].arguments().0;
+                // A collection can retrieve even a named item by its position. Inserts,
+                // removals and branches make its position at the time of the read unknown.
+                if self.nodes[place as usize].kind == Some(ListKind::Collection)
+                    && key.key(0) != "string literal"
+                {
+                    self.entry(place, "", None)
+                } else {
+                    self.keyed(place, key)
+                }
+            }
             None => place,
         })
     }
 
     fn fill(&mut self, node: u32, value: &Words) {
+        if let Some(list) = self.nodes[node as usize].list {
+            self.nodes[list as usize].indexed = true;
+        }
         let value = self.value(value);
         self.nodes[node as usize].from.push(value);
     }
@@ -928,7 +984,13 @@ impl<'s> Flow<'s> {
     /// The one thing that an expression gives.
     fn alone(&self, value: u32) -> Option<u32> {
         match self.parts(value) {
-            [Bit::Node(node)] => Some(*node),
+            // A possible call's inputs describe the same operand. In a comparison or
+            // a ByRef argument this can still be one entry such as list(i).
+            [Bit::Node(node), rest @ ..]
+                if rest.iter().all(|bit| matches!(bit, Bit::Input { .. })) =>
+            {
+                Some(*node)
+            }
             _ => None,
         }
     }
@@ -1062,7 +1124,24 @@ impl<'s> Flow<'s> {
             }
             return;
         }
-        bits.extend(self.place(t, parts).map(Bit::Node));
+        let Some(place) = self.place(t, parts) else {
+            return;
+        };
+        bits.push(Bit::Node(place));
+        // There is no body to follow for a function in another workbook. Its inputs may
+        // supply the result. A list index, a prompt and a setting name do not.
+        if let Some(args) = args
+            && !args.is_empty()
+            && !matches!(t.key(at), "item" | "inputbox" | "getsetting")
+            && let Some(owner) = self.nodes[place as usize].list
+        {
+            for arg in list(args) {
+                bits.push(Bit::Input {
+                    list: owner,
+                    value: self.value(arg),
+                });
+            }
+        }
     }
     /// What a function gives has its name in it.
     fn gives(&mut self, called: usize) -> u32 {
@@ -1099,10 +1178,10 @@ impl<'s> Flow<'s> {
         let mut back: Vec<HashSet<usize>> = vec![HashSet::new(); self.entries.len()];
         let mut work = Work::new();
         for (value, ask) in std::mem::take(&mut self.asks) {
-            work.push_back((Stop::Value(value), ask, 0));
+            work.push_back((Stop::Value(value), ask, Way::Known(0)));
         }
         for (at, _) in self.nodes.iter().enumerate().filter(|(_, node)| node.named) {
-            work.push_back((Stop::Node(at as u32), Ask::NAMED, 1));
+            work.push_back((Stop::Node(at as u32), Ask::NAMED, Way::Known(1)));
         }
         // The shortest ways come first.
         while let Some((stop, ask, way)) = work.pop_front() {
@@ -1127,18 +1206,28 @@ impl<'s> Flow<'s> {
                         }
                     }
                     Bit::Node(node) => {
-                        work.push_back((Stop::Node(node), new, way + 1));
+                        work.push_back((Stop::Node(node), new, way.next()));
+                    }
+                    Bit::Input { list, value } => {
+                        let node = &self.nodes[list as usize];
+                        if new.direct()
+                            && node.kind.is_none()
+                            && !node.indexed
+                            && node.from.is_empty()
+                        {
+                            work.push_back((Stop::Value(value), new, way.next()));
+                        }
                     }
                     Bit::Call(number) => {
                         let call = &mut self.calls[number as usize];
                         let Some(new) = new.beyond(&mut call.asked) else {
                             continue;
                         };
-                        work.push_back((Stop::Node(call.gives), new.given(), way + 1));
+                        work.push_back((Stop::Node(call.gives), new.given(), way.next()));
                         sites[call.called].push(number);
                         for (at, value) in call.args.iter() {
                             if back[call.called].contains(at) {
-                                work.push_back((Stop::Value(*value), new, way + 1));
+                                work.push_back((Stop::Value(*value), new, way.next()));
                             }
                         }
                     }
@@ -1151,12 +1240,12 @@ impl<'s> Flow<'s> {
         &mut self,
         at: u32,
         ask: Ask,
-        way: usize,
+        way: Way,
         work: &mut Work,
         sites: &[Vec<u32>],
         back: &mut [HashSet<usize>],
     ) {
-        if way > if ask.used() { WAY } else { NAMED_WAY } {
+        if !way.follows(ask, &self.nodes[at as usize]) {
             return;
         }
         let node = &mut self.nodes[at as usize];
@@ -1175,9 +1264,9 @@ impl<'s> Flow<'s> {
             let key = (node.own.unwrap_or(ALL), format!("{list}()"));
             any = self.names.get(&key).copied().filter(|_| new.used());
             if any == Some(at) {
-                // Which one it is nobody knows. Only what stands in the list itself can be meant.
+                // An unknown index can select any entry, including one filled from a variable.
                 for &one in &self.nodes[list as usize].entries {
-                    work.push_back((Stop::Node(one), new, WAY));
+                    work.push_back((Stop::Node(one), new, Way::Entry));
                 }
             }
             all.extend(new.used().then_some(list));
@@ -1188,8 +1277,9 @@ impl<'s> Flow<'s> {
             }
         }
         for one in all {
-            // The same holds for what the code puts under a key that nobody knows.
-            let way = if Some(one) == any { WAY } else { way };
+            // For a comparison against an unknown slot, withhold literals in the
+            // list itself without chasing unrelated variables in every entry.
+            let way = if Some(one) == any { Way::Entry } else { way };
             let node = &mut self.nodes[one as usize];
             let Some(new) = new.beyond(&mut node.reached) else {
                 continue;
