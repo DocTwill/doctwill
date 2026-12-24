@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/DocTwill/doctwill"
+homepage = "https://www.doctwill.com"
 readme = "PACKAGE.md"
 
 [workspace.dependencies]
@@ -29,12 +30,13 @@ name = "doctwill"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Extract documents into Markdown, structured tables and layout-aware chunks"
+description = "Reads PDF, Office, CAD and Power BI files into Markdown, tables and cited passages for search and RAG"
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 readme.workspace = true
 categories = ["text-processing", "parser-implementations"]
-keywords = ["pdf", "markdown", "office", "document", "extraction"]
+keywords = ["pdf", "docx", "xlsx", "markdown", "rag"]
 include = ["/src/**", "/tests/**", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [dependencies]
