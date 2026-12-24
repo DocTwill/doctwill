@@ -31,7 +31,7 @@ use std::{
     fmt,
     io::ErrorKind,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{RecvTimeoutError, channel},
     },
@@ -86,7 +86,8 @@ pub struct Token {
 }
 
 type Hook<T> = Arc<dyn Fn(T) -> Result<()> + Send + Sync>;
-type Tokens = Arc<dyn Fn() -> std::result::Result<Token, Failure> + Send + Sync>;
+/// Fetches a key. It is given a question that it can ask while it waits: whether the read has ended.
+type Tokens = Arc<dyn Fn(&dyn Fn() -> bool) -> std::result::Result<Token, Failure> + Send + Sync>;
 
 /// A chat model that the caller has made: it gets the pictures and the instructions, and the form where it is asked for.
 #[doc(hidden)]
@@ -123,7 +124,15 @@ pub struct Own {
 enum Key {
     None,
     Fixed(String),
-    Asked(Tokens, Mutex<Option<Token>>),
+    Asked(Tokens, Fetched),
+}
+
+/// What a function for the key has given last.
+#[derive(Default)]
+struct Fetched {
+    /// How often it has been asked.
+    turns: AtomicUsize,
+    last: Mutex<Option<std::result::Result<Token, Failure>>>,
 }
 
 enum Way {
@@ -366,7 +375,8 @@ impl HostedOcr {
         let next = AtomicUsize::new(0);
         // A setting is wrong. The requests under way go on, because their answers are paid for.
         let last = AtomicBool::new(false);
-        let mut ended = None;
+        // Why a thread could not be started. Fewer of them do the same work.
+        let (mut ended, mut short) = (None, None);
         thread::scope(|scope| {
             let (sender, receiver) = channel();
             for _ in 0..self.gate.most().min(pictures.len()) {
@@ -394,11 +404,9 @@ impl HostedOcr {
                 };
                 let thread = thread::Builder::new().name("doctwill-ocr".into());
                 if let Err(error) = thread.spawn_scoped(scope, work) {
-                    // Fewer threads do the same work.
-                    ended = Some(Error::Io(error));
+                    short = Some(error);
                     break;
                 }
-                ended = None;
             }
             drop(sender);
             let mut looked = Instant::now();
@@ -427,16 +435,10 @@ impl HostedOcr {
                 Err(failure) if failure.kind == FailureKind::Ended => failure.cause.take(),
                 _ => None,
             });
-        match own
-            .map(|cause| Error::Io(std::io::Error::new(ErrorKind::Interrupted, cause)))
-            .or(ended)
-        {
-            // Some threads could not be started, but one was, and it has read everything.
-            Some(Error::Io(error))
-                if error.kind() != ErrorKind::Interrupted && answers[0].is_some() =>
-            {
-                Ok(answers)
-            }
+        let own = own.map(|cause| Error::Io(std::io::Error::new(ErrorKind::Interrupted, cause)));
+        // Without a single thread there is no answer at all.
+        let short = short.filter(|_| answers.iter().all(Option::is_none));
+        match own.or(ended).or(short.map(Error::Io)) {
             Some(error) => Err(error),
             None => Ok(answers),
         }
@@ -693,7 +695,7 @@ impl Web {
                     )));
                 }
             },
-            (None, Some(tokens)) => Key::Asked(tokens.clone(), Mutex::new(None)),
+            (None, Some(tokens)) => Key::Asked(tokens.clone(), Fetched::default()),
             (None, None) if own_address => Key::None,
             (None, None) if provider.is_vertex() => {
                 return Err(option(format!(
@@ -732,35 +734,63 @@ impl Web {
     }
 
     /// The key of a request. `fresh` says that the last one was refused.
-    fn token(&self, fresh: bool) -> std::result::Result<Option<Token>, Failure> {
-        match &self.key {
-            Key::None => Ok(None),
-            Key::Fixed(key) => Ok(Some(Token {
-                value: key.clone(),
-                until: None,
-                project: None,
-                payer: None,
-            })),
-            Key::Asked(ask, kept) => {
-                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-                let good = |token: &Token| {
-                    token
-                        .until
-                        .is_some_and(|until| until > SystemTime::now() + RUNS_OUT)
-                };
-                if let Some(token) = kept.as_ref().filter(|token| !fresh && good(token)) {
+    fn token(
+        &self,
+        fresh: bool,
+        ended: &dyn Fn() -> bool,
+    ) -> std::result::Result<Option<Token>, Failure> {
+        let (ask, fetched) = match &self.key {
+            Key::None => return Ok(None),
+            Key::Fixed(key) => {
+                return Ok(Some(Token {
+                    value: key.clone(),
+                    until: None,
+                    project: None,
+                    payer: None,
+                }));
+            }
+            Key::Asked(ask, fetched) => (ask, fetched),
+        };
+        let turn = fetched.turns.load(Ordering::SeqCst);
+        // Another one may be asking just now, which can take long.
+        let mut last = loop {
+            match fetched.last.try_lock() {
+                Ok(last) => break last,
+                Err(TryLockError::Poisoned(last)) => break last.into_inner(),
+                Err(TryLockError::WouldBlock) if ended() => return Err(Failure::ended()),
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(2)),
+            }
+        };
+        // What it has learned while this one waited counts for both.
+        let news = fetched.turns.load(Ordering::SeqCst) != turn;
+        match last.as_ref() {
+            Some(Err(failure)) if news => return Err(failure.again()),
+            Some(Ok(token)) => {
+                let good = |until| until > SystemTime::now() + RUNS_OUT;
+                if news || !fresh && token.until.is_some_and(good) {
                     return Ok(Some(token.clone()));
                 }
-                let mut token = ask()?;
-                token.value = token.value.trim().to_owned();
-                if !token.value.is_ascii() || !allowed(&token.value) {
-                    let sentence = "The key that was fetched has a sign that no key has.";
-                    return Err(Failure::setting(FailureKind::RequestRejected, sentence));
-                }
-                *kept = Some(token.clone());
-                Ok(Some(token))
             }
+            _ => {}
         }
+        if ended() {
+            return Err(Failure::ended());
+        }
+        let found = ask(ended).and_then(|mut token| {
+            token.value = token.value.trim().to_owned();
+            let plain = token.value.is_ascii() && allowed(&token.value);
+            if !plain || !token.payer.as_deref().is_none_or(allowed) {
+                let sentence = "The key that was fetched has a sign that no key has.";
+                return Err(Failure::setting(FailureKind::RequestRejected, sentence));
+            }
+            Ok(token)
+        });
+        fetched.turns.fetch_add(1, Ordering::SeqCst);
+        *last = Some(match &found {
+            Ok(token) => Ok(token.clone()),
+            Err(failure) => Err(failure.again()),
+        });
+        found.map(Some)
     }
 
     fn ask(
@@ -775,7 +805,8 @@ impl Web {
         let body = self.route.body(pictures, instructions, form);
         let mut fresh = false;
         loop {
-            let token = self.token(fresh).map_err(never)?;
+            let ended = || stop.check().is_err();
+            let token = self.token(fresh, &ended).map_err(never)?;
             let mut headers = self.route.headers.clone();
             if let Some(token) = token.as_ref().filter(|token| !token.value.is_empty()) {
                 let own = |name: &str| {
@@ -830,7 +861,7 @@ impl Web {
             let header = |name: &str| reply.header(name).map(str::to_owned);
             let (mut status, mut inside) = (reply.status, false);
             if (200..300).contains(&status) {
-                let answer = serde_json::from_slice::<Value>(&reply.body).ok();
+                let answer = form::json_of(&reply.body);
                 if let Some(said) = answer.as_ref().and_then(|answer| self.route.said(answer)) {
                     return Ok(said);
                 }

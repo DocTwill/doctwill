@@ -24,6 +24,8 @@ pub(super) struct Gate {
 }
 
 struct State {
+    /// The process that counts. The child of a fork has none of the threads that held a place.
+    process: u32,
     now: usize,
     under_way: usize,
     not_before: Option<Instant>,
@@ -43,6 +45,7 @@ impl Gate {
         Self {
             most,
             state: Mutex::new(State {
+                process: std::process::id(),
                 now: most,
                 under_way: 0,
                 not_before: None,
@@ -57,7 +60,12 @@ impl Gate {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.process != std::process::id() {
+            state.process = std::process::id();
+            state.under_way = 0;
+        }
+        state
     }
 
     /// Waits for a place. `look` is asked again and again whether the read has ended, which ends the wait.
@@ -125,7 +133,9 @@ impl Place<'_> {
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.gate.state().under_way -= 1;
+        let mut state = self.gate.state();
+        state.under_way = state.under_way.saturating_sub(1);
+        drop(state);
         self.gate.free.notify_one();
     }
 }

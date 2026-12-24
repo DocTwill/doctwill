@@ -143,23 +143,59 @@ pub(crate) fn settings(given: &Bound<'_, PyDict>) -> PyResult<Map<String, Value>
     pythonize::depythonize(given).map_err(PyErr::from)
 }
 
-fn tokens(ask: Py<PyAny>) -> impl Fn() -> Result<Token, Failure> + Send + Sync {
-    move || {
-        Python::attach(|py| {
-            let token = || -> PyResult<Token> {
-                let given = ask.bind(py).call0()?;
-                let (value, until, project, payer): (String, Option<f64>, _, _) =
-                    given.extract()?;
-                let until = until.and_then(|until| Duration::try_from_secs_f64(until).ok());
-                Ok(Token {
-                    value,
-                    until: until.map(|until| SystemTime::UNIX_EPOCH + until),
-                    project,
-                    payer,
-                })
-            };
-            token().map_err(|error| failure(py, error, "the function that gives the key", true))
+/// A key out of a function in Python. `start` begins to ask in a thread of Python and gives the queue for the result, so
+/// that nobody has to wait for it when the read has ended.
+fn tokens(start: Py<PyAny>) -> impl Fn(&dyn Fn() -> bool) -> Result<Token, Failure> + Send + Sync {
+    const WHAT: &str = "the function that gives the key";
+    let token = |given: Bound<'_, PyAny>| -> PyResult<Token> {
+        let (value, until, project, payer): (String, Option<f64>, _, _) = given.extract()?;
+        let until = until.and_then(|until| Duration::try_from_secs_f64(until).ok());
+        Ok(Token {
+            value,
+            until: until.map(|until| SystemTime::UNIX_EPOCH + until),
+            project,
+            payer,
         })
+    };
+    move |ended| {
+        let back = Python::attach(|py| {
+            let back = start.call0(py);
+            back.map_err(|error| failure(py, error, WHAT, true))
+        })?;
+        while !ended() {
+            let found = Python::attach(|py| {
+                let got = || -> PyResult<Option<Token>> {
+                    // The lock of the interpreter is free while it waits.
+                    let got = back.bind(py).call_method1("get", (true, 0.05));
+                    let empty = py.import("queue")?.getattr("Empty")?;
+                    let got = match got {
+                        Err(error) if error.is_instance(py, &empty) => return Ok(None),
+                        got => got?,
+                    };
+                    let (given, error): (Bound<'_, PyAny>, Bound<'_, PyAny>) = got.extract()?;
+                    match error.is_none() {
+                        true => token(given).map(Some),
+                        false => Err(PyErr::from_value(error)),
+                    }
+                };
+                got().map_err(|error| failure(py, error, WHAT, true))
+            })?;
+            if let Some(found) = found {
+                return Ok(found);
+            }
+        }
+        Err(over())
+    }
+}
+
+/// The end of a read that somebody else has told already.
+fn over() -> Failure {
+    Failure {
+        kind: FailureKind::Ended,
+        sentence: "the read has ended".into(),
+        status: None,
+        setting: false,
+        cause: None,
     }
 }
 
@@ -169,13 +205,7 @@ fn chat(ask: Py<PyAny>) -> impl Fn(&PictureRequest, bool) -> Result<Said, Compla
         status: None,
         text: String::new(),
         headers: Vec::new(),
-        failure: Failure {
-            kind: FailureKind::Ended,
-            sentence: "the read has ended".into(),
-            status: None,
-            setting: false,
-            cause: None,
-        },
+        failure: over(),
     };
     move |shown, formed| {
         // Another reader can have stopped the batch while this one waited for its turn.

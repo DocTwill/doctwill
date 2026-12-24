@@ -22,8 +22,7 @@ const FIXED_SAMPLING: [&str; 7] = [
 ];
 const SAMPLING: [&str; 3] = ["temperature", "top_k", "top_p"];
 
-/// Where and how an agent asks. Nothing in it is secret.
-#[derive(Clone, Debug)]
+/// Where and how an agent asks. The key is not in it, but a caller can have put another one among the headers.
 pub(super) struct Route {
     pub provider: Provider,
     pub model: String,
@@ -41,7 +40,6 @@ pub(super) struct Route {
     pub notes: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
 enum Path {
     Whole(String),
     /// Around the project, which the credentials of Google name.
@@ -55,7 +53,7 @@ fn take(settings: &mut Settings, name: &str) -> Option<Value> {
 
 fn take_text(settings: &mut Settings, name: &str) -> Option<String> {
     match take(settings, name)? {
-        Value::String(text) => Some(text).filter(|text| !text.trim().is_empty()),
+        Value::String(text) => Some(text.trim().to_owned()).filter(|text| !text.is_empty()),
         other => Some(other.to_string()),
     }
 }
@@ -102,10 +100,12 @@ fn escaped(text: &str, kept: &[u8]) -> String {
 
 type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// The first variable that holds something. A secret out of a file often has a line end behind it.
 fn first(env: Env, names: &[&str]) -> Option<String> {
-    names
-        .iter()
-        .find_map(|name| env(name).filter(|text| !text.trim().is_empty()))
+    let texts = names.iter().filter_map(|name| env(name));
+    texts
+        .map(|text| text.trim().to_owned())
+        .find(|text| !text.is_empty())
 }
 
 /// The address that the requests of a provider go to, without the settings of a caller.
@@ -164,6 +164,16 @@ impl Route {
             _ => first(env, &["GOOGLE_CLOUD_LOCATION"]),
         });
         let location = location.unwrap_or_else(|| "global".into());
+        // It becomes a part of the address that gets the token of Google.
+        if !location
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(
+                "location must be the name of a place of Google Cloud, such as global or us-east5"
+                    .into(),
+            );
+        }
         let base =
             take_text(&mut settings, "base_url").unwrap_or_else(|| usual(provider, &location, env));
         let address = Address::parse(&base).ok_or(
@@ -221,12 +231,29 @@ impl Route {
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b));
-            if !plain || !allowed(&value) {
+            if !plain {
                 return Err(format!(
                     "default_headers has a field that HTTP does not allow: {name:?}"
                 ));
             }
+            let ours = [
+                "content-length",
+                "transfer-encoding",
+                "connection",
+                "expect",
+            ];
+            if ours.contains(&name.to_ascii_lowercase().as_str()) {
+                return Err(format!(
+                    "default_headers cannot hold {name}: DocTwill writes it itself"
+                ));
+            }
             set(&name, value);
+        }
+        // One place for all of them: a line end in a value would begin a field of its own.
+        if let Some((name, _)) = headers.iter().find(|(_, value)| !allowed(value)) {
+            return Err(format!(
+                "The value for the field {name} has a sign that HTTP does not allow"
+            ));
         }
         let mut query = String::new();
         for (name, value) in take_fields(&mut settings, "default_query")? {
@@ -235,6 +262,15 @@ impl Route {
                 .map_or_else(|| value.to_string(), str::to_owned);
             query.push(if query.is_empty() { '?' } else { '&' });
             let _ = write!(query, "{}={}", escaped(&name, b""), escaped(&value, b""));
+        }
+        let version = take_text(&mut settings, "api_version").filter(|_| provider.is_gemini());
+        let version = version.or_else(|| first(env, &["GOOGLE_GENAI_API_VERSION"]));
+        let version = version.filter(|version| version != "beta");
+        if version
+            .as_ref()
+            .is_some_and(|v| !v.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err("api_version must be a name such as v1beta".into());
         }
         let sampled = SAMPLING.iter().any(|name| settings.contains_key(*name));
         let asked = settings.get("use_responses_api").and_then(Value::as_bool);
@@ -273,12 +309,25 @@ impl Route {
                 .body
                 .insert("anthropic_version".into(), version.into());
         }
-        route.path = route.find(model, project, &location, &query);
+        route.path = route.find(model, project, &location, version.as_deref(), &query);
         Ok(route)
     }
 
-    fn find(&self, model: &str, project: Option<String>, location: &str, query: &str) -> Path {
+    fn find(
+        &self,
+        model: &str,
+        project: Option<String>,
+        location: &str,
+        version: Option<&str>,
+        query: &str,
+    ) -> Path {
         let base = &self.address.path;
+        let beta = if self.provider.is_vertex() {
+            "v1beta1"
+        } else {
+            "v1beta"
+        };
+        let version = version.unwrap_or(beta);
         let name = |model: &str| escaped(model, b"/:@");
         let (before, after) = match self.provider {
             Provider::OpenAi | Provider::Compatible => {
@@ -297,12 +346,12 @@ impl Route {
                 let folder = if whole { "" } else { "models/" };
                 let model = name(model);
                 return Path::Whole(format!(
-                    "{base}/v1beta/{folder}{model}:generateContent{query}"
+                    "{base}/{version}/{folder}{model}:generateContent{query}"
                 ));
             }
             Provider::VertexGemini if model.starts_with("projects/") => {
                 let model = name(model);
-                return Path::Whole(format!("{base}/v1beta1/{model}:generateContent{query}"));
+                return Path::Whole(format!("{base}/{version}/{model}:generateContent{query}"));
             }
             Provider::VertexGemini => {
                 let model = match model.split_once('/') {
@@ -313,7 +362,7 @@ impl Route {
                     None => format!("publishers/google/models/{}", name(model)),
                 };
                 (
-                    format!("{base}/v1beta1/projects/"),
+                    format!("{base}/{version}/projects/"),
                     format!(
                         "/locations/{}/{model}:generateContent{query}",
                         escaped(location, b"")
@@ -637,7 +686,12 @@ fn gemini(
     };
     let mut body = Settings::new();
     body.insert("safetySettings".into(), safety);
-    for name in ["labels", "cached_content", "system_instruction"] {
+    for name in [
+        "labels",
+        "cached_content",
+        "system_instruction",
+        "service_tier",
+    ] {
         if let Some(value) = take(&mut settings, name) {
             body.insert(camel(name), value);
         }

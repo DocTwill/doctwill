@@ -14,7 +14,7 @@ from .._native import _HostedOCR
 from .base import BaseOCR, OCRConfig, OCRProvider, OCRResult
 from .errors import OCRRequestError
 from .setting import KEYS, OCR, OCRSettingError, address
-from .together import each
+from .together import beside, each
 from .transports import VERTEX, canonical, normalize
 from .transports import settings as _settings
 
@@ -184,7 +184,7 @@ class OCRAgent(BaseOCR):
                 self.provider,
                 self.model,
                 given,
-                tokens=ask,
+                tokens=ask and beside(ask),
                 google=google,
                 before_send=self._before_send,
                 proxy=_system_proxy(address(self.provider, self.base_url)),
@@ -200,9 +200,8 @@ class OCRAgent(BaseOCR):
     def _engine(self):
         """What the loader asks without a way through Python. None where a subclass or the caller has put a method of
         its own in the place of one of these."""
-        names = ("recognize", "recognize_many", "markdown", "picture_profile", "cache_key")
-        own = any(getattr(type(self), name) is not getattr(OCRAgent, name) for name in names)
-        if own or self._chat_model is not None or not self.__dict__.keys().isdisjoint(names):
+        own = any(getattr(type(self), name, None) is not kept for name, kept in _KEPT.items())
+        if own or self._chat_model is not None or not self.__dict__.keys().isdisjoint(_KEPT):
             return None
         return self._native()
 
@@ -304,6 +303,12 @@ class OCRAgent(BaseOCR):
         with ThreadPoolExecutor(max_workers=self.max_concurrency) as executor:
             return list(executor.map(self.process_image, images))
 
+
+# The methods as they are written above. A test that patches the class puts others in their place, and those count.
+_KEPT = {
+    name: OCRAgent.__dict__[name]
+    for name in ("recognize", "recognize_many", "markdown", "picture_profile", "cache_key")
+}
 
 ChatModelOCR = OCRAgent
 __all__ = [

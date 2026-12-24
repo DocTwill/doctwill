@@ -77,6 +77,17 @@ impl Failure {
         }
     }
 
+    /// The same for another picture. What the caller's own code has raised stays with the first.
+    pub(super) fn again(&self) -> Self {
+        Self {
+            kind: self.kind,
+            sentence: self.sentence.clone(),
+            status: self.status,
+            setting: self.setting,
+            cause: None,
+        }
+    }
+
     pub(super) fn ended() -> Self {
         Self::new(FailureKind::Ended, "the read has ended")
     }
@@ -311,8 +322,12 @@ pub(super) fn harmless(word: &str, key: Option<&str>) -> bool {
         return true;
     };
     let size = key.len().min(6);
-    !key.windows(size)
-        .any(|piece| word.as_bytes().windows(size).any(|other| other == piece))
+    // A host comes back in small letters, whatever the server has written.
+    let mut pieces = key.windows(size);
+    !pieces.any(|piece| {
+        let mut others = word.as_bytes().windows(size);
+        others.any(|other| other.eq_ignore_ascii_case(piece))
+    })
 }
 
 /// What a status is called.
@@ -324,6 +339,7 @@ fn word(status: u16) -> &'static str {
         403 => "forbidden",
         404 => "not found",
         405 => "method not allowed",
+        407 => "a proxy wants a name and a password",
         408 => "request timeout",
         409 => "conflict",
         413 => "the request is too large",

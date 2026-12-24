@@ -248,6 +248,58 @@ def test_a_key_is_in_nothing_that_is_shown(pages):
     assert not any("0123456789" in text or "sk-test" in text for text in shown), shown
 
 
+def test_a_piece_of_the_key_comes_back_in_no_field_of_an_answer():
+    key = "T4wRb8NcYd-Kq2Zx"
+    for headers in (
+        {"Content-Encoding": key[:10]},
+        {"Location": f"https://{key[:10]}.example/v1"},
+        {"Content-Encoding": "gzip"},
+    ):
+        for status in (200, 302, 401):
+            with Model(lambda *_, s=status, h=headers: (s, h, {})) as model:
+                with pytest.raises(Exception) as raised:
+                    model.agent(api_key=key, max_retries=0).recognize(PNG)
+                told = str(raised.value).lower()
+                assert not any(key[n : n + 6].lower() in told for n in range(len(key) - 5)), told
+                assert status != 401 or "refused the credentials (401)" in told
+
+
+def test_a_line_end_in_a_setting_begins_no_field(monkeypatch):
+    with Model() as model:
+        # A secret out of a file has one behind it.
+        monkeypatch.setenv("OPENAI_ORG_ID", "org-1\n")
+        monkeypatch.setenv("OPENAI_PROJECT_ID", " proj-1\r\n")
+        assert model.agent("openai", organization="org-2\n").recognize(PNG)["text"]
+        assert model.agent("openai").recognize(PNG)["text"]
+        sent = [(headers["openai-organization"], headers["openai-project"]) for _, headers, _ in model.seen]
+        assert sent == [("org-2", "proj-1"), ("org-1", "proj-1")]
+        monkeypatch.setenv("OPENAI_ORG_ID", "org-1\nX-Mine: 1")
+        for provider, more in (
+            ("openai", {}),
+            ("anthropic", {"betas": ["a\nX-Mine: 1"]}),
+            ("openai-compatible", {"organization": "a\r\nX-Mine: 1"}),
+            ("openai-compatible", {"default_headers": {"X": "a\nX-Mine: 1"}}),
+        ):
+            with pytest.raises(OCRSettingError, match="has a sign that HTTP does not allow"):
+                model.agent(provider, **more).recognize(PNG)
+        for field in ("Content-Length", "transfer-encoding"):
+            with pytest.raises(OCRSettingError, match="DocTwill writes it itself"):
+                model.agent(default_headers={field: "5"}).recognize(PNG)
+        with pytest.raises(OCRSettingError, match="location must be the name of a place"):
+            model.agent("vertex-gemini", location="evil.example/").recognize(PNG)
+        assert len(model.seen) == 2
+        model.agent(default_headers={"Host": "gateway.example"}).recognize(PNG)
+        assert model.seen[-1][1]["host"] == "gateway.example"
+
+
+def test_a_method_that_a_test_replaces_is_called(monkeypatch, pages):
+    with Model() as model:
+        agent = model.agent()
+        monkeypatch.setattr(OCRAgent, "recognize", lambda self, png, neighbors=(): {"text": "of the test"})
+        doc = doctwill.load_bytes("file.pdf", pages, ocr=agent)
+        assert doc.content.count("of the test") == 12 and not model.seen
+
+
 def test_failures_have_names_and_sentences():
     said = {
         500: (errors.ServerError, "answered 500 (internal server error: a_code)"),
@@ -390,10 +442,14 @@ def test_ctrl_c_ends_the_wait_for_an_answer(pages, tmp_path):
 import sys, time
 import doctwill
 agent = doctwill.OCR("openai-compatible", model="m", base_url=sys.argv[1], config=doctwill.OCRConfig(max_concurrency=int(sys.argv[3])))
+def slow():
+    print("asked", flush=True)
+    time.sleep(20)
 read = {
     "load": lambda: doctwill.load(sys.argv[2], ocr=agent),
     "batch": lambda: list(doctwill.convert_all([sys.argv[2]] * 4, ocr=agent, workers=2)),
     "agent": lambda: agent.agent().recognize(b"a picture"),
+    "key": lambda: doctwill.OCRAgent.from_provider("openai-compatible", "m", base_url=sys.argv[1], api_key=slow).recognize(b"a picture"),
 }[sys.argv[4]]
 print("ready", flush=True)
 try:
@@ -420,6 +476,14 @@ except KeyboardInterrupt:
             out, error = child.communicate(timeout=10)
             assert out == "ended\n" and time.monotonic() - begun < 2, (way, error)
             assert len(model.seen) <= asked + at_once * 2
+        # A function for the key that takes long does not hold it up either.
+        arguments = [sys.executable, "-I", "-c", code, model.url + "/v1", str(path), "1", "key"]
+        child = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert [child.stdout.readline(), child.stdout.readline()] == ["ready\n", "asked\n"]
+        begun = time.monotonic()
+        child.send_signal(signal.SIGINT)
+        out, error = child.communicate(timeout=10)
+        assert out == "ended\n" and time.monotonic() - begun < 2 and child.returncode == 0, error
 
 
 def test_a_key_can_be_a_function():
@@ -446,6 +510,20 @@ def test_a_key_can_be_a_function():
         with pytest.raises(ValueError, match="the function that gives the key raised RuntimeError"):
             doctwill.load_bytes("file.pdf", pages, ocr=model.agent(api_key=broken))
         assert len(model.seen) == 2
+        # Sixteen wait for the same function. What it says to one of them counts for all.
+        calls = []
+
+        def slow():
+            calls.append(1)
+            time.sleep(0.3)
+            raise RuntimeError("no network")
+
+        begun = time.monotonic()
+        with pytest.raises(ValueError, match="raised RuntimeError"):
+            doctwill.load_bytes(
+                "file.pdf", scanned([page(f"PAGE {n}") for n in range(12)]), ocr=model.agent(api_key=slow)
+            )
+        assert len(calls) == 1 and time.monotonic() - begun < 2 and len(model.seen) == 2
 
 
 def test_the_token_of_google_is_fetched_in_python_and_renewed():
@@ -529,6 +607,30 @@ def test_certificates_are_those_of_the_system_and_of_the_user():
             wrong = child(ASK, url, SSL_CERT_FILE=str(CERTIFICATES / "authority.pem"))
             assert wrong.stdout == f"NoConnection localhost:{model.port} cannot be reached: {why}\n", wrong
             assert not model.seen
+
+
+def test_a_refusal_before_the_picture_is_through_is_read_over_tls_as_well():
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(CERTIFICATES / "localhost.pem", CERTIFICATES / "localhost.key")
+    count = []
+
+    def refuse(listener):
+        while True:
+            try:
+                stream, _ = listener.accept()
+            except OSError:
+                return
+            count.append(1)
+            with context.wrap_socket(stream, server_side=True) as secure:
+                secure.recv(1000)
+                secure.sendall(b"HTTP/1.1 413 No\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+
+    ask = ASK.replace('b"a picture"', "bytes(30 << 20)").replace("max_retries=0", "max_retries=2")
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=refuse, args=(listener,), daemon=True).start()
+        url = f"https://localhost:{listener.getsockname()[1]}/v1"
+        run = child(ask, url, SSL_CERT_FILE=str(CERTIFICATES / "authority.pem"))
+        assert "answered 413 (the request is too large)" in run.stdout and len(count) == 1, run
 
 
 def test_a_proxy_out_of_the_environment():

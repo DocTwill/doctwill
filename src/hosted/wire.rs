@@ -9,7 +9,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, channel},
     },
@@ -156,6 +156,24 @@ impl Wire {
         }
     }
 
+    /// Reads without writing first. TLS wants to send what is left of a request before it reads, and a server that
+    /// has closed takes nothing more.
+    pub fn read_only(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let Wire::Tls(tls) = self else {
+            return self.read(buffer);
+        };
+        loop {
+            match tls.conn.reader().read(buffer) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                read => return read,
+            }
+            if tls.conn.read_tls(&mut tls.sock)? == 0 {
+                return Ok(0);
+            }
+            tls.conn.process_new_packets().map_err(io::Error::other)?;
+        }
+    }
+
     /// Whether an idle connection can still be used: the server has neither closed it nor said anything.
     pub fn is_open(&mut self) -> bool {
         let socket = self.socket();
@@ -214,7 +232,7 @@ fn wait<T>(found: &Receiver<T>, until: Instant, stop: &Stop) -> Result<Option<T>
 /// Work that no other thread can end. Nobody waits for it when it is not needed any more.
 fn beside(work: impl FnOnce() + Send + 'static) -> Result<(), Trouble> {
     let thread = thread::Builder::new().name("doctwill-connect".into());
-    let started = thread.stack_size(128 << 10).spawn(work);
+    let started = thread.stack_size(512 << 10).spawn(work);
     started
         .map(|_| ())
         .map_err(|_| Trouble::Unreached("this process can start no more threads".into()))
@@ -321,25 +339,27 @@ fn refusal(error: Option<io::Error>) -> String {
     }
 }
 
-/// The settings of TLS, made once when the first connection needs them.
+/// The settings of TLS, made once when the first connection needs them. A failure is not kept: the user can put it
+/// right while the program runs.
 fn settings() -> Result<Arc<ClientConfig>, String> {
-    static MADE: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
-    MADE.get_or_init(|| {
-        // rustls calls ring outdated since 0.23.48, because it has no key exchange that a quantum computer
-        // could not break. No service asks for one, and the other choice is several times as large.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = verifier(provider.clone())?;
-        let config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|error| error.to_string())?
-            // The name warns of verifiers that let everything pass. This one is that of the system.
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth();
-        Ok(Arc::new(speaking_http(config)))
-    })
-    .clone()
+    static MADE: Mutex<Option<Arc<ClientConfig>>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(config) = made.as_ref() {
+        return Ok(config.clone());
+    }
+    // rustls calls ring outdated since 0.23.48, because it has no key exchange that a quantum computer
+    // could not break. No service asks for one, and the other choice is several times as large.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = verifier(provider.clone())?;
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| error.to_string())?
+        // The name warns of verifiers that let everything pass. This one is that of the system.
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(made.insert(Arc::new(speaking_http(config))).clone())
 }
 
 pub(super) fn speaking_http(mut config: ClientConfig) -> ClientConfig {
@@ -353,21 +373,18 @@ fn verifier(
     provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<rustls_platform_verifier::Verifier, String> {
     use rustls_platform_verifier::Verifier;
-    let own = std::env::var_os("SSL_CERT_FILE").filter(|name| !name.is_empty());
-    let made = match own {
-        Some(file) if cfg!(any(windows, target_vendor = "apple")) => {
-            let read = CertificateDer::pem_file_iter(&file)
-                .and_then(|found| found.collect::<Result<Vec<_>, _>>());
-            let found = read.map_err(|_| "the file in SSL_CERT_FILE has no certificates")?;
-            more(found, provider)
-        }
-        _ => Verifier::new(provider),
+    const FILE: &str = "the file named in SSL_CERT_FILE has no certificates that can be read";
+    let Some(file) = std::env::var_os("SSL_CERT_FILE").filter(|name| !name.is_empty()) else {
+        return Verifier::new(provider).map_err(|_| {
+            "this machine has no certificates of authorities; install them (the package is often called \
+             ca-certificates) or name a file in SSL_CERT_FILE"
+                .into()
+        });
     };
-    made.map_err(|_| {
-        "this machine has no certificates of authorities; install them (the package is often called \
-         ca-certificates) or name a file in SSL_CERT_FILE"
-            .into()
-    })
+    let read = CertificateDer::pem_file_iter(&file);
+    let read = read.and_then(|found| found.collect::<Result<Vec<_>, _>>());
+    let found = read.ok().filter(|found| !found.is_empty()).ok_or(FILE)?;
+    more(found, provider).map_err(|_| FILE.into())
 }
 
 #[cfg(any(windows, target_vendor = "apple"))]
