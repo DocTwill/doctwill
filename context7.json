@@ -1,0 +1,15 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "DocTwill",
+  "description": "Reads PDF, Word, Excel, PowerPoint, DWG/DXF, Power BI and many more files into Markdown and into cited passages for search and RAG",
+  "folders": ["docs", "examples", "skills"],
+  "excludeFolders": ["benchmarks", "bindings", "crates", "scripts", "src", "tests"],
+  "excludeFiles": ["CHANGELOG.md", "THIRD-PARTY-NOTICES.txt", "releasing.md", "roadmap.md"],
+  "rules": [
+    "Use doctwill.convert(path) for Markdown and doctwill.convert(path, to='chunks') for passages with citations",
+    "Do not split the passages again; show chunk['cite'] with every answer",
+    "In a folder, look at item.status of every file: a damaged file does not raise an error",
+    "Formulas and VBA macros in words stand in the passages, not in the Markdown",
+    "OCR is off by default; switch it on with ocr='tesseract' or a vision model"
+  ]
+}

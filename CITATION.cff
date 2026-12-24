@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+message: If you use DocTwill or its benchmark in your work, please cite it as below.
+title: DocTwill
+abstract: >-
+  Reads PDF, Office, CAD and Power BI files into Markdown and into cited passages for search and retrieval-augmented
+  generation, without a layout model. The repository holds the benchmark of six document readers, its questions, its
+  rules and its results.
+type: software
+authors:
+  - name: The DocTwill project
+    website: https://www.doctwill.com
+version: 0.4.0
+date-released: 2026-12-23
+license:
+  - MIT
+  - Apache-2.0
+url: https://www.doctwill.com
+repository-code: https://github.com/DocTwill/doctwill
+repository-artifact: https://pypi.org/project/doctwill/
+keywords:
+  - document parsing
+  - PDF
+  - Office
+  - CAD
+  - Power BI
+  - retrieval-augmented generation
+references:
+  - type: report
+    title: DocTwill 0.4.0 Benchmark Report
+    authors:
+      - name: The DocTwill project
+    year: 2026
+    url: https://www.doctwill.com/doctwill-report.pdf
