@@ -52,8 +52,10 @@ means that the reader gave no passage to send, so that no answer was asked for. 
 right reply is that it cannot be told, and `right` is 1 for `refused` as well. No share above counts these questions;
 the results page gives them on their own.
 
-"Tika, macros on" and "Tika, plain text, macros on" are Tika with its reading of macros switched on. The page uses them
-for the questions about macros.
+"Tika, macros on" and "Tika, plain text, macros on" are Tika with its reading of macros switched on. They have rows for
+the questions about formulas and macros alone, for all of these; the search looked in every file as Tika reads it so
+([rule 28](../../claims/CONDITIONS-040.md)).
+
 PyMuPDF4LLM reads PDF files only. Its replies to questions about other files are `not graded`, and no share counts them.
 
 The replies themselves are not here yet. They go through the same search for private people as the questions first.
