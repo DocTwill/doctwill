@@ -115,6 +115,7 @@ MAIN, OWN, NEUTRAL = "main", "own", "neutral"
 UNSEEN = "unseen"  # tokens that leave the main kinds: a reader that prints them is charged
 EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-040.md)
 HALVES = "halves"  # tokens of the main kinds, two by two, that a reader may write as one word (rule 19)
+INSIDE = "inside"  # the kind with the words of the files inside a document (rule 24, harvest/inside.py): neutral
 _SHEET = {
     "cells": MAIN,
     "shapes": OWN,
@@ -126,6 +127,7 @@ _SHEET = {
     "left": NEUTRAL,  # the cells left out (LEFT_OUT): what LibreOffice shows and the value stored
     "values": NEUTRAL,
     "alt": NEUTRAL,
+    INSIDE: NEUTRAL,
 }
 KINDS = {  # format -> kind -> its role
     "docx": {
@@ -139,6 +141,7 @@ KINDS = {  # format -> kind -> its role
         "labels": NEUTRAL,
         "values": NEUTRAL,
         "alt": NEUTRAL,
+        INSIDE: NEUTRAL,
     },
     "pptx": {
         "slides": MAIN,
@@ -151,6 +154,7 @@ KINDS = {  # format -> kind -> its role
         "values": NEUTRAL,
         "alt": NEUTRAL,
         "covered": EXEMPT,  # what the main kinds hold of shapes that lie wholly under a later one
+        INSIDE: NEUTRAL,
     },
     "xlsx": _SHEET,
     "xlsm": _SHEET,
@@ -160,6 +164,7 @@ KINDS = {  # format -> kind -> its role
         "unseen": UNSEEN,
         "copies": EXEMPT,  # the later copies of running heads and feet
         "divided": HALVES,  # the words that the end of a line divides
+        INSIDE: NEUTRAL,
     },
 }
 LINE_ORDER = frozenset(
@@ -2116,7 +2121,9 @@ def measure(tokens, fmt, rendered, lines=None, old=False, as_032=False):
     roles = KINDS[fmt]
     main = [t for k, role in roles.items() if role == MAIN for t in tokens.get(k, [])]
     shown = Counter(t for k, role in roles.items() if role in (MAIN, OWN) for t in tokens.get(k, []))
-    neutral = Counter(t for k, role in roles.items() if role == NEUTRAL for t in tokens.get(k, []))
+    # The files inside a document: neutral since rule 24, not by the first rule and not by the rules of 0.3.2.
+    kinds = [k for k, role in roles.items() if role == NEUTRAL and not (k == INSIDE and (old or as_032))]
+    neutral = Counter(t for k in kinds for t in tokens.get(k, []))
     unseen = UNSEEN in roles.values() and not old
     gone = (
         Counter(t for k, role in roles.items() if role == UNSEEN for t in tokens.get(k, []))
