@@ -1127,6 +1127,8 @@ unseen-held-0074,macros,xlsm,1123,1131,1,0,0,Xberg,right,right,1,right,right,rig
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,Docling,right,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,MarkItDown,right,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,PyMuPDF4LLM,right,no passage,0,no passage,no passage,no passage
+unseen-held-0074,macros,xlsm,1123,1131,1,0,0,"Tika, macros on",right,right,1,right,right,right
+unseen-held-0074,macros,xlsm,1123,1131,1,0,0,"Tika, plain text, macros on",right,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,DocTwill ingest(),all,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,DocTwill load(),all,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,Tika,all,right,1,right,right,right
@@ -1135,6 +1137,8 @@ unseen-held-0074,macros,xlsm,1123,1131,1,0,0,Xberg,all,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,Docling,all,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,MarkItDown,all,right,1,right,right,right
 unseen-held-0074,macros,xlsm,1123,1131,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
+unseen-held-0074,macros,xlsm,1123,1131,1,0,0,"Tika, macros on",all,right,1,right,right,right
+unseen-held-0074,macros,xlsm,1123,1131,1,0,0,"Tika, plain text, macros on",all,right,1,right,right,right
 unseen-held-0075,values,xlsm,1123,1131,1,0,0,DocTwill ingest(),right,right,1,right,right,right
 unseen-held-0075,values,xlsm,1123,1131,1,0,0,DocTwill load(),right,right,1,right,right,right
 unseen-held-0075,values,xlsm,1123,1131,1,0,0,Tika,right,right,1,right,right,right
