@@ -171,6 +171,24 @@ def test_an_index_is_told_by_the_order_of_its_words(tmp_path, name):
     assert lists and all(unit["contents"] for unit in lists)
 
 
+def test_plain_last_numbers_still_distinguish_an_index_from_other_lists(tmp_path):
+    # Repeated labels with amounts, then an alphabetical index with single pages in no particular order.
+    amounts = [f"Bin {n}: {399 - n % 91}" for n in range(160)]
+    pages = [str(30 - n) for n in range(len(WORDS))]
+    pages[2] = "0028"
+    entries = rows(WORDS, pages, " ")
+    text = "\n\n".join([*amounts, TEXT * 3, "# Index", entries])
+    (packet,) = read(tmp_path, "a.md", text)
+    assert places(packet) == [entries.replace("\n\n", "\n")]
+
+
+def test_the_last_of_several_pages_is_part_of_the_entry(tmp_path):
+    # No heading. The second page of an entry is the only indication of an index.
+    entries = rows(WORDS, (f"{60 - n}, {80 - n}" for n in range(len(WORDS))), " ")
+    (packet,) = read(tmp_path, "a.md", entries)
+    assert places(packet) == [entries.replace("\n\n", "\n")]
+
+
 def test_the_contents_of_a_pdf_are_told(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont("Times-Bold", 18)
