@@ -4,8 +4,6 @@ mod hosted;
 mod json_size;
 mod loaded;
 mod memory;
-mod o200k;
-mod o200k_tables;
 mod outline;
 mod parsed;
 mod png;
@@ -432,6 +430,10 @@ impl PyDocument {
     /// Whether the text is empty or white space, without copying it to Python.
     fn _blank(&self) -> bool {
         self.0.early(|doc| doc.content.trim().is_empty())
+    }
+    /// Output advice is separate from extraction errors and serialized warnings.
+    fn _program_notice(&self, view: &str) -> Option<String> {
+        self.0.early(|doc| doc.program_notice(view))
     }
     /// File identity and format-specific fields, including hidden_content counts when applicable.
     #[getter]
@@ -963,6 +965,26 @@ impl PyLoader {
         crate::stream::detach(py, move || self.0.begin_bytes(name, data.to_vec()))?
             .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
+    }
+    /// Read a single file, without building the Python packet graph or an index.
+    #[pyo3(signature=(name,data=None))]
+    fn _explain(
+        &self,
+        py: Python<'_>,
+        name: PathBuf,
+        data: Option<&[u8]>,
+    ) -> PyResult<(String, PyDocument)> {
+        if let Some(data) = data {
+            self._admit(data.len())?;
+        }
+        let shown = crate::stream::detach(py, move || {
+            doctwill::reading("explanation", || match data {
+                Some(data) => self.0.explain_bytes(name, data.to_vec()),
+                None => self.0.explain(name),
+            })
+        })?
+        .map_err(exception)?;
+        Ok((shown.text, PyDocument::new(shown.document)))
     }
     /// The document of a PPTX, PPT or PPS deck or an XLS workbook, and the notes that it leaves
     /// out: those of each shown slide by its number from one, or those of each cell that shows by

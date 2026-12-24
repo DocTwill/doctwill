@@ -791,7 +791,10 @@ name = "doctwill-chunking"
 version = "0.4.1"
 dependencies = [
  "doctwill-core",
+ "foldhash",
+ "regex-syntax",
  "serde",
+ "tiktoken-rs",
 ]
 
 [[package]]
@@ -943,7 +946,6 @@ dependencies = [
  "mimalloc",
  "pyo3",
  "pythonize",
- "regex-syntax",
  "roxmltree",
  "serde",
  "serde_json",

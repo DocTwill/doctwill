@@ -16,6 +16,9 @@ mod names;
 pub mod parts;
 #[doc(hidden)]
 pub mod plain;
+mod programs;
+#[doc(hidden)]
+pub use programs::Programs;
 mod quiet;
 #[doc(hidden)]
 pub mod scripts;
@@ -550,6 +553,10 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub plain_model: bool,
+    /// Counts for output-specific notices, never part of document JSON.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub programs: Programs,
 }
 
 impl Document {
@@ -567,6 +574,7 @@ impl Document {
             unescaped: BTreeMap::new(),
             pictures: None,
             plain_model: false,
+            programs: Programs::default(),
         }
     }
 }

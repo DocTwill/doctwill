@@ -5,13 +5,13 @@ use regex_syntax::hir::{Class, HirKind};
 use std::{collections::HashMap, env, fs, path::PathBuf};
 use tiktoken_rs::o200k_base_singleton;
 
-#[path = "src/o200k_tables.rs"]
+#[path = "o200k_tables.rs"]
 mod o200k_tables;
 use o200k_tables::{OFFSET, SLOTS, hash, slot, tag};
 
-fn main() {
-    println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=src/o200k_tables.rs");
+pub(super) fn run() {
+    println!("cargo::rerun-if-changed=src/tokens/generate.rs");
+    println!("cargo::rerun-if-changed=src/tokens/o200k_tables.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("a folder for the tables"));
     let (tokens, slots) = vocabulary();
     let (pages, places) = classes();

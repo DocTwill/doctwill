@@ -26,13 +26,13 @@ __all__ = [
     "convert_all",
 ]
 
-TextOutput = Literal["markdown", "md", "text", "txt", "html", "xml", "json"]
+TextOutput = Literal["markdown", "md", "text", "txt", "html", "xml", "json", "explain"]
 Layer = Literal["content", "scope", "detail", "relation"]
 Math = Literal["text", "latex"]
 Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "limit", "failed"]
 Source = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
 
-OUTPUTS = ("markdown", "text", "html", "xml", "json", "chunks")
+OUTPUTS = ("markdown", "text", "html", "xml", "json", "chunks", "explain")
 _ALIASES = {"md": "markdown", "txt": "text", "htm": "html", "chunk": "chunks"}
 LAYERS = ("content", "scope", "detail", "relation")
 DEFAULT_SIZE = 4096
@@ -64,7 +64,7 @@ _OPTIONS: dict[str, dict[str, bool]] = {
 
 # Reader notes that report how a file was read, not something left out.
 _NOTICE = re.compile(
-    r"^(Inferred text encoding |Using \w+ from the content signature"
+    r"^(This short passage comes from |Inferred text encoding |Using \w+ from the content signature"
     r"|.+ is .+, not .+: read as .+\.$|Normalized a nonstandard |Model placement recovered "
     r"|(Document|OCR) cache write failed"
     # What a page hides from every visitor is left out by rule, not lost.
@@ -345,6 +345,12 @@ def _message(exc: Exception, name: str) -> str:
     return _sentence(text)
 
 
+def _program_notice(document, output):
+    if note := document._program_notice(output):
+        return note + ' In Python, call convert(path, to="explain").'
+    return None
+
+
 def _notes(messages: Iterable[str], hint: bool) -> list[tuple[str, type[DocumentWarning]]]:
     notes = []
     for message in dict.fromkeys(messages):
@@ -569,6 +575,10 @@ def _read(
     """Read one file. Returns (status, output, notes, format) or raises the reader's exception."""
     # Without OCR, a note on a picture says how to read its text.
     hint = ocr is None or ocr is False
+    if output == "explain":
+        text, doc = loader._explain(path if path is not None else name, data)
+        notes = _notes(doc.warnings, hint)
+        return "ok", text, notes, doc.metadata["format"]
     if output == "chunks":
         from .ingestion import _ingested, _one
 
@@ -619,6 +629,8 @@ def _read(
     most = (limits or {}).get("max_output_bytes")
     text = doc.content if output == "markdown" else doc.render(output, max_output_bytes=most)
     notes = _notes(doc.warnings, hint)
+    if message := _program_notice(doc, output):
+        notes.append((message, DocumentWarning))
     incomplete = [m for m, kind in notes if kind is IncompleteWarning]
     status: Status = "ok"
     if any(_PICTURE.search(m) for m in incomplete) and doc._only_pictures():
@@ -691,7 +703,9 @@ def convert(
 ):
     """Convert one local path, byte string or binary stream.
 
-    Return a string for markdown (md), text (txt), html (htm), xml or json.
+    Return a string for markdown (md), text (txt), html (htm), xml, json or explain.
+    The explain output gives each passage with a citation, including workbook
+    calculations and macro descriptions. No macros are run.
     A recognized signature takes precedence over the filename. Text without a
     signature can depend on its extension. Binary streams are read from the
     current position.
@@ -877,6 +891,8 @@ def convert_all(
     available. Invalid options and source iteration errors can stop the batch.
     """
     output = _output(to)
+    if output == "explain":
+        raise ValueError("explain reads one file. Use convert(source, to='explain').")
     size, chosen = _chunking(output, size, layers)
     _structured(output, include_macro_source, extract_images)
     if table_style != "minimal_html" and output not in ("markdown", "json"):

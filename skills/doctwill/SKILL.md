@@ -22,15 +22,15 @@ The package brings the command `doctwill`; `uvx doctwill` runs it without an ins
 
 ~~~sh
 doctwill report.pdf                                # Markdown
-doctwill plant.xlsm -t passages | jq -r .text      # a workbook with its formulas and macros in words
+doctwill plant.xlsm --explain                      # cited text, with formulas and macros in words
 doctwill report.pdf -t json                        # also text, html, xml
 doctwill inbox/ -o converted/                      # a Markdown file for each document
 doctwill inbox/ -t passages -o passages.jsonl      # one passage with its source on each line
 doctwill scan.pdf --ocr openai                     # pictures read by a model; the key is in OPENAI_API_KEY
 ~~~
 
-The Markdown, text and HTML of a workbook hold its cells alone, and no note says that formulas or macros are missing: for
-XLSX and XLSM take `-t passages`. Without `jq`, read the field `text` of each JSON line.
+Use `--explain` for a short reading of one file, with the source of each passage. It describes workbook formulas and
+macros without running them. When the chosen output omits them, the command gives a count on standard error.
 
 It ends with 0, with 1 if a file of many could not be read, and with 2 if nothing could be done. Notes stand on standard
 error. `doctwill --help-all` lists every option.
@@ -40,6 +40,7 @@ error. `doctwill --help-all` lists every option.
 | You need | Call |
 | --- | --- |
 | The text of one file | `doctwill.convert(path)`: Markdown, a `str` |
+| One file with citations and explanations | `doctwill.convert(path, to="explain")` |
 | Another form of it | `to="json"`, `"xml"`, `"html"` or `"text"` |
 | Passages for search or RAG | `doctwill.convert(path, to="chunks")`: a list of dictionaries |
 | Every file of a folder, ZIP, TAR or list | `doctwill.convert_all(source, to=...)`: one item for each file, with its status |

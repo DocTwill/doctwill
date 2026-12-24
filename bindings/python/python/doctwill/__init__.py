@@ -6,7 +6,15 @@ from importlib import import_module
 from os import PathLike
 from typing import TYPE_CHECKING
 
-from ._convert import Chunk, Converted, DocumentWarning, IncompleteWarning, convert, convert_all
+from ._convert import (
+    Chunk,
+    Converted,
+    DocumentWarning,
+    IncompleteWarning,
+    _program_notice,
+    convert,
+    convert_all,
+)
 from ._native import (
     Batch,
     BatchItem,
@@ -50,13 +58,23 @@ __all__ = [
 ]
 
 
+def _advised(document: Document) -> Document:
+    # Output choices are not extraction failures. In particular keep these
+    # notices out of serialized documents and their list of reader warnings.
+    if message := _program_notice(document, "load"):
+        import warnings
+
+        warnings.warn(message, DocumentWarning, stacklevel=3)
+    return document
+
+
 def load(path: str | PathLike[str], **options) -> Document:
     """Read one local file and return a Document. Keywords configure Loader.
 
     The document contains Markdown, blocks, tables, metadata and reader warnings.
     OCR, video reading, disk caching and picture export are off by default.
     """
-    return Loader(**options).load(path)
+    return _advised(Loader(**options).load(path))
 
 
 def load_bytes(name: str, data: bytes, **options) -> Document:
@@ -66,7 +84,7 @@ def load_bytes(name: str, data: bytes, **options) -> Document:
     signature takes precedence. For text without a signature, the extension
     can select the reader.
     """
-    return Loader(**options).load_bytes(name, data)
+    return _advised(Loader(**options).load_bytes(name, data))
 
 
 # Optional utilities stay out of the import and dependency path of the Rust loader.

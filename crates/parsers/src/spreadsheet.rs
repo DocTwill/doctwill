@@ -440,6 +440,8 @@ fn read(
             named,
             session.options.include_macro_source,
         );
+    } else if index.has_project {
+        super::workflows::count(out, bytes);
     }
     // The signs of the pictures that a caller gets stand with the other objects of their sheet.
     let signed = session.hands() && !session.ocr();
@@ -459,6 +461,10 @@ fn read(
     let mut catalog = Catalog::new(&out.limits);
     let mut total = 0usize;
     let mut formulas = Vec::new();
+    // Styles come after the formula records. Hold only coordinates until
+    // we know which cells a viewer can see, including protected formulas.
+    let mut positions = Vec::new();
+    let mut visible_formulas = 0usize;
     let mut listed = true;
     let mut missing = Vec::new();
     let mut uncached = crate::uncached::Uncached::new(&out.limits);
@@ -603,6 +609,9 @@ fn read(
                         if missing.len() + lacking.len() < 1000 {
                             lacking.push((r, c));
                         }
+                    }
+                    if session.book.is_none() && !session.options.include_formulas {
+                        positions.push((r,c));
                     }
                     if session.options.include_formulas && !session.unlisted {
                         if formulas.len() + told.len() < out.limits.max_blocks {
@@ -788,6 +797,11 @@ fn read(
             crate::visibility::left_out(out, "formulas", untold);
         }
         told.retain(|(position, _)| unseen.tells(*position));
+        visible_formulas += told.len()
+            + positions
+                .drain(..)
+                .filter(|&at| above(at.0) && unseen.tells(at))
+                .count();
         for (position, formula) in &mut told {
             if let Some(words) = unseen.words.get(position) {
                 formula["cached"] = words.as_str().into();
@@ -881,11 +895,15 @@ fn read(
     if !worksheet_merges.is_empty() {
         out.field("worksheet_merges", Value::Object(worksheet_merges));
     }
-    out.field("sheet_names", [names, chartsheets].concat());
-    out.field("total_cells", total);
+    out.doc.programs.formulas = visible_formulas;
     if let Some(book) = &mut session.book {
         book.close(visibility, opts.date_system == DateSystem::Date1904);
+    } else if index.may_have_queries {
+        out.doc.programs.queries =
+            crate::workbook::query_count(bytes, &names, visibility, out.limits.max_output_bytes);
     }
+    out.field("sheet_names", [names, chartsheets].concat());
+    out.field("total_cells", total);
     Ok(())
 }
 

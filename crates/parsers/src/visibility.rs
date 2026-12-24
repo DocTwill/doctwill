@@ -1260,6 +1260,9 @@ pub(crate) fn plain(place: &str) -> bool {
 }
 
 pub(super) struct WorksheetIndex {
+    /// The ordinary cell view need not reopen a package without these parts.
+    pub has_project: bool,
+    pub may_have_queries: bool,
     pub sheets: HashMap<String, Hidden>,
     pub shared_part: Option<String>,
     /// Visible sheets whose complete stream did not match the directory.
@@ -1400,6 +1403,20 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         return Err(invalid("workbook requires XML decoding"));
     }
     let relations = crate::tree::parse(&rels)?;
+    let linked = |kind: &str| {
+        relations
+            .descendants()
+            .any(|rel| rel.attribute("Type").and_then(|s| s.rsplit('/').next()) == Some(kind))
+    };
+    let has_project = archive.index_for_name("xl/vbaProject.bin").is_some() || linked("vbaProject");
+    let may_have_queries = linked("customXml")
+        || archive.file_names().flatten().any(|name| {
+            let part = name.trim_start_matches('/');
+            part.eq_ignore_ascii_case("xl/connections.xml")
+                || part
+                    .get(..10)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("customXml/"))
+        });
     let shared_part = relations.root_element().children().find_map(|rel| {
         if rel.attribute("Type")?.ends_with("/sharedStrings")
             && matches!(rel.attribute("TargetMode"), None | Some("Internal"))
@@ -1591,6 +1608,8 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         new: anew,
     });
     Ok(WorksheetIndex {
+        has_project,
+        may_have_queries,
         sheets: result,
         shared_part,
         damaged,

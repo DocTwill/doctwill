@@ -394,12 +394,16 @@ The Python package brings the command `doctwill`. `uvx doctwill report.pdf` runs
 
 ~~~sh
 doctwill report.pdf                                 # Markdown
-doctwill plant.xlsm -t passages | jq -r .text       # a workbook with its formulas and macros in words
+doctwill plant.xlsm --explain                       # cited text, with formulas and macros in words
 doctwill report.pdf -t json -o report.json          # also text, html and xml
 doctwill inbox -o converted/                        # a Markdown file for each document of a folder or archive
 doctwill inbox -t passages -o passages.jsonl        # passages with their sources, for a search index
 doctwill scan.pdf --ocr openai                      # a model reads the pictures; the key is in OPENAI_API_KEY
 ~~~
+
+For one file, `--explain` prints each passage with its source. The Python equivalent is
+`doctwill.convert(path, to="explain")`. Neither runs macros. When a view omits formulas, macros or queries, a note on
+standard error tells you how to read them. Use `--quiet` to silence it.
 
 It can do what the Python calls can do: [all options](docs/convert.md#command-line). Nothing leaves your machine without
 the name of a service behind `--ocr` or `--video`, and one line says before the first request how many pictures go where.
