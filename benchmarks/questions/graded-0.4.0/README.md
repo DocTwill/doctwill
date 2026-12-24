@@ -1,7 +1,13 @@
-# Right or wrong, question by question
+# Right or wrong, question by question: the first search
 
-Every share of right answers on the [results page](../../../docs/results.md) can be counted again from these files, one
-for each set. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
+The questions were asked twice. These are the rows of the first time, one file for each set: a small encoder looked for
+the passages, and the model got three of them for each question. The main numbers of the [results
+page](../../../docs/results.md) come from the second time, whose rows are in
+[graded-0.4.0-search2](../graded-0.4.0-search2/README.md). The page shows the first beside it, on the questions that were
+asked both times; `../graded-0.4.0-search2/shares.py --first` counts them.
+
+A row stands for one question, one reader and one way of searching. This adds up all questions of the first time, with
+Python alone:
 
 ```sh
 python benchmarks/questions/graded-0.4.0/shares.py            # the main number of every set and of all together
@@ -27,8 +33,8 @@ counts once, also in Excel with macros; then the mean of the five formats.
 
 A reply is `correct`, `wrong`, `refused` or `invalid`; `no passage` means that the reader gave no passage to send, so that
 the model was not asked. Where the file holds no answer, the right reply is that it cannot be told: `right` is 1 for it,
-and 0 where the model answered all the same. No share above counts these questions. The page gives them on their own, for
-the five formats without the questions on macros: how often the model said so, with passages of the reader before it.
+and 0 where the model answered all the same. No share above counts these questions. The page gives those of
+the second time on their own, for the five formats without the questions on macros.
 
 "Tika, macros on" is Tika with its reading of macros switched on. The page uses it for the questions about macros.
 PyMuPDF4LLM reads PDF files only.
