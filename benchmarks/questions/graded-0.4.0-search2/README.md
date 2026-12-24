@@ -1,12 +1,13 @@
 # Right or wrong, question by question
 
-Every share of right answers on the [results page](../../../docs/results.md) can be counted again from these files, one
-for each set. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
+Every share of right answers on the [results page](../../../docs/results.md), but for the control with twice the text,
+can be counted again from these files, one for each set. A row stands for one question, one reader and one way of
+searching. This does it, with Python alone:
 
 ```sh
 python benchmarks/questions/graded-0.4.0-search2/shares.py                # all questions together, then every set
 python benchmarks/questions/graded-0.4.0-search2/shares.py f              # set f, format by format
-python benchmarks/questions/graded-0.4.0-search2/shares.py f macros       # its questions about formulas and macros
+python benchmarks/questions/graded-0.4.0-search2/shares.py macros         # formulas and macros, all sets, then each
 python benchmarks/questions/graded-0.4.0-search2/shares.py --grader=jev   # by one grader: jev, hydrogen, qwen, program
 python benchmarks/questions/graded-0.4.0-search2/shares.py --first        # the first search, on the same questions
 ```
@@ -24,13 +25,14 @@ All the verdicts are here. We say that a reader leads only where two of three sh
 **What counts.** Only questions that the file answers. The main number is that of all questions together: in each of the
 five formats PDF, Word, PowerPoint, Excel and Excel with macros every question counts once, then the mean of the five,
 without the questions on macros and on merged cells. The number of a single set is the mean of the five formats, too.
-There each maker counts once in Excel with macros, and wherever one maker made more than a fifth of a format's files.
+There each maker counts once in Excel with macros, and wherever one maker made more than a fifth of a format's files. In
+the questions about formulas and macros each maker counts once, also over all sets.
 
 | Column | What it says |
 |---|---|
 | `question` | its id, as in `../a/questions.jsonl` to `../f/questions.jsonl` |
 | `block` | `values`; `macros` for questions about formulas and macros; `merged cells`, a block of its own in set `f` |
-| `format`, `maker`, `file` | the file's format, and a number for its maker and for the file; they begin anew in each set |
+| `format`, `maker`, `file` | the file's format, and a number for its maker and for the file, the same in all six files |
 | `answerable` | 0 where the file does not hold the answer |
 | `apart` | 1 for a question about something that a drawing does not show. No share counts it |
 | `withheld` | 0 in every row: the questions that we do not publish were not asked |
@@ -46,6 +48,6 @@ that no answer was asked for. Where the file holds no answer, the right reply is
 1 for `refused` as well. No share above counts these questions; the results page gives them on their own.
 
 "Tika, macros on" is Tika with its reading of macros switched on. The page uses it for the questions about macros.
-PyMuPDF4LLM reads PDF files only.
+PyMuPDF4LLM reads PDF files only. Its replies to questions about other files are `not graded`, and no share counts them.
 
 The replies themselves are not here yet. They go through the same search for private people as the questions first.

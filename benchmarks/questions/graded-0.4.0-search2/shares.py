@@ -2,7 +2,7 @@
 
     python benchmarks/questions/graded-0.4.0-search2/shares.py            all questions together, then every set
     python benchmarks/questions/graded-0.4.0-search2/shares.py f          set f, format by format
-    python benchmarks/questions/graded-0.4.0-search2/shares.py f macros   its questions about formulas and macros
+    python benchmarks/questions/graded-0.4.0-search2/shares.py macros     formulas and macros, all sets, then each
     python benchmarks/questions/graded-0.4.0-search2/shares.py f "merged cells"
 
     --grader=jev   counts with the verdicts of one grader alone: jev, hydrogen, qwen, or program for the fixed program
@@ -14,7 +14,8 @@ Only questions that the file answers count. The main number is that of all quest
 formats PDF, Word, PowerPoint, Excel and Excel with macros every question counts once, then the mean of the five,
 without the questions on macros and on merged cells. The number of a single set is the mean of the five formats, too;
 there each maker counts once in Excel with macros, and wherever one maker made more than a fifth of a format's files.
-PyMuPDF4LLM reads PDF files only."""
+In the questions about formulas and macros each maker counts once, also over all sets. PyMuPDF4LLM reads PDF files
+only."""
 
 import csv
 import sys
@@ -84,6 +85,16 @@ def shares(name, block="values"):
     return dict(found)
 
 
+def together_macros(names):
+    """The questions about formulas and macros of all sets as one: each maker counts once."""
+    cells = defaultdict(lambda: defaultdict(list))
+    for name in names:
+        for r in read(name):
+            if r["answerable"] == "1" and r["apart"] == "0" and r["block"] == "macros":
+                cells[r["files"], r["reader"]][r["maker"]].append(right(r))
+    return {who: {"macros": mean([mean(m) for m in makers.values()])} for who, makers in cells.items()}
+
+
 def together(names):
     """The same for all sets as one: in each of the five formats every question counts once."""
     cells = defaultdict(lambda: defaultdict(list))
@@ -112,9 +123,9 @@ def main():
     sets = [a for a in words if len(a) == 1]
     block = next((a for a in words if len(a) > 1), "values")
     names = sorted(p.stem for p in HERE.glob("?.csv"))
-    if not sets and block == "values":
-        print("all questions together")
-        for who, by in together(names).items():
+    if not sets and (block == "values" or block == "macros" and not FIRST):
+        print("all questions together" if block == "values" else "all questions about formulas and macros")
+        for who, by in (together if block == "values" else together_macros)(names).items():
             show(who, by)
     for name in sets or names:
         print(f"\nset {name}" + ("" if block == "values" else f", {block}"))
