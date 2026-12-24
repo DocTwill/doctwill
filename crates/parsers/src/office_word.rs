@@ -349,7 +349,7 @@ pub(super) fn inherited(doc: &office_oxide::docx::DocxDocument, even: bool) -> u
 
 /// The shared reader drops the text of a link inside another link. A click
 /// follows the inner one, so the tags of the outer link go.
-fn nested_links(xml: &str) -> Edits {
+pub(super) fn nested_links(xml: &str) -> Edits {
     const NAME: &str = "hyperlink";
     let mut edits = Edits::new();
     // Links are common and nested ones are not. Searching the text for two that
@@ -365,25 +365,38 @@ fn nested_links(xml: &str) -> Edits {
         }
         begun > 1
     });
-    if !nested {
+    if !nested && !xml.contains("<w:fldSimple") {
         return edits;
     }
-    // Start tags, and whether another link began behind them.
-    let mut open: Vec<(Range<usize>, bool)> = Vec::new();
+    // A simple field can itself be a link or a transparent wrapper. Count links
+    // at each opening tag so a wrapper never hides a nested link from its parent.
+    let mut links = 0;
+    let mut open = Vec::new();
     let mut reader = Tags::new(xml, true);
     loop {
         let from = reader.buffer_position() as usize;
         let event = reader.read_event();
         let tag = from..reader.buffer_position() as usize;
         match event {
-            Ok(Event::Start(e)) if e.local_name().as_ref() == NAME => {
-                if let Some((_, holds)) = open.last_mut() {
-                    *holds = true;
-                }
-                open.push((tag, false));
+            Ok(Event::Start(e)) => {
+                let link = match e.name().as_ref() {
+                    "w:fldSimple" => e
+                        .try_get_attribute("w:instr")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|attr| super::fields::is_link(&attr.value)),
+                    _ if e.local_name().as_ref() == NAME => true,
+                    _ => continue,
+                };
+                links += usize::from(link);
+                open.push((tag, link.then_some(links)));
             }
-            Ok(Event::End(e)) if e.local_name().as_ref() == NAME => {
-                if let Some((start, true)) = open.pop() {
+            Ok(Event::End(e))
+                if e.local_name().as_ref() == NAME || e.name().as_ref() == "w:fldSimple" =>
+            {
+                if let Some((start, Some(before))) = open.pop()
+                    && links > before
+                {
                     edits.extend([(start, String::new()), (tag, String::new())]);
                 }
             }
