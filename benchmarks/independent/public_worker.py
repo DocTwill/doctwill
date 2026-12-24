@@ -197,6 +197,21 @@ def named(**facts):
     }
 
 
+# What the makers' tika_parser.py (_METADATA_KEYS_OF_INTEREST) prints of Tika's metadata before a text.
+MAKERS_FACTS = (
+    "dc:title",
+    "meta:author",
+    "dc:creator",
+    "Content-Type",
+    "csv:delimiter",
+    "xmpTPg:NPages",
+    "meta:page-count",
+    "meta:slide-count",
+    "meta:word-count",
+    "Application-Name",
+)
+
+
 def office(engine, speed, device):
     """The reader's one call for an Office file: a function from the path to its text and the facts beside it."""
     if engine == "doctwill":
@@ -253,6 +268,19 @@ def office(engine, speed, device):
                 meta_word_count=more.get("word_count"),
                 application_name=more.get("application"),
             )
+
+        return read
+    if engine in ("tika", "tika-text"):
+        spec = importlib.util.spec_from_file_location("tika4", HERE.parent / "engines/tika4.py")
+        tika4 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tika4)
+        tika, form = tika4.Tika(), "text" if engine == "tika-text" else "markdown"
+
+        def read(path):
+            text, meta, failure = tika.parse(path, form)
+            if failure is not None:
+                raise failure
+            return text(), {key: str(meta.get(key)) for key in MAKERS_FACTS if meta.get(key) is not None}
 
         return read
     if engine == "markitdown":

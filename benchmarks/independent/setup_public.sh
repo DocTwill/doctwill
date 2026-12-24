@@ -92,8 +92,13 @@ office() {
   mkdir -p "$T/office/queries"
   download 099ef42b6ba1af99c0f2cf84cd09051b4c47a7f7855ebfa932a9ad4d89450394 "$T/office/questions.parquet" "$OCB_DATA/ocb_qna_data.parquet"
   download e4b717e0b15725ca356b21c6c6804a770b6596002b1f4aae1592483d69e863d8 "$T/office/sources.parquet" "$OCB_DATA/ocb_source_urls.parquet"
-  download 755d252de43a1995151db3a25c825332d2f27371272c41459bb5b78e21b028bd "$T/office/tika-server.jar" \
-    https://repo1.maven.org/maven2/org/apache/tika/tika-server-standard/3.3.1/tika-server-standard-3.3.1.jar
+  # Tika 4 is a zip: java -jar "$T/office/tika-server-4.3.0/tika-server-standard-4.3.0.jar"
+  download 3a5b5599ff570ccb5cffd13a8d2bda15c4e8f6ca46f09f43dcd55fc2eda5c674 "$T/office/tika-server-standard-4.3.0.zip" \
+    https://archive.apache.org/dist/tika/4.3.0/tika-server-standard-4.3.0.zip
+  if [ ! -d "$T/office/tika-server-4.3.0" ]; then
+    mkdir "$T/office/tika-server-4.3.0"
+    "$py" -I -m zipfile -e "$T/office/tika-server-standard-4.3.0.zip" "$T/office/tika-server-4.3.0"
+  fi
   download 0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3 "$T/office/tokenizer.json" \
     https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main/tokenizer.json
   (cd "$T/OfficeComprehensionBench" && "$py" -I generate_query_ndjson.py --parquet "$T/office/questions.parquet" --output-dir "$T/office/queries")

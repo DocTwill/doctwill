@@ -2,7 +2,7 @@
 
   python -I office_comprehension.py questions MAKERS OUT                   which questions have all their files
   python -I office_comprehension.py read OUT --envs ENVS --home HOME       every reader reads every file once
-  python -I office_comprehension.py tika MAKERS OUT --server URL           Tika, through the makers' own parser
+  python -I office_comprehension.py tika-makers MAKERS OUT --server URL    Tika, through the makers' own parser
   python -I office_comprehension.py requests MAKERS OUT --tokenizer FILE   the requests for the answering model
   python -I office_comprehension.py judge-test MAKERS OUT MODEL            the judge on answers known to be right or wrong
   python -I office_comprehension.py run MAKERS OUT MODEL                   answers and verdicts, file by file
@@ -45,7 +45,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-READERS = ("tika", "doctwill", "doctwill-ingest", "xberg", "markitdown", "docling")
+READERS = ("tika", "tika-makers", "doctwill", "doctwill-ingest", "xberg", "markitdown", "docling")
 TOKENS = 100_000  # of one document's text, for every reader
 ANSWER = 2048  # tokens of an answer and of a verdict, the makers' own limits
 OMITTED = "\n[... remainder of the document omitted ...]"  # the makers' words for a text that Tika broke off
@@ -210,17 +210,17 @@ def read(a):
         print(engine, dict(Counter(r["status"] for r in found)), flush=True)
 
 
-def tika(a):
+def tika_makers(a):
     """Tika's text as the makers' harness prepares it, from a Tika server of the version of our other runs."""
     sys.path.insert(0, str(a.makers))
     from tika_parser import TikaParser
 
-    table = a.out / "read/tika.csv"
+    table = a.out / "read/tika-makers.csv"
     if table.exists():
         raise SystemExit(f"{table} exists: a reader reads the files once")
 
     def one(f):
-        save = a.out / "read/tika" / f"{f['number']}.json"
+        save = a.out / "read/tika-makers" / f"{f['number']}.json"
         save.parent.mkdir(parents=True, exist_ok=True)
         began = time.perf_counter()
         # Tika breaks off behind the characters that public_worker.py keeps of the others; the cut at TOKENS is shorter.
@@ -238,7 +238,7 @@ def tika(a):
     with concurrent.futures.ThreadPoolExecutor(a.processes) as threads:
         found = list(threads.map(one, rows(a.out / "files.jsonl")))
     write_table(table, found)
-    print("tika", dict(Counter(r["status"] for r in found)))
+    print("tika-makers", dict(Counter(r["status"] for r in found)))
 
 
 def cut(text, tokenizer, more=False, limit=TOKENS):
@@ -694,7 +694,7 @@ def main():
 
     commands = {
         "questions": questions,
-        "tika": tika,
+        "tika-makers": tika_makers,
         "requests": requests,
         "judge-test": judge_test,
         "run": run,
@@ -706,7 +706,7 @@ def main():
         q = sub.add_parser(name)
         q.add_argument("makers", type=whole)
         q.add_argument("out", type=whole)
-        if name == "tika":
+        if name == "tika-makers":
             q.add_argument("--server", default="http://127.0.0.1:9998")
             q.add_argument("--processes", type=int, default=4)
         if name == "requests":
@@ -723,7 +723,7 @@ def main():
     q.add_argument("out", type=whole)
     q.add_argument("--envs", type=whole, required=True)
     q.add_argument("--home", type=whole, required=True)
-    q.add_argument("--engines", nargs="+", default=[e for e in READERS if e != "tika"])
+    q.add_argument("--engines", nargs="+", default=[e for e in READERS if e != "tika-makers"])
     q.add_argument("--processes", type=int, default=3)
     a = p.parse_args()
     (commands | {"read": read})[a.command](a)
