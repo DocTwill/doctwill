@@ -5,6 +5,11 @@ asks that for six readers on the same natural questions, with the same search, t
 The first panel ([`chunking/rag`](../chunking/rag/README.md): `blind.py`, `generate.py`, `grade.py`) has 97 questions
 per engine, 79 of them on PDF files. It stays as it is. This panel is larger and sits beside it.
 
+*Added on 24 December 2026:* this page describes the panel with its first search. For 0.4.0 the questions were asked
+again with a newer one. Its programs are in [hybrid/](../hybrid/README.md), and three language models grade its answers
+([three_graders.py](three_graders.py)). [Rules 21 to 23](../claims/CONDITIONS-040.md) say how, and
+[questions/](../questions/README.md) has the commands.
+
 ## Questions
 
 All natural questions in `qa/*/dev.jsonl`: drawings (`cad`), documents (`docs`), Office files (`office`), workbooks
