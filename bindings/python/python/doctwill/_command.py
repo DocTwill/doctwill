@@ -687,7 +687,7 @@ class Service:
             )
             self.agent = setting.agent()
         except TypeError as error:
-            raise Stop(f"A setting of --ocr-set does not fit: {_hushed(error, chosen['ocr-set'])}") from None
+            raise Stop(f"A setting of --ocr-set does not fit: {_hushed(error, settings)}") from None
         except ValueError as error:
             raise Stop(_hushed(error, chosen.get("ocr-set", {}))) from None
         from urllib.parse import urlsplit
@@ -803,9 +803,7 @@ class Recordings:
         try:
             self.reader = Video(name, model=model or None, **settings)
         except TypeError as error:
-            raise Stop(
-                f"A setting of --video-set does not fit: {_hushed(error, chosen['video-set'])}"
-            ) from None
+            raise Stop(f"A setting of --video-set does not fit: {_hushed(error, settings)}") from None
         except ValueError as error:
             text = re.sub(
                 r"requires api_key or (.*)\.$", r"needs a key: set \1, or --video-key-env.", str(error)
