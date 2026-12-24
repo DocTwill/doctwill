@@ -109,17 +109,24 @@ class Counted:
         return self.doc.metadata
 
 
-@pytest.mark.parametrize("name", ["b.xlsm", "c.md"])
+@pytest.mark.parametrize("name", ["b.xlsm", "c.md", "d.pptx"])
 def test_passages_ask_seldom_for_the_metadata(tmp_path, name):
     path = tmp_path / name
     if name == "b.xlsm":
         macros(path)
+    elif name == "d.pptx":
+        from test_slide_tables import deck
+
+        deck(path)
     else:
         path.write_text("# Pumps\n\nEach pump has a valve.\n", encoding="utf-8")
     reader, _, doc, data, book, notes = parsed(path, Loader())
     doc = Counted(doc)
     result = ingestion._ingested(name, ingestion._Name(reader), doc, data, book, 4096, None, [], notes)
-    assert doc.looks <= 4
+    if name in ("b.xlsm", "d.pptx"):
+        assert doc.looks == 1  # Reuse native metadata across the whole document.
+    else:
+        assert doc.looks <= 4
     (item,) = doctwill.ingest(path)
     assert item.chunks and [dict(packet) for packet in result.chunks] == [
         dict(packet) for packet in item.chunks

@@ -80,9 +80,8 @@ def whole_charts(blocks, meta):
     return out
 
 
-def by_slide(doc):
+def by_slide(doc, meta):
     """The blocks of each slide, with each chart as one."""
-    meta = doc.metadata
     ids = meta.get("block_shapes", ())
     tables = {table["start_block"]: (n, table) for n, table in enumerate(doc.tables)}
     slides = defaultdict(list)

@@ -1348,7 +1348,7 @@ def _word_pages(graph, path):
                 b.source["pagination"] = "libreoffice"
 
 
-def _slides(graph, path, ocr, include_notes, native=None, notes=()):
+def _slides(graph, path, ocr, include_notes, native=None, notes=(), meta=None):
     from ._deck import Presentation
     from ._native import Loader
     from ._slide_blocks import by_slide, group_labels, label
@@ -1370,7 +1370,8 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
             native = loader.load(path)
         else:
             native = loader.load_bytes(graph.filename, held())
-    if native.metadata.get("package_recovered"):
+    meta = native.metadata if meta is None else meta
+    if meta.get("package_recovered"):
         from ._native import _DeckArchive, _recover_package
 
         graph.warnings.extend(native.warnings)
@@ -1386,7 +1387,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                 path = io.BytesIO(result[0])
             elif isinstance(path, Path):
                 raise ValueError("Presentation changed during extraction")
-    readings = by_slide(native)
+    readings = by_slide(native, meta)
     spoken = dict(notes) if include_notes else {}
     deck = Presentation(str(path) if isinstance(path, Path) else path)
     pending = []

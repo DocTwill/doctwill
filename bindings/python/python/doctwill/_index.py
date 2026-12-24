@@ -81,7 +81,7 @@ def unsigned(text: str, headings) -> str:
 def signs(packet: dict) -> set[str]:
     """The heading lines of a stored packet that start with the signs of their level: its index text gives them without."""
     text = packet.get("text") or ""
-    if "# " not in text:
+    if "# " not in text or (not text.startswith("#") and "\n#" not in text):
         return set()
     index = set((packet.get("index_text") or "").split("\n"))
     lines = {line for line in text.split("\n") if _SIGNS.match(line)} - index

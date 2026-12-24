@@ -67,12 +67,19 @@ def _told_name(word):
 def _told_names(lines):
     """The names in these lines in words, each once: `last row, unit price` for `lastRow` and `unit_price`. Texts in
     quotes are words already. The lines keep the names as the code writes them, for a search with the exact name."""
-    words = (word for line in lines for part in _QUOTED.split(line)[::2] for word in _WORD.findall(part))
+    # Repeated steps name the same variables. Keep their first appearance.
+    words = {}
+    for line in dict.fromkeys(lines):
+        parts = _QUOTED.split(line)[::2] if "“" in line else (line,)
+        for part in parts:
+            words.update(dict.fromkeys(_WORD.findall(part)))
     return ", ".join(dict.fromkeys(filter(None, map(_told_name, words))))
 
 
 def _brief(text, seen_sheets=None):
     """A step or a condition with each named range and first mention of each sheet in place of its address."""
+    if " (" not in text and "column " not in text:
+        return text
     start = 0
     while match := _PLACE.search(text, start):
         depth, end = 0, match.start() + 1

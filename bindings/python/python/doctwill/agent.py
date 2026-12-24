@@ -6,7 +6,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 
 from ._beside import apart
@@ -353,12 +353,14 @@ class AgentDocument:
         self._naming = {}
         if graph._tables or graph._shown:
             self._naming = naming_tables(graph, self._nodes)
-        self._formulas = {
-            (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
-        }
         # A drawing's occurrences; its native model is read object by object, as packets cite them.
         self._occurrences = doc._cad_occurrences()
         self._native = None
+
+    @cached_property
+    def _formulas(self):
+        # A graph of macros and controls has no physical rows to look up.
+        return {(cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])}
 
     def _table_cells(self, index):
         """A table cut into whole rows without spans already gives each value in its text."""
