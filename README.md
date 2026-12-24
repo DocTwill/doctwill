@@ -12,6 +12,9 @@ It reads many more formats, from web pages and mail to images ([all formats](doc
 scans need OCR, which you switch on with `ocr=`; the other formats need no settings. A command line program and a Rust
 crate come with it.
 
+**[Try it in your browser](https://www.doctwill.com/try):** drop a file and see what comes out. The same Rust code runs in the page, and
+nothing is uploaded.
+
 Python 3.10 or newer, in a virtual environment:
 
 ~~~sh
@@ -24,7 +27,7 @@ python -m pip install doctwill
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0) · [Changes](docs/migration.md)
+[Website](https://www.doctwill.com) · [Guides and FAQ](https://www.doctwill.com/docs) · [Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0) · [Changes](docs/migration.md)
 
 ## Convert any document
 
