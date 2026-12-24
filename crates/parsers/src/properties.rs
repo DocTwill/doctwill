@@ -2,7 +2,7 @@
 //!
 //! A scan, a drawing or a template can have a title and no text at all. The
 //! values are copied as stored into the metadata. They are never content.
-use doctwill_core::Builder;
+use doctwill_core::{Builder, Format};
 use doctwill_pdf::{PdfDocument, object::Object, optional_content::decode_pdf_text_string};
 use serde_json::Map;
 use std::io::{Cursor, Read, Seek};
@@ -12,6 +12,82 @@ use zip::ZipArchive;
 const LONGEST: usize = 2_000;
 /// Embedded files that are named, and nodes of their tree that are visited.
 const ATTACHMENTS: usize = 100;
+
+/// Inventory only. Never expand a nested package or copy arbitrary member names
+/// into the warning. File types describe the container's declarations.
+#[derive(Default)]
+pub(crate) struct Embedded(std::collections::BTreeMap<&'static str, usize>);
+
+impl Embedded {
+    pub fn member(&mut self, format: Format, path: &[u8]) {
+        let prefix = match format {
+            Format::Docx => b"word/embeddings/".as_slice(),
+            Format::Pptx => b"ppt/embeddings/",
+            Format::Xlsx | Format::Xlsm => b"xl/embeddings/",
+            Format::Ods => {
+                if path.ends_with(b"/content.xml") && path != b"./content.xml" {
+                    self.add("OpenDocument object");
+                }
+                return;
+            }
+            _ => return,
+        };
+        let Some(head) = path.get(..prefix.len()) else {
+            return;
+        };
+        let name = &path[prefix.len()..];
+        if head.eq_ignore_ascii_case(prefix) && !name.is_empty() && !name.contains(&b'/') {
+            self.file(name);
+        }
+    }
+
+    fn file(&mut self, name: &[u8]) {
+        const TYPES: &[&str] = &[
+            "doc", "docx", "docm", "xls", "xlsx", "xlsb", "xlsm", "ppt", "pptx", "pptm", "pdf",
+            "rtf", "csv", "txt", "xml", "odt", "ods", "odp", "zip",
+        ];
+        let ext = name.rsplit(|b| *b == b'.').next().unwrap_or_default();
+        let kind = TYPES
+            .iter()
+            .copied()
+            .find(|kind| ext.eq_ignore_ascii_case(kind.as_bytes()));
+        self.add(kind.unwrap_or_else(|| {
+            if ext.eq_ignore_ascii_case(b"bin") {
+                "binary"
+            } else {
+                "other"
+            }
+        }));
+    }
+
+    pub fn add(&mut self, kind: &'static str) {
+        *self.0.entry(kind).or_default() += 1;
+    }
+
+    pub fn publish(&self, out: &mut Builder) {
+        if self.0.is_empty() {
+            return;
+        }
+        out.field("embedded_packages_omitted", true);
+        out.field("embedded_package_count", self.0.values().sum::<usize>());
+        out.field("embedded_package_types", serde_json::json!(self.0));
+    }
+}
+
+/// Report once, after package repair and after warnings about the outer document.
+pub(crate) fn embedded_notice(out: &mut Builder) {
+    let fields = &out.doc.metadata.fields;
+    if let Some(kinds) = fields
+        .get("embedded_package_types")
+        .and_then(|v| v.as_object())
+    {
+        let kinds: Vec<_> = kinds.iter().map(|(k, v)| format!("{v} {k}")).collect();
+        out.warn(format!(
+            "Embedded files were not read separately ({}).",
+            kinds.join(", ")
+        ));
+    }
+}
 
 /// Publish the values that are set. The order of the first argument decides
 /// when a file states a property twice.
@@ -254,6 +330,7 @@ pub(crate) fn attachments(out: &mut Builder, pdf: &PdfDocument) {
         .ok()
         .and_then(|catalog| entry(&entry(&catalog, "Names")?, "EmbeddedFiles"));
     let mut names = Vec::new();
+    let mut embedded = Embedded::default();
     let mut nodes: Vec<_> = root.into_iter().collect();
     let mut visits = 0;
     while let Some(node) = nodes.pop() {
@@ -278,9 +355,15 @@ pub(crate) fn attachments(out: &mut Builder, pdf: &PdfDocument) {
             };
             let name = entry(&file, "UF").or_else(|| entry(&file, "F"));
             let name = name.and_then(|name| Some(decode_pdf_text_string(name.as_string()?)));
+            // A file specification can also be an external reference. Only EF
+            // identifies an embedded file, regardless of whether it has a name.
+            if entry(&file, "EF").is_some_and(|ef| ef.as_dict().is_some_and(|d| !d.is_empty())) {
+                embedded.file(name.as_deref().unwrap_or_default().as_bytes());
+            }
             names.extend(name.filter(|name| !name.trim().is_empty()));
         }
     }
+    embedded.publish(out);
     names.truncate(ATTACHMENTS);
     if !names.is_empty() {
         out.field("attachments", names);

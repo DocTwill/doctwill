@@ -271,6 +271,18 @@ def test_embedded_files_are_named(tmp_path):
     assert "attachments" not in doctwill.load(pdf(tmp_path / "plain.pdf", [TEXT])).metadata
 
 
+def test_pdf_embedded_files_are_counted_apart_from_external_references(tmp_path):
+    tree = "/Names<</EmbeddedFiles<</Names[(a)<</F(data.XML)/EF<</F 5 0 R>>>>(b)<</F(link.txt)>>]>>>>"
+    path = pdf(tmp_path / "invoice.pdf", [TEXT], catalog=tree)
+    doc = doctwill.load(path)
+    (item,) = doctwill.ingest(path)
+    assert doc.metadata["attachments"] == ["data.XML", "link.txt"]
+    for result in (doc, item):
+        assert result.metadata["embedded_package_count"] == 1
+        assert result.metadata["embedded_package_types"] == {"xml": 1}
+        assert "Embedded files were not read separately (1 xml)." in result.warnings
+
+
 def test_a_blank_page_is_never_sent_to_ocr(tmp_path):
     calls = []
 

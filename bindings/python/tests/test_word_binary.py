@@ -1022,7 +1022,10 @@ def test_objects_inside_of_a_word_97_file_bring_no_text_that_nobody_wrote(tmp_pa
         doc = doctwill.load(path)
         assert doc.content == plain.content
         assert doc.metadata["embedded_packages_omitted"] is True
+        assert doc.metadata["embedded_package_types"] == {"OLE object": len(objects)}
         (result,) = doctwill.ingest(path)
+        assert result.metadata["embedded_package_count"] == len(objects)
+        assert any("Embedded files" in w for w in result.warnings)
         assert [p["text"] for p in result.chunks] == [p["text"] for p in passages.chunks]
     path.write_bytes(word_97({BODY: [("\r", b"")]}, wide=wide, objects=[["Workbook"]]))
     empty = doctwill.load(path)

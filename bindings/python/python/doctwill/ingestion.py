@@ -85,10 +85,21 @@ _OCR = ("ocr", "token_usage", "token_usage_cached")
 
 
 def _told(meta):
-    """The metadata that the result of a document shows: all with recordings, else what OCR did."""
+    """Retain reading diagnostics, including the inventory of omitted files."""
     if "video" in meta:
         return meta
-    return {key: meta[key] for key in _OCR if key in meta} if "ocr" in meta else {}
+    result = {key: meta[key] for key in _OCR if key in meta} if "ocr" in meta else {}
+    if meta.get("embedded_packages_omitted"):
+        for key in ("embedded_packages_omitted", "embedded_package_count", "embedded_package_types"):
+            if key in meta:
+                result[key] = meta[key]
+    return result
+
+
+def _incomplete(warnings):
+    # A separate embedded file is outside the scope of an ordinary read.
+    # Reporting it does not make the visible text of the parent incomplete.
+    return any(not note.startswith("Embedded files were not read separately (") for note in warnings)
 
 
 def _broken_zip():
@@ -430,7 +441,11 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
         chunk["document"]["name"] = title
     return IngestedDocument(
         name,
-        "partial" if lost or "video" in meta and meta.get("incomplete") else "ok" if chunks else "empty",
+        "partial"
+        if _incomplete(lost) or "video" in meta and meta.get("incomplete")
+        else "ok"
+        if chunks
+        else "empty",
         meta["format"],
         meta["sha256"],
         chunks,
@@ -555,7 +570,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     elif (
         meta.get("incomplete")
         or meta.get("unread_pages")
-        or result.warnings
+        or _incomplete(result.warnings)
         or any(
             p.get("limitations") or p.get("context_omitted") or "context_nodes" not in p
             for p in result.chunks

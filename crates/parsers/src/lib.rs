@@ -419,6 +419,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
     captions::mark(&mut out.doc);
     item_numbers::mark(&mut out.doc, out.limits.max_output_bytes);
     without_text::file(out);
+    properties::embedded_notice(out);
     Ok(())
 }
 
