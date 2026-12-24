@@ -814,6 +814,57 @@ impl Line<'_> {
         None
     }
 
+    /// The names below several headings can form equal groups separated by
+    /// wider gaps. A slightly off-center heading above each group can make
+    /// the last column look independent when it is closer than the others.
+    fn grouped(&self, middle: &[Option<Range>]) -> Option<Vec<Option<Range>>> {
+        let skip = usize::from(self.texts.first()?.last == 0);
+        let heads = &self.texts[skip..];
+        let count = heads.len();
+        let width = self.columns.len() - 1;
+        if count < 2 || !width.is_multiple_of(count) || width / count < 3 {
+            return None;
+        }
+        let size = width / count;
+        let mut inner = 0.0_f32;
+        let mut between = f32::MAX;
+        let mut out = vec![None; self.texts.len()];
+        let mut anchored = false;
+        for (n, t) in heads.iter().enumerate() {
+            let first = n * size + 1;
+            let last = first + size - 1;
+            let full = (first, last);
+            let free = self.free(t);
+            if t.first < first
+                || t.last > last
+                || !self.named(full)
+                || !free.contains(&first)
+                || !free.contains(&last)
+                || off(t, self.columns, full) > t.em
+            {
+                return None;
+            }
+            if let Some(range) = middle[n + skip] {
+                if range != full && range != (first, last - 1) {
+                    return None;
+                }
+                anchored = true;
+            }
+            let gap = |i: usize| self.columns[i].x0 - self.columns[i - 1].x1;
+            if n > 0 {
+                between = between.min(gap(first));
+            }
+            let before = (first + 1..last).map(gap).fold(0.0_f32, f32::max);
+            // The extra column must be at least as close as its siblings.
+            if gap(last) > before + EDGE * t.em {
+                return None;
+            }
+            inner = inner.max(before).max(gap(last)).max(t.em);
+            out[n + skip] = Some(full);
+        }
+        (anchored && between > 1.5 * inner).then_some(out)
+    }
+
     /// The columns of headings that begin where their first column begins: each one goes on to the
     /// next one. `middle` is what they cover when they stand in the middle of their columns.
     fn left(
@@ -916,6 +967,7 @@ pub(super) fn across(
                     })
                 };
                 let sure = line.repeated(&name, &words).filter(agrees);
+                let sure = sure.or_else(|| line.grouped(&found).filter(|_| bare));
                 let sure = sure.or_else(|| line.left(&found, &name).filter(|_| bare));
                 found = sure.unwrap_or(found);
             }
