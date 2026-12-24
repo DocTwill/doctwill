@@ -206,10 +206,10 @@ def test_runs_that_do_not_say_their_letters_or_cannot_be_seen_stay_out():
         run(10, 120, "On black"),
     )
     doc = doctwill.load_bytes("plan.docx", word(("emf", drawing)))
-    assert "On black" in doc.content
+    assert "On black" in doc.content and "αβχ" in doc.content
     assert not [word for word in ("secret", "zz", "abc") if word in doc.content]
     assert doc.warnings == [
-        "Left out 2 runs of text in a picture: a symbol font or glyph numbers do not say which characters they draw."
+        "Left out 1 run of text in a picture: a symbol font or glyph numbers do not say which characters they draw."
     ]
     assert doc.metadata["incomplete"]
 
@@ -959,7 +959,7 @@ def test_a_picture_that_many_shapes_show_is_read_once():
     silent(deck(covered, 400), "covered.ppt")
     assert time.process_time() - start < 4
     # The runs without letters count once, as those that are read do.
-    signs = emf(font(1, 20, "Symbol", 2), run(10, 80, "abc"), run(10, 110, "def"))
+    signs = emf(font(1, 20, "Unknown Signs", 2), run(10, 80, "abc"), run(10, 110, "def"))
     for name, data in (("signs.ppt", deck(signs, 3)), ("signs.docx", word(*[("emf", signs)] * 3))):
         doc = doctwill.load_bytes(name, data)
         assert doc.warnings[0] == (
