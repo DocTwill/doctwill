@@ -511,3 +511,47 @@ def test_a_look_at_a_mask_takes_little_memory(tmp_path: Path, side, rows):
         took.append(most)
         assert "harbour" not in words and "below" in words
     assert took[1] - took[0] < 80
+
+
+@pytest.mark.parametrize("order", ["text first", "picture first"])
+@pytest.mark.parametrize("pieces", [1, 2])
+def test_a_mask_can_draw_the_letters_of_a_separate_text_layer(tmp_path, order, pieces):
+    page = Page()
+    text = "Garden"
+    # The unpainted text and the visible stencil are distinct objects. The image
+    # itself has a single colour sample, the letter shapes are in its soft mask.
+    page.picture(60, 680, None, shape(text, tail=0), long=33)
+    words = "BT /F 10 Tf 3 Tr 60 683 Td (Garden) Tj 0 Tr ET"
+    if pieces == 2:
+        words = words.replace("(Garden) Tj", "(Gar) Tj (den) Tj")
+    page.content.insert(0 if order == "text first" else 1, words)
+    doc, texts = read(page.write(tmp_path / "layer.pdf"))
+    assert all(item.count(text) == 1 for item in texts)
+    assert "text" not in doc.metadata.get("hidden_content", {})
+
+
+@pytest.mark.parametrize("case", ["blank", "solid", "short", "covered", "beside", "white", "clipped"])
+def test_a_mask_is_not_enough_to_reveal_hidden_words(tmp_path, case):
+    page = Page()
+    page.letters(700, "The letters above the picture")
+    page.content.append("q BT /F 10 Tf 3 Tr 60 683 Td (Garden) Tj ET Q")
+    mask = shape("Garden", tail=0)
+    if case in ("blank", "solid"):
+        mask = (mask[0], bytes([255 if case == "solid" else 0]) * len(mask[1]))
+    if case == "short":
+        mask = shape("A", tail=0)
+    page.picture(
+        60 if case != "beside" else 120,
+        680,
+        None,
+        mask,
+        long=33,
+        colour=(255, 255, 255) if case == "white" else (0, 0, 0),
+        before="60 680 8 12 re W n" if case == "clipped" else "",
+    )
+    if case == "covered":
+        page.content.append("0 g 62 680 12 12 re f")
+    page.letters(640, "The letters below the picture")
+    doc, texts = read(page.write(tmp_path / "layer.pdf"))
+    assert all("Garden" not in item and "above" in item and "below" in item for item in texts)
+    assert doc.metadata["hidden_content"]["text"] == 1
