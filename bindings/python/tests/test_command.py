@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,7 +24,9 @@ from test_convert import workbook
 from test_media_files import movie_deck, recording, tone
 from test_ocr_objects import scan
 from test_ocr_reading import page, scanned
+from test_office_text import deck, shape
 from test_ocr_together import docx
+from test_without_text import TEXT, pdf
 
 ROOT = Path(__file__).resolve().parents[3]
 WINDOWS = os.name == "nt"
@@ -317,6 +320,46 @@ def test_both_programs_treat_folders_archives_and_wrong_paths_alike(command, pro
     assert not [f for f in found if f]
 
 
+def tesseract(folder):
+    """A program in the place of Tesseract that says how it was called."""
+    folder.mkdir()
+    fake = folder / "tesseract"
+    put(
+        fake,
+        "#!/bin/sh\nout=$2\nshift 2\n"
+        'case "$*" in *--list-langs*|"") echo "List of available languages (2):"; echo deu; echo eng; exit 0;; esac\n'
+        'words=$(echo "$*" | tr -c "a-z0-9+\\n" " ")\nprintf "INVENTORY %s\\n" "$words" > "$out.txt"\n'
+        "printf '5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t80\\t20\\t95\\tINVENTORY\\n' > \"$out.tsv\"\n",
+    )
+    fake.chmod(0o755)
+    return str(folder) + os.pathsep + os.environ["PATH"]
+
+
+@pytest.mark.skipif(WINDOWS, reason="the program in the place of Tesseract is a POSIX script")
+def test_both_programs_ask_tesseract_alike(command, program, files, tmp_path):
+    known = {"cwd": files, "PATH": tesseract(tmp_path / "programs")}
+    todo = [
+        [name, *shape, "--ocr", *options]
+        for name in ("scan.png", "pages.pdf", "photos.docx", "plan.pdf")
+        for shape in ([], ["-t", "json"], ["-f", "agent"])
+        for options in (
+            [],
+            ["--languages", "deu+eng"],
+            ["--ocr-scope", "pages"],
+            ["--ocr-scope", "pictures"],
+            ["--ocr-scope", "all", "--force-ocr"],
+        )
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(lambda a: alike(command, program, a, **known), todo))
+    assert not [f for f in found if f]
+    read = command("scan.png", "--languages", "deu", "--ocr", **known)
+    assert read.code == 0 and "INVENTORY" in read.text and "deu" in read.text
+    assert (
+        command("--ocr", "scan.png", **known).text == command("scan.png", "--ocr", "tesseract", **known).text
+    )
+
+
 WRONG = [
     *(
         [],
@@ -373,6 +416,38 @@ def test_one_file_gives_what_the_calls_give(command, files, name):
     layered = doctwill.convert(path, to="chunks", layers=["content", "scope"])
     told = command(path, "-t", "chunks", "--layers", "content,scope", "-q").text
     assert told == "".join(line({"path": name, **c}) for c in layered)
+
+
+def test_the_options_that_only_python_has_do_what_loader_does(command, files, tmp_path):
+    talk, figure = tmp_path / "talk.pptx", tmp_path / "figure.pdf"
+    talk.write_bytes(deck(shape("One"), shape("Two")))
+    pdf(figure, [f"{TEXT} q 90 0 0 90 50 5 cm /I Do Q"], picture=(60, "0f" * 1800))
+    pictures = {"extract_images": True}
+    for path, options, plain, keywords in (
+        (talk, ["--location-markers"], {}, {"location_markers": True}),
+        (files / "pages.pdf", ["--estimate-ocr"], {}, {"estimate_ocr": True}),
+        (figure, ["--image-references"], {}, {"image_references": True}),
+        (files / "photos.docx", ["--extract-images", "--max-pixels", "9000"], pictures, {"max_pixels": 9000}),
+        (
+            files / "photos.docx",
+            ["--extract-images", "--max-media-bytes", "900"],
+            pictures,
+            {"max_media_bytes": 900},
+        ),
+    ):
+        expected = doctwill.Loader(**plain, **keywords).load(path).render("json")
+        assert expected != doctwill.Loader(**plain).load(path).render("json"), options
+        assert command(path, "-f", "json", *options).text == expected, options
+    kept = ["--cache-dir", tmp_path / "cache"]
+    first, second = (command(files / "plant.xlsm", "-f", "json", *kept) for _ in range(2))
+    assert (
+        first.code == second.code == 0
+        and '"cache_hit":true' in second.text
+        and '"cache_hit":true' not in first.text
+    )
+    time.sleep(1.1)
+    late = command(files / "plant.xlsm", "-f", "json", *kept, "--cache-ttl", "1")
+    assert '"cache_hit":true' not in late.text
 
 
 def test_a_folder_becomes_one_file_or_a_folder_of_files(command, files, tmp_path):
@@ -556,15 +631,9 @@ def test_every_parameter_of_the_calls_has_an_option(command):
 
 
 def test_nothing_leaves_without_the_name_of_a_service(command, files, tmp_path):
-    fake = tmp_path / "tesseract"
-    put(
-        fake,
-        "#!/bin/sh\nprintf 'INVENTORY\\n' > \"$2.txt\"\n"
-        "printf '5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t80\\t20\\t95\\tINVENTORY\\n' > \"$2.tsv\"\n",
-    )
-    fake.chmod(0o755)
+    path = os.environ["PATH"] if WINDOWS else tesseract(tmp_path / "programs")
     with Models() as models:
-        known = {**models.environment(), "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+        known = {**models.environment(), "PATH": path}
         for arguments in (
             [],
             ["-t", "passages"],
@@ -581,7 +650,7 @@ def test_nothing_leaves_without_the_name_of_a_service(command, files, tmp_path):
                 ["scan.png", "--ocr", "tesseract"],
             ):
                 read = command(*arguments, cwd=files, **known)
-                assert (read.code, read.text.strip()) == (0, "INVENTORY"), read.err
+                assert read.code == 0 and read.text.startswith("INVENTORY"), read.err
         assert models.calls == []
 
 
