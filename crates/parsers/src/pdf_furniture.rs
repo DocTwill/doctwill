@@ -861,6 +861,48 @@ fn edge<'a>(
     run
 }
 
+/// A batch of letters can open with the same paragraph. Its lines wrap in
+/// the same type and at the same margin as the individual text just below.
+/// Keep a real counter or a letterhead above that paragraph separate.
+fn common_paragraph(head: &[(usize, Cue)], rows: &[Row], pitch: f32) -> Option<usize> {
+    let [.., (before, _), (end, _)] = head else {
+        return None;
+    };
+    let next = rows.get(head.len())?;
+    let last = &rows[*end];
+    // A short letter can have more paragraph gaps than line gaps. Its
+    // opening lines give a second estimate of the line spacing.
+    let pitch = pitch.min(rows[*before].y - last.y);
+    if last.y - next.y > 2. * pitch || !next.whole() || !ends_sentence(&last.text) {
+        return None;
+    }
+    let in_text = |(i, cue): &&(usize, Cue)| {
+        let row = &rows[*i];
+        cue.again
+            && !(cue.counts || cue.said)
+            && row.face() == next.face()
+            && (row.rect.x - next.rect.x).abs() <= PLACE
+            && row.whole()
+    };
+    let count = head.iter().rev().take_while(in_text).count();
+    if count < 2 {
+        return None;
+    }
+    let start = head.len() - count;
+    let opening = &rows[start..head.len()];
+    let prose = |pair: &[Row]| {
+        let (a, b) = (&pair[0].text, &pair[1].text);
+        if ends_sentence(a) {
+            ends_sentence(b) && letters(a) >= 30 && letters(b) >= 30
+        } else {
+            b.starts_with(|c: char| c.is_lowercase() || cjk(c))
+        }
+    };
+    let close = |pair: &[Row]| pair[0].y - pair[1].y <= APART * pitch;
+    let long = || opening.iter().map(|row| letters(&row.text)).sum::<usize>() >= 60;
+    (opening.windows(2).all(close) && opening.windows(2).any(prose) && long()).then_some(start)
+}
+
 /// A line in the margin of a page as the running header pass saw it.
 struct Mark {
     y: f32,
@@ -2405,6 +2447,9 @@ impl Furniture {
                 || !piece(r) && lines(next) && most(r, true)
         };
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
+        if let Some(at) = common_paragraph(&head, &rows, pitch) {
+            head.truncate(at);
+        }
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
         // of them is the head of a table.
         let chapter = |r: &Row| r.size > NOT_LARGER * wide && !most(r, true);
