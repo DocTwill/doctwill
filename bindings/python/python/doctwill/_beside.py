@@ -351,13 +351,14 @@ def _shared(lookup, *tables):
     """One chunk for tables that follow each other, each given as (chunk, heading line, texts above it, texts below it):
     each text stands under its own heading line."""
     first = tables[0][0]
-    texts, figures, more = [], [], {}
+    texts, figures, more, slices = [], [], {}, {}
     for chunk, head, above, below in tables:
         table = _table(lookup, chunk, head)
         texts += [*((text, None) for text in above), (table, chunk), *((text, None) for text in below)]
         if chunk is not first:
             more[chunk.block_ids[0]] = chunk.rows, chunk.columns
         more.update(chunk.more or {})
+        slices.update(chunk._slices or {})
     lines, places, sources, at, shown = [], {}, [], 0, (None, None, first.block_ids[0])
     for text, chunk in texts:
         if lines and parted(lines[-1], shown, text.first):
@@ -385,6 +386,7 @@ def _shared(lookup, *tables):
         columns=first.columns,
         places=places,
         more=more or None,
+        _slices=slices or None,
         figures=figures or None,
     )
 
@@ -427,4 +429,5 @@ def apart(chunk, table):
             chunk.index,
             rows=rows,
             columns=columns,
+            _slices=chunk._slices if rows else None,
         )

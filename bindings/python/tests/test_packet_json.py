@@ -121,3 +121,33 @@ def test_the_length_of_a_value_is_decided_only_where_it_is_certain():
     assert decided > 15_000
     # The points of a long outline are not all looked at.
     assert _json_within([[0.5, 1.5]] * 10**6 + [float("nan")], 1024) is False
+
+
+def test_plain_cell_allowance_covers_the_actual_compact_packet():
+    # The native reader writes these keys between quotes, with no spaces.
+    # Only complete pieces of the ordinary tokenizer may be discounted.
+    for part in ("cell", "value", "field", '":"', '","', '"},{"'):
+        assert count_tokens(part) == 1
+    rng = random.Random(57)
+    fields = ["Name", "Sales 2027", "X", "ID", "Qty 123456789", "alpha 水 2"]
+    for n in (1, 2, 8, 64, 128, 511, 1001):
+        cells = [
+            {
+                "cell": f"AB{r}",
+                "value": rng.choice(["15", "a", "1 0", "Order no. 42", "2️⃣3", "5e-8", "1.23", str(r * 3001)]),
+                "field": rng.choice(fields),
+            }
+            for r in range(n)
+        ]
+        charge = _TokenCounter.cell_bound(cells)
+        assert charge is not None
+        packet = {"data": {"sheet": "A", "cells": []}, "context_nodes": [], "links": []}
+        initial = count_tokens(_python(packet))
+        packet["data"]["cells"] = cells
+        assert count_tokens(_python(packet)) <= initial + charge
+
+
+@pytest.mark.parametrize("value", ["", " quoted", 'a"b', "a\\b", "a\tb", "ü", None, False, 23])
+def test_an_uncertain_cell_always_uses_the_full_counter(value):
+    assert _TokenCounter.cell_bound([{"cell": "A1", "value": value}]) is None
+    assert _TokenCounter.cell_bound([{"cell": "A1", "value": "3", "shown": "USD 3"}]) is None

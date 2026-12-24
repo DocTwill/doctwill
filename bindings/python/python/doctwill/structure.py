@@ -794,6 +794,7 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                 refs,
                 rows=c.rows,
                 columns=c.columns,
+                _slices=c._slices,
                 places=c.places,
                 more=c.more,
                 figures=c.figures,

@@ -237,7 +237,7 @@ fn joined(text: &str, html: bool) -> Cow<'_, str> {
 }
 
 /// The texts between the marks of a row.
-fn fields(line: &str) -> Vec<&str> {
+pub(super) fn fields(line: &str) -> Vec<&str> {
     let mut fields = Vec::new();
     if let Some(line) = line.strip_prefix("<tr>") {
         // Cell text is escaped, so no `</t` belongs to it.

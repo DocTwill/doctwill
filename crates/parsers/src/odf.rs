@@ -761,7 +761,7 @@ fn object_formula<'a>(
 }
 
 /// External hyperlink targets that remain meaningful outside an OpenDocument package.
-fn link_target(href: &str) -> Option<String> {
+pub(super) fn link_target(href: &str) -> Option<String> {
     let url: String = href.trim().chars().filter(|c| !c.is_control()).collect();
     let (scheme, rest) = url.split_once(':')?;
     let allowed = [

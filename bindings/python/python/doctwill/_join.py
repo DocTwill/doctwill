@@ -102,7 +102,15 @@ def join(graph, chunks, max_size, measure):
             text = "\n".join(lines)
             shown = figures or None
             out[-1] = LayoutChunk(
-                text, ids, sources, first.parent, first.index, rows=rows, columns=columns, figures=shown
+                text,
+                ids,
+                sources,
+                first.parent,
+                first.index,
+                rows=rows,
+                columns=columns,
+                figures=shown,
+                _slices=slices or None,
             )
 
     parts = _titled(beside(parts, lookup, max_size, measure), lookup)
@@ -134,6 +142,7 @@ def join(graph, chunks, max_size, measure):
                     ids, sources = list(first.block_ids), list(first.sources)
                     seen = set(ids)
                     rows, columns = first.rows, first.columns
+                    slices = {k: list(v) for k, v in (first._slices or {}).items()}
                 lines.append(extra)
                 long += 1 + len(extra)
                 figures += moved(chunk.figures, long - len(chunk.text))
@@ -146,11 +155,23 @@ def join(graph, chunks, max_size, measure):
                         ids.append(key)
                         sources.append(source)
                 if rows and chunk.rows:
-                    # Parts of one table: the rows of both, and the table cited up to the last of them.
-                    rows = (rows[0], chunk.rows[1])
+                    # Each column group can start at the header again. A group
+                    # with only headings must not shorten the range already cited.
+                    key = chunk.block_ids[0]
+                    if key in slices or chunk._slices:
+                        regions = slices.setdefault(key, [(rows, columns)])
+                        regions.extend((chunk._slices or {}).get(key) or [(chunk.rows, chunk.columns)])
+                    here, following = sources[0], chunk.sources[0]
+                    if "last_row" in following and "last_row" in here:
+                        sources[0] = {
+                            **here,
+                            "row": min(here["row"], following["row"]),
+                            "last_row": max(here["last_row"], following["last_row"]),
+                        }
+                    elif "last_row" in following:
+                        sources[0] = {**here, "last_row": following["last_row"]}
+                    rows = min(rows[0], chunk.rows[0]), max(rows[1], chunk.rows[1])
                     columns = _both(columns, chunk.columns)
-                    if "last_row" in chunk.sources[0]:
-                        sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
                 else:
                     rows = None
                 previous = last

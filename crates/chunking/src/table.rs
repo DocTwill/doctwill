@@ -1843,8 +1843,35 @@ impl<'a> Filler<'a> {
         done.into_iter().for_each(|open| self.push(g, open));
     }
 
+    /// Which cell texts a tiny piece can overlap. Only a complete, unambiguous
+    /// pipe row can give these positions. The header rule below it has no cells.
+    fn cell_offsets(&self, block: usize, text: &str) -> Option<Vec<Range<usize>>> {
+        if !text.starts_with('|')
+            || !self.doc.metadata.fields.contains_key("links")
+            || !self
+                .doc
+                .blocks
+                .get(block)
+                .is_some_and(|b| matches!(b.source, Source::Sheet { .. }))
+        {
+            return None;
+        }
+        let line = text.lines().next()?;
+        let fields = crate::grid::fields(line);
+        if fields.len() != self.width {
+            return None;
+        }
+        let offset = |field: &str| {
+            let start = field.as_ptr().addr() - line.as_ptr().addr();
+            start..start + field.len()
+        };
+        Some(fields.into_iter().map(offset).collect())
+    }
+
     /// Shows a line that is too long in parts, each below the titles.
     fn cut(&mut self, g: usize, block: usize, mut text: &str, own: usize) {
+        let offsets = self.cell_offsets(block, text);
+        let length = text.len();
         while !text.is_empty() {
             let mut open = self.titled(own, self.room.size / 2);
             let room = self.room.size.saturating_sub(open.size);
@@ -1854,7 +1881,17 @@ impl<'a> Filler<'a> {
             open.push(part, &index::plain_rows(part), 0);
             open.blocks.push(block);
             open.columns = self.columns(g);
+            let at = self.done.len();
             self.push(g, open);
+            if let Some(fields) = offsets.as_ref()
+                && let Some((_, piece)) = self.done.get_mut(at)
+            {
+                // The row had to be cut inside a cell. Do not cite the links of
+                // the entire row on every part, even when labels are identical.
+                let first = fields.partition_point(|f| f.end <= length - text.len());
+                let end = fields.partition_point(|f| f.start < length - rest.len());
+                piece.columns = Some((first < end).then_some(first..end).into_iter().collect());
+            }
             text = rest;
         }
     }
@@ -1959,6 +1996,9 @@ impl<'a> Filler<'a> {
             }
             let mut open = self.titled(1, names.size);
             open.add(&names);
+            // This group shows only its own headings and any repeated
+            // labels, even though none of its columns has a value below.
+            open.columns = self.columns(g);
             open.blocks.append(&mut blocks);
             self.push(g, open);
         }

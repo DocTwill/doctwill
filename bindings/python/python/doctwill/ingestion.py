@@ -32,6 +32,7 @@ from ._native import (
 )
 from ._pictures import given
 from ._row_units import separate_tables
+from ._sheet_links import attach as attach_links
 from ._slide_blocks import aside
 from ._title import lead, title
 from ._units import UNIT, place
@@ -46,6 +47,9 @@ Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "failed",
 @dataclass
 class IngestedDocument:
     """One input’s status, packets, warnings and hidden counts.
+
+    Workbook links are in `metadata["links"]`, with the visible text, sheet, cell and address.
+    A packet carries the matching `links` or, where space is short, zero-based `link_refs` into that list.
 
     With OCR or recordings, `readings` holds what was read, refused or left out, and `reading` in the evidence of
     a packet counts in it from zero. `metadata` then has the counts of OCR and the tokens, or all that a recording
@@ -89,6 +93,9 @@ def _told(meta):
     if "video" in meta:
         return meta
     result = {key: meta[key] for key in _OCR if key in meta} if "ocr" in meta else {}
+    for key in ("links", "links_truncated"):
+        if key in meta:
+            result[key] = meta[key]
     if meta.get("embedded_packages_omitted"):
         for key in ("embedded_packages_omitted", "embedded_package_count", "embedded_package_types"):
             if key in meta:
@@ -262,6 +269,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     if room > size // 4:
         name, room = "", 0
     budget = _packet_budget(size)
+    links = meta.get("links") if meta["format"] in ("xls", "ods") else None
+    columns = {} if links else None
     packets = [
         p
         for p in source.chunks(
@@ -271,6 +280,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
             graph_aided=True,
             pack_neighbors=not powerbi,
             _kinds=kinds,
+            _sheet_columns=columns,
         )
         if p["text"].strip()
     ]
@@ -288,6 +298,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
                     _typed_scripts(f"Stored data · {ref.get('sheet')}\n")
                 )
     separate_tables(packets)
+    attach_links(packets, links, budget, columns)
     return packets
 
 
@@ -439,6 +450,7 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
     title = _Name(name).name
     for chunk in chunks:
         chunk["document"]["name"] = title
+    attach_links(chunks, meta.get("links"), _packet_budget(size))
     return IngestedDocument(
         name,
         "partial"

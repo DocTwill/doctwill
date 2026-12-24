@@ -255,8 +255,13 @@ fn content<'a>(
     })
 }
 
+struct Linked {
+    marked: String,
+    targets: Vec<(String, String)>,
+}
+
 /// What a cell shows with the addresses of its links, if it has any. `text` is the same without them.
-fn linked<'a>(styles: &Styles<'a>, cell: Element<'a>, text: &str) -> Result<Option<String>> {
+fn linked<'a>(styles: &Styles<'a>, cell: Element<'a>, text: &str) -> Result<Option<Linked>> {
     if !cell.descendants().any(|node| tag(node) == "a") {
         return Ok(None);
     }
@@ -272,7 +277,29 @@ fn linked<'a>(styles: &Styles<'a>, cell: Element<'a>, text: &str) -> Result<Opti
     styles.unseen.set(counted.1);
     let linked = lines.join("\n").trim_matches('\n').to_owned();
     let same = marks::marked(&linked) && marks::words(&linked) == scripts::plain(text);
-    Ok(same.then_some(linked))
+    if !same {
+        return Ok(None);
+    }
+    // Only the reader's link marks survive style visibility and paragraph checks.
+    // Ordinary bracketed text and hidden XML descendants are not evidence.
+    let (text, parts) = marks::parts(&linked);
+    let mut targets = Vec::new();
+    let mut from = None;
+    for part in parts {
+        let mark = &text[part.clone()];
+        if mark == "[" {
+            from = Some(part.end);
+        } else if let Some(url) = mark.strip_prefix("](").and_then(|s| s.strip_suffix(')'))
+            && let Some(start) = from.take()
+            && let Some(url) = super::odf::link_target(url)
+        {
+            targets.push((text[start..part.start].to_owned(), url));
+        }
+    }
+    Ok(Some(Linked {
+        marked: linked,
+        targets,
+    }))
 }
 
 /// Reads the sheets one by one.
@@ -374,6 +401,7 @@ pub(super) fn parse<'a>(
     }
     uncached.report(out);
     budget.lost.report(out);
+    budget.links.finish(out);
     out.field("sheet_names", names);
     Ok(())
 }
@@ -453,7 +481,7 @@ fn sheet<'a, 's: 'f, 'f>(
     // The texts of cells with links, by the places of these cells in the file
     let mut links = HashMap::new();
     let source = &table.document().input_text().as_bytes()[table.range()];
-    let has_links = !out.plain_cells && memchr::memmem::find(source, b"href=").is_some();
+    let has_links = memchr::memmem::find(source, b"href=").is_some();
     // Formulas without a stored result: their rows, the first column and how many there are in each.
     let mut open: Vec<(std::ops::Range<usize>, usize, usize)> = Vec::new();
     for (node, gone, _) in axis(table, "table-row") {
@@ -703,7 +731,7 @@ fn sheet<'a, 's: 'f, 'f>(
         true => usize::MAX,
         false => 0,
     };
-    let ((unseen, held), end) = room::sheet(out, end, |out, end| {
+    let ((unseen, held), end) = room::sheet(out, end, &mut budget.links, |out, end, catalog| {
         if let Some(end) = end {
             bands::cut(&mut bands, end.row);
         }
@@ -723,6 +751,7 @@ fn sheet<'a, 's: 'f, 'f>(
         for band in &bands {
             let mut writer = Writer::new(out, name, band)?;
             for &r in &band.rows {
+                let first = catalog.len();
                 let mut budget = out.limits.max_output_bytes;
                 while let Some(row) = rows.next_if(|row| row.rows.end <= r) {
                     if !near {
@@ -747,6 +776,17 @@ fn sheet<'a, 's: 'f, 'f>(
                             .then(|| behind(cell.node, &cell.text, tells))
                             .flatten();
                         let link = links.get(&cell.node.range().start);
+                        if let Some(link) = link {
+                            'cells: for &column in &shown {
+                                for (label, target) in &link.targets {
+                                    if catalog.full() {
+                                        break 'cells;
+                                    }
+                                    catalog.add(name, (r, column), label, target);
+                                }
+                            }
+                        }
+                        let link = link.filter(|_| !out.plain_cells).map(|link| &link.marked);
                         let size = link.unwrap_or(&cell.text).len();
                         let size = size + stored.as_ref().map_or(0, String::len);
                         let size = shown.len().saturating_mul(size);
@@ -769,6 +809,7 @@ fn sheet<'a, 's: 'f, 'f>(
                 if let Some(end) = writer.fits(out, &mut values, &mut gauge, r, &follows)? {
                     return over(end);
                 }
+                writer.locate(out, catalog.since(first));
             }
             if let Some(end) = writer.ends(out, &mut names, &gauge)? {
                 return over(end);
