@@ -985,13 +985,24 @@ fn run(pics: &[PdfImageHandle<'_>]) -> usize {
 // Sort by geometry only to find neighbours. Deliver each group at the
 // first of its paint operators, preserving the order of unrelated pictures.
 // All parts of a split drawing retain the same index for one failure notice.
-pub(super) fn groups(
-    pics: &mut [PdfImageHandle<'_>],
-    limit: u64,
-) -> VecDeque<(std::ops::Range<usize>, Option<usize>)> {
-    sort_bands(pics);
+pub(super) type Group = (std::ops::Range<usize>, Option<usize>, usize);
+
+pub(super) fn groups(pics: &mut [PdfImageHandle<'_>], limit: u64) -> VecDeque<Group> {
     let mut result = Vec::new();
     let mut at = 0;
+    let mut order = std::collections::HashMap::new();
+    for grid in super::tiles::grids(pics, limit) {
+        let start = at;
+        for index in grid.cells {
+            order.insert(pics[index].paint_order, at);
+            at += 1;
+        }
+        result.push((start..at, None, grid.columns));
+    }
+    if at > 0 {
+        pics.sort_by_cached_key(|pic| order.get(&pic.paint_order).copied().unwrap_or(usize::MAX));
+    }
+    sort_bands(&mut pics[at..]);
     while at < pics.len() {
         let count = run(&pics[at..]);
         let end = at + count;
@@ -1011,22 +1022,77 @@ pub(super) fn groups(
             };
             let n = u64::from(w) * u64::from(rows);
             if at + i > start && (area.saturating_add(n) > limit || width != Some(w)) {
-                result.push((start..at + i, Some(at)));
+                result.push((start..at + i, Some(at), 1));
                 start = at + i;
                 area = 0;
             }
             width = Some(w);
             area = area.saturating_add(n);
         }
-        result.push((start..end, (start != at).then_some(at)));
+        result.push((start..end, (start != at).then_some(at), 1));
         at = end;
     }
-    result.sort_by_cached_key(|(range, _)| pics[range.clone()].iter().map(|h| h.paint_order).min());
+    result.sort_by_cached_key(|(range, _, _)| {
+        pics[range.clone()].iter().map(|h| h.paint_order).min()
+    });
     result.into()
+}
+
+/// Picture placements covered by the page's own text. A scanner may store
+/// its page as narrow strips or tiles. Judge them together, independently
+/// of figures drawn on the page. A line crossing an edge only contributes
+/// the fraction of its letters inside that edge.
+pub(super) fn scans(
+    pics: &mut [PdfImageHandle<'_>],
+    spans: &[doctwill_pdf::layout::TextSpan],
+    page: Rect,
+) -> HashSet<usize> {
+    let areas: Vec<_> = spans
+        .iter()
+        .filter_map(|s| {
+            let rect = s.page_bbox();
+            let n = s.text.chars().filter(|c| !c.is_whitespace()).count();
+            (n > 0 && rect.intersects(&page)).then_some((rect, n))
+        })
+        .collect();
+    let total: usize = areas.iter().map(|(_, n)| n).sum();
+    let density = total as f32 / page.area().max(1.);
+    let mut covered = HashSet::new();
+    let mut remaining = 2_000_000usize;
+    for (range, _, _) in groups(pics, u64::MAX) {
+        let parts = &pics[range];
+        let area = parts.iter().map(|p| p.bbox).reduce(|a, b| a.union(&b));
+        let Some(area) = area.and_then(|rect| rect.intersection(&page)) else {
+            continue;
+        };
+        // Never turn the tail of a very complex page into unbounded OCR
+        // requests. When the comparison limit is reached, keep the original
+        // treatment of a page whose pictures fill the sheet.
+        let needed = (0.5 * density * area.area()).max(20.);
+        let mut over = 0.0;
+        for (rect, n) in &areas {
+            if remaining == 0 {
+                break;
+            }
+            remaining -= 1;
+            if let Some(shared) = area.intersection(rect) {
+                over += *n as f32 * (shared.area() / rect.area().max(0.01)).min(1.);
+                if over >= needed {
+                    break;
+                }
+            }
+        }
+        if over >= needed || remaining == 0 {
+            covered.extend(parts.iter().map(|p| p.paint_order));
+        }
+    }
+    pics.sort_by_key(|p| p.paint_order);
+    covered
 }
 
 pub(super) fn group_key(
     group: &[PdfImageHandle<'_>],
+    columns: usize,
     direction: Direction,
     page: &Page,
 ) -> Option<String> {
@@ -1037,26 +1103,36 @@ pub(super) fn group_key(
         }
         refs.push((pic.object_ref()?, page.window(pic)));
     }
-    Some(format!("pdf:bands:{}:{refs:?}", direction.0))
+    Some(format!("pdf:bands:{}:{columns}:{refs:?}", direction.0))
 }
 
 pub(super) fn assemble(
     group: &[PdfImageHandle<'_>],
+    columns: usize,
     page: &Page,
     limits: doctwill_core::Limits,
     work: &mut Work,
     extract: bool,
 ) -> Result<Option<image::DynamicImage>, String> {
-    let mut height = 0u32;
-    let mut width = 0;
-    for h in group {
-        let (w, rows, _) = h.painted_size().map_err(|e| e.to_string())?;
-        if width != 0 && w != width {
-            return Err("PDF strips have incompatible masks".into());
+    let (mut width, mut height) = (0u32, 0u32);
+    let mut widths = Vec::with_capacity(columns);
+    let mut rows = Vec::new();
+    for row in group.chunks(columns) {
+        let mut high = 0;
+        for (col, h) in row.iter().enumerate() {
+            let (w, n, _) = h.painted_size().map_err(|e| e.to_string())?;
+            if rows.is_empty() {
+                widths.push(w);
+                width = width.checked_add(w).ok_or("PDF tile width overflow")?;
+            }
+            if w != widths[col] || (col > 0 && n != high) {
+                return Err("PDF strips have incompatible masks".into());
+            }
+            high = n;
         }
-        width = w;
+        rows.push(high);
         height = height
-            .checked_add(rows)
+            .checked_add(high)
             .ok_or("PDF strip height overflow")?;
     }
     if u64::from(width) * u64::from(height) > limits.max_pixels.min(32_000_000) {
@@ -1067,13 +1143,21 @@ pub(super) fn assemble(
     }
     let mut canvas = image::RgbImage::from_pixel(width, height, image::Rgb([255; 3]));
     let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-    let mut y = 0;
-    for h in group {
+    let (mut x, mut y) = (0, 0);
+    for (i, h) in group.iter().enumerate() {
+        let (row, col) = (i / columns, i % columns);
+        if col == 0 {
+            x = 0;
+            if row > 0 {
+                y += rows[row - 1];
+            }
+        } else {
+            x += widths[col - 1];
+        }
         let window = page.window(h);
         if window == Window::Hidden {
             // Keep the row positions, even when a clip hides a middle
             // strip completely. Do not open the hidden strip's stream.
-            y += h.painted_size().map_err(|e| e.to_string())?.1;
             continue;
         }
         if window != Window::Whole {
@@ -1099,11 +1183,11 @@ pub(super) fn assemble(
             h.decoded_pixels(limits.max_pixels, limits.max_media_bytes)
                 .map_err(|_| "image strip could not be read".to_owned())?
         };
-        if im.width() != width || im.height() > height - y {
+        if im.width() != widths[col] || im.height() != rows[row] {
             return Err("PDF strip differs from declared dimensions".into());
         }
-        let rows = im.height();
-        let (x, dy, w, visible) = window.pixels(width, rows);
+        let (dx, dy, w, visible) = window.pixels(im.width(), im.height());
+        let x = x + dx;
         left = left.min(x);
         right = right.max(x + w);
         top = top.min(y + dy);
@@ -1114,10 +1198,6 @@ pub(super) fn assemble(
             i64::from(x),
             i64::from(y + dy),
         );
-        y += rows;
-    }
-    if y != height {
-        return Err("incomplete PDF strip assembly".into());
     }
     if right <= left || bottom <= top {
         return Ok(None);
@@ -1195,7 +1275,7 @@ mod tests {
                 assert_eq!(handles[0].paint_order, usize::from(reverse));
                 let page = Page::read(&pdf, 0);
                 let mut work = Work::default();
-                let im = assemble(&handles, &page, Default::default(), &mut work, false)
+                let im = assemble(&handles, 1, &page, Default::default(), &mut work, false)
                     .unwrap()
                     .unwrap()
                     .into_rgb8();
@@ -1205,14 +1285,12 @@ mod tests {
                     max_pixels: 5119,
                     ..Default::default()
                 };
-                assert!(assemble(&handles, &page, limits, &mut work, false).is_err());
+                assert!(assemble(&handles, 1, &page, limits, &mut work, false).is_err());
                 let parts = groups(&mut handles, 5119);
                 assert_eq!(parts.len(), 2);
-                assert!(
-                    parts
-                        .iter()
-                        .all(|(range, split)| *split == Some(0) && range.len() == 1)
-                );
+                assert!(parts.iter().all(|(range, split, cols)| *split == Some(0)
+                    && range.len() == 1
+                    && *cols == 1));
             }
         }
     }
@@ -1389,10 +1467,17 @@ mod tests {
         )], &[image(spec, &"24".repeat(2560)),image(spec, "00")]);
         let page = Page::read(&pdf, 0);
         let h = pdf.page_image_handles(0).unwrap();
-        let result = assemble(&h, &page, Default::default(), &mut Work::default(), false)
-            .unwrap()
-            .unwrap()
-            .into_luma8();
+        let result = assemble(
+            &h,
+            1,
+            &page,
+            Default::default(),
+            &mut Work::default(),
+            false,
+        )
+        .unwrap()
+        .unwrap()
+        .into_luma8();
         assert_eq!(result.dimensions(), (160, 48));
         assert_eq!(result[(0, 0)].0, [36]);
         assert_eq!(result[(0, 16)].0, [255]);

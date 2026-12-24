@@ -22,6 +22,10 @@ use tiny_skia::{
     Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Point, Rect, Stroke, Transform,
 };
 
+/// Internal limit on the work of rasterizing a metafile. Its text records
+/// can still be read without allocating or painting another canvas.
+pub(super) const DRAWING_WORK: &str = "metafile drawing work";
+
 fn short() -> Error {
     invalid("invalid or truncated metafile record")
 }
@@ -341,7 +345,7 @@ impl<'a> Drawing<'a> {
         self.budget = self
             .budget
             .checked_sub(amount)
-            .ok_or_else(|| invalid("metafile exceeds drawing work limit"))?;
+            .ok_or_else(|| Error::Limit(DRAWING_WORK, vector::budget(self.limits) as usize))?;
         Ok(())
     }
     fn geometry(&mut self, n: usize) -> Result<()> {
@@ -825,7 +829,7 @@ impl Drawing<'_> {
     /// A run of text and where it stands, when the words are gathered. It counts only when it
     /// says which characters it draws and starts on the drawing; what else may hide it is
     /// looked at once the whole drawing is known.
-    fn keep(&mut self, text: &text::Text<'_>, letters: String) -> Result<()> {
+    fn keep(&mut self, text: &text::Text<'_>, letters: String, unread: bool) -> Result<()> {
         if self.scene.is_none() {
             return Ok(());
         }
@@ -864,7 +868,6 @@ impl Drawing<'_> {
         } else {
             text.at
         };
-        let unread = text.flags & 0x10 != 0 || font.charset == 2;
         self.unread += usize::from(unread);
         // Such a run still covers what stood there before.
         let blank = unread || letters.trim().is_empty();

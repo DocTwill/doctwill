@@ -52,6 +52,8 @@ class IngestedDocument:
     reported in `metadata` where their sources can be identified.
     Workbook links are in `metadata["links"]`, with the visible text, sheet, cell and address.
     A packet carries the matching `links` or, where space is short, zero-based `link_refs` into that list.
+    If even the references cannot fit, `metadata["packet_link_refs"]` gives them by packet id.
+    Use `packet.model_text` to include external destinations when there is room after the cell values.
 
     With OCR or recordings, `readings` holds what was read, refused or left out, and `reading` in the evidence of
     a packet counts in it from zero. `metadata` then has the counts of OCR and the tokens, or all that a recording
@@ -298,7 +300,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
                     _typed_scripts(f"Stored data · {ref.get('sheet')}\n")
                 )
     separate_tables(packets)
-    attach_links(packets, links, budget, columns)
+    if overflow := attach_links(packets, links, budget, columns):
+        meta["packet_link_refs"] = overflow
     return packets
 
 
@@ -450,7 +453,8 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
     title = _Name(name).name
     for chunk in chunks:
         chunk["document"]["name"] = title
-    attach_links(chunks, meta.get("links"), _packet_budget(size))
+    if overflow := attach_links(chunks, meta.get("links"), _packet_budget(size)):
+        meta["packet_link_refs"] = overflow
     return IngestedDocument(
         name,
         "partial"
@@ -591,6 +595,8 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
                 if index not in away:
                     graph.add("text", text, source)
             result.chunks = _packets(doc, graph, size)
+    if overflow := meta.get("packet_link_refs"):
+        result.metadata["packet_link_refs"] = overflow
     if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (

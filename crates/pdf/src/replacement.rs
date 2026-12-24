@@ -19,6 +19,103 @@ const MOST: usize = 8;
 /// letter of another script has three.
 const LONG: usize = 64;
 
+/// A page can carry single-byte text as if each byte were a Latin-1 sign.
+/// Only ignore a short replacement when it and a rejected longer one both
+/// decode *exactly* to their own printed letters with the same encoding.
+/// No decoded text enters the output. Read the original glyphs instead.
+#[derive(Default)]
+pub(crate) struct Codes(u16);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Choice {
+    Keep,
+    Omit,
+    Check(u16),
+}
+
+impl Codes {
+    pub fn judge(&mut self, glyphs: &Glyphs, replacement: &str) -> Choice {
+        let omit = glyphs.say_less_than(replacement);
+        // One large description may be shared by many separate marks.
+        // Apply the same work bound as the ordinary replacement check.
+        if replacement.len() > LONG * (glyphs.text.len() + 4) || glyphs.text.is_ascii() {
+            return if omit { Choice::Omit } else { Choice::Keep };
+        }
+        let short = replacement
+            .chars()
+            .filter(|c| is_letter(*c))
+            .take(FEW + 1)
+            .count()
+            <= FEW;
+        if omit {
+            if !short {
+                self.0 |= matching_codes(replacement, &glyphs.text);
+            }
+            return Choice::Omit;
+        }
+        if short {
+            let codes = matching_codes(replacement, &glyphs.text);
+            if codes != 0 {
+                return Choice::Check(codes);
+            }
+        }
+        Choice::Keep
+    }
+
+    pub fn omit(&self, choice: Choice) -> bool {
+        match choice {
+            Choice::Keep => false,
+            Choice::Omit => true,
+            Choice::Check(codes) => self.0 & codes != 0,
+        }
+    }
+}
+
+fn matching_codes(replacement: &str, printed: &str) -> u16 {
+    use encoding_rs::{
+        IBM866, KOI8_R, KOI8_U, MACINTOSH, UTF_8, WINDOWS_1250, WINDOWS_1251, WINDOWS_1253,
+        WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257, WINDOWS_1258, X_MAC_CYRILLIC,
+    };
+    let (replacement, printed) = (replacement.trim(), printed.trim());
+    if replacement == printed || replacement.is_ascii() {
+        return 0;
+    }
+    let Some(bytes) = replacement
+        .chars()
+        .map(|c| u8::try_from(c).ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return 0;
+    };
+    let encodings = [
+        UTF_8,
+        WINDOWS_1250,
+        WINDOWS_1251,
+        WINDOWS_1253,
+        WINDOWS_1254,
+        WINDOWS_1255,
+        WINDOWS_1256,
+        WINDOWS_1257,
+        WINDOWS_1258,
+        KOI8_R,
+        KOI8_U,
+        IBM866,
+        MACINTOSH,
+        X_MAC_CYRILLIC,
+    ];
+    let mut codes = 0;
+    for (index, encoding) in encodings.iter().enumerate() {
+        if encoding
+            .decode_without_bom_handling_and_without_replacement(&bytes)
+            .as_deref()
+            == Some(printed)
+        {
+            codes |= 1 << index;
+        }
+    }
+    codes
+}
+
 /// The glyphs that a replacement stands for.
 #[derive(Default)]
 pub(crate) struct Glyphs {

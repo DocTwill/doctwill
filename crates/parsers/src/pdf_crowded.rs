@@ -9,7 +9,7 @@ use super::{
     paint,
 };
 use crate::pdf_evidence::right_to_left;
-use doctwill_core::{Merge, is_currency};
+use doctwill_core::{Merge, Shown, is_currency};
 use doctwill_pdf::layout::TextSpan;
 use std::{
     cell::OnceCell,
@@ -101,6 +101,7 @@ impl Widths {
 /// A printed line.
 #[derive(Default)]
 struct Line {
+    y: f32,
     letters: String,
     words: Vec<Word>,
 }
@@ -289,7 +290,10 @@ impl Lines {
     /// Adds a line with these words. Runs that touch each other are one word.
     fn line(&mut self, mut words: Vec<Loose>) {
         words.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
-        let mut line = Line::default();
+        let mut line = Line {
+            y: words.first().map_or(0., |w| w.0),
+            ..Line::default()
+        };
         let mut blank = true;
         for (_, mut word, letters, before, behind) in words {
             match line.words.last_mut() {
@@ -551,7 +555,204 @@ fn wide(rows: &[Vec<String>], merges: &[Merge]) -> Vec<Wide> {
     out
 }
 
+/// A count with its share or a lot with its price. A range, a parenthesized
+/// note and groups of digits that form one number all stay together.
+fn pair(text: &str) -> Option<usize> {
+    if text.len() > 64 || !text.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let at = text.find(char::is_whitespace)?;
+    let (left, right) = (&text[..at], text[at..].trim_start());
+    let digit = |c: char| c.is_ascii_digit();
+    let prefix = right.trim_end_matches(|c: char| digit(c) || matches!(c, '.' | ','));
+    let decimal = right
+        .rsplit_once(['.', ','])
+        .is_some_and(|(_, digits)| digits.len() == 2);
+    let amount =
+        right.starts_with(digit) && (right.ends_with('%') || decimal) || is_currency(prefix);
+    (amount
+        && left.chars().all(digit)
+        && !right.contains(char::is_whitespace)
+        && Shown::of(right) == Shown::Number
+        && Shown::of(text) == Shown::Text)
+        .then_some(at)
+}
+
+/// Words by column for each row, with the empty cells left out.
+fn spelled(rows: &[Vec<String>]) -> Vec<Vec<(usize, Vec<String>)>> {
+    rows.iter()
+        .map(|row| {
+            let cells = row.iter().enumerate().map(|(n, text)| (n, words(text)));
+            cells.filter(|(_, words)| !words.is_empty()).collect()
+        })
+        .collect()
+}
+
 impl<'a> Printed<'a> {
+    /// A short lowercase continuation can finish a heading, or a label
+    /// alongside two amounts. A group title usually has more room above it.
+    pub fn wrapped(&self, rows: &mut Vec<Vec<String>>, merges: &[Merge]) -> bool {
+        if !merges.is_empty() || rows.len() < 4 {
+            return false;
+        }
+        let filled = |r: &[String]| {
+            r.iter()
+                .skip(1)
+                .filter(|s| Shown::of(s) == Shown::Number)
+                .nth(1)
+                .is_some()
+        };
+        let probable = |n: usize| {
+            let (above, row) = (&rows[n - 1], &rows[n]);
+            let mut cells = row.iter().enumerate().filter(|(_, s)| !s.is_empty());
+            let (column, tail) = cells.next()?;
+            let top = above.get(column)?;
+            let heading = n == 1 && above.iter().all(|s| s.contains(char::is_alphabetic));
+            (cells.next().is_none()
+                && tail.starts_with(char::is_lowercase)
+                && top.contains(char::is_whitespace)
+                && top.ends_with(char::is_alphabetic)
+                && (heading || column == 0 && filled(above))
+                && filled(&rows[n + 1]))
+            .then_some((n, column, heading))
+        };
+        let mut candidates = (1..rows.len() - 1).filter_map(probable).peekable();
+        if candidates.peek().is_none() {
+            return false;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let places = lines.rows(&spelled(rows));
+        let placed = |n: usize, column: usize| {
+            let p = places.get(n)?.as_ref()?;
+            let index = p.cells.binary_search_by_key(&column, |(c, _)| *c).ok()?;
+            let range = &p.cells[index].1;
+            let line = &lines.lines[p.line];
+            Some((line, &line.words[range.clone()]))
+        };
+        let closes = |(n, column, heading): (usize, usize, bool)| {
+            let (a, label) = placed(n - 1, column)?;
+            let (b, tail) = placed(n, column)?;
+            let (c, _) = placed(n + 1, column)?;
+            let (first, next) = (label.first()?, tail.first()?);
+            let em = first.em;
+            let step = a.y - b.y;
+            let aligned = (next.x0 - first.x0).abs() < 0.4 * em
+                && first.face == next.face
+                && (next.em - em).abs() < 0.15 * em;
+            let full = if heading {
+                let cells = &places[n - 1].as_ref()?.cells;
+                cells.len() == rows[n - 1].len()
+                    && cells.iter().all(|(k, range)| {
+                        placed(n + 1, *k).is_some_and(|(_, word)| {
+                            (a.words[range.start].x0 - word[0].x0).abs() < 0.5 * em
+                        })
+                    })
+            } else {
+                let (_, second) = placed(n - 1, 1)?;
+                second.first()?.x0 - label.last()?.x1 <= 3.0 * em
+            };
+            let short = (0.7 * em..1.6 * em).contains(&step) && b.y - c.y >= 1.25 * step;
+            (aligned && full && short).then_some((n, column))
+        };
+        let joins: Vec<_> = candidates.filter_map(closes).collect();
+        if joins.is_empty() {
+            return false;
+        }
+        let mut joins = joins.into_iter().peekable();
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for (n, row) in std::mem::take(rows).into_iter().enumerate() {
+            if let Some((_, col)) = joins.next_if(|(i, _)| *i == n)
+                && let Some(previous) = out.last_mut()
+            {
+                previous[col].push(' ');
+                previous[col].push_str(&row[col]);
+            } else {
+                out.push(row);
+            }
+        }
+        *rows = out;
+        true
+    }
+
+    /// Two values under one name, with no wider gap on any row. Require
+    /// both edges to repeat down the column and every data row to agree.
+    pub fn paired(&self, rows: &mut [Vec<String>], merges: &mut Vec<Merge>) -> bool {
+        let Some(first) = rows.first() else {
+            return false;
+        };
+        if !merges.is_empty()
+            || rows.len() < 3
+            || first.len() > COLUMNS
+            || rows.iter().any(|r| r.len() != first.len())
+        {
+            return false;
+        }
+        let mut pairs = vec![];
+        for (c, text) in first.iter().enumerate().skip(1) {
+            let head = usize::from(pair(text).is_none() && super::grow::label(text));
+            if rows.len() - head >= 3
+                && let Some(cuts) = rows[head..]
+                    .iter()
+                    .map(|r| pair(&r[c]))
+                    .collect::<Option<Vec<_>>>()
+            {
+                pairs.push((c, head, cuts));
+            }
+        }
+        if pairs.is_empty() {
+            return false;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let placed = lines.rows(&spelled(rows));
+        if placed.len() != rows.len() {
+            return false;
+        }
+        let mut added = 0;
+        for (column, head, cuts) in pairs {
+            let locate = |row: &Option<Placed>| {
+                let row = row.as_ref()?;
+                let (_, own) = row.cells.iter().find(|(c, _)| *c == column)?;
+                let [left, right] = &lines.lines[row.line].words[own.clone()] else {
+                    return None;
+                };
+                (right.x0 - left.x1 >= 0.25 * left.em).then_some([left, right])
+            };
+            let Some(positions) = placed[head..]
+                .iter()
+                .map(locate)
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let aligned = |k: usize, edge: fn(&Word) -> f32| {
+                let x = edge(positions[0][k]);
+                positions
+                    .iter()
+                    .all(|p| (edge(p[k]) - x).abs() < 0.2 * p[k].em)
+            };
+            if !(0..2).all(|k| aligned(k, |w| w.x0) || aligned(k, |w| w.x1)) {
+                continue;
+            }
+            let c = column + added;
+            if head == 1 {
+                rows[0].insert(c + 1, String::new());
+                merges.push(Merge {
+                    row: 1,
+                    column: c + 1,
+                    rowspan: 1,
+                    colspan: 2,
+                });
+            }
+            for (row, cut) in rows[head..].iter_mut().zip(cuts) {
+                let right = row[c][cut..].trim_start().to_string();
+                row[c].truncate(cut);
+                row.insert(c + 1, right);
+            }
+            added += 1;
+        }
+        added > 0
+    }
+
     pub fn of(spans: &'a [TextSpan]) -> Self {
         let lines = OnceCell::new();
         Self { spans, lines }
@@ -574,13 +775,7 @@ impl<'a> Printed<'a> {
             return false;
         }
         let lines = self.lines.get_or_init(|| Lines::of(self.spans));
-        let cells: Vec<Vec<(usize, Vec<String>)>> = rows
-            .iter()
-            .map(|row| {
-                let cells = row.iter().enumerate().map(|(n, text)| (n, words(text)));
-                cells.filter(|(_, words)| !words.is_empty()).collect()
-            })
-            .collect();
+        let cells = spelled(rows);
         // A form can have cells of dots to write on and nothing else.
         if cells.iter().all(Vec::is_empty) {
             return false;
@@ -671,6 +866,8 @@ impl<'a> Printed<'a> {
         for part in parts {
             if let Body::Table(rows, merges) = &mut part.body {
                 self.part(rows, merges);
+                self.wrapped(rows, merges);
+                self.paired(rows, merges);
             }
         }
     }

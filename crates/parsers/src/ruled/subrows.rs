@@ -34,6 +34,32 @@ pub(super) struct Split {
     pub group: Option<usize>,
 }
 
+/// If every measurement column has a missing value, none consists entirely
+/// of numbers. Require at least one actual measurement on each baseline
+/// and a printed placeholder at every missing one.
+fn complementary<'a, 'b>(fields: &[&'b [Piece<'a>]]) -> Option<&'b [Piece<'a>]> {
+    let mut values = None;
+    let mut seen = Vec::new();
+    for &column in fields.iter().filter(|column| column.len() > 1) {
+        if values.is_none() {
+            values = Some(column);
+            seen.resize(column.len(), false);
+        }
+        if column.len() != seen.len() {
+            return None;
+        }
+        for (p, known) in column.iter().zip(&mut seen) {
+            let text = p.text();
+            if amount(&text) {
+                *known = true;
+            } else if !matches!(text.as_str(), "-" | "–" | "—" | "−") {
+                return None;
+            }
+        }
+    }
+    values.filter(|_| seen.iter().all(|known| *known))
+}
+
 fn split(fields: &[&[Piece]], room: usize, rules: Option<&[f32]>) -> Option<Split> {
     if fields.iter().filter(|c| c.len() >= 2).take(2).count() != 2
         || fields.iter().flat_map(|c| c.iter()).any(|p| !p.level())
@@ -51,9 +77,12 @@ fn split(fields: &[&[Piece]], room: usize, rules: Option<&[f32]>) -> Option<Spli
     {
         return None;
     }
-    let values = *fields[first + 1..]
+    let columns = &fields[first + 1..];
+    let values = columns
         .iter()
-        .find(|c| c.len() >= 2 && c.iter().all(|v| amount(&v.text())))?;
+        .copied()
+        .find(|c| c.len() >= 2 && c.iter().all(|v| amount(&v.text())))
+        .or_else(|| complementary(columns))?;
     let count = values.len();
     // Two amounts in one column can describe the same item on two lines.
     // A second measurement column or a longer series corroborates the cut.

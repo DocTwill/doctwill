@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- Word keeps page numbers out of the outline, marks missing page fields in numbered labels and opens Word 2003 XML text frames. Office omits short image-search placeholders while retaining descriptive captions. [#172](https://github.com/DocTwill/doctwill/issues/172)
+- PDF row labels printed between two columns of figures keep their values even when a title and paragraphs precede the table. [#161](https://github.com/DocTwill/doctwill/issues/161)
+- PDF tables whose columns are printed in alternating passes now keep each aligned record in one row. [#121](https://github.com/DocTwill/doctwill/issues/121)
+- When several letters share an opening paragraph, the PDF reader keeps it in each letter if it follows the spacing, type and margins of the individual text. [#183](https://github.com/DocTwill/doctwill/issues/183)
+- Automatic PDF OCR checks the text over each picture separately. Figures beside native text on a full-page background can now be read without rereading the scan. [#49](https://github.com/DocTwill/doctwill/issues/49)
+- A final row below an incomplete PDF grid stays in the table when its values, spacing and column edges match the preceding rows. [#120](https://github.com/DocTwill/doctwill/issues/120)
+- EMF and WMF drawings in Office files keep minus signs and Greek letters written in Symbol. Glyph indices and unknown symbol encodings still trigger a warning. [#146](https://github.com/DocTwill/doctwill/issues/146)
+- When an embedded EMF or WMF reaches the drawing work limit during OCR, the reader keeps the warning and recovers the visible text records without sending an image. [#53](https://github.com/DocTwill/doctwill/issues/53)
+- PDF tables can take column names from just above the frame, including centered group headings supported by repeated labels or extended dividers. [#14](https://github.com/DocTwill/doctwill/issues/14)
+- Hand-formatted subheadings stay under their numbered sections even when they use larger type or capitals. Numbered provisions retain their division, and Roman numeral sequences can continue past XLIX. [#173](https://github.com/DocTwill/doctwill/issues/173)
+- PDF page titles that count up alongside the pages stay with their text when their type or the end of the page shows an independent section. [#99](https://github.com/DocTwill/doctwill/issues/99)
+- The PDF reader joins complete grids of matching image tiles before OCR and image extraction. It keeps the original pixel order, clips and page rotation. [#51](https://github.com/DocTwill/doctwill/issues/51)
+- PDF tables keep a tightly wrapped label or column name together and separate aligned records whose numeric columns use dashes for different missing values. [#137](https://github.com/DocTwill/doctwill/issues/137)
+- Worksheet passages now offer `packet.model_text` and optional `model_text` in converted chunks. Short external destinations follow the cited values within the token budget. Search text and offsets stay unchanged. [#294](https://github.com/DocTwill/doctwill/issues/294)
+- PDF timetables painted by column keep each line of times in its own row and give a centered label the full set of rows it covers. [#119](https://github.com/DocTwill/doctwill/issues/119)
+- Short PDF replacement text gives way to the printed letters when a longer replacement on the page proves the same encoding error. [#21](https://github.com/DocTwill/doctwill/issues/21)
+- A PDF chapter and its first subsection keep their own headings when the number changes font mid-line or the second title uses slightly smaller bold letters. [#91](https://github.com/DocTwill/doctwill/issues/91)
+- DOCX text now follows Word’s bold and italic switches across paragraph and character styles. Direct formatting still takes precedence. [#170](https://github.com/DocTwill/doctwill/issues/170)
+- PDF headings over repeated groups of closely spaced columns now include the last column when the gaps between groups show where each heading ends. [#45](https://github.com/DocTwill/doctwill/issues/45)
+- Short PDF headings stay separate, including in Chinese and Japanese. A heading can still continue across lines after a comma or into a lowercase word. [#180](https://github.com/DocTwill/doctwill/issues/180)
+- PDF tables separate closely spaced counts from shares and prices when both values line up down the column. Their shared heading still covers both columns. [#15](https://github.com/DocTwill/doctwill/issues/15)
+- Word, RTF and OpenDocument readers keep signatures and contents entries with dot leaders as text, preserving the headings of the sections that follow. [#177](https://github.com/DocTwill/doctwill/issues/177)
+- PDF headings such as `1.Design` and `1.2.Results` keep the same levels as headings with a space after the number. [#93](https://github.com/DocTwill/doctwill/issues/93)
+- When an unreadable PDF page uses a Type 3 font without a Unicode map, the OCR warning explains why the drawings did not yield letters. [#205](https://github.com/DocTwill/doctwill/issues/205)
+- On PDF pages with many distinct glyphs, the reader keeps the text after the font check reaches its limit and warns which page it could only check in part. [#23](https://github.com/DocTwill/doctwill/issues/23)
+
 ## 0.5.0 (25 December 2026)
 
 New is a short reading of one file for one reader: `doctwill plant.xlsm --explain` gives each passage once, with its place in front, and the formulas and macros of a workbook in words. Every other output says how many formulas and macros it leaves out. Old Excel workbooks (`.xls`) give their formulas now, and the metadata lists links, bookmarks, form fields and the names of pictures. The text of `load()` hardly moves: of 52,303 public Word, PowerPoint and Excel files 35 have another one, and none of them lost a word. **Passages and search units of workbooks change in most files, so please rebuild an index that holds workbooks.**
@@ -63,8 +91,8 @@ New is a short reading of one file for one reader: `doctwill plant.xlsm --explai
 
 ### Speed and memory
 
-- **`ingest()` takes 8 % less processor time** over 746 files of 31 formats: 14 % less for XLSM, about 10 % for XLS, CSV and XML, 8 % for XLSX, 5 % for DOCX, 2 % for PDF. `load()` takes the same, with 1 % more in sum. Both versions were built alike and ran in turn on one core of an ARM server that had other work to do.
-- **`ingest()` of a large workbook needs less memory:** 17 % less for XLSX and 13 % less for XLSM over 24 files of each, half of them the largest of our collections, and up to 26 % less for one file. The other formats and `load()` stay within about 3 % in sum; the highest single value is 29 % more, 243 MB where it was 189.
+- **As quick as before, with two exceptions.** Over 104,386 public files on 32 equal machines, each reading with both versions in turn, `ingest()` takes 1.00 of the time of 0.4.0 and `load()` 1.01. It takes longer where more is read: `ingest()` of old workbooks (`.xls`) 17 %, because their formulas are read and explained now, and `load()` of XLSM files 6 %, 6.7 ms where it was 5.7 for the middle file. `ingest()` of XLSM files is 2 % quicker. (Until the morning of 25 December this section said that `ingest()` takes 8 % less time. That was counted over 746 files on a busy server and does not hold for all files.)
+- **`ingest()` of XLSX files needs less memory:** 398 MiB for the middle file, where it was 447. The other formats and `load()` stay about the same.
 - The Python package is 0.2 MB larger, the Rust program 5 MB, by the list of words with which `--explain` counts. `import doctwill` takes as long as before.
 
 ### Worse than in 0.4.1, and known limits

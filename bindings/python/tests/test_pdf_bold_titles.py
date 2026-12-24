@@ -492,6 +492,13 @@ def test_the_number_of_a_bold_title_gives_its_level(tmp_path):
     assert found == [(title, 1 if title[1:3] == ". " else 2) for title in titles]
 
 
+def test_numbered_titles_with_or_without_a_space_share_their_levels(tmp_path):
+    titles = ["1.Design", "1.1. Soil", "1.2.Water", "1.2.1.Depth", "2.Observations", "2.1.Salinity"]
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    found = levels(page_of(tmp_path / "sections.pdf", parts))
+    assert found == list(zip(titles, [1, 2, 2, 3, 1, 2], strict=True))
+
+
 def test_capitals_stand_above_small_letters(tmp_path):
     titles = ["WHAT WE DID", "Study population", "Method of work", "WHAT WE FOUND", "Boats", "Letters"]
     parts = [part for title in titles for part in ([(title, True)], TEXT)]

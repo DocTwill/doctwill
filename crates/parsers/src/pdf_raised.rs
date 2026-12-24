@@ -18,7 +18,7 @@ use doctwill_pdf::elements::{PathContent, PathOperation};
 use doctwill_pdf::extractors::raised::{Script, Scripts, accent, letters, plain, unseen};
 use doctwill_pdf::geometry::Rect;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_normalization::char::is_combining_mark;
@@ -195,6 +195,62 @@ impl Letters {
         at.and_then(|at| self.text.as_bytes().get(at))
             .is_some_and(|byte| *byte != b'\n')
     }
+}
+
+/// In a diagram each isolated variable can look like a short heading. A
+/// sequence of variables at one level belongs together. Require a raised or
+/// lowered index immediately after a single base letter on the printed page,
+/// so even a series of two-letter titles in ordinary type stays separate.
+pub(super) fn notation(page: &Scripts, text: &str) -> Option<String> {
+    text.lines().filter(|line| line.starts_with('#')).nth(2)?;
+    let variable = |run: &Script| {
+        if run.mixed || run.before || run.at.is_empty() {
+            return None;
+        }
+        let left = page.text.get(run.part.start..run.at.start)?;
+        let base = left.chars().next_back().filter(|c| c.is_alphabetic())?;
+        page.text.get(run.at.start - base.len_utf8()..run.at.end)
+    };
+    let variables: HashSet<_> = page.runs.iter().filter_map(variable).collect();
+    let notation = |line: &str| {
+        let rest = line.trim_start_matches('#');
+        let n = line.len() - rest.len();
+        let title = rest.strip_prefix(' ')?;
+        if !(1..=6).contains(&n) || title.len() > 80 || title.trim().contains('\n') {
+            return None;
+        }
+        let key = letters(title).collect::<String>();
+        let base = key.trim_end_matches(char::is_numeric);
+        let indexed = variables.contains(key.as_str()) || variables.contains(base);
+        let short = (1..=8).contains(&key.chars().count());
+        let capitals = short && key.chars().all(char::is_uppercase);
+        (indexed || capitals).then_some((n, indexed, capitals))
+    };
+    let rows: Vec<_> = text
+        .split("\n\n")
+        .map(|s| (notation(s).unwrap_or_default(), s))
+        .collect();
+    let mut joined = Vec::new();
+    let mut changed = false;
+    for group in rows.chunk_by(|((a, ..), _), ((b, ..), _)| a == b) {
+        let ((n, ..), _) = group[0];
+        // All-capital symbols can include an unindexed unit or abbreviation.
+        // Letter case without two measured indices is insufficient.
+        let unmarked = group.iter().filter(|((_, index, _), _)| !*index).count();
+        let capitals = || group.iter().all(|((_, _, upper), _)| *upper);
+        if n > 0 && group.len() >= 3 && (unmarked == 0 || unmarked == 1 && capitals()) {
+            let mut line = group[0].1.to_owned();
+            for (_, next) in &group[1..] {
+                line.push(' ');
+                line.push_str(&next[n + 1..]);
+            }
+            joined.push(Cow::Owned(line));
+            changed = true;
+        } else {
+            joined.extend(group.iter().map(|(_, line)| Cow::Borrowed(*line)));
+        }
+    }
+    changed.then(|| joined.join("\n\n"))
 }
 
 /// Leave out the numbers that stand before a text in a circle or a round box of their own: those of steps

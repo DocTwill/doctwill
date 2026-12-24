@@ -79,6 +79,8 @@ mod text;
 pub(crate) use text::{evident, is_marker, target};
 #[path = "office_titles.rs"]
 mod titles;
+#[path = "office_toggles.rs"]
+mod toggles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
 pub(crate) use text::{comment_marker, note};
@@ -1265,6 +1267,23 @@ fn render(
     source: Source,
 ) -> Result<()> {
     if matches!(out.doc.metadata.format, Format::Docx | Format::Doc) {
+        // Old Word can store a page-number placeholder as a single NUL.
+        // Scope it to the last component of a numbered heading. General
+        // control characters in damaged text still draw nothing.
+        if out.doc.metadata.format == Format::Doc
+            && let Element::Heading(heading) = &mut item
+            && matches!(heading.content.last(), Some(InlineContent::Text(span)) if span.text.ends_with('\0'))
+            && let Some(prefix) =
+                office_oxide::ir::inline_to_text(&heading.content).strip_suffix('\0')
+            && fields::numbered_prefix(prefix)
+            && let Some(InlineContent::Text(span)) = heading.content.last_mut()
+        {
+            span.text.pop();
+            span.text.push_str("(page)");
+            if !out.doc.warnings.iter().any(|w| w == fields::PAGE_NOTICE) {
+                out.warn(fields::PAGE_NOTICE.into());
+            }
+        }
         text::drop_controls(&mut item);
     }
     let mut drawing = None;

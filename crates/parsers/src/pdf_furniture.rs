@@ -150,6 +150,12 @@ pub(crate) fn page_number(line: &str) -> Option<usize> {
     alone(line).then(|| value(line)).flatten()
 }
 
+/// A full stop before a change of page suggests a new text on the next one.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end_matches(['"', '”', '’', ')', ']', '」', '）', '*', '_'])
+        .ends_with(['.', '!', '?', '。', '！', '？', '؟', '۔', '।'])
+}
+
 /// Two boxes on one line: they share at least half the height of the lower.
 fn same_line(a: &Rect, b: &Rect) -> bool {
     let low = a.y.max(b.y);
@@ -336,6 +342,33 @@ impl<'a> Row<'a> {
 
     fn bold(&self) -> bool {
         self.spans.iter().all(|s| s.font_weight.is_bold())
+    }
+
+    /// A changing title over an independent page has the size of its text
+    /// and a different weight, or a clear end to that text above the foot.
+    fn opens_page(&self, below: &[Row], visible: Rect, pitch: f32) -> bool {
+        let [first, second, .., last] = below else {
+            return false;
+        };
+        if !self.introduces(first)
+            || self.size < first.size
+            || self.y - first.y > 3. * pitch
+            || (self.rect.x - first.rect.x).abs() > PLACE
+            || (first.rect.x - second.rect.x).abs() > PLACE
+            || first.y - second.y > APART * pitch
+            || first.face() != second.face()
+            || !first
+                .text
+                .starts_with(|c: char| c.is_alphabetic() && !doctwill_core::parts::small_letter(c))
+            || !first.whole()
+            || !second.whole()
+        {
+            return false;
+        }
+        self.bold() && !first.bold()
+            || self.face() == first.face()
+                && last.y > visible.y + DEEP * visible.height
+                && ends_sentence(&last.text)
     }
 
     /// The line is furniture on page `page`, counted from 0, by what it
@@ -826,6 +859,48 @@ fn edge<'a>(
         run.pop();
     }
     run
+}
+
+/// A batch of letters can open with the same paragraph. Its lines wrap in
+/// the same type and at the same margin as the individual text just below.
+/// Keep a real counter or a letterhead above that paragraph separate.
+fn common_paragraph(head: &[(usize, Cue)], rows: &[Row], pitch: f32) -> Option<usize> {
+    let [.., (before, _), (end, _)] = head else {
+        return None;
+    };
+    let next = rows.get(head.len())?;
+    let last = &rows[*end];
+    // A short letter can have more paragraph gaps than line gaps. Its
+    // opening lines give a second estimate of the line spacing.
+    let pitch = pitch.min(rows[*before].y - last.y);
+    if last.y - next.y > 2. * pitch || !next.whole() || !ends_sentence(&last.text) {
+        return None;
+    }
+    let in_text = |(i, cue): &&(usize, Cue)| {
+        let row = &rows[*i];
+        cue.again
+            && !(cue.counts || cue.said)
+            && row.face() == next.face()
+            && (row.rect.x - next.rect.x).abs() <= PLACE
+            && row.whole()
+    };
+    let count = head.iter().rev().take_while(in_text).count();
+    if count < 2 {
+        return None;
+    }
+    let start = head.len() - count;
+    let opening = &rows[start..head.len()];
+    let prose = |pair: &[Row]| {
+        let (a, b) = (&pair[0].text, &pair[1].text);
+        if ends_sentence(a) {
+            ends_sentence(b) && letters(a) >= 30 && letters(b) >= 30
+        } else {
+            b.starts_with(|c: char| c.is_lowercase() || cjk(c))
+        }
+    };
+    let close = |pair: &[Row]| pair[0].y - pair[1].y <= APART * pitch;
+    let long = || opening.iter().map(|row| letters(&row.text)).sum::<usize>() >= 60;
+    (opening.windows(2).all(close) && opening.windows(2).any(prose) && long()).then_some(start)
 }
 
 /// A line in the margin of a page as the running header pass saw it.
@@ -1742,6 +1817,8 @@ struct Line {
     sure: bool,
     /// It can be what the page says.
     doubt: bool,
+    /// It opens a new text unless the previous page runs into this one.
+    opening: bool,
     /// The words of its parts, without the page number.
     parts: Vec<String>,
     /// The line can be the first of its kind, which stays in the text.
@@ -2370,6 +2447,9 @@ impl Furniture {
                 || !piece(r) && lines(next) && most(r, true)
         };
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
+        if let Some(at) = common_paragraph(&head, &rows, pitch) {
+            head.truncate(at);
+        }
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
         // of them is the head of a table.
         let chapter = |r: &Row| r.size > NOT_LARGER * wide && !most(r, true);
@@ -2445,6 +2525,10 @@ impl Furniture {
             if let Some(line) = found.add(&rows[i], page, true, before(&rows[i]), first) {
                 line.sure = sure(&rows[i], cue);
                 line.doubt = doubt(&rows[i], cue);
+                line.opening = head.len() == 1
+                    && cue.counts
+                    && !(cue.apart || cue.said || cue.turns)
+                    && rows[i].opens_page(&rows[i + 1..], visible, pitch);
             }
         }
         for &(i, ref cue) in foot.iter().rev().filter(leaves) {
@@ -2501,6 +2585,9 @@ impl Furniture {
     /// There a line in `doubt` leaves only if it is among those that `ran`: a
     /// page before with a text of its own has it.
     fn settle(&mut self, close: &str, told: &mut HashSet<String>, ran: &mut HashSet<String>) {
+        if close.is_empty() || ends_sentence(close.trim_end()) {
+            self.lines.retain(|line| !line.opening);
+        }
         let before = OnceCell::new();
         let before = || {
             before.get_or_init(|| {
@@ -2600,6 +2687,7 @@ impl Furniture {
                 under: None,
                 sure: false,
                 doubt: false,
+                opening: false,
                 parts: Vec::new(),
                 first: None,
                 part: true,
@@ -2650,6 +2738,7 @@ impl Furniture {
             under: None,
             sure: false,
             doubt: false,
+            opening: false,
             parts: row.parts(page, first.as_ref().is_some_and(|f| f.whole)),
             first,
             part: false,
@@ -3643,6 +3732,7 @@ mod tests {
                 under: None,
                 sure: false,
                 doubt: false,
+                opening: false,
                 parts: Vec::new(),
                 first: None,
                 part: false,

@@ -1,8 +1,8 @@
 //! The text that a Windows metafile draws with its own text records. A record
 //! holds its characters, in UTF-16 or in the code page of its font, the point
 //! where they start and how far each one advances, so its words need no
-//! recognizer. Runs of glyph numbers and runs in a symbol font do not say which
-//! characters they draw: they are left out and counted.
+//! recognizer. Glyph numbers and runs in unknown symbol fonts are left out
+//! and counted.
 use doctwill_core::scripts::{self, Script};
 use tiny_skia::Point;
 

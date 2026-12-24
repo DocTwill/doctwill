@@ -241,31 +241,45 @@ impl Iterator for Pages<'_> {
         self.directories.size_hint()
     }
     fn next(&mut self) -> Option<Self::Item> {
+        self.frame().map(|(result, _)| result)
+    }
+}
+
+impl Pages<'_> {
+    /// Keep the reason for a stopped drawing separate from the diagnostic.
+    /// An embedded picture can then fall back to its native text records.
+    pub(crate) fn frame(&mut self) -> Option<(Result<Page>, bool)> {
         let dir = self.directories.next()?;
         let name = route::describe(self.kind);
-        Some(
-            quietly(|| {
-                if self.kind == Format::Tiff {
-                    return tiff::page(&self.data, dir, &self.limits, &mut self.work);
-                }
-                if let Some(file) = &self.dots {
-                    let (w, h, dots) = file.page(dir as usize);
-                    let image = workstation::from_bytes(w, h, 1, dots)?;
-                    return Ok(Page::new(image, Orientation::NoTransforms));
-                }
-                // Only the pages of a DCX file begin behind its start. Each ends where another begins.
-                let next = self.starts.iter().filter(|&&start| start > dir).min();
-                let end = next.map_or(self.data.len(), |&next| next as usize);
-                let data = &self.data[dir as usize..end];
-                page(self.kind, data, &self.limits, self.dpi)
-            })
-            .unwrap_or_else(|_| Err(invalid("the decoder panicked")))
-            .map_err(|err| match err {
-                Error::Limit(..) | Error::Unsupported(_) => err,
-                Error::Invalid(msg) => invalid(format!("Cannot read {name}: {msg}")),
-                _ => invalid(format!("Cannot read {name}: {err}")),
-            }),
-        )
+        let mut native = false;
+        let page = quietly(|| {
+            if self.kind == Format::Tiff {
+                return tiff::page(&self.data, dir, &self.limits, &mut self.work);
+            }
+            if let Some(file) = &self.dots {
+                let (w, h, dots) = file.page(dir as usize);
+                let image = workstation::from_bytes(w, h, 1, dots)?;
+                return Ok(Page::new(image, Orientation::NoTransforms));
+            }
+            // Only the pages of a DCX file begin behind its start. Each ends where another begins.
+            let next = self.starts.iter().filter(|&&start| start > dir).min();
+            let end = next.map_or(self.data.len(), |&next| next as usize);
+            let data = &self.data[dir as usize..end];
+            page(self.kind, data, &self.limits, self.dpi)
+        })
+        .unwrap_or_else(|_| Err(invalid("the decoder panicked")))
+        .map_err(|err| match err {
+            Error::Limit(gdi::DRAWING_WORK, _) => {
+                native = true;
+                invalid(format!(
+                    "Cannot read {name}: metafile exceeds drawing work limit"
+                ))
+            }
+            Error::Limit(..) | Error::Unsupported(_) => err,
+            Error::Invalid(msg) => invalid(format!("Cannot read {name}: {msg}")),
+            _ => invalid(format!("Cannot read {name}: {err}")),
+        });
+        Some((page, native))
     }
 }
 

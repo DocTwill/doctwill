@@ -7,7 +7,7 @@
 use super::{
     columns::worth,
     grow::{label, value},
-    paint::{Joint, Piece},
+    paint::{Cell, Group, Joint, Piece, Row},
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -175,8 +175,29 @@ impl Rows {
                 // The figures at the ends of bars stand anywhere.
                 let bars =
                     || row.len() == 1 && kinds[at] == Kind::Figure && kinds[at - 1] == Kind::Figure;
+                // The page can paint a whole header, then a column of
+                // figures, then the labels to its left. Start the figures
+                // afresh so that the prose above the header is not treated
+                // as a long first part of this numeric column.
+                let under_header = || {
+                    if row.len() < 3
+                        || kinds[row.start] != Kind::Text
+                        || kinds[at] != Kind::Figure
+                        || aligned(first, p)
+                    {
+                        return false;
+                    }
+                    heights
+                        .between(pieces, p.y - LEVEL * em, p.y + LEVEL * em)
+                        .iter()
+                        .any(|&i| {
+                            kinds[i] == Kind::Text
+                                && pieces[i].x1 < p.x0
+                                && aligned(first, &pieces[i])
+                        })
+                };
                 let mut own = pieces[(*row).clone()].iter().take(COLUMNS);
-                next = !same && below && (own.any(|q| aligned(q, p)) || bars());
+                next = !same && below && (own.any(|q| aligned(q, p)) || bars()) && !under_header();
             }
             if let Some(row) = row.filter(|_| same) {
                 row.end = at + 1;
@@ -1185,6 +1206,102 @@ impl Page<'_, '_> {
     }
 }
 
+/// Where a producer paints alternate columns in passes, each pass is a
+/// sequence of partial rows. Distinct tables beside each other also start at
+/// the top again, but their columns never interleave.
+fn interleaved(pieces: &mut [Piece], free: &[bool]) -> bool {
+    if pieces.len() < 4 * LEAST || !pieces.windows(2).any(|p| p[1].y - p[0].y > p[0].em) {
+        return false;
+    }
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    for (i, p) in pieces.iter().enumerate() {
+        if let Some(row) = lines.last_mut()
+            && free[i]
+            && free[row.start]
+            && (pieces[row.start].y - p.y).abs() < LEVEL * p.em
+            && p.x0 > pieces[i - 1].x1
+        {
+            row.end += 1;
+        } else {
+            lines.push(i..i + 1);
+        }
+    }
+    let follows = |a: &Range<usize>, b: &Range<usize>| {
+        let first = &pieces[a.start];
+        let drop = (first.y - pieces[b.start].y) / first.em;
+        (2..=COLUMNS / 2).contains(&a.len())
+            && a.len() == b.len()
+            && (0.65..FAR).contains(&drop)
+            && pieces[a.clone()]
+                .iter()
+                .zip(&pieces[b.clone()])
+                .all(|(a, b)| aligned(a, b))
+    };
+    let strips: Vec<_> = lines.chunk_by(follows).collect();
+    let mut moved = false;
+    let mut at = 0;
+    while at + 1 < strips.len() {
+        let first = strips[at];
+        let mut end = at + 1;
+        if first.len() >= LEAST {
+            let a = &first[0];
+            let overlaps = |b: &Range<usize>| {
+                let left = pieces[a.start].x1.max(pieces[b.start].x1);
+                let right = pieces[a.end - 1].x0.min(pieces[b.end - 1].x0);
+                left < right
+            };
+            let matches = |strip: &[Range<usize>]| {
+                strip.len() == first.len()
+                    && overlaps(&strip[0])
+                    && first.iter().zip(strip).all(|(a, b)| {
+                        let p = &pieces[a.start];
+                        (p.y - pieces[b.start].y).abs() < LEVEL * p.em
+                    })
+            };
+            while end < strips.len() && matches(strips[end]) {
+                end += 1;
+            }
+        }
+        if end > at + 1
+            && let Some(ordered) = alternating(&strips[at..end], pieces)
+        {
+            for (p, q) in pieces[first[0].start..].iter_mut().zip(ordered) {
+                *p = q;
+            }
+            moved = true;
+        }
+        at = end;
+    }
+    moved
+}
+
+/// The same set of disjoint columns on every line, with measurements on
+/// most lines. Text, an overprint and two shifted columns are inconclusive.
+fn alternating<'a>(strips: &[&[Range<usize>]], pieces: &[Piece<'a>]) -> Option<Vec<Piece<'a>>> {
+    let width: usize = strips.iter().map(|s| s[0].len()).sum();
+    if width > COLUMNS {
+        return None;
+    }
+    let mut ordered: Vec<Piece> = Vec::new();
+    let mut numbers = 0;
+    for row in 0..strips[0].len() {
+        let mut cells: Vec<_> = strips
+            .iter()
+            .flat_map(|s| &pieces[s[row].clone()])
+            .collect();
+        cells.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        if cells.windows(2).any(|p| p[1].x0 - p[0].x1 < 0.35 * p[0].em)
+            || cells.iter().zip(&ordered).any(|(a, b)| !aligned(a, b))
+        {
+            return None;
+        }
+        let figures = cells.iter().filter(|p| kind(p) == Kind::Figure).count();
+        numbers += usize::from(figures >= 2 && figures < width);
+        ordered.extend(cells.into_iter().cloned());
+    }
+    (numbers * 3 >= 2 * strips[0].len()).then_some(ordered)
+}
+
 /// The rows and pieces in the order in which they are read.
 enum Step {
     Row(usize),
@@ -1196,11 +1313,12 @@ enum Step {
 /// text of the page, and `pages` whether some figures are the numbers of pages in contents, which are
 /// read by other rules.
 pub(super) fn paired<'a>(
-    pieces: Vec<Piece<'a>>,
+    mut pieces: Vec<Piece<'a>>,
     free: impl Fn(&Piece<'a>) -> bool,
     pages: impl Fn(&[String]) -> bool,
 ) -> (Vec<Piece<'a>>, bool) {
     let free: Vec<bool> = pieces.iter().map(|p| p.level() && free(p)).collect();
+    let reordered = interleaved(&mut pieces, &free);
     let kinds: Vec<Kind> = pieces.iter().map(kind).collect();
     let heights = Heights::of(&pieces, &free);
     let rows = Rows::new(&pieces, &kinds, &free, &heights);
@@ -1214,7 +1332,7 @@ pub(super) fn paired<'a>(
     };
     let figures: Vec<Option<Range<usize>>> = (0..rows.strips.len()).map(figures).collect();
     if figures.iter().all(Option::is_none) {
-        return (pieces, false);
+        return (pieces, reordered);
     }
     // From the left, so that a column finds the one before it with its names.
     let left = |strip: usize| {
@@ -1253,7 +1371,7 @@ pub(super) fn paired<'a>(
         page.joined.fill(false);
         page.pair(&columns, &texts, &refused);
         if !page.joined.contains(&true) || round == TRIES {
-            return (pieces, false);
+            return (pieces, reordered);
         }
         page.few(&columns, &few, &refused);
         let mut left = false;
@@ -1318,7 +1436,7 @@ pub(super) fn paired<'a>(
     }
     // Rows that wait for each other would be lost.
     if order.len() != pieces.len() {
-        return (pieces, false);
+        return (pieces, reordered);
     }
     let named = |row: usize| rows.pieces[row].clone().any(|at| !behind[at].is_empty());
     let joint = |at: usize| match free[at] && rows.pieces[rows.of[at]].start == at {
@@ -1338,6 +1456,150 @@ pub(super) fn paired<'a>(
         Some(piece)
     });
     (pieces.collect(), true)
+}
+
+/// Separate rows of times whose columns were painted in turn, with the
+/// labels of the services printed in a strip before or after them.
+pub(super) fn timetables<'a>(
+    pieces: &[Piece<'a>],
+    mut ordinary: impl FnMut(Vec<Piece<'a>>) -> Vec<Group<'a>>,
+) -> Option<Vec<Group<'a>>> {
+    let clock = |p: &Piece| {
+        if !p.level() || !p.bits.iter().any(|b| b.text.contains(':')) {
+            return false;
+        }
+        let text = p.text();
+        let Some((hour, minute)) = text.split_once(':') else {
+            return false;
+        };
+        (1..=2).contains(&hour.len())
+            && minute.len() == 2
+            && hour
+                .bytes()
+                .chain(minute.bytes())
+                .all(|b| b.is_ascii_digit())
+            && minute.as_bytes()[0] < b'6'
+    };
+    let mut groups = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while at < pieces.len() {
+        if !clock(&pieces[at]) {
+            at += 1;
+            continue;
+        }
+        let from = at;
+        while at < pieces.len() && clock(&pieces[at]) {
+            at += 1;
+        }
+        if at - from < 8 {
+            continue;
+        }
+        if let Some((range, group)) = timetable(pieces, start, from..at) {
+            if start < range.start {
+                groups.extend(ordinary(pieces[start..range.start].to_vec()));
+            }
+            groups.push(group);
+            start = range.end;
+            at = start;
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    if start < pieces.len() {
+        groups.extend(ordinary(pieces[start..].to_vec()));
+    }
+    Some(groups)
+}
+
+fn timetable<'a>(
+    pieces: &[Piece<'a>],
+    start: usize,
+    times: Range<usize>,
+) -> Option<(Range<usize>, Group<'a>)> {
+    let mut sorted: Vec<_> = pieces[times.clone()].iter().collect();
+    sorted.sort_by(|a, b| b.y.total_cmp(&a.y));
+    let em = sorted[0].em;
+    let mut rows = Vec::new();
+    for line in sorted.chunk_by_mut(|a, b| a.y - b.y < LEVEL * em) {
+        line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        if !(2..=COLUMNS).contains(&line.len())
+            || line.windows(2).any(|p| p[1].x0 - p[0].x1 < 0.6 * em)
+        {
+            return None;
+        }
+        let cells = line.iter().map(|&p| Cell::of(vec![p.clone()])).collect();
+        rows.push(Row { cells });
+    }
+    let first = &rows.first()?.cells;
+    if rows.len() < 4
+        || rows.iter().any(|row| {
+            row.cells.len() != first.len()
+                || row
+                    .cells
+                    .iter()
+                    .zip(first)
+                    .any(|(a, b)| !aligned(&a.lines[0], &b.lines[0]))
+        })
+    {
+        return None;
+    }
+    let step = rows
+        .windows(2)
+        .map(|r| r[0].top() - r[1].top())
+        .fold(f32::MAX, f32::min);
+    if !(0.75 * em..3.3 * em).contains(&step) {
+        return None;
+    }
+    let mut blocks = Vec::new();
+    let mut offset = 0;
+    for block in rows.chunk_by(|a, b| a.top() - b.top() < 1.5 * step) {
+        if block.len() < 2
+            || block
+                .windows(2)
+                .any(|r| r[0].top() - r[1].top() > 1.2 * step)
+        {
+            return None;
+        }
+        let mid = (block[0].top() + block.last()?.top()) / 2.;
+        blocks.push((offset, block.len(), mid));
+        offset += block.len();
+    }
+    if blocks.len() < 2 {
+        return None;
+    }
+    let labels = |range: Range<usize>| {
+        let labels = pieces.get(range.clone())?;
+        let x = labels.first()?.x0;
+        for (label, (_, _, mid)) in labels.iter().zip(&blocks) {
+            if !label.level()
+                || (label.x0 - x).abs() > LEVEL * em
+                || label.x1 > first[0].x0 - em
+                || (label.y - mid).abs() > LEVEL * em
+                || !label.text().contains(char::is_alphabetic)
+            {
+                return None;
+            }
+        }
+        Some(range)
+    };
+    let before = times
+        .start
+        .checked_sub(blocks.len())
+        .filter(|&i| i >= start)
+        .and_then(|i| labels(i..times.start));
+    let after = labels(times.end..times.end + blocks.len());
+    let names = match (before, after) {
+        (Some(labels), None) | (None, Some(labels)) => labels,
+        _ => return None,
+    };
+    for (p, (row, count, _)) in pieces[names.clone()].iter().zip(blocks) {
+        let mut cell = Cell::of(vec![p.clone()]);
+        cell.rows = count;
+        rows[row].cells.insert(0, cell);
+    }
+    let range = names.start.min(times.start)..names.end.max(times.end);
+    Some((range, Group::of(0, rows)))
 }
 
 #[cfg(test)]

@@ -868,7 +868,9 @@ impl<'a> Seen<'a> {
             && (part || begins(words))
             && (part || section(words) || can_be_title(words, all, numbered, line.raised))
             && (line.joined.is_some() || !words.contains('\n') || words.chars().count() <= SIGNS)
-            && !caption(text);
+            && !caption(text)
+            && !paged(text)
+            && !signature(text);
         Some(Self {
             strong,
             weak,
@@ -971,6 +973,7 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
         clause: bool,
         stops: bool,
         bullet: bool,
+        merely_text: bool,
         long: bool,
     }
     let mut heads = Vec::new();
@@ -994,6 +997,12 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
         let numbered = !bullet && number_of(line).is_some();
         let title = line.large > line.small || numbered && words <= CLAUSE * 3 / 2 && named;
         let sentence = words > CLAUSE && (stops || sentence_inside(text));
+        let merely_text = paged(text)
+            || signature(text)
+            || person(text)
+                && lines.get(at + 1).is_some_and(|below| {
+                    matches!(below.kind, Kind::Paragraph) && role(below.text())
+                });
         let long = line.is_long() || words > STATED || sentence && !title;
         let level_of = levels.entry(level).or_default();
         level_of.0 += 1;
@@ -1004,6 +1013,7 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
             clause: words > CLAUSE / 2 && stops && !title,
             stops,
             bullet,
+            merely_text,
             long,
         });
     }
@@ -1017,7 +1027,7 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
         // A style that serves for text in one of three cases says little about the others.
         let (all, long) = levels[&head.level];
         let entry = head.bullet && (head.stops || twins(*at) || *at > 0 && twins(at - 1));
-        head.long || long * 3 >= all && head.clause || entry
+        head.merely_text || head.long || long * 3 >= all && head.clause || entry
     };
     let texts = (0..heads.len()).filter(text);
     texts.map(|at| heads[at].at).collect()
@@ -1710,7 +1720,15 @@ impl<'a> Page<'a> {
         } = choice;
         let stated = Stated::of(self);
         let own = |at: usize| chosen[at] && !joined[at] && !names[at];
-        let alike = |seen: &Seen| stated.looks.get(&seen.look.with(seen.depth)).copied();
+        // A numbered part can be a heading solely by its name. If it
+        // looks like the body, a style in those letters gives no evidence
+        // about its level. Let the sequence and its title decide.
+        let alike = |seen: &Seen| {
+            if seen.part && !seen.stands_out() {
+                return None;
+            }
+            stated.looks.get(&seen.look.with(seen.depth)).copied()
+        };
         let kind = |seen: &Seen| seen.look.kind(seen.depth, &self.body);
         let others = (0..chosen.len()).filter(|at| own(*at));
         let others = others.filter_map(|at| self.seen(at));
@@ -1891,6 +1909,7 @@ impl<'a> Page<'a> {
     ) {
         /// A heading that others can stand below
         struct Open {
+            line: usize,
             level: usize,
             kind: Option<Loud>,
             found: bool,
@@ -1921,10 +1940,21 @@ impl<'a> Page<'a> {
                     while !counts
                         && let Some(last) = open.last().filter(|last| last.level >= *level)
                     {
-                        let below = last.kind.is_some_and(|other| {
-                            last.found && other < kind && !given(at)
-                                || last.followed && !step && !louder(kind, other)
-                        });
+                        // A numbered section with a stated level is the
+                        // parent of an unnumbered heading immediately below
+                        // it, or between it and its next numbered peer. A
+                        // matching heading style is stronger evidence.
+                        let numbered_parent = !last.found
+                            && !step
+                            && !given(at)
+                            && (last.followed
+                                || last.line + 1 == at
+                                    && number_of(&self.lines[last.line]).is_some());
+                        let below = numbered_parent
+                            || last.kind.is_some_and(|other| {
+                                last.found && other < kind && !given(at)
+                                    || last.followed && !step && !louder(kind, other)
+                            });
                         if below {
                             *level = last.level + 1;
                             break;
@@ -1937,6 +1967,7 @@ impl<'a> Page<'a> {
             };
             while open.pop_if(|other| other.level >= level).is_some() {}
             open.push(Open {
+                line: at,
                 level,
                 kind,
                 found,
@@ -2197,9 +2228,10 @@ fn single(line: &Line, counted: &Map<Counts, (usize, usize)>) -> Option<(Counts,
         None => parts::part(line.text()).filter(|part| own.is_none() || part.title.is_empty()),
     };
     if let Some(part) = part {
-        let value = digits(part.number).or_else(|| roman(part.number));
+        let kind = Counts::Parts(part.name.to_lowercase());
+        let value = digits(part.number).or_else(|| roman_in(part.number, counted.get(&kind)));
         let value = value.or_else(|| letter(part.number))?;
-        return Some((Counts::Parts(part.name.to_lowercase()), value));
+        return Some((kind, value));
     }
     let own = own?;
     if let Some(value) = digits(own) {
@@ -2211,7 +2243,7 @@ fn single(line: &Line, counted: &Map<Counts, (usize, usize)>) -> Option<(Counts,
         let last = counted.get(&Counts::Letters);
         last.is_some_and(|(last, ..)| value == last + 1)
     };
-    match roman(own).filter(|_| !letter.is_some_and(next)) {
+    match roman_in(own, counted.get(&Counts::Roman)).filter(|_| !letter.is_some_and(next)) {
         Some(value) => Some((Counts::Roman, value)),
         None => Some((Counts::Letters, letter?)),
     }
@@ -2223,25 +2255,55 @@ fn digits(number: &str) -> Option<usize> {
     digits.parse().ok().filter(|value| *value < 1000)
 }
 
-/// The value of a Roman number up to 49.
+/// A single C or D usually names a letter, except where the preceding
+/// number tells us that it continues a sequence of Roman numerals.
+fn roman_in(number: &str, last: Option<&(usize, usize)>) -> Option<usize> {
+    let value = roman(number)?;
+    (number.len() > 1 || value < 50 || last.is_some_and(|(n, _)| *n + 1 == value)).then_some(value)
+}
+
+/// The value of a canonical Roman numeral, from I to MMMCMXCIX.
 fn roman(number: &str) -> Option<usize> {
-    let (mut value, mut last) = (0_usize, 0);
-    for sign in number.bytes().rev() {
-        let own = match sign {
-            b'I' => 1,
-            b'V' => 5,
-            b'X' => 10,
-            _ => return None,
-        };
-        value = if own < last {
-            // `VVX` is none.
-            value.checked_sub(own)?
-        } else {
-            value + own
-        };
-        last = last.max(own);
+    if number.is_empty() || number.len() > 15 || !number.bytes().all(|b| b"IVXLCDM".contains(&b)) {
+        return None;
     }
-    Some(value).filter(|value| *value > 0)
+    let mut rest = number;
+    let mut value = 0;
+    for _ in 0..3 {
+        if let Some(next) = rest.strip_prefix('M') {
+            rest = next;
+            value += 1000;
+        }
+    }
+    for (one, five, ten, unit) in [
+        ('C', 'D', 'M', 100),
+        ('X', 'L', 'C', 10),
+        ('I', 'V', 'X', 1),
+    ] {
+        if let Some(after) = rest.strip_prefix(one) {
+            if let Some(next) = after.strip_prefix(ten) {
+                value += 9 * unit;
+                rest = next;
+                continue;
+            }
+            if let Some(next) = after.strip_prefix(five) {
+                value += 4 * unit;
+                rest = next;
+                continue;
+            }
+        }
+        if let Some(next) = rest.strip_prefix(five) {
+            value += 5 * unit;
+            rest = next;
+        }
+        for _ in 0..3 {
+            if let Some(next) = rest.strip_prefix(one) {
+                value += unit;
+                rest = next;
+            }
+        }
+    }
+    rest.is_empty().then_some(value)
 }
 
 /// The place of a capital letter in the alphabet.
@@ -2259,7 +2321,7 @@ fn typed(text: &str) -> Option<(&str, &str)> {
     if let [first, second, ..] = text.as_bytes()
         && first.is_ascii_alphabetic()
         && second.is_ascii_alphabetic()
-        && !b"IVXivx".contains(first)
+        && !b"IVXLCDMivx".contains(first)
     {
         return None;
     }
@@ -2267,8 +2329,8 @@ fn typed(text: &str) -> Option<(&str, &str)> {
     let open = start.strip_prefix('(').unwrap_or(start);
     let mut signs = open.chars();
     let (first, second) = (signs.next()?, signs.next());
-    let roman = matches!(first, 'I' | 'V' | 'X' | 'i' | 'v' | 'x');
-    let word = !roman && second.is_some_and(is_letter);
+    let begins_roman = "IVXLCDMivx".contains(first);
+    let word = !begins_roman && second.is_some_and(is_letter);
     if !first.is_ascii_digit() && (word || !is_letter(first)) {
         return None;
     }
@@ -2280,8 +2342,13 @@ fn typed(text: &str) -> Option<(&str, &str)> {
         end = open
             .find(|c: char| !c.is_alphabetic())
             .unwrap_or(open.len());
-        let roman = |signs: &[u8]| open[..end].bytes().all(|b| signs.contains(&b));
-        long = end > 1 && end <= 6 && (roman(b"IVX") || roman(b"ivx"));
+        let word = &open[..end];
+        // Capital words such as MIX and CIVIL are ambiguous without punctuation.
+        let punctuated = open[end..].starts_with(['.', ')']);
+        let upper = punctuated || word.bytes().all(|b| b"IVX".contains(&b));
+        long = end > 1
+            && (upper && roman(word).is_some()
+                || end <= 6 && word.bytes().all(|b| b"ivx".contains(&b)));
         if !long && open[..end].chars().count() != 1 {
             return None;
         }
@@ -2321,7 +2388,7 @@ fn depth(number: &str, words: &str) -> usize {
     let first = parts.next().unwrap_or_default();
     let rest: Vec<_> = parts.collect();
     if rest.is_empty() {
-        let roman = (1..=5).contains(&first.len()) && first.bytes().all(|b| b"IVX".contains(&b));
+        let roman = roman(first).is_some();
         let mut signs = first.chars();
         let letter = signs.next().is_some_and(char::is_uppercase) && signs.next().is_none();
         return usize::from(digits(first) || roman || letter);
@@ -2365,7 +2432,7 @@ fn name(words: &str) -> Option<&str> {
 }
 
 /// Whether words are the name of a person who signs: `Ann B. Doe`.
-fn person(words: &str) -> bool {
+pub(crate) fn person(words: &str) -> bool {
     let initial = |word: &str| {
         let mut signs = word.chars();
         signs.next().is_some_and(char::is_uppercase) && signs.as_str() == "."
@@ -2379,6 +2446,45 @@ fn person(words: &str) -> bool {
     (3..=4).contains(&words.split_whitespace().count())
         && words.split_whitespace().all(name)
         && words.split_whitespace().skip(1).any(initial)
+        && parts::part(words).is_none()
+}
+
+/// A signature can have an office before the name and no spaces in
+/// the initials. Two initials directly joined to the surname distinguish
+/// it from a numbered title such as an appendix or a legal reference.
+pub(crate) fn signature(text: &str) -> bool {
+    if !text.contains('.') {
+        return false;
+    }
+    let Some(last) = text.split_whitespace().next_back() else {
+        return false;
+    };
+    let mut parts = last.split('.');
+    let Some(surname) = parts.next_back() else {
+        return false;
+    };
+    let initial = |word: &str| word.starts_with(char::is_uppercase) && word.chars().count() == 1;
+    surname.starts_with(char::is_uppercase)
+        && surname.contains(char::is_lowercase)
+        && surname
+            .chars()
+            .all(|c| c.is_alphabetic() || "-'’".contains(c))
+        && (2..=4).contains(&parts.clone().count())
+        && parts.all(initial)
+        && !text.contains(char::is_numeric)
+}
+
+/// A short line below a name can give the person's position.
+pub(crate) fn role(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    words
+        .next()
+        .is_some_and(|word| word.starts_with(char::is_uppercase))
+        && (1..=4).contains(&words.clone().count())
+        && words.any(|word| word.starts_with(char::is_lowercase))
+        && text
+            .chars()
+            .all(|c| c.is_alphabetic() || c.is_whitespace() || c == '-')
 }
 
 /// Whether words can be the name below a signature, with titles: `Ann Doe, B.Sc.`
@@ -2489,15 +2595,35 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !((digits > 4 || year) && dated(words))
 }
 
+/// A short page number alone, without a title or automatic numbering.
+/// Keep four-digit lines, since a year often names a section.
+pub(crate) fn page_number(text: &str) -> bool {
+    let number = text.trim();
+    (1..=3).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Whether a line ends with the number of a page behind a gap, as the entries of a table of contents.
-fn paged(text: &str) -> bool {
+pub(crate) fn paged(text: &str) -> bool {
     let words = text.trim_end_matches(|c: char| c.is_ascii_digit() || "ivxlc".contains(c));
     let page = &text[words.len()..];
     let words = words.trim_end_matches(' ');
+    let middle = || {
+        words
+            .chars()
+            .rev()
+            .filter(|c| *c != ' ')
+            .take_while(|c| matches!(c, '∙' | '·' | '•' | '․'))
+            .take(3)
+            .count()
+            == 3
+    };
     let digits = page.bytes().filter(u8::is_ascii_digit).count();
     (1..=5).contains(&page.len())
         && (digits == 0 || digits == page.len())
-        && (words.ends_with(['\t', '…']) || words.ends_with("...") || words.ends_with(". ."))
+        && (words.ends_with(['\t', '…'])
+            || words.ends_with("...")
+            || words.ends_with(". .")
+            || middle())
 }
 
 /// Whether nothing but an amount stands behind a colon.
@@ -2753,6 +2879,10 @@ mod tests {
             ("4.0 Scope", 0, Counts::Digits, 4),
             ("IV. Scope", 0, Counts::Roman, 4),
             ("XXIX. Scope", 0, Counts::Roman, 29),
+            ("XLIX. Scope", 0, Counts::Roman, 49),
+            ("LIV. Scope", 0, Counts::Roman, 54),
+            ("XCIX. Scope", 0, Counts::Roman, 99),
+            ("MCMLXXXVIII. Scope", 0, Counts::Roman, 1988),
             ("B. Scope", 0, Counts::Letters, 2),
             // The ninth letter, or the first of the Romans
             ("I. Scope", 8, Counts::Letters, 9),

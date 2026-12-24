@@ -39,7 +39,7 @@ use crate::optional_content::{
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
-use crate::replacement::Glyphs;
+use crate::replacement::{Choice, Codes, Glyphs};
 use fine::Strip;
 use light::{Blend, Mark, Shade};
 use masks::{Mask, Soft};
@@ -123,6 +123,9 @@ const SHARP_PAGE: usize = 2_200_000;
 const GLYPH: usize = 40;
 /// Steps to look at the outline of a glyph, at most.
 const LOOK: usize = 1 << 14;
+/// A character chart can use up the whole page budget on new glyphs alone.
+/// Keep one eighth for checking clips, colours and what paints over the text.
+const OUTLINES: usize = PATIENCE * 7 / 8 / LOOK;
 /// The operators that paint something (8.2, table 50).
 const PAINTS: [&[u8]; 16] = [
     b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh", b"Do", b"ID", b"Tj", b"TJ",
@@ -162,6 +165,8 @@ pub struct ShownPage {
     /// The drawing is too large to tell which text shows. Text that may be
     /// hidden is left out.
     pub unclear: bool,
+    /// Some letters were read without checking their outlines.
+    pub unchecked_glyphs: bool,
     /// A string, an array or a dictionary has no end, which takes text with it.
     pub torn: bool,
 }
@@ -1723,6 +1728,8 @@ struct Walk<'d> {
     sharp: Cell<usize>,
     /// Comparisons that are left, and the place of what is painted after them.
     patience: Cell<usize>,
+    /// Checks left for new glyphs, or None once a check was skipped.
+    outlines: Cell<Option<usize>>,
     unclear: Area,
 }
 
@@ -1790,6 +1797,7 @@ impl<'d> Walk<'d> {
             strokes: None,
             sharp: Cell::new((SHARP / doc.page_count().unwrap_or(1).max(1)).max(SHARP_PAGE)),
             patience: Cell::new(PATIENCE),
+            outlines: Cell::new(Some(OUTLINES)),
             unclear: Area::NONE,
         }
     }
@@ -2669,14 +2677,22 @@ impl<'d> Walk<'d> {
         }
     }
 
-    /// What a reader sees of the text of a glyph. One that takes too long to look
-    /// at shows nothing.
+    /// What a reader sees of the text of a glyph. After the outline limit,
+    /// keep checking the page geometry and any glyphs we already know. The
+    /// fallback is local to this page and must not enter the font's cache.
     fn drawn_by(&self, kind: &Type, font: &FontInfo, code: u16, width: usize) -> Shows {
-        match font.known_ink.get(code, width) {
-            Some(known) => known,
-            None if !self.may(LOOK) => Shows::Nothing,
-            None => font.shows(code, width, || kind.paints(self.doc, code)),
+        if let Some(known) = font.known_ink.get(code, width) {
+            return known;
         }
+        let left = self.outlines.get().and_then(|n| n.checked_sub(1));
+        self.outlines.set(left);
+        if left.is_none() {
+            return Shows::Text;
+        }
+        if !self.may(LOOK) {
+            return Shows::Nothing;
+        }
+        font.shows(code, width, || kind.paints(self.doc, code))
     }
 
     /// Whether one of these glyphs shows less than its text.
@@ -3413,30 +3429,30 @@ impl<'d> Walk<'d> {
         }
     }
 
-    /// Whether the replacement text of a marked sequence says more than its glyphs
-    /// show. One without glyphs is not read.
-    fn says_more(
+    /// Judge the replacement against the glyphs of this marked sequence.
+    fn replacement(
         &self,
         mark: &Replaced,
         missing: &[Option<Vec<bool>>],
         borne: &mut ((usize, usize), usize),
-    ) -> bool {
+        codes: &mut Codes,
+    ) -> Choice {
         if mark.shows.is_empty() {
-            return false;
+            return Choice::Keep;
         }
         // Many marks can have one text, and stand within each other.
         if !self.may(mark.text.len()) {
-            return true;
+            return Choice::Omit;
         }
         let said = letters(&mark.text);
         if said == 0 {
-            return false;
+            return Choice::Keep;
         }
         if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing, borne) {
-            return false;
+            return Choice::Keep;
         }
         let glyphs = self.glyphs(&self.runs[mark.runs.clone()]);
-        glyphs.is_none_or(|glyphs| glyphs.say_less_than(&mark.text))
+        glyphs.map_or(Choice::Omit, |glyphs| codes.judge(&glyphs, &mark.text))
     }
 
     /// What some runs show, if that can be told.
@@ -3538,11 +3554,23 @@ impl<'d> Walk<'d> {
         let (told, written) = self.written(&mut missing).unzip();
         // A replacement text would still say what its glyphs did.
         let mut borne = ((0, 0), 0);
-        let marks = self.replaced.iter().filter_map(|mark| {
+        let mut codes = Codes::default();
+        let mut marks = Vec::new();
+        for mark in &self.replaced {
             let gone = missing[mark.runs.clone()].iter().any(Option::is_some);
-            (gone || self.says_more(mark, &missing, &mut borne)).then_some((mark, gone))
-        });
-        let marks: Vec<_> = marks.collect();
+            let choice = if gone {
+                Choice::Omit
+            } else {
+                self.replacement(mark, &missing, &mut borne, &mut codes)
+            };
+            if !matches!(choice, Choice::Keep) {
+                marks.push((mark, gone, choice));
+            }
+        }
+        let marks: Vec<_> = marks
+            .into_iter()
+            .filter_map(|(mark, gone, choice)| codes.omit(choice).then_some((mark, gone)))
+            .collect();
         let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);
         let apart = self.notes.iter().filter(|note| note.apart && !gone(note));
         let apart = apart.count();
@@ -3550,7 +3578,8 @@ impl<'d> Walk<'d> {
         let whole = whole && missing.iter().flatten().count() == 0;
         let hides = !(marks.is_empty() && apart == 0 && whole);
         let untold = self.untold.get();
-        if !hides && told.is_none() && !untold {
+        let unchecked_glyphs = self.outlines.get().is_none();
+        if !hides && told.is_none() && !untold && !unchecked_glyphs {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
@@ -3642,6 +3671,7 @@ impl<'d> Walk<'d> {
                         untold,
                         hides,
                         withheld,
+                        unchecked_glyphs,
                         unclear: !self.may(0)
                             || !self.ends.is_empty()
                             || traced.is_some_and(|traced| traced.unclear),

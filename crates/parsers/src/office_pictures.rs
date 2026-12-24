@@ -195,7 +195,16 @@ fn placed(text: &str) -> bool {
     });
     // The picture of a mail: `cid:image001.png@01D2083B.876BD750`.
     let mail = text.starts_with("cid:") && text.contains('@') && !text.contains(' ');
+    // Search results often give every image the same label followed by
+    // a short query. Keep sentences that explain what the picture shows.
+    let query = text.strip_prefix("image result for ").is_some_and(|words| {
+        (1..=8).contains(&words.split_whitespace().count())
+            && words
+                .chars()
+                .all(|c| c.is_alphanumeric() || " -'’".contains(c))
+    });
     counted
+        || query
         || mail
         || STANDING.contains(&text.as_str())
         || PLACED.iter().any(|start| text.starts_with(start))
@@ -386,7 +395,7 @@ mod tests {
             "CID: dissociation of ions @ 30 eV",
             "Figure 2",
             "Picture 16 shows the seals",
-            "Image result for pump",
+            "Image result for pump, with the gasket circled.",
         ] {
             assert!(written(text), "{text}");
         }

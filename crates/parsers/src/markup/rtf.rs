@@ -495,7 +495,7 @@ struct Reader<'a> {
     /// Active shape property scopes (for WordArt/Watermark `gtextUNICODE` & `fHidden`).
     shape_props: Vec<ShapeProps>,
     reading: bool,
-    /// Without OCR, collect embedded EMF/WMF metafiles to extract vector text.
+    /// Track metafile crops for native text, including a fallback after a failed render.
     metafiles: bool,
     /// The document holds a picture.
     pictures: bool,
@@ -580,9 +580,8 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         property: (String::new(), String::new()),
         shape_props: vec![],
         reading: session.media(),
-        metafiles: !session.ocr()
-            && (memchr::memmem::find(bytes, b"emfblip").is_some()
-                || memchr::memmem::find(bytes, b"wmetafile").is_some()),
+        metafiles: memchr::memmem::find(bytes, b"emfblip").is_some()
+            || memchr::memmem::find(bytes, b"wmetafile").is_some(),
         pictures: false,
     };
     if !reader.read()? {

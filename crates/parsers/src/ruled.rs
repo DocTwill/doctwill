@@ -16,6 +16,7 @@ use std::{
     ops::{Deref, Range},
 };
 
+mod adjacent;
 mod framed;
 mod stacked;
 pub(crate) mod subrows;
@@ -40,18 +41,36 @@ type Text<'a> = (Point, &'a TextSpan);
 struct Texts<'a> {
     runs: &'a [TextSpan],
     placed: OnceCell<Vec<Text<'a>>>,
+    heights: OnceCell<Vec<usize>>,
 }
 
 impl<'a> Texts<'a> {
     fn of(runs: &'a [TextSpan]) -> Self {
         let placed = OnceCell::new();
-        Self { runs, placed }
+        Self {
+            runs,
+            placed,
+            heights: OnceCell::new(),
+        }
     }
 
     // Blank runs stay: painted between two words, they part them.
     fn all(&self) -> &[Text<'a>] {
         let place = |s: &'a TextSpan| (paint::centre(s), s);
         (self.placed).get_or_init(|| self.runs.iter().map(place).collect())
+    }
+    /// Select a band without rescanning all page text for each small grid.
+    fn band(&self, low: f32, high: f32) -> impl Iterator<Item = &Text<'a>> {
+        let all = self.all();
+        let y = |&i: &usize| all[i].0.y;
+        let order = self.heights.get_or_init(|| {
+            let mut indices: Vec<_> = (0..all.len()).filter(|i| y(i).is_finite()).collect();
+            indices.sort_unstable_by(|a, b| y(a).total_cmp(&y(b)));
+            indices
+        });
+        let first = order.partition_point(|i| y(i) < low);
+        let end = order.partition_point(|i| y(i) <= high);
+        order[first..end.max(first)].iter().map(move |&i| &all[i])
     }
 }
 
@@ -1025,6 +1044,9 @@ fn build(
         // The rows that the paint shows can have more columns than the drawn ones.
         let columns = region.fields.first().map_or(nc, Vec::len);
         region.turn(columns);
+    } else {
+        adjacent::head(&mut region, texts, &v, ys[0] - ys[1], limit);
+        adjacent::foot(&mut region, texts, &ys, page, limit);
     }
     Some(region)
 }

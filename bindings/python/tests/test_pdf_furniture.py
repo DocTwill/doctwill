@@ -55,6 +55,93 @@ def test_running_heads_and_page_numbers_leave_the_text(tmp_path):
     assert first - last in (0, 1)
 
 
+@pytest.mark.parametrize("bold", [True, False])
+@pytest.mark.parametrize("label", ["Depot", "Outpost"])
+def test_a_numbered_title_opens_an_independent_text_on_each_page(tmp_path, bold, label):
+    path = tmp_path / "sites.pdf"
+    page = canvas(path)
+    titles = [f"{label} {n}" for n in range(1, 7)]
+    for n, title in enumerate(titles, 1):
+        page.setFont("Helvetica-Bold" if bold else "Helvetica", 10)
+        page.drawString(72, 745, title)
+        text(page, n, top=720, count=30)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == []
+    for n, title in enumerate(titles, 1):
+        assert doc.content.count(title) == 1
+        assert doc.content.index(title) < doc.content.index(f"Item {n}.0")
+        if n > 1:
+            assert doc.content.index(f"Item {n - 1}.29") < doc.content.index(title)
+
+
+@pytest.mark.parametrize("kind", ["small", "folio", "continuing", "separate"])
+def test_running_counters_still_leave_the_text(tmp_path, kind):
+    path = tmp_path / "running.pdf"
+    page = canvas(path)
+    label = "Page" if kind == "folio" else "Review"
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 8 if kind == "small" else 10)
+        if kind == "separate":
+            page.drawString(72, 745, label)
+            page.drawString(510, 745, str(n))
+        else:
+            page.drawString(72, 745, f"{label} {n}")
+        text(page, n, top=720, count=30)
+        if kind == "continuing":
+            page.drawString(72, 360, f"The last report of meeting {n} continued at")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count(label) <= 1
+    assert all(any(p == n and where == "header" for p, where, _ in furniture(doc)) for n in range(2, 7))
+
+
+@pytest.mark.parametrize("counter", [False, True])
+@pytest.mark.parametrize("gap", [14, 26, 44])
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_a_common_opening_paragraph_belongs_to_each_letter(tmp_path, counter, gap, wrapped):
+    path = tmp_path / "letters.pdf"
+    page = canvas(path)
+    shared = [
+        "Thank you for bringing the vehicle in for service. We have inspected the tires",
+        "and can confirm they remain in good condition. We suggest the next inspection",
+        "take place in twelve months. Please keep this certificate for your records.",
+    ]
+    if not wrapped:
+        shared = [
+            "Thank you for bringing the vehicle in for service.",
+            "Please keep the date of your next inspection for your records.",
+        ]
+    for n in range(1, 7):
+        page.setFont("Helvetica", 11)
+        y = 750
+        if counter:
+            page.drawString(72, y, f"Notice No. {n}")
+            y -= 23
+        for i, line in enumerate(shared):
+            page.drawString(72, y - 14 * i, line)
+        y -= 14 * (len(shared) - 1) + gap
+        page.drawString(72, y, f"Vehicle {201 + n} had a recorded distance of {15123 + n * 40} kilometres.")
+        page.drawString(72, y - 14, f"Next appointment at the branch on {n + 10} June.")
+        page.drawString(72, y - 40, f"Sincerely, branch {n % 3 + 1}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    raw = doc.content.encode()
+    for n in range(1, 7):
+        blocks = [b for b in doc.blocks if b["source"]["page"] == n]
+        words = " ".join(raw[b["start"] : b["end"]].decode() for b in blocks)
+        # A much more distant introductory notice stays a running header.
+        expected = int(gap != 44 or n == 1)
+        assert words.count("bringing the vehicle") == words.count("next inspection") == expected
+        if expected:
+            assert words.index("for your records.") < words.index(f"Vehicle {201 + n}")
+    aside = any("service" in line or "records." in line for _, _, line in furniture(doc))
+    assert aside == (gap == 44)
+
+
 def test_a_document_of_running_lines_alone_keeps_them(tmp_path):
     # Pages that hold nothing but their page number, as a print of an empty
     # form or web page does: the lines interrupt no body.

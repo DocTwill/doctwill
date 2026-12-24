@@ -81,13 +81,21 @@ fn number(text: &str) -> Option<Number<'_>> {
     let dashed = behind.and_then(|text| text.strip_prefix(['-', '–', '—']));
     // Chinese, Japanese and Korean titles need no space behind the full stop. Without one, "12月"
     // is a month and "3年" are three years.
-    let joined = behind.is_some() && after.starts_with(|c: char| c >= '\u{2e80}');
+    // The same omission occurs in "1.Rules" and "A.1.Scope". Require a word after
+    // the stop, as for clauses. "I.Smith" can be a name and "1.E-02" a value.
+    let joined = behind.is_some()
+        && (after.starts_with(|c: char| c >= '\u{2e80}')
+            || (first.is_ascii_digit() || parts > 1) && joined_word(after));
     let apart = after.is_empty() || after.starts_with(char::is_whitespace);
     (apart || joined || dashed.is_some()).then(|| Number {
         parts,
         closed: behind.is_some(),
         title: dashed.unwrap_or(after).trim_start(),
     })
+}
+
+fn joined_word(text: &str) -> bool {
+    text.starts_with(char::is_uppercase) && text.chars().nth(1).is_some_and(char::is_alphabetic)
 }
 
 /// The parts of the number before a clause: 2, 2 and 1 for "2.2.1". A letter in it, as in "2.b.1" and
@@ -106,8 +114,7 @@ pub fn clause(text: &str) -> Option<Vec<u16>> {
         .take_while(|c| c.is_ascii_digit() || *c == b'.')
         .count();
     let (number, title) = text.split_at(digits);
-    let word = title.chars().nth(1).is_some_and(char::is_alphabetic);
-    let joined = number.ends_with('.') && title.starts_with(char::is_uppercase) && word;
+    let joined = number.ends_with('.') && joined_word(title);
     let text = if joined { number } else { text };
     let text = text.strip_suffix(['.', ')', ':']).unwrap_or(text);
     if text.len() > 16 || text.starts_with("0.") {
@@ -283,12 +290,56 @@ pub(super) fn is_number(text: &str) -> bool {
     number(text.trim()).is_some_and(|number| number.title.is_empty())
 }
 
+/// A change of font can cut a number just before or after a stop. The pieces
+/// touch, unlike a list marker and a value or the fields of a table.
+fn split_number(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, String)> {
+    let mut last = &spans[at].span;
+    let prefix = last.text.trim_start();
+    if prefix.len() > 16 || !prefix.starts_with(|c: char| c.is_ascii_digit()) || !is_number(prefix)
+    {
+        return None;
+    }
+    let mut text = Cow::Borrowed(prefix);
+    let em = last.font_size.max(1.);
+    for (i, span) in spans.iter().enumerate().skip(at + 1).take(5) {
+        let next = &span.span;
+        let gap = next.bbox.x - last.bbox.x - last.bbox.width;
+        if next.text.len() > 256
+            || baseline_distance(last, next) >= 0.2 * em
+            || (next.font_size - em).abs() >= 0.1 * em
+        {
+            break;
+        }
+        let joins = text.ends_with('.') && next.text.starts_with(|c: char| c.is_ascii_digit())
+            || next.text.starts_with('.') && text.ends_with(|c: char| c.is_ascii_digit());
+        if joins && gap.abs() < 0.15 * em {
+            text.to_mut().push_str(&next.text);
+        } else if i > at + 1 && gap.abs() < 2. * em {
+            text.to_mut().push(' ');
+            text.to_mut().push_str(&next.text);
+        } else {
+            break;
+        }
+        if depth(&text).is_some_and(|parts| parts > 1) {
+            return Some((i, text.into_owned()));
+        }
+        if !is_number(&text) {
+            break;
+        }
+        last = next;
+    }
+    None
+}
+
 /// Where the title stands beside a run that holds only its number, in type of the same size, and
 /// the words of both.
 pub(super) fn beside(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, String)> {
     let number = &spans[at].span;
     if !is_number(&number.text) {
         return None;
+    }
+    if let Some(title) = split_number(spans, at) {
+        return Some(title);
     }
     let mut after = (at + 1..spans.len()).take(4);
     let next = after.find(|&next| !spans[next].span.text.trim().is_empty())?;
@@ -463,7 +514,9 @@ impl Items {
                     x: span.bbox.x,
                     plain: span.font_size < 1.05 * body,
                 };
-                out.line(at, look, &span.text);
+                let joined = split_number(spans, at);
+                let text = joined.as_ref().map_or(&span.text, |(_, text)| text);
+                out.line(at, look, text);
                 first = at;
             } else if last.is_some_and(|last| {
                 span.bbox.x - last.bbox.x - last.bbox.width < 4. * span.font_size.max(1.)
@@ -727,6 +780,31 @@ pub(super) fn own_lines(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         {
             continue;
         }
+        if let [chapter, section] = title {
+            // The two short lines have room to continue, but the second starts in
+            // smaller type and each can stand alone as a title.
+            let aligned = (chapter.left - section.left).abs() < 0.5 * section.em;
+            if aligned
+                && chapter.em - section.em >= 0.4
+                && section.em >= 1.1 * text.em
+                && !text.bold
+                && ended(chapter, &lines[at..], spans)
+                && ended(section, &lines[at..], spans)
+            {
+                let first = words_of(chapter, spans);
+                let next = words_of(section, spans);
+                let title = |text: &str| {
+                    let text = text.trim();
+                    text.starts_with(char::is_uppercase)
+                        && !text.ends_with(STOPS)
+                        && !text.ends_with(PAUSES)
+                };
+                let wraps = super::paragraphs::unfinished(first.trim_end(), false);
+                if title(&first) && title(&next) && !wraps {
+                    out.insert(section.from);
+                }
+            }
+        }
         if ended(&title[title.len() - 1], &lines[at..], spans)
             && !caption(&words_of(&title[0], spans))
         {
@@ -884,6 +962,14 @@ mod tests {
         assert_eq!(counts, [Some(4), Some(4), Some(19), Some(8), None]);
         assert_eq!(["2. Method", "2.1 Method"].map(depth), [Some(1), Some(2)]);
         assert_eq!(["15 Litres", "2.1 days"].map(depth), [None; 2]);
+        assert_eq!(
+            ["1.Setup", "2.1.Équipe", "E.2.1.Scope"].map(depth),
+            [Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(
+            ["1.E-02", "2.1.units", "1.Closed.", "I.Smith", "12.May 2020"].map(depth),
+            [None; 5]
+        );
     }
 
     #[test]

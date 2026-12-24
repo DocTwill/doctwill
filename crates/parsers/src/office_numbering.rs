@@ -229,7 +229,7 @@ impl Definitions {
 
 /// Hand each child of the element whose start tag was just read to `child`,
 /// which reads on to the end of that child, up to the end of the element.
-fn children<'a>(
+pub(super) fn children<'a>(
     xml: &mut Tags<'a>,
     mut child: impl FnMut(&mut Tags<'a>, &BytesStart<'a>, bool) -> Option<()>,
 ) -> Option<()> {
@@ -245,7 +245,7 @@ fn children<'a>(
 }
 
 /// Read past an element whose tag was just read.
-fn skip(xml: &mut Tags<'_>, tag: &BytesStart<'_>, empty: bool) -> Option<()> {
+pub(super) fn skip(xml: &mut Tags<'_>, tag: &BytesStart<'_>, empty: bool) -> Option<()> {
     if !empty {
         xml.read_to_end(tag.name()).ok()?;
     }

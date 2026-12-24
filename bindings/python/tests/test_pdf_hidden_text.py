@@ -1641,6 +1641,27 @@ def test_a_drawing_with_a_state_and_a_colour_for_each_line_is_quick(tmp_path):
     assert spent(16_000) < 10 * spent(4_000) + 0.01
 
 
+@pytest.mark.parametrize("cover", [False, True])
+def test_many_distinct_glyphs_leave_the_rest_of_the_page_readable(tmp_path, cover):
+    """A large character chart must leave room to check the text and shapes below it."""
+    rows = "".join(
+        f"BT /F2 9 Tf 20 {2300 - row * 11} Td <{''.join(f'{n:04X}' for n in range(start, start + 128))}> Tj ET\n"
+        for row, start in enumerate(range(0x3400, 0x9800, 128))
+    )
+    font = WIDE_FONT.copy()
+    font[9] = font[9].replace(b"<0020> <007E> <0020>", b"<3400> <9FFF> <3400>")
+    end = _t(20, 60, "VisibleFooter")
+    if cover:
+        end += _t(20, 40, "CoveredFooter") + "1 g 10 30 250 25 re f\n" + _t(20, 15, "WhiteFooter")
+    path = _page(tmp_path / "chart.pdf", rows + end, more=font, media="0 0 800 2350", fonts="/F2 6 0 R")
+    doc = doctwill.load(path)
+    assert "VisibleFooter" in doc.content
+    assert "CoveredFooter" not in doc.content and "WhiteFooter" not in doc.content
+    assert doc.metadata.get("hidden_content", {}).get("text", 0) == (2 if cover else 0)
+    assert doc.metadata["incomplete"]
+    assert sum("glyph outlines" in w for w in doc.warnings) == 1
+
+
 def test_a_drawing_too_large_to_follow_gives_only_text_that_shows(tmp_path):
     """Triangles over half of the words, again and again, and one over the rest at the end."""
     words = "".join(_t(10 + i % 58 * 10, 10 + i // 58 * 5, "LEAK", 4) for i in range(8700))

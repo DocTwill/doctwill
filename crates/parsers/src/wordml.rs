@@ -47,7 +47,7 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
 
     // Emit body content.
     for body in sections {
-        reader.walk_blocks(out, body, 0)?;
+        reader.walk_blocks(out, body, 0, 0)?;
     }
 
     // Word prints endnotes at the end.
@@ -262,7 +262,7 @@ impl WordMl {
             return Ok(());
         }
         self.fields.clear();
-        self.walk_blocks(out, margin, 0)?;
+        self.walk_blocks(out, margin, 0, 0)?;
         self.fields.clear();
         Ok(())
     }
@@ -371,16 +371,29 @@ impl WordMl {
         out: &mut Builder,
         container: Node<'_, '_>,
         depth: usize,
+        table_depth: usize,
     ) -> Result<()> {
         if depth > MAX_XML_DEPTH {
             return Ok(());
         }
         for node in container.children().filter(Node::is_element) {
             match word(node) {
-                "p" => self.emit_paragraph(out, node, depth + 1, 0)?,
-                "tbl" => self.emit_table(out, node, None, 0)?,
+                "p" => self.emit_paragraph(out, node, depth + 1, table_depth)?,
+                "tbl" => {
+                    if let Some(cell) = frame(node) {
+                        if table_depth > MAX_TABLE_DEPTH {
+                            return Err(Error::Limit("table nesting", MAX_TABLE_DEPTH));
+                        }
+                        if out.limits.max_cells == 0 {
+                            return Err(Error::Limit("max_cells", 0));
+                        }
+                        self.walk_blocks(out, cell, depth + 1, table_depth + 1)?;
+                    } else {
+                        self.emit_table(out, node, None, table_depth)?;
+                    }
+                }
                 "annotation" if is_comment(node) => self.record_comment(node),
-                _ if wraps(node) => self.walk_blocks(out, node, depth + 1)?,
+                _ if wraps(node) => self.walk_blocks(out, node, depth + 1, table_depth)?,
                 _ => {}
             }
             self.write_aside(out)?;
@@ -477,7 +490,7 @@ impl WordMl {
         )?;
         self.write_aside(out)?;
         for txbx in textboxes {
-            self.walk_blocks(out, txbx, depth + 1)?;
+            self.walk_blocks(out, txbx, depth + 1, table_depth)?;
         }
         Ok(())
     }
@@ -838,7 +851,8 @@ impl WordMl {
             element: element_id,
         };
         let text = marks::own(list_prefix.unwrap_or_default()) + trimmed;
-        if let Some(level) = heading {
+        let page = list_prefix.is_none() && crate::looks::page_number(&text);
+        if let Some(level) = heading.filter(|_| !page) {
             let hashes = "#".repeat(usize::from(level.clamp(1, 6))) + " ";
             out.prose(&(marks::own(&hashes) + &text), Kind::Heading, source, None)?;
         } else {
@@ -1118,6 +1132,34 @@ fn wraps(node: Node<'_, '_>) -> bool {
             local(node),
             "ins" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "txbxContent"
         )
+}
+
+/// Word 2003 XML also uses a one-cell table as a frame. Keep the
+/// paragraphs and tables inside it in order. A merge, an explicit header
+/// or a cell with no ordinary paragraphs does not establish a frame.
+fn frame<'a>(table: Node<'a, 'a>) -> Option<Node<'a, 'a>> {
+    let mut rows = Vec::new();
+    parts(table, "tr", &mut rows, 0);
+    let [row] = rows.as_slice() else { return None };
+    if child(*row, "trPr")
+        .and_then(|props| child(props, "tblHeader"))
+        .is_some()
+    {
+        return None;
+    }
+    let mut cells = Vec::new();
+    parts(*row, "tc", &mut cells, 0);
+    let [cell] = cells.as_slice() else {
+        return None;
+    };
+    if child(*cell, "tcPr").is_some_and(|props| {
+        ["vMerge", "hMerge", "gridSpan"]
+            .iter()
+            .any(|name| child(props, name).is_some())
+    }) {
+        return None;
+    }
+    cell.children().any(|n| word(n) == "p").then_some(*cell)
 }
 
 /// The rows of a table or the cells of a row.

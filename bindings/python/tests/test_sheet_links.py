@@ -587,3 +587,187 @@ def test_a_column_group_cites_only_rows_it_shows_even_when_labels_repeat(tmp_pat
             assert all(link["row"] != 2 for link in found)
             assert all(c["row"] != 2 for c in p["data"].get("cells", []))
     assert checked
+
+
+@pytest.mark.parametrize("size", [12, 4096])
+def test_sparse_cell_destinations_fit_after_values_and_outside_embedding_text(tmp_path, size):
+    from doctwill._native import count_tokens
+
+    def write(sheet, _):
+        sheet.write_url("A2", SITE + "bolts", string="Order")
+        sheet.write_url("A3", SITE + "nuts", string="Order")
+
+    path = book(tmp_path / "addresses.xlsx", write)
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    chunks = doctwill.convert(path, to="chunks", size=size)
+    assert len(item.metadata["links"]) == 2
+    seen = set()
+    for chunk, (index, packet) in zip(chunks, item.records(), strict=True):
+        assert SITE not in str((index, packet.units, packet.layers, chunk["embed"]))
+        assert chunk["text"] == packet["text"]
+        shown = packet.model_text
+        assert count_tokens(shown) <= size and shown.startswith(packet["text"])
+        assert shown == chunk.get("model_text", chunk["text"])
+        for link in packet.get("links", ()):
+            seen.add(link["address"])
+            assert (link["address"] in shown) == (size == 4096)
+            if size == 4096:
+                assert link["cell"] in shown
+    assert seen == {SITE + "bolts", SITE + "nuts"}
+
+
+def test_links_shared_by_cells_are_grouped_without_hidden_or_internal_cells(tmp_path):
+    def write(sheet, _):
+        sheet.write_url("A2", SITE + "manual", string="Part A")
+        sheet.write_url("A3", SITE + "manual", string="Part B")
+        sheet.write_url("A4", "internal:Parts!A1", string="Local")
+        sheet.write_url("A5", SITE + "hidden", string="Private")
+        sheet.set_row(4, None, None, {"hidden": True})
+
+    path = book(tmp_path / "shared.xlsx", write)
+    (doc,) = doctwill.ingest(path)
+    shown = "\n".join(packet.model_text for packet in doc.chunks)
+    assert shown.count(SITE + "manual") == 1
+    assert "'Parts'!A2, A3" in shown and "A4  " not in shown
+    assert "Private" not in shown and "hidden" not in shown
+
+
+@pytest.mark.parametrize("make, suffix", [(old_book, ".xls"), (open_book, ".ods")])
+def test_legacy_model_text_uses_visible_references(tmp_path, make, suffix):
+    path = make(tmp_path / ("catalog" + suffix))
+    (doc,) = doctwill.ingest(path)
+    chunks = doctwill.convert(path, to="chunks")
+    for packet, chunk in zip(doc.chunks, chunks, strict=True):
+        assert chunk.get("model_text", chunk["text"]) == packet.model_text
+        if packet.get("links"):
+            assert SITE + "bolt" in packet.model_text and "A2" in packet.model_text
+            assert SITE not in str((packet.units, packet["text"]))
+    assert any(packet.get("links") for packet in doc.chunks)
+
+
+def test_model_text_ignores_unsafe_or_overlong_addresses():
+    from doctwill.layers import ChunkPacket
+
+    skip = [
+        "file:///private/prices.xlsx",
+        "javascript:alert(1)",
+        "https://user:password@example.org/",
+        SITE + "?access_token=hidden",
+        SITE + "#sig%6eature=secret",
+        SITE + "a\nheader",
+        SITE + "a\u202eb",
+        SITE + "z" * 2050,
+        "internal:Parts!A1",
+    ]
+    links = [{"address": target, "cell": "A2", "text": "Part", "sheet": "Depot"} for target in skip]
+    packet = ChunkPacket({"text": "Part", "links": links})
+    assert packet.model_text == packet["text"] and packet["links"] == links
+
+
+def test_even_a_packet_without_room_for_indices_keeps_an_exact_mapping():
+    from doctwill._native import count_tokens
+    from doctwill._sheet_links import attach
+
+    packet = {
+        "id": "p1",
+        "text": "Part A",
+        "data": {"sheet": "Depot", "cells": [{"cell": "A2"}]},
+    }
+    links = [
+        {"address": SITE + code, "cell": cell, "text": "Part A", "sheet": "Depot"}
+        for cell, code in (("A1", "other"), ("A2", "here"))
+    ]
+    before = json.dumps(packet, separators=(",", ":"))
+    assert attach([packet], links, count_tokens(before)) == {"p1": [1]}
+    assert json.dumps(packet, separators=(",", ":")) == before
+
+
+def test_projecting_cell_destinations_preserves_the_unlinked_search_view(tmp_path):
+    def write(sheet, _):
+        sheet.write_url("A2", SITE + "details", string="Bolt")
+
+    with_link = book(tmp_path / "attached.xlsx", write)
+    plain = book(tmp_path / "original.xlsx", lambda *_: None)
+    (document,) = doctwill.ingest(with_link)
+    (control,) = doctwill.ingest(plain)
+    assert len(document.chunks) == len(control.chunks)
+    for (index, packet), (original, other) in zip(document.records(), control.records(), strict=True):
+        assert (index, packet["text"], packet.units, packet.layers) == (
+            original,
+            other["text"],
+            other.units,
+            other.layers,
+        )
+    for layers in (None, ["content"], ["scope", "detail"]):
+        chunks = doctwill.convert(with_link, to="chunks", layers=layers)
+        expected = doctwill.convert(plain, to="chunks", layers=layers)
+        assert [c["embed"] for c in chunks] == [c["embed"] for c in expected]
+        assert any("model_text" in chunk for chunk in chunks)
+        assert all("model_text" not in chunk for chunk in expected)
+
+
+@pytest.mark.parametrize("suffix", [".xlsx", ".xls", ".ods"])
+def test_a_full_packet_can_resolve_its_destinations_by_id(tmp_path, monkeypatch, suffix):
+    import doctwill._sheet_links as linking
+
+    class NoSpace:
+        def fits_json(self, packet, budget):
+            return False
+
+    monkeypatch.setattr(linking, "_TokenCounter", NoSpace)
+    path = tmp_path / ("manual" + suffix)
+    if suffix == ".xlsx":
+        book(path, lambda sheet, _: sheet.write_url("A2", SITE + "bolt", string="Bolt"))
+    else:
+        (open_book if suffix == ".ods" else old_book)(path)
+    (doc,) = doctwill.ingest(path)
+    chunks = doctwill.convert(path, to="chunks")
+    links = doc.metadata["links"]
+    assert chunks.links == links
+    mapped = doc.metadata["packet_link_refs"]
+    assert chunks.metadata["packet_link_refs"] == mapped
+    assert {i for entries in mapped.values() for i in entries} == {0}
+    for packet in doc.chunks:
+        assert "links" not in packet and "link_refs" not in packet
+        assert packet.model_text == packet["text"]
+        if packet["id"] in mapped:
+            assert links[0]["text"] in packet["text"]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "?pw=value",
+        "#key=value",
+        "?secret=value",
+        "?a=1&access-token=value",
+        "?X-Amz-Credential=value",
+        "?X-Goog-Signature=value",
+        "?%70%77=value",
+        "?k%2565y=value",
+        "?client%5FSeCrEt=value",
+        "?next=home%3F%70w%3Dvalue",
+        "?name=first%26access_token%3Dvalue",
+        "?api%25252Dkey=value",
+        "?name=first%0Aheader",
+    ],
+)
+def test_sensitive_parameters_stay_in_structured_fields_only(tail):
+    from doctwill.layers import ChunkPacket
+
+    link = {"sheet": "Main", "cell": "A2", "text": "Open", "address": SITE + tail}
+    packet = ChunkPacket({"text": "Open", "links": [link]})
+    assert packet.model_text == "Open"
+    assert packet["links"] == [link]
+
+
+def test_parameter_screening_leaves_ordinary_destinations_intact():
+    from doctwill.layers import ChunkPacket
+
+    address = SITE + "files/A%20B.pdf?item=7&monkey=left#section"
+
+    def linked(url):
+        return {"sheet": "Orders", "cell": "A1", "text": "Open", "address": url}
+
+    packet = ChunkPacket({"text": "Open", "links": [linked("https://user%40example.org/"), linked(address)]})
+    assert "user" not in packet.model_text and address in packet.model_text

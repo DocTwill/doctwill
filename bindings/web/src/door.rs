@@ -14,6 +14,7 @@ thread_local! {
             markdown: String::new(),
             passages: String::new(),
             json: String::new(),
+            explain: String::new(),
             facts: String::new(),
         })
     };
@@ -84,12 +85,14 @@ fn part<T>(number: u32, look: impl FnOnce(&str) -> T) -> T {
             0 => &answer.markdown,
             1 => &answer.passages,
             2 => &answer.json,
+            4 => &answer.explain,
             _ => &answer.facts,
         })
     })
 }
 
-/// Where a part of the answer lies: 0 is the Markdown, 1 the passages, 2 the JSON and 3 the facts.
+/// Where a part of the answer lies: 0 is the Markdown, 1 the passages, 2 the JSON, 3 the facts and 4 the short
+/// reading.
 #[unsafe(no_mangle)]
 pub extern "C" fn doctwill_part(number: u32) -> *const u8 {
     part(number, str::as_ptr)
@@ -104,7 +107,7 @@ pub extern "C" fn doctwill_size(number: u32) -> usize {
 mod tests {
     use super::*;
 
-    fn asked(name: &str, data: &[u8], settings: &str) -> (u32, [String; 4]) {
+    fn asked(name: &str, data: &[u8], settings: &str) -> (u32, [String; 5]) {
         let given = [name.as_bytes(), data, settings.as_bytes()].map(|bytes| {
             let room = doctwill_room(bytes.len());
             // SAFETY: there is room for as many bytes.
@@ -115,7 +118,7 @@ mod tests {
         // SAFETY: all three are fresh, and nobody uses them again.
         let refused =
             unsafe { doctwill_read(name.0, name.1, data.0, data.1, settings.0, settings.1) };
-        let parts = [0, 1, 2, 3].map(|number| {
+        let parts = [0, 1, 2, 3, 4].map(|number| {
             // SAFETY: the answer lies there until the next call.
             let bytes =
                 unsafe { std::slice::from_raw_parts(doctwill_part(number), doctwill_size(number)) };
@@ -132,6 +135,10 @@ mod tests {
         assert!(parts[1].contains("a.md, lines 1-3"), "{}", parts[1]);
         assert_eq!(parts[2], "");
         assert!(parts[3].contains("\"format\":\"md\""));
+        assert_eq!(parts[4], "");
+        let (_, parts) = asked("a.md", b"# Pumps\n\nTwo of them.\n", r#"{"explain": true}"#);
+        // A text as short as this one has its place in the short form.
+        assert!(parts[4].starts_with("L1-3\n# Pumps\n"), "{}", parts[4]);
     }
 
     #[test]

@@ -82,7 +82,7 @@ def test_titles_with_the_tag_of_a_heading_stay(tmp_path):
 
 @pytest.mark.parametrize(
     "title",
-    ["\\(1a\\)Fees and prices", "FEES AND PRICES -HARBOUR-"],
+    ["\\(1a\\)Fees and prices", "FEES AND PRICES -HARBOUR-", "2.3.Payment dates", "1.Rates", "E.2.1.Scope"],
 )
 def test_a_title_between_clauses_stays(tmp_path, title):
     clauses = numbered(".{} ")

@@ -96,6 +96,16 @@ impl Named {
     }
 }
 
+/// Inspect fields only where a number ends in a separator. A bare PAGE
+/// in a footer is handled by the margin pass.
+fn page_candidate(xml: &str) -> bool {
+    static LABEL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[0-9][-–]</").expect("page label"));
+    static PAGE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bPAGE\b").expect("field name"));
+    LABEL.is_match(xml) && PAGE.is_match(xml)
+}
+
 fn word(node: Node<'_, '_>) -> bool {
     matches!(node.tag_name().namespace(), Some(WORD | STRICT))
 }
@@ -113,8 +123,10 @@ fn locked_canvas(node: Node<'_, '_>) -> bool {
 
 pub(super) struct Content {
     pub left: u64,
+    pub missing_page: bool,
     limit: usize,
     styles: Option<StyleSheet>,
+    toggles: super::toggles::Styles,
     /// Custom XML parts keyed by uppercase `ds:itemID`, loaded lazily on `<w:dataBinding>`.
     custom_xml: Option<std::collections::HashMap<String, String>>,
     /// Ids of notes and comments that tracked-deleted table rows refer to.
@@ -122,11 +134,13 @@ pub(super) struct Content {
 }
 
 impl Content {
-    pub fn new(left: u64, limit: usize) -> Self {
+    pub fn new(left: u64, limit: usize, toggles: super::toggles::Styles) -> Self {
         Self {
             left,
+            missing_page: false,
             limit,
             styles: None,
+            toggles,
             custom_xml: None,
             deleted_notes: Default::default(),
         }
@@ -135,6 +149,20 @@ impl Content {
     /// Work on parts of the body, notes and margins in the same way. Only
     /// build a tree for a part with a candidate, never for an ordinary table.
     pub fn rewrite(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        misplaced: bool,
+    ) -> Result<Option<String>> {
+        let parts = self.containers(package, xml, misplaced)?;
+        let text = parts.as_deref().unwrap_or(xml);
+        if let Some(changed) = self.toggles.apply(text, &mut self.left, self.limit)? {
+            return Ok(Some(changed));
+        }
+        Ok(parts)
+    }
+
+    fn containers(
         &mut self,
         package: &mut Package<'_>,
         xml: &str,
@@ -150,7 +178,7 @@ impl Content {
         let decorative = named.has("decorative") && has_element_tag(xml, b"decorative");
         let binding = named.has("dataBinding");
         let fields = (named.has("fldSimple") || named.has("instrText"))
-            && super::fields::has_utf8_keyword(xml);
+            && (super::fields::has_utf8_keyword(xml) || page_candidate(xml));
         if !ruby
             && !math
             && !ptab
@@ -552,7 +580,9 @@ impl Content {
         if has_run && all_hidden {
             return Ok(false);
         }
-        let Some(rendered) = super::fields::format_visible_field(instr, true) else {
+        let Some(rendered) = super::fields::format_visible_field(instr, true)
+            .or_else(|| self.page_label(instr, node))
+        else {
             return Ok(false);
         };
         let prefix = package::prefix(node);
@@ -563,6 +593,31 @@ impl Content {
         self.charge(replacement.len().saturating_sub(node.range().len()))?;
         edits.push((node.range(), replacement));
         Ok(true)
+    }
+
+    /// Word computes PAGE while laying out a document. If it saved no
+    /// result for the last part of a numbered label, name the missing
+    /// field instead of silently leaving the separator at the end.
+    fn page_label(&mut self, instr: &str, field: Node<'_, '_>) -> Option<String> {
+        let name = instr.split_whitespace().next()?;
+        if !name.eq_ignore_ascii_case("PAGE") {
+            return None;
+        }
+        let mut before = field.prev_sibling()?;
+        while !before.is_element() {
+            before = before.prev_sibling()?;
+        }
+        if !word(before) || !before.has_tag_name("r") || self.hidden(before) {
+            return None;
+        }
+        let previous = before
+            .children()
+            .rfind(|n| word(*n) && n.has_tag_name("t"))?;
+        if !super::fields::numbered_prefix(previous.text()?) {
+            return None;
+        }
+        self.missing_page = true;
+        Some("(page)".into())
     }
 
     /// Expand resultless complex fields (`<w:fldChar begin>..<w:instrText>..<w:fldChar end>`)
@@ -579,6 +634,8 @@ impl Content {
         #[derive(Default)]
         struct ComplexField<'a, 'i> {
             in_result: bool,
+            start: Option<Node<'a, 'i>>,
+            result_text: bool,
             has_result: bool,
             any_visible_instr: bool,
             instr: String,
@@ -597,7 +654,10 @@ impl Content {
                             if let Some(top) = stack.last_mut() {
                                 top.nested.get_or_insert(top.instr.len());
                             }
-                            stack.push(ComplexField::default());
+                            stack.push(ComplexField {
+                                start: Some(run),
+                                ..ComplexField::default()
+                            });
                         }
                         Some("separate") => {
                             if let Some(top) = stack.last_mut() {
@@ -638,7 +698,14 @@ impl Content {
                                 continue;
                             }
                             let Some(rendered) =
-                                super::fields::format_visible_field(&field.instr, true)
+                                super::fields::format_visible_field(&field.instr, true).or_else(
+                                    || {
+                                        if field.result_text || hidden || !stack.is_empty() {
+                                            return None;
+                                        }
+                                        self.page_label(&field.instr, field.start?)
+                                    },
+                                )
                             else {
                                 continue;
                             };
@@ -673,12 +740,12 @@ impl Content {
                         }
                     }
                     "t" => {
-                        if !hidden
-                            && let Some(top) = stack.last_mut()
+                        if let Some(top) = stack.last_mut()
                             && top.in_result
                             && !child.text().unwrap_or_default().is_empty()
                         {
-                            top.has_result = true;
+                            top.result_text = true;
+                            top.has_result |= !hidden;
                         }
                     }
                     _ => {}
