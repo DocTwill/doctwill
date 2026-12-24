@@ -11,10 +11,11 @@ publish = false
 [dependencies]
 bytes = "1"
 foldhash = { version = "0.2", default-features = false }
-doctwill.workspace = true
+doctwill = { workspace = true, features = ["hosted-ocr"] }
 pythonize = "0.27"
 roxmltree = "0.21"
 serde.workspace = true
+serde_json.workspace = true
 zip.workspace = true
 pyo3 = { version = "0.27", features = ["abi3-py310"] }
 # An extension is loaded while the process runs. Then there can be too little

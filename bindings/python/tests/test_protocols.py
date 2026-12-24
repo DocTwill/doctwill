@@ -1,4 +1,4 @@
-"""Run real provider serializers, transports and parsers against loopback only."""
+"""The requests and answers of all six providers against loopback only."""
 
 import base64
 import json
@@ -26,9 +26,7 @@ def scan_png(text="INVOICE 78421"):
 
 
 @pytest.fixture
-def server(monkeypatch):
-    for name in ("LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING", "LANGCHAIN_TRACING"):
-        monkeypatch.setenv(name, "false")
+def server():
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -150,15 +148,10 @@ def server(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "provider,package,model",
-    [
-        ("anthropic", "langchain_anthropic", "local-anthropic-vision"),
-        ("openai", "langchain_openai", "gpt-4o"),
-        ("gemini", "langchain_google_genai", "gemini-2.5-flash"),
-    ],
+    "provider,model",
+    [("anthropic", "local-anthropic-vision"), ("openai", "gpt-4o"), ("gemini", "gemini-2.5-flash")],
 )
-def test_image_protocol(server, provider, package, model):
-    pytest.importorskip(package)
+def test_image_protocol(server, provider, model):
     url, calls = server
     agent = doctwill.OCRAgent.from_provider(
         provider, model, base_url=url, api_key="local-test", max_retries=0, timeout=3
@@ -225,14 +218,6 @@ def test_image_protocol(server, provider, package, model):
     ],
 )
 def test_override_transports(server, provider, model, route, parameters, monkeypatch):
-    package = (
-        "langchain_google_genai"
-        if "gemini" in provider
-        else "langchain_anthropic"
-        if "anthropic" in provider
-        else "langchain_openai"
-    )
-    pytest.importorskip(package)
     url, calls = server
     for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.setenv(key, "unrelated-secret")
@@ -379,7 +364,6 @@ def test_reasoning_presets_and_explicit_budget():
 
 
 def test_instructions_on_a_page_are_data(server):
-    pytest.importorskip("langchain_openai")
     url, calls = server
     ocr = doctwill.OCR(
         "openai-compatible", model="page-reader", base_url=url, api_key="local-test", max_retries=0
@@ -404,7 +388,6 @@ def test_instructions_on_a_page_are_data(server):
 
 
 def test_a_model_that_cannot_see_pictures_stops_with_one_sentence(server):
-    pytest.importorskip("langchain_openai")
     url, calls = server
     ocr = doctwill.OCR(
         "openai-compatible", model="text-only", base_url=url, api_key="local-test", max_retries=0
@@ -418,7 +401,6 @@ def test_a_model_that_cannot_see_pictures_stops_with_one_sentence(server):
 
 @pytest.mark.parametrize("at_once", [1, 3])
 def test_a_rejection_after_answers_keeps_the_pages_already_read(server, at_once):
-    pytest.importorskip("langchain_openai")
     from io import BytesIO
 
     from PIL import Image
@@ -453,8 +435,6 @@ def test_a_rejection_after_answers_keeps_the_pages_already_read(server, at_once)
 
 
 def test_cut_and_refused_answers_are_named_and_never_text(server):
-    pytest.importorskip("langchain_openai")
-    pytest.importorskip("langchain_anthropic")
     url, _calls = server
     cut = doctwill.OCR(
         "openai-compatible", model="cut-short", base_url=url, api_key="local-test", max_retries=0

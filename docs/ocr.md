@@ -11,7 +11,7 @@ doc = doctwill.Loader(ocr="tesseract").load("scan.pdf")
 print(doc.content, doc.warnings)
 ~~~
 
-Hosted providers receive the images you request, including any neighboring pages. Install the [matching extra](#choose-one-provider), set your credentials and choose one of the following alternatives.
+Hosted providers receive the images you request, including any neighboring pages. Set your credentials and choose one of the following alternatives. Nothing else has to be installed, except for [Vertex AI](#choose-one-provider).
 
 ~~~python
 import os
@@ -30,19 +30,19 @@ endpoint = doctwill.OCR(
 doctwill.Loader(ocr=endpoint).load("scan.pdf")
 ~~~
 
-Pass the same `ocr` setting to `Loader`, `load`, `load_bytes`, `convert`, `convert_all` or `ingest`. The settings object is `doctwill.OCR(provider="tesseract", *, model=None, language=None, scope="auto", config=None, **settings)`. You can also pass an [OCRAgent](#one-ocr-task-six-provider-routes) directly. Hosted settings include `base_url`, `api_key`, `project`, `location`, `timeout`, `max_tokens` and `reasoning_effort`. Passing an `OCRConfig` alone selects local Tesseract with that language.
+Pass the same `ocr` setting to `Loader`, `load`, `load_bytes`, `convert`, `convert_all` or `ingest`. The settings object is `doctwill.OCR(provider="tesseract", *, model=None, language=None, scope="auto", config=None, **settings)`. You can also pass an [OCRAgent](#one-ocr-task-six-provider-routes) directly. Hosted settings include `base_url`, `api_key`, `project`, `location`, `timeout`, `max_retries`, `max_tokens`, `reasoning_effort` and [`before_send`](#before-anything-is-sent). Passing an `OCRConfig` alone selects local Tesseract with that language.
 
 A custom reader implements `recognize(picture, neighbors)` and returns a string or a dictionary with `text`. Optional fields include `refused`, `cut`, `empty`, `confidence`, `model`, `input_tokens` and `output_tokens`, and those of [what a model says beside the text](#what-a-model-says-beside-the-text). Supply confidence on a **0 to 100** scale. The reader withholds answers below 55. The output reading reports confidence on a **0 to 1** scale. A recognizer can identify itself with `provider`, `model` and `picture_profile`. Set `markdown = False` for a plain transcript. Set `max_concurrency` if it may be called again while a call is under way, see [Many pictures at the same time](#many-pictures-at-the-same-time).
 
 `scope="auto"` selects PDF pages without usable text and pictures likely to contain text. Use `"pages"` for those pages alone, `"pictures"` for separate pictures or `"all"` to broaden both. Standalone picture files are eligible in every scope. Local checks can still withhold blank images. On the command line, use `--ocr` and `--ocr-scope`.
 
-An unknown provider or scope, a missing extra or required key, or a missing Tesseract executable can raise `OCRSettingError` at setup. Tesseract checks languages during recognition. Install the language data or point `TESSDATA_PREFIX` to the folder containing its `.traineddata` file. Inspect document warnings and `readings` for runtime failures, including a provider failure after earlier successful requests.
+An unknown provider or scope, a missing key, a setting that the provider does not know, or a missing Tesseract executable can raise `OCRSettingError` at setup. Tesseract checks languages during recognition. Install the language data or point `TESSDATA_PREFIX` to the folder containing its `.traineddata` file. Inspect document warnings and `readings` for runtime failures, including a provider failure after earlier successful requests.
 
 | Provider | Default model | Key | Provider reference |
 |---|---|---|---|
 | `tesseract` | none (`language=`, default `eng`) | none | local program |
 | `openai` | `gpt-6.3-astra` | `OPENAI_API_KEY` | <https://developers.openai.com/api/docs/models> |
-| `openai-compatible` | none: `model=` and `base_url=` are required | `api_key=` | the endpoint's own list |
+| `openai-compatible` | none: `model=` and `base_url=` are required | `api_key=`, except for a [server near by](#a-server-of-your-own) | the endpoint's own list |
 | `anthropic` | `claude-opus-5-5` | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` | <https://platform.claude.com/docs/en/models/overview> |
 | `vertex-anthropic` | `claude-opus-5-5` | Google ADC and `ANTHROPIC_VERTEX_PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` | <https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed> |
 | `gemini` | `gemini-4-hydrogen` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | <https://aistudio.google.com/docs/models> |
@@ -65,8 +65,8 @@ agent = doctwill.OCR("openai", config=doctwill.OCRConfig(max_concurrency=8))
 doctwill.Loader(ocr=agent).load("report.pdf")
 ~~~
 
-- **Too many requests.** When a server answers 429 (or 529), the agent halves the number by itself, waits as long as the server says and asks for the same picture again. No picture is lost by it. After a minute without such an answer it tries more again. A wait of more than two minutes, or an account without quota, ends as a failed reading.
-- **Failures.** A picture that fails or is refused does not stop the others. A wrong key or an unknown model stops the rest: at most the calls that were under way are made.
+- **Too many requests.** When a server answers 429 (or 529), the agent halves the number by itself, waits as long as the server says and asks for the same picture again. No picture is lost by it. After a minute without such an answer it tries more again. A wait of more than two minutes ends as a failed reading.
+- **Failures.** A picture that fails or is refused does not stop the others. A wrong key, an unknown model or an account without quota stops the rest: at most the calls that were under way are made.
 - **Nothing is sent before the file is through.** A damaged file or one that passes a limit fails before any request is made. If the pictures of a file reach 256 MiB, they are sent and the reading goes on.
 - **All pieces of a picture go out together.** A large picture is cut into pieces. If one of them is refused or cut short, the others were asked for as well, and `metadata["ocr"]["calls"]` and `token_usage` count them.
 - **Your own recognizer** is called for one picture after the other, because it can keep mutable state. With an attribute `max_concurrency = 8` it is called from up to eight threads. With a method `recognize_many(pictures, neighbors)` it gets all pictures of a file as a list and returns one entry for each, in the same order: what `recognize()` would return, or an exception. The same holds for a chat model that you pass to `OCRAgent`: it is called from one thread unless `OCRConfig(max_concurrency=...)` says more. Local Tesseract reads one picture after the other.
@@ -303,22 +303,26 @@ A model can be wrong and call the picture clear. The absence of a doubt is no pr
 
 ## One OCR task, six provider routes
 
-The Rust engine selects the image, page or embedded picture to read. The Python agent passes a LangChain human message containing the target image, optional neighboring pages and the transcription instructions. Model output is normalized into text, refusal status and input/output token counts. This is a transcription task. The engine does not generate embeddings.
+The reader selects the image, page or embedded picture to read. One agent, written in Rust like the reader, sends it with optional neighboring pages and the transcription instructions, and turns the answer into text, refusal status and input/output token counts. The Python package, the command line and the Rust crate use the same agent. This is a transcription task. The agent does not generate embeddings, and no search tools are enabled.
 
-See the [live E2E results](../benchmarks/realworld/providers.md) for all six routes, including both Vertex clients.
+What has been tried with real services stands in [Tried with real services](#tried-with-real-services).
 
 ### Choose one provider
 
-Choose a vision-capable model and install the matching extra. All six routes call the same agent. No search tools are enabled. Read the model ID, URL and secret from your own configuration. A hyphen and an underscore are interchangeable in provider names. Existing callers using `vertex_ai` select Vertex Gemini.
+Choose a vision-capable model. Read the model ID, URL and secret from your own configuration. A hyphen and an underscore are interchangeable in provider names. Existing callers using `vertex_ai` select Vertex Gemini.
 
-| Provider | Python extra and direct dependencies | Authentication and endpoint |
-|---|---|---|
-| `openai` or `openai-official` | `openai` installs `langchain-openai` | OpenAI API key. Chat Completions by default, Responses with `use_responses_api=True`. |
-| `openai-compatible` | `openai` installs `langchain-openai` | Set `base_url` to the complete API prefix, normally ending in `/v1`. Set the endpoint's `api_key`. |
-| `anthropic` | `anthropic` installs `langchain-anthropic` | Anthropic API key. The SDK appends `/v1/messages`. |
-| `gemini` | `gemini` installs `langchain-google-genai` | Gemini Developer API key. The SDK appends its API version and `generateContent` path. |
-| `vertex-gemini` | `vertex-gemini` installs `langchain-google-genai` and `google-auth` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token for the project endpoint. |
-| `vertex-anthropic` | `vertex-anthropic` installs `langchain-anthropic` and `anthropic[vertex]` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token. The Anthropic Vertex SDK appends the project and `rawPredict` path to the API prefix, normally ending in `/v1`. |
+| Provider | Authentication and endpoint |
+|---|---|
+| `openai` or `openai-official` | OpenAI API key. Chat Completions by default, Responses with `use_responses_api=True`. `OPENAI_BASE_URL`, `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` count. |
+| `openai-compatible` | Set `base_url` to the complete API prefix, normally ending in `/v1`, and the endpoint's `api_key`. |
+| `anthropic` | Anthropic API key. The agent appends `/v1/messages`. `ANTHROPIC_BASE_URL` counts. |
+| `gemini` | Gemini Developer API key. The agent appends the API version and the `generateContent` path. `GOOGLE_GEMINI_BASE_URL` counts. |
+| `vertex-gemini` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token for the project endpoint. |
+| `vertex-anthropic` | The same. The agent appends the project and the `rawPredict` path to the API prefix, normally ending in `/v1`. |
+
+Only signing in at Google needs a package beside DocTwill: `pip install 'doctwill[vertex-gemini]'` or `'doctwill[vertex-anthropic]'` installs `google-auth`. Python fetches the token, and a new one before it runs out. The extras `openai`, `gemini` and `anthropic` are empty and stay so that old install lines work.
+
+`api_key` can also be a function without arguments that returns the key. It is called before each request, and once for all pictures that wait for it at the same time.
 
 ~~~python
 import os
@@ -347,16 +351,109 @@ vertex = UnifiedDocumentLoader(
 document = vertex.load("scan.pdf", ocr_images=True)
 ~~~
 
-Each route accepts per-agent `base_url` and `api_key`. Custom URLs require explicit credentials to prevent accidental reuse of an unrelated account. Keep credentials out of the URL. The Vertex routes use project-scoped credentials. A static access token is not refreshed. Supply Google credentials for long-lived clients. Keep the deployment and tenant distinct in cache namespaces. Avoid logging settings or client objects.
+Each route accepts per-agent `base_url` and `api_key`. Custom URLs require explicit credentials to prevent accidental reuse of an unrelated account. Keep credentials out of the URL. The Vertex routes use project-scoped credentials. A static access token is not refreshed. Supply Google credentials for long-lived clients. Keep the deployment and tenant distinct in cache namespaces.
 
-#### Model settings
+### A server of your own
 
-- For [OpenAI reasoning models](https://developers.openai.com/api/docs/guides/reasoning), pass `reasoning_effort` directly. Responses requests use `reasoning.effort`. Omit sampling controls for reasoning configurations that reject them. Compatible services can forward native parameters with `extra_body`. The legacy OpenAI constructor still forwards private sampling settings to custom endpoints.
+Ollama, LM Studio, vLLM and other servers with the API of OpenAI work with `openai-compatible`. On this machine or in a network of your own they often have no key, and then none is needed and none is sent:
+
+~~~python
+import doctwill
+
+local = doctwill.OCR(
+    "openai-compatible", model="qwen2.5vl", base_url="http://localhost:11434/v1"
+)
+~~~
+
+This holds for `localhost`, for loopback and private addresses, and for names without a dot or with `.local`, `.internal` or `.localhost` at the end. For any other address `api_key` is required. `api_key=""` says that the server has none. The agent warns once when pictures go to another machine over `http://`, because everybody on the way can read them.
+
+### Before anything is sent
+
+`before_send` is called with a dictionary before the pictures of a file leave this machine. An exception that it raises ends the read, and nothing is sent.
+
+~~~python
+import doctwill
+
+
+def tell(sending):
+    print(sending["pictures"], "pictures of", sending["file"], "go to", sending["host"])
+
+
+careful = doctwill.OCR("openai", api_key="your key", before_send=tell)
+~~~
+
+The requests go to the provider and to nobody else, also where a variable such as `LANGSMITH_TRACING` is set. The other fields are `provider`, `model`, `beside` (whether pages beside a page go along) and `again` (whether pictures of the same file have gone out before, as with second readings). With `max_concurrency=1` it is called for each picture.
+
+### Connections
+
+- **Certificates** are checked by the system on macOS and Windows, and with the certificates of the system on Linux. `SSL_CERT_FILE` names a file of your own, for example for a company that inspects traffic. On Linux it takes the place of those of the system, as with other programs; on macOS and Windows it is added to them. The check cannot be switched off.
+- **Proxies** come from `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, with a name and a password if need be. SOCKS proxies are not supported. This machine is never asked for through a proxy. The Python package also takes the proxy from the settings of macOS and Windows. The command line program takes the variables alone.
+- **Redirects** are not followed, because the key and the pictures would go along. The error names the host that the server points to.
+- **Time.** `timeout` is the most time in seconds for one request, from the connection to the last byte of the answer, 600 by default. A connection has to stand within 10 seconds.
+- **Size.** An answer of more than 8 MiB is refused.
+- **Ctrl-C** ends every wait at once. Requests that the provider has received can still be charged.
+
+### When a request fails
+
+| What happens | What the agent does |
+|---|---|
+| 429 or 529, too many requests | It slows down and asks again, up to eight times for a picture, see [Many pictures at the same time](#many-pictures-at-the-same-time). |
+| No connection, no answer in time, 408, 409, 500 and above | It asks again as often as `max_retries` says: twice by default, five times for Gemini, with growing waits or those that the server names. |
+| A wrong key, an unknown model, a model without eyes, an account without quota, a wrong address | The read ends with one sentence. After earlier answers the remaining pictures are failed readings with that sentence. |
+| No connection before any answer | The read ends in the same way, so a folder of scans does not try a missing network for each of them. |
+| Any other refusal | It belongs to its picture. |
+
+The `reason` of a failed reading is a sentence such as `api.openai.com answered 500 (internal server error)`. `OCRAgent.recognize()` raises the classes of `doctwill.ocr.errors`: `NoConnection`, `NoAnswerInTime`, `RequestRejected`, `TooManyRequests`, `ServerError` and `UnreadableAnswer`, all of them `OCRRequestError` with `sentence` and `status_code`. No error holds the key or the words of the server, which can repeat a part of it.
+
+### Model settings
+
+- For [OpenAI reasoning models](https://developers.openai.com/api/docs/guides/reasoning), pass `reasoning_effort` directly. Responses requests use `reasoning.effort`. Omit sampling controls for reasoning configurations that reject them. Settings that the agent does not know go into the request as they are, so a compatible server can take its own, such as `top_k`. `extra_body` does the same.
 - For [Gemini](https://aistudio.google.com/docs/thinking), the GenerateContent adapter uses a level for Gemini 3 and later and a budget for 2.5. Choose one setting. DocTwill offers optional 2.5 presets for `reasoning_effort`. The values for `none`, `minimal`, `low`, `medium`, and `high` are 0, 512, 1024, 4096, and 8192 tokens. These are DocTwill choices. Use `thinking_budget` for an exact limit. Gemini 2.5 Pro rejects zero. Gemini 3 Pro accepts low and high. The Vertex alias uses the same settings.
-- For [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort), `reasoning_effort` maps to `output_config.effort`. Use `thinking={"type": "adaptive"}` where supported. For models with manual budgets, a positive `thinking_budget` must be at least 1024 and smaller than `max_tokens`. Use a model available on your [Vertex Claude endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed).
+- For [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort), `reasoning_effort` maps to `output_config.effort`. Use `thinking={"type": "adaptive"}` where supported. For models with manual budgets, a positive `thinking_budget` must be at least 1024 and smaller than `max_tokens`. Use a model available on your [Vertex Claude endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed). Without `max_tokens` an answer can be as long as the model allows: 128,000 tokens from version 4.6 on, 64,000 for 4.5, and 4,096 for a name that is not known.
 - `OCRConfig` supports `reasoning_effort`, `thinking_budget`, `temperature`, `top_p`, `top_k` and `max_tokens`. Explicit agent settings override config defaults. No thinking preset is applied implicitly. Model availability and accepted options still depend on the server. Unknown deployment names cannot be validated exhaustively.
 
-You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with [the fields of a reading](#what-a-model-says-beside-the-text) and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
+`default_headers`, `default_query` and `organization` add to every request. Settings that only LangChain and its clients had, such as `http_client` or `callbacks`, raise an error that says what to use instead.
+
+You can also pass a chat model that you have made yourself with LangChain: `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with [the fields of a reading](#what-a-model-says-beside-the-text) and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
+
+### In Rust
+
+The same agent is in the crate behind the feature `hosted-ocr`. Without it the crate has no network code.
+
+~~~toml
+[dependencies]
+doctwill = { version = "0.4.1", features = ["hosted-ocr"] }
+serde_json = "1"
+~~~
+
+~~~rust
+use std::sync::Arc;
+
+fn main() -> doctwill::Result<()> {
+    // The settings have the names of this page. The key comes from OPENAI_API_KEY.
+    let mut settings = serde_json::Map::new();
+    settings.insert("max_tokens".into(), 4096.into());
+    let agent = doctwill::HostedOcr::new("openai", Some("gpt-6.3-astra"), settings)?;
+
+    let mut loader = doctwill::Loader::default();
+    loader.services.ocr = Some(Arc::new(agent));
+    let doc = loader.load("scan.pdf")?;
+    for reading in &doc.readings {
+        println!("{:?} {:?}", reading.status, reading.reason);
+    }
+    Ok(())
+}
+~~~
+
+The Vertex routes take an access token as `api_key` there, because only the Python package signs in at Google.
+
+### Tried with real services
+
+- **All six routes,** 15 December 2026: each read two made-up pages at the real service, through LangChain, which DocTwill used up to version 0.4.0. [What came out](../benchmarks/realworld/providers.md)
+- **The agent of today against that one:** 901 cases with the same settings, pictures and answers on a server on the same machine. The requests are the same field by field, except where a fault was repaired; the changelog of 0.4.1 names these places.
+- **`openai`, `anthropic` and `gemini`,** 24 December 2026: the agent of today at their real addresses with a made-up key, from Linux, Windows and macOS. The connection, the certificate and the sentence for a refused key are right.
+- **`openai-compatible`,** 24 December 2026: the agent of today read five made-up pictures with `gpt-6.3-astra` behind such a server, four pages of a PDF through Python and one picture through the command line program. All 58 words that could be read in them were right. The font of one page had no umlauts and drew boxes in their place; the model marked these four words and said what it took them for. A wrong key gave its sentence.
+- Everything else of Anthropic, Gemini and Vertex AI was tried with servers on the same machine that answer like theirs.
 
 ### What gets sent
 
@@ -368,7 +465,7 @@ For separate PDF figures, DocTwill can trim an aligned picture to the visible pa
 
 ### How many calls one page costs
 
-The loader can scale a page or picture or divide it into up to 16 pieces. Each piece counts as one recognizer call in `metadata["ocr"]["calls"]`. The hosted agent can try again without structured output if the first answer was cut short, could not be decoded or was empty without saying so. A piece whose answer is not `clear` is sent a second time in another size and counts as a second call. This gives at most four requests per piece before transport retries (`max_retries` or the SDK default). Set `OCRConfig(structured=False)` for a single attempt. Neighboring pages travel in the same request and add input tokens. Embedded pictures can add separate calls.
+The loader can scale a page or picture or divide it into up to 16 pieces. Each piece counts as one recognizer call in `metadata["ocr"]["calls"]`. The hosted agent can try again without structured output if the first answer was cut short, could not be decoded or was empty without saying so. A piece whose answer is not `clear` is sent a second time in another size and counts as a second call. This gives at most four requests per piece before [repeated ones](#when-a-request-fails). Set `OCRConfig(structured=False)` for a single attempt. Neighboring pages travel in the same request and add input tokens. Embedded pictures can add separate calls.
 
 A refusal, truncation or low confidence stops further pieces of that picture. A provider settings error after prior responses can stop later calls and leave the earlier results available. In-document repeats, cache hits and locally rejected images avoid new calls. `metadata["token_usage"]`, when present, sums usage reported by the recognizers, including answered attempts that yielded no usable text. With several requests at the same time, the other pieces of a picture are under way when one of them is refused, and they count.
 
@@ -377,7 +474,6 @@ A refusal, truncation or low confidence stops further pieces of that picture. A 
 - `cache_dir` on the loader enables atomic local JSON document and OCR caches. Leave it unset for no persistent loader cache. Set `cache_ttl` in seconds for expiry. Use a separate private directory per authorization scope. Cache files contain document text and can include images.
 - Cloud agents require an explicit `cache_namespace` before the loader writes persistent entries. Give each deployment, credential scope and answer-changing configuration its own non-secret namespace. A caller-provided `model_id` identifies an injected runnable. The model, prompt, schema, settings and image context participate in the cache identity.
 - OCR refusals and empty responses prevent a complete-document cache write. The answer that a picture has no text does not. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
-- The optional APIs have been exercised with the real client libraries pointed at local protocol fixtures. No remote accuracy, billing or provider availability is implied.
 
 ### OCR preflight and incomplete documents
 

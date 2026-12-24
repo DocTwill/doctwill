@@ -9,10 +9,11 @@ use super::reading::{Ask, Verdict, verdict};
 use super::{Answer, PictureRequest, Recognizer, Services, Session};
 use crate::picture;
 use bytes::Bytes;
-use doctwill_core::{Builder, Error, Result, callback, cancel, invalid};
+use doctwill_core::{Builder, Error, ReadStatus, Reading, Result, callback, cancel, invalid};
 use std::{
     collections::{HashMap, HashSet},
     io::ErrorKind,
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{RecvTimeoutError, channel},
@@ -63,14 +64,36 @@ pub(crate) struct Given {
     pieces: HashMap<String, Vec<Ask>>,
     /// The pages of a PDF that were drawn, by their index.
     drawn: HashMap<usize, Drawn>,
+    /// The pictures that were decoded, by the digest of their files.
+    known: HashMap<String, Known>,
 }
 
-/// A page that was drawn and asked for when the file was gone through.
+/// What is known of a picture once it was decoded, so that nobody has to do it again.
+#[derive(Clone)]
+pub(crate) struct Known {
+    pub drawn: Drawn,
+    /// What its decoder had to say.
+    pub warnings: Vec<String>,
+    /// Why it is not sent.
+    pub skip: Option<&'static str>,
+}
+
+/// A page or a picture that was asked for when the file was gone through.
 #[derive(Clone)]
 pub(crate) struct Drawn {
     pub width: u32,
     pub height: u32,
     pub sha256: String,
+}
+
+impl Drawn {
+    fn of(reading: &Reading) -> Self {
+        Self {
+            width: reading.width,
+            height: reading.height,
+            sha256: reading.sha256.clone(),
+        }
+    }
 }
 
 impl Given {
@@ -109,6 +132,9 @@ impl Given {
 /// The pictures of a file that is gone through only for them.
 #[derive(Default)]
 pub(crate) struct Gathered {
+    /// The path of the file, and whether pictures of it were asked for before.
+    file: String,
+    again: bool,
     waiting: Vec<Waiting>,
     /// The bytes that wait.
     held: usize,
@@ -181,7 +207,7 @@ impl Gathered {
             }
         });
         again.retain(|w| !w.picture.is_empty());
-        let replies = ask(&again, recognizer)?;
+        let replies = self.ask(&again, recognizer)?;
         for (Waiting { id, .. }, reply) in again.into_iter().zip(replies) {
             self.given.seconds.insert(id, reply);
         }
@@ -192,10 +218,24 @@ impl Gathered {
         self.given.answers.values().any(|r| r.answer.is_ok())
     }
 
+    fn ask(&mut self, waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pictures: Vec<PictureRequest> = (waiting.iter())
+            .map(|w| PictureRequest {
+                picture: &w.picture,
+                neighbors: &w.neighbors,
+            })
+            .collect();
+        let again = std::mem::replace(&mut self.again, true);
+        ask(&pictures, recognizer, &self.file, again)
+    }
+
     fn send(&mut self, recognizer: &dyn Recognizer) -> Result<()> {
         self.held = 0;
         let waiting = std::mem::take(&mut self.waiting);
-        let replies = ask(&waiting, recognizer)?;
+        let replies = self.ask(&waiting, recognizer)?;
         let sentence = replies.iter().find_map(|reply| match &reply.answer {
             Err(Error::Option(sentence)) => Some(sentence.clone()),
             _ => None,
@@ -213,17 +253,14 @@ impl Gathered {
 }
 
 /// One reply for each picture. An end of the read by the caller ends this, too.
-fn ask(waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
-    if waiting.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pictures: Vec<PictureRequest> = (waiting.iter())
-        .map(|w| PictureRequest {
-            picture: &w.picture,
-            neighbors: &w.neighbors,
-        })
-        .collect();
-    let answers = callback(|| recognizer.recognize_many(&pictures));
+fn ask(
+    pictures: &[PictureRequest],
+    recognizer: &dyn Recognizer,
+    file: &str,
+    again: bool,
+) -> Result<Vec<Reply>> {
+    callback(|| recognizer.before_sending(file, pictures, again))?;
+    let answers = callback(|| recognizer.recognize_many(pictures));
     let sentence = answers.iter().flatten().find_map(|answer| match answer {
         Err(Error::Option(sentence)) => Some(sentence.clone()),
         _ => None,
@@ -243,7 +280,7 @@ fn ask(waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
             Ok(Given::asked(Err(invalid(reason))))
         }
     };
-    waiting.iter().map(reply).collect()
+    pictures.iter().map(reply).collect()
 }
 
 impl Session<'_> {
@@ -268,13 +305,34 @@ impl Session<'_> {
         if let Some(gathered) = &mut self.gathered
             && let Some(reading) = out.doc.readings.last()
         {
-            let drawn = Drawn {
-                width: reading.width,
-                height: reading.height,
-                sha256: reading.sha256.clone(),
-            };
-            gathered.given.drawn.insert(page, drawn);
+            gathered.given.drawn.insert(page, Drawn::of(reading));
         }
+    }
+
+    /// The picture that was read last, by the digest of its file, while a file is gone through for its pictures.
+    pub(crate) fn decoded(&mut self, key: &str, warnings: Vec<String>, out: &Builder) {
+        if let Some(gathered) = &mut self.gathered
+            && let Some(reading) = out.doc.readings.last()
+        {
+            let known = Known {
+                drawn: Drawn::of(reading),
+                warnings,
+                skip: self
+                    .skipped
+                    .filter(|_| reading.status == ReadStatus::NoText),
+            };
+            gathered.given.known.insert(key.to_owned(), known);
+        }
+    }
+
+    /// A picture that need not be decoded: what there is to say of it, and its answer, are there.
+    pub(crate) fn known(&self, key: &str) -> Option<Known> {
+        let known = self.given.known.get(key)?;
+        let sha = &known.drawn.sha256;
+        let there = known.skip.is_some()
+            || self.seen.contains_key(sha)
+            || self.given.there(sha, &self.memo);
+        there.then(|| known.clone())
     }
 }
 
@@ -284,14 +342,22 @@ impl Services {
         &'a self,
         out: &mut Builder,
         bytes: Bytes,
+        path: &Path,
         session: impl for<'s> Fn(&'s Services) -> Session<'s>,
     ) -> Result<Session<'a>> {
+        let named = || match &self.shown {
+            Some(shown) => shown.to_string(),
+            None => path.to_string_lossy().into_owned(),
+        };
         let several = |r: &std::sync::Arc<dyn Recognizer>| callback(|| r.at_once()) > 1;
         let Some(recognizer) = self.ocr.as_ref().filter(|r| several(r)) else {
             // Texts for pictures that the file does not have change nothing.
             let sought = self.readings.is_some() && self.ocr.is_none();
             let blank = sought.then(|| out.blank());
             let mut read = session(self);
+            if self.ocr.is_some() {
+                read.path = named();
+            }
             let result = crate::parse(out, bytes.clone(), &mut read);
             if let Some(blank) = blank.filter(|_| read.only_told() && read.stats.supplied == 0) {
                 *out = blank;
@@ -304,7 +370,10 @@ impl Services {
         };
         let blank = out.blank();
         let gather = |out: &mut Builder, session: &mut Session| {
-            session.gathered = Some(Gathered::default());
+            session.gathered = Some(Gathered {
+                file: named(),
+                ..Gathered::default()
+            });
             crate::parse(out, bytes.clone(), session)?;
             Ok::<_, Error>(session.gathered.take().unwrap_or_default())
         };

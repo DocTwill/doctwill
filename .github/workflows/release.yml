@@ -322,6 +322,42 @@ jobs:
           path: cli/*
           if-no-files-found: error
 
+  command:
+    # The command of the Python package on the systems that people have: the wheel of this run in an empty environment,
+    # called as a user calls it, and compared with the command-line program of this run.
+    name: Command of the package (${{ matrix.name }})
+    needs: [gate, wheels, cli]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+          - { name: macos-x86_64, os: macos-15-intel }
+          - { name: windows-x86_64, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.os }}
+          path: ${{ runner.temp }}/wheel
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-${{ matrix.name }}
+          path: ${{ runner.temp }}/program
+      - name: The outside tests of the command
+        run: python scripts/check_command.py "${{ runner.temp }}/wheel" "${{ runner.temp }}/program"
+
   bench:
     name: Benchmarks archive
     needs: gate
@@ -372,7 +408,7 @@ jobs:
 
   pypi:
     name: Publish to PyPI
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, bench, crates-verify]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, command, bench, crates-verify]
     if: needs.gate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -402,7 +438,7 @@ jobs:
     # Uploads only: scripts/publish_crates.py runs cargo publish --no-verify, so nothing is compiled here and no build
     # script or procedural macro of a dependency runs beside the token. The crates were built in crates-verify.
     name: Publish to crates.io
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, bench, crates-verify]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, command, bench, crates-verify]
     if: needs.gate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -425,7 +461,7 @@ jobs:
 
   pypi-dry:
     name: PyPI dry run
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, bench, crates-verify]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, command, bench, crates-verify]
     if: needs.gate.outputs.publish != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -484,12 +520,14 @@ jobs:
             sleep 20
           done
           "$d/venv/bin/python" -c 'import doctwill, sys; assert doctwill.__version__ == sys.argv[1], doctwill.__version__' "$VERSION"
+          "$d/venv/bin/doctwill" --version | grep -F "doctwill $VERSION "
           cp examples/make_examples.py "$d/"
           python -I scripts/readme_example.py README.md python > "$d/first.py"
           cd "$d"
           venv/bin/python make_examples.py
           venv/bin/python make_examples.py inbox
           venv/bin/python first.py
+          venv/bin/doctwill inbox -t passages -o passages.jsonl && test -s passages.jsonl
       - name: A fresh cargo project with the crates from crates.io runs the README's Rust example
         run: |
           sudo apt-get update -qq
@@ -577,7 +615,7 @@ jobs:
 
   draft:
     name: Back to draft after a failure
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, bench, crates-verify]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, cli, command, bench, crates-verify]
     if: failure() && github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

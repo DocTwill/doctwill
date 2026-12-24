@@ -70,6 +70,9 @@ impl Parsed {
         chunks: Option<usize>,
         convert: bool,
     ) -> Result<Self> {
+        let mut loader = loader.clone();
+        // A caller who hears what goes out hears the whole path, not the name that chooses the reader.
+        loader.services.shown = loader.services.ocr.is_some().then(|| path.into());
         let path = Path::new(path);
         let filename = path.file_name().unwrap_or_default();
         let mut name = filename.to_string_lossy().into_owned();
@@ -100,7 +103,6 @@ impl Parsed {
                 path.file_stem().unwrap_or_default().to_string_lossy()
             );
         }
-        let mut loader = loader.clone();
         let is_book = is_workbook(routed.format);
         loader.options.include_formulas = true;
         loader.options.include_workflows = is_book || routed.format == Format::Xls;

@@ -10,8 +10,9 @@ import os
 import re
 import shutil
 
+from .._native import _ocr_address, _ocr_is_near, _ocr_providers
 from .base import OCRConfig
-from .transports import canonical
+from .transports import VERTEX, canonical
 
 PROVIDERS = (
     "tesseract",
@@ -23,38 +24,12 @@ PROVIDERS = (
     "vertex-gemini",
 )
 
-# One default model for each provider, as its own documentation recommends it
-# on 16 December 2026. Every reading names the model that answered.
-DEFAULT_MODELS = {
-    "openai": ("gpt-6.3-astra", "https://developers.openai.com/api/docs/models"),
-    "anthropic": ("claude-opus-5-5", "https://platform.claude.com/docs/en/models/overview"),
-    "vertex_anthropic": (
-        "claude-opus-5-5",
-        "https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed",
-    ),
-    "gemini": ("gemini-4-hydrogen", "https://aistudio.google.com/docs/models"),
-    "vertex_gemini": (
-        "gemini-3.8-flash",
-        "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/image-understanding",
-    ),
-}
-
-# The environment variables each provider's own client reads its key from.
-KEYS = {
-    "openai": ("OPENAI_API_KEY",),
-    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
-    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-}
-
-# The modules each provider needs, and the extra that installs them.
-EXTRAS = {
-    "openai": (("langchain_openai",), "openai"),
-    "openai_compatible": (("langchain_openai",), "openai"),
-    "anthropic": (("langchain_anthropic",), "anthropic"),
-    "vertex_anthropic": (("langchain_anthropic", "anthropic", "google.auth"), "vertex-anthropic"),
-    "gemini": (("langchain_google_genai",), "gemini"),
-    "vertex_gemini": (("langchain_google_genai", "google.auth"), "vertex-gemini"),
-}
+_KNOWN = {name.replace("-", "_"): (model, keys) for name, model, keys in _ocr_providers()}
+# One default model for each provider, as its own documentation recommends it, and the page that does. Every reading
+# names the model that answered.
+DEFAULT_MODELS = {name: model for name, (model, _) in _KNOWN.items() if model}
+# The environment variables that hold the key of each provider.
+KEYS = {name: tuple(keys) for name, (_, keys) in _KNOWN.items() if keys}
 
 SCOPES = ("auto", "pages", "pictures", "all")
 
@@ -121,13 +96,24 @@ class OCR:
     pages alone, "pictures" for pictures alone, or "all" for both without
     the usual text selection. Standalone picture files are read in every scope.
 
-    Hosted providers require their extra and credentials. Model, language and
-    config select the OCRAgent settings. Provider-specific keywords can include
-    api_key, base_url, project, location, timeout and max_tokens.
+    Hosted providers need a key or, on Vertex AI, their extra and Google credentials.
+    Model, language and config select the OCRAgent settings. Provider-specific
+    keywords can include api_key, base_url, project, location, timeout and
+    max_tokens. before_send is called with a dictionary before the pictures of a
+    file leave this machine. An exception that it raises ends the read.
     """
 
     def __init__(
-        self, provider="tesseract", *, model=None, language=None, scope="auto", config=None, **settings
+        self,
+        provider="tesseract",
+        *,
+        model=None,
+        language=None,
+        scope="auto",
+        config=None,
+        before_send=None,
+        _names="python",
+        **settings,
     ):
         if not isinstance(provider, str) or not provider.strip():
             raise OCRSettingError(f"OCR needs a provider: one of {', '.join(PROVIDERS)}.")
@@ -148,6 +134,7 @@ class OCR:
         self.scope = scope
         self.config = config
         self._settings = dict(settings)
+        self._before_send, self._names = before_send, _names
         if name == "tesseract":
             if model is not None:
                 raise OCRSettingError(
@@ -174,20 +161,22 @@ class OCR:
         return self.provider.replace("_", "-")
 
     def _check(self):
-        modules, extra = EXTRAS[self.provider]
-        if not _installed(modules):
-            raise OCRSettingError(f"OCR with {self.label} needs its extra: pip install 'doctwill[{extra}]'.")
         settings = self._settings
-        if self.provider == "openai_compatible" and not settings.get("base_url"):
+        if self.provider in VERTEX and not settings.get("api_key") and not _installed(("google.auth",)):
+            raise OCRSettingError(
+                f"OCR with {self.label} signs in at Google and needs its extra: "
+                f"pip install 'doctwill[{self.label}]'."
+            )
+        url = settings.get("base_url")
+        if self.provider == "openai_compatible" and not url:
             raise OCRSettingError(
                 "OCR with openai-compatible needs base_url=, the API prefix of the endpoint (normally ending in /v1)."
             )
         names = KEYS.get(self.provider, ())
-        custom = settings.get("base_url") and self.provider != "openai_compatible"
-        if self.provider == "openai_compatible" or custom:
-            if not settings.get("api_key") and not any(
-                settings.get(k) is not None for k in ("credentials", "client", "auth_token")
-            ):
+        if url:
+            # An empty key says that the server has none. One on this machine or in a network of one's own mostly has none.
+            keyless = self.provider == "openai_compatible" and _ocr_is_near(url)
+            if settings.get("api_key") is None and settings.get("credentials") is None and not keyless:
                 raise OCRSettingError(
                     f"OCR with {self.label} at base_url needs api_key=, the key of that endpoint."
                 )
@@ -213,17 +202,35 @@ class OCR:
         config = self.config or OCRConfig()
         if self.language and config.language != self.language:
             config = OCRConfig(**{**config.__dict__, "language": self.language})
-        return OCRAgent(provider=self.provider, model=self.model, config=config, **self._settings)
+        return OCRAgent(
+            provider=self.provider,
+            model=self.model,
+            config=config,
+            before_send=self._before_send,
+            _names=self._names,
+            **self._settings,
+        )
 
     def __repr__(self):
+        # A dictionary can hold a key as well, in a header or a field of the request.
+        secret = ("api_key", "credentials")
         shown = {
-            k: ("***" if k in ("api_key", "credentials", "client", "auth_token") else v)
+            k: "***"
+            if k in secret or not isinstance(v, (str, int, float, bool, list, tuple, type(None)))
+            else v
             for k, v in self._settings.items()
         }
+        if isinstance(url := shown.get("base_url"), str) and "@" in url:
+            shown["base_url"] = re.sub(r"//.*@", "//***@", url)
         extra = "".join(f", {k}={v!r}" for k, v in sorted(shown.items()))
         model = f", model={self.model!r}" if self.provider != "tesseract" else ""
         language = f", language={self.language!r}" if self.language else ""
         return f"OCR({self.label!r}{model}{language}, scope={self.scope!r}{extra})"
+
+
+def address(provider, base_url=None):
+    """The address that the requests of a provider go to: base_url, that of the environment, or the maker's own."""
+    return base_url.rstrip("/") if base_url else _ocr_address(canonical(provider), None)
 
 
 def _tesseract(languages):
@@ -257,7 +264,10 @@ def resolve(ocr, languages="eng"):
         return (*_tesseract(language), "auto")
     if isinstance(ocr, OCR):
         if ocr.provider == "tesseract":
-            return (*_tesseract(ocr.model or languages), ocr.scope)
+            found = ocr.model or languages
+            # The command tells of a missing Tesseract when a picture needs it, as the program does.
+            chosen = ("tesseract", found) if ocr._names == "command" else _tesseract(found)
+            return (*chosen, ocr.scope)
         return ocr.agent(), languages, ocr.scope
     if callable(getattr(ocr, "recognize", None)):
         return ocr, languages, "auto"
@@ -267,4 +277,4 @@ def resolve(ocr, languages="eng"):
     )
 
 
-__all__ = ["DEFAULT_MODELS", "OCR", "PROVIDERS", "SCOPES", "OCRSettingError", "resolve"]
+__all__ = ["DEFAULT_MODELS", "OCR", "PROVIDERS", "SCOPES", "OCRSettingError", "address", "resolve"]

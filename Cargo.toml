@@ -3,7 +3,7 @@ members = ["crates/*", "bindings/python", "bindings/web"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
@@ -12,13 +12,13 @@ homepage = "https://www.doctwill.com"
 readme = "PACKAGE.md"
 
 [workspace.dependencies]
-doctwill = { path = ".", version = "=0.4.0" }
-doctwill-core = { path = "crates/core", version = "=0.4.0" }
-doctwill-layout = { path = "crates/layout", version = "=0.4.0" }
-doctwill-chunking = { path = "crates/chunking", version = "=0.4.0" }
-doctwill-pdf = { path = "crates/pdf", version = "=0.4.0" }
-doctwill-parsers = { path = "crates/parsers", version = "=0.4.0" }
-doctwill-renderers = { path = "crates/renderers", version = "=0.4.0" }
+doctwill = { path = ".", version = "=0.4.1" }
+doctwill-core = { path = "crates/core", version = "=0.4.1" }
+doctwill-layout = { path = "crates/layout", version = "=0.4.1" }
+doctwill-chunking = { path = "crates/chunking", version = "=0.4.1" }
+doctwill-pdf = { path = "crates/pdf", version = "=0.4.1" }
+doctwill-parsers = { path = "crates/parsers", version = "=0.4.1" }
+doctwill-renderers = { path = "crates/renderers", version = "=0.4.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 regex = "1"
@@ -48,8 +48,33 @@ tar = "0.4"
 flate2 = "1"
 zip.workspace = true
 
+# For the feature hosted-ocr alone. Cryptography is that of rustls, the check of certificates that of the system.
+base64 = { version = "0.22", optional = true }
+regex = { workspace = true, optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.7", default-features = false, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+socket2 = { version = "0.6", optional = true }
+
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+# OCR by a model over the network: OpenAI and compatible servers, Anthropic, Gemini and both on Vertex AI. Without it
+# this crate has no network code.
+hosted-ocr = [
+    "dep:base64",
+    "dep:regex",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:socket2",
+]
+
+[package.metadata.docs.rs]
+features = ["hosted-ocr"]
 
 [profile.dev]
 debug = 0
