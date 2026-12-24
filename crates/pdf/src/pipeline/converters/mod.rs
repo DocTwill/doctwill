@@ -564,6 +564,50 @@ fn beside_large_number(prev: &TextSpan, current: &TextSpan) -> bool {
         && baseline_distance(prev, current) < 0.3 * small
 }
 
+/// Whether a whole amount stands in the blanks after a currency sign and
+/// before another amount. A backward step alone can join the groups of a
+/// number written from the right, and a run can end at a decimal point.
+///
+/// Modified by DocTwill: this function is new.
+fn amount_inside_blanks(prev: &TextSpan, current: &TextSpan, em: f32) -> bool {
+    let number = |s: &str| {
+        s.len() >= 2
+            && s.as_bytes()[0].is_ascii_digit()
+            && s.as_bytes()[s.len() - 1].is_ascii_digit()
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b','))
+    };
+    let horizontal = |s: &TextSpan| {
+        s.rotation_degrees == 0.
+            && s.wmode == 0
+            && !s.mirrored
+            && !s.rtl_draw_logical
+            && !s.rtl_keep_order
+    };
+    if !number(&current.text) || !horizontal(prev) || !horizontal(current) {
+        return false;
+    }
+    let Some((sign, digits)) = prev.text.rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    if !doctwill_core::is_currency(sign) || !number(digits) {
+        return false;
+    }
+    // Measure the start of the digits from both ends. Spaces can be
+    // narrower than digits, and the pen can step back over them.
+    let count = prev.text.chars().count();
+    if prev.char_widths.len() != count {
+        return false;
+    }
+    let (front, word) = prev.char_widths.split_at(count - digits.len());
+    let start = front
+        .iter()
+        .sum::<f32>()
+        .min(prev.bbox.width - word.iter().sum::<f32>());
+    let end = current.bbox.x + current.bbox.width;
+    current.bbox.x >= prev.bbox.x && end + 0.15 * em < prev.bbox.x + start
+}
+
 /// Whether a run begins where the last word of the run before it begins, or earlier. Then it is no
 /// part of that word, and the two are painted over each other, as by programs that break the line
 /// too late behind a phrase in bold type. Only for scripts whose letters stand side by side.
@@ -684,7 +728,9 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
             && (prev.text.chars().any(is_strong_ltr_char)
                 || current.text.chars().any(is_strong_ltr_char))
     };
-    let steps_backward = steps_backward || beside_large_number(prev, current);
+    let steps_backward = steps_backward
+        || beside_large_number(prev, current)
+        || gap < -font_size && amount_inside_blanks(prev, current, font_size);
     if gap <= threshold && !steps_backward {
         // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
         let (last, next) = (prev.text.chars().next_back(), current.text.chars().next());
@@ -1195,6 +1241,26 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     }
 
     result
+}
+
+#[test]
+fn part_amounts_only_with_a_measured_blank_after_a_currency_sign() {
+    let run = |x, text: &str| TextSpan {
+        text: text.into(),
+        bbox: crate::geometry::Rect::new(x, 100., 5. * text.len() as f32, 10.),
+        font_size: 10.,
+        char_widths: vec![5.; text.len()],
+        ..TextSpan::default()
+    };
+    let mut right = run(30., "$     436");
+    let left = run(35., "72");
+    assert!(has_horizontal_gap(&right, &left));
+    assert!(!has_horizontal_gap(&right, &run(45., "123")));
+    assert!(!has_horizontal_gap(&right, &run(35., ",123")));
+    assert!(!has_horizontal_gap(&run(30., "$     42."), &left));
+    assert!(!has_horizontal_gap(&run(80., "436"), &left));
+    right.char_widths.clear();
+    assert!(!has_horizontal_gap(&right, &left));
 }
 
 #[cfg(test)]

@@ -252,3 +252,81 @@ def test_white_letters_that_begin_on_the_head_are_read(tmp_path):
     end = sect(("header", "default", "h1"), last=True).replace("</w:sectPr>", f"{margin}</w:sectPr>")
     docx(path, PALE + end, head)
     assert "SEEN" in doctwill.load(path).content
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        f"<w:pPr>{DARK}</w:pPr>",
+        f"<w:rPr>{DARK}</w:rPr>",
+        '<w:rPr><w:highlight w:val="black"/></w:rPr>',
+        '<w:pPr><w:shd w:themeFill="accent1"/></w:pPr>',
+    ],
+)
+def test_table_style_only_covers_words_in_the_table(tmp_path, look):
+    # Word can draw a band behind the first row's words even on a white cell.
+    grid = table([cell("FFFFFF", PALE), paragraph("Hall")], [paragraph("Mainz"), paragraph("4")])
+    grid = grid.replace(
+        "<w:tbl>", '<w:tbl><w:tblPr><w:tblStyle w:val="T"/><w:tblLook w:firstRow="1"/></w:tblPr>'
+    )
+    leak = run("LEAK", WHITE)
+    body = (
+        paragraph(leak) + grid + paragraph(run("SEEN", WHITE), DARK) + listed(leak) + paragraph(leak, TITLE)
+    )
+    path = tmp_path / "table.docx"
+    path.write_bytes(word(body, styles=tables(look)))
+    doc = doctwill.load(path)
+    assert doc.content.count("SEEN") == 2 and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 3}
+    [result] = doctwill.ingest(path)
+    records = str(list(result.records()))
+    assert result.hidden_content == {"text": 3} and "SEEN" in records and "LEAK" not in records
+
+
+def test_table_style_does_not_move_or_colour_text_where_there_is_no_table():
+    body = paragraph("Hall") + paragraph(run("LEAK", WHITE), LOW)
+    doc = read(word(body, styles=tables(f"<w:tcPr>{DARK}</w:tcPr>")))
+    assert "Hall" in doc.content and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+
+def test_overlapping_text_can_still_show_on_a_table_and_on_a_default_fill():
+    look = tables(f"<w:pPr>{DARK}</w:pPr>")
+    grid = table([paragraph("Hall"), paragraph("Mainz")])
+    for body, styles in [
+        (grid + paragraph(PALE_RUN, LOW), look),
+        (PALE, look + usual(f"<w:pPr>{DARK}</w:pPr>")),
+    ]:
+        doc = read(word(body, styles=styles))
+        assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
+@pytest.mark.parametrize("colour", ['FFFFFF" w:themeFill="text1', 'auto" w:themeFill="accent1', "black"])
+def test_uncertain_cell_colour_does_not_cover_the_next_paragraph(colour):
+    grid = table([cell(colour, PALE), paragraph("Hall")])
+    doc = read(word(grid + paragraph(run("LEAK", WHITE))))
+    assert "SEEN" in doc.content and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+
+def test_a_colour_band_outside_the_list_does_not_cover_plain_items():
+    body = paragraph(PALE_RUN, DARK) + listed(run("LEAK", WHITE)) + BAR
+    doc = read(word(body, styles=STYLES))
+    assert "SEEN" in doc.content and "Hall" in doc.content and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+
+def test_numbered_paragraphs_can_have_a_band_in_either_order_or_by_style():
+    number = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    styles = style("paragraph", "Count", f"<w:pPr>{number}</w:pPr>")
+    for props in (number + DARK, DARK + number, '<w:pStyle w:val="Count"/>' + DARK):
+        doc = read(word(paragraph("Hall") + paragraph(PALE_RUN, props), styles=styles))
+        assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
+def test_list_level_can_name_a_style_that_paints_the_item():
+    linked = '<w:styleLink w:val="Band"/><w:lvl w:ilvl="0"/>'
+    numbering = LISTS.replace(LEVEL, linked)
+    styles = style("numbering", "Band", f"<w:pPr>{DARK}</w:pPr>")
+    doc = read(word(listed(PALE_RUN) + paragraph("Hall"), styles=styles, numbering=numbering))
+    assert "SEEN" in doc.content and "hidden_content" not in doc.metadata

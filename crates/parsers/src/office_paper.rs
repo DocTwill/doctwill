@@ -6,7 +6,7 @@
 //! or that of its paragraph or its cell. Where the file states none it is the paper, unless something could lie
 //! between them: a picture or a box behind the text, anything that floats in a head or foot of the pages, a
 //! colour of the page. Then the text is read. So is a text in a box or in a cell whose fill is not known, and
-//! an item of a list where paragraphs have fills. The tree tells a wrong colour for an accent of the theme
+//! an item of a list where a paragraph fill may apply to it. The tree tells a wrong colour for an accent of the theme
 //! with a tint, so its right one has to be like the ground as well.
 //!
 //! All text is read where an effect of the font could draw the edges of the letters, where a fill is stated in
@@ -61,6 +61,7 @@ pub(super) fn withhold(ir: &mut DocumentIR, file: &Joined<Bytes>, even: bool) ->
     let mut look = Look {
         file,
         signs: None,
+        in_table: false,
         found: 0,
         said: DefaultHasher::new(),
     };
@@ -92,6 +93,7 @@ struct Look<'a> {
     file: &'a Joined<Bytes>,
     /// What the parts of the file tell, once somebody asked.
     signs: Option<Signs>,
+    in_table: bool,
     found: usize,
     /// The words that were left out, to know a head or foot again.
     said: DefaultHasher,
@@ -110,10 +112,13 @@ impl Look<'_> {
                 }
                 Element::List(list) => self.list(list, under),
                 Element::Table(table) => {
+                    let outer = self.in_table;
+                    self.in_table = true;
                     for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
                         let ground = Under::Unknown.with(cell.background_color);
                         self.elements(&mut cell.content, ground);
                     }
+                    self.in_table = outer;
                 }
                 Element::TextBox(text) => self.elements(&mut text.content, Under::Unknown),
                 Element::Footnote(note) | Element::Endnote(note) => {
@@ -185,8 +190,9 @@ impl Look<'_> {
         };
         let ground = fill.unwrap_or(WHITE);
         alike(colour, ground) && {
+            let table = self.in_table;
             let signs = self.signs();
-            signs.prove(fill.is_none(), item) && signs.sunk(colour, ground)
+            signs.prove(fill.is_none(), item, table) && signs.sunk(colour, ground)
         }
     }
 
@@ -212,8 +218,16 @@ struct Signs {
     /// Some letters can stand out of their place, and so on the fill of another text.
     moved: bool,
     filled: bool,
+    /// A table style can paint the letters of a cell or the whole line behind them.
+    table_drawn: bool,
+    table_named: Paint,
+    /// A fill in a table style cannot lie under even a displaced line if there are no tables.
+    table_filled: bool,
+    tables: bool,
     /// Some paragraph, or a style of paragraphs, has a fill.
     banded: bool,
+    /// At least one list paragraph could have a fill, directly or by a style.
+    item_band: bool,
     /// The colours of the theme that stand beside a number in the text.
     named: Paint,
     theme: Option<Theme>,
@@ -385,29 +399,40 @@ impl Signs {
 
     /// Whether nothing but what the tree tells can lie under a text on the paper or on a fill, and under an
     /// item of a list.
-    fn prove(&self, paper: bool, item: bool) -> bool {
-        let covered = self.laid && paper || self.banded && item;
-        !(self.drawn || self.outdated() || self.moved && self.filled || covered)
+    fn prove(&self, paper: bool, item: bool, table: bool) -> bool {
+        let covered = self.laid && paper || self.banded && self.item_band && item;
+        let in_cells = self.table_drawn || self.outdated(self.table_named);
+        let filled = self.filled || self.tables && (self.table_filled || in_cells);
+        !(self.drawn
+            || self.outdated(self.named)
+            || self.moved && filled
+            || covered
+            || table && in_cells)
     }
 
     /// Whether a number stands beside a colour of the theme that is not its own. Word shows the colour of the
     /// theme, and the tree tells the number.
-    fn outdated(&self) -> bool {
+    fn outdated(&self, named: Paint) -> bool {
         let light = bit("light1");
         let usual = Paint {
             white: light,
             other: !light,
         };
         let theme = self.theme.as_ref().map_or(usual, |theme| theme.paint);
-        self.named.white & !theme.white != 0 || self.named.other & !theme.other != 0
+        named.white & !theme.white != 0 || named.other & !theme.other != 0
     }
 
     /// Notes the number of a colour beside its name in the theme. A shade of white is no white.
-    fn note(&mut self, number: &str, name: &str, shade: bool) {
-        if shade {
-            self.drawn |= pale(number);
+    fn note(&mut self, number: &str, name: &str, shade: bool, table: bool) {
+        let (drawn, named) = if table {
+            (&mut self.table_drawn, &mut self.table_named)
         } else {
-            self.named.add(bit(name), number);
+            (&mut self.drawn, &mut self.named)
+        };
+        if shade {
+            *drawn |= pale(number);
+        } else {
+            named.add(bit(name), number);
         }
     }
 
@@ -416,7 +441,13 @@ impl Signs {
         let root = tags.find(|tag| !tag.starts_with(['?', '!'])).map(local);
         // The marks of a list have a look of their own, but a level can give its items a fill.
         if root == Some("numbering") {
-            self.banded |= xml.contains("shd");
+            // A level can name a style without its paragraphs naming it again.
+            self.item_band |=
+                xml.contains("styleLink") || xml.contains("numStyleLink") || xml.contains("pStyle");
+            if xml.contains("shd") {
+                self.banded = true;
+                self.item_band = true;
+            }
             return;
         }
         if root == Some("theme") {
@@ -432,13 +463,17 @@ impl Signs {
         // Whether the tree does not tell the fill of the style that these tags belong to, or that of its
         // letters: the usual look of all text, what a table gives to its text, and the letters of headings.
         let (mut usual, mut letters) = (false, false);
+        let (mut table, mut cell) = (false, false);
+        let (mut numbered, mut styled) = (false, false);
         for rest in tags {
             if let Some(end) = rest.strip_prefix('/') {
-                if groups > 0 || paragraph || run.is_some() {
+                if groups > 0 || paragraph || run.is_some() || table || cell {
                     match local(end) {
                         "group" => groups = groups.saturating_sub(1),
                         "rPr" => run = None,
                         "pPr" => paragraph = false,
+                        "style" => table = false,
+                        "tcPr" | "tblPr" | "tblPrEx" => cell = false,
                         _ => {}
                     }
                 }
@@ -460,6 +495,8 @@ impl Signs {
                     self.laid |= !white || !empty;
                 }
                 "framePr" => self.moved = true,
+                "tbl" => self.tables = true,
+                "tcPr" | "tblPr" | "tblPrEx" => cell = !empty,
                 "tblpPr" => self.moved |= !body,
                 // Below zero, the text can begin on the head of the page.
                 "pgMar" => {
@@ -474,11 +511,24 @@ impl Signs {
                 }
                 "position" => self.moved |= of("val") != Some("0"),
                 "rPr" => run = (!empty).then_some((false, false)),
-                "pPr" => paragraph = !empty,
+                "pPr" => {
+                    // A nested set of properties can describe an earlier revision.
+                    self.item_band |= paragraph;
+                    paragraph = !empty;
+                    (numbered, styled) = (false, false);
+                }
+                "pStyle" if paragraph => styled = true,
+                "numPr" => {
+                    // A style can make an otherwise plain paragraph an item.
+                    self.item_band |= sheet || !paragraph;
+                    numbered = true;
+                }
                 "pPrDefault" | "rPrDefault" => (usual, letters) = (true, true),
                 "style" if sheet => {
                     let default = of("default").is_some_and(|on| is_on(Some(on)));
-                    usual = default || of("type") == Some("table");
+                    self.item_band |= of("type") == Some("numbering");
+                    table = !empty && of("type") == Some("table");
+                    usual = default;
                     letters = default || of("type") != Some("character");
                 }
                 "textOutline" => {
@@ -507,7 +557,7 @@ impl Signs {
                             || mixed.shade.is_some() != shade.is_some();
                         self.mixed.insert(mixed);
                     } else if let (Some(number), Some(name)) = (number, name) {
-                        self.note(number, name, shade.is_some());
+                        self.note(number, name, shade.is_some(), false);
                     }
                     // The shared reader can know a name that Word does not.
                     self.drawn |=
@@ -526,7 +576,11 @@ impl Signs {
                 "highlight" => {
                     if let Some((lit, _)) = &mut run {
                         *lit = !matches!(of("val"), Some("white" | "none"));
-                        self.drawn |= *lit && letters;
+                        if table {
+                            self.table_drawn |= *lit;
+                        } else {
+                            self.drawn |= *lit && letters;
+                        }
                     }
                 }
                 "shd" => {
@@ -536,10 +590,16 @@ impl Signs {
                     let theme = of("themeFill");
                     // The tree tells a fill by its number alone, and no pattern under a run.
                     let unknown = fill.is_none() && (name.is_some() || theme.is_some());
+                    let in_table = table || cell;
                     if let (Some(fill), Some(theme)) = (fill, theme) {
-                        self.note(fill, theme, of("themeFillShade").is_some());
+                        self.note(fill, theme, of("themeFillShade").is_some(), in_table);
                     }
                     let filled = pattern || unknown || !fill.is_none_or(pale);
+                    if in_table {
+                        self.table_filled |= filled;
+                        self.table_drawn |= unknown || filled && (paragraph || run.is_some());
+                        continue;
+                    }
                     self.filled |= filled;
                     self.drawn |= unknown;
                     if let Some((_, shaded)) = &mut run {
@@ -547,6 +607,7 @@ impl Signs {
                         self.drawn |= pattern || filled && letters;
                     } else if paragraph {
                         self.banded |= filled;
+                        styled |= filled;
                         self.drawn |= filled && usual;
                     }
                 }
@@ -562,6 +623,7 @@ impl Signs {
                     }
                 }
             }
+            self.item_band |= paragraph && numbered && styled;
             // The highlight lies on the shading, and the tree tells one of them.
             self.drawn |= run == Some((true, true));
         }
@@ -622,6 +684,8 @@ fn telling(name: &str) -> bool {
         name,
         "rPr"
             | "pPr"
+            | "pStyle"
+            | "numPr"
             | "color"
             | "spacing"
             | "shd"
@@ -630,6 +694,10 @@ fn telling(name: &str) -> bool {
             | "anchor"
             | "background"
             | "framePr"
+            | "tbl"
+            | "tcPr"
+            | "tblPr"
+            | "tblPrEx"
             | "tblpPr"
             | "pgMar"
             | "clrSchemeMapping"
@@ -730,7 +798,7 @@ mod tests {
             ),
             &format!(r#"{fill}<w:spacing w:line="20" w:lineRule="atLeast"/>"#),
         ] {
-            assert!(signs("document", bare).prove(true, false), "{bare}");
+            assert!(signs("document", bare).prove(true, false, false), "{bare}");
         }
         for covering in [
             r#"<w:drawing><wp:anchor behindDoc="1">"#,
@@ -750,7 +818,7 @@ mod tests {
             r#"<w:rPr><w:highlight w:val="black"/><w:shd w:val="clear" w:fill="FFFFFF"/></w:rPr>"#,
             r#"<w:rPr><w:effect w:val="lights"/></w:rPr>"#,
             r#"<w:rPr><w:shd w:fill="black"/></w:rPr>"#,
-            r#"<w:tcPr><w:shd w:val="clear" w:fill="FFFFFF" w:themeFill="text1"/></w:tcPr>"#,
+            r#"<w:pPr><w:shd w:val="clear" w:fill="FFFFFF" w:themeFill="text1"/></w:pPr>"#,
             r#"<w:rPr><w:color w:val="FFFFFF" w:themeColor="text1"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="FDFDFD" w:themeColor="light1" w:themeShade="80"/></w:rPr>"#,
             r#"<w:rPr><w:color w:themeColor="background1" w:val="000000"/></w:rPr>"#,
@@ -765,15 +833,15 @@ mod tests {
             &format!(r#"{fill}<w:pgMar w:top="-1440"/>"#),
         ] {
             assert!(
-                !signs("document", covering).prove(true, false),
+                !signs("document", covering).prove(true, false, false),
                 "{covering}"
             );
         }
         // The text of the page lies on all that floats in its head, and the marks of lists are no text.
         let front = r#"<wp:anchor behindDoc="0"/>"#;
-        assert!(!signs("hdr", front).prove(true, false));
-        assert!(!signs("hdr", &format!("{fill}<w:tblpPr/>")).prove(true, false));
-        assert!(signs("numbering", front).prove(true, true));
+        assert!(!signs("hdr", front).prove(true, false, false));
+        assert!(!signs("hdr", &format!("{fill}<w:tblpPr/>")).prove(true, false, false));
+        assert!(signs("numbering", front).prove(true, true, false));
     }
 
     #[test]
@@ -800,7 +868,7 @@ mod tests {
             );
             let mut signs = signs("document", &xml);
             signs.read(&theme);
-            assert_eq!(signs.prove(true, false), own, "{light} {xml}");
+            assert_eq!(signs.prove(true, false, false), own, "{light} {xml}");
         }
         // Two themes that differ tell nothing about the colour.
         let mut signs = signs("document", &letters("FFFFFF", "background1"));
@@ -808,7 +876,7 @@ mod tests {
             signs.read(&format!(
                 r#"<a:theme><a:clrScheme><a:lt1><a:srgbClr val="{light}"/></a:lt1></a:clrScheme></a:theme>"#
             ));
-            assert_eq!(signs.prove(true, false), own);
+            assert_eq!(signs.prove(true, false, false), own);
         }
     }
 
@@ -831,7 +899,7 @@ mod tests {
             signs.read(&format!(
                 "<a:theme><a:clrScheme><a:lt1>{light}</a:lt1></a:clrScheme></a:theme>"
             ));
-            assert_eq!(signs.prove(true, false), own, "{light}");
+            assert_eq!(signs.prove(true, false, false), own, "{light}");
         }
     }
 
@@ -903,7 +971,7 @@ mod tests {
             let mut signs = signs("document", &letters(number, &format!("{tint:02X}")));
             signs.read(&theme(accent));
             signs.mix();
-            assert!(signs.prove(true, false));
+            assert!(signs.prove(true, false, false));
             let mixed = Mixed {
                 accent: PLACE,
                 tint: Some(tint),
@@ -920,7 +988,7 @@ mod tests {
         for (number, tint) in [("F79646", "FF"), ("FFFFFF", "FF"), ("FFFFFF", "99")] {
             let mut signs = signs("document", &letters(number, tint));
             signs.mix();
-            assert!(signs.prove(true, false) && !signs.sunk(WHITE, WHITE));
+            assert!(signs.prove(true, false, false) && !signs.sunk(WHITE, WHITE));
         }
         let mut signs = Signs::default();
         signs.read(&format!(
@@ -931,7 +999,7 @@ mod tests {
             signs.read(&theme(number));
         }
         signs.mix();
-        assert!(!signs.prove(true, false));
+        assert!(!signs.prove(true, false, false));
     }
 
     #[test]
@@ -950,9 +1018,15 @@ mod tests {
                 true,
                 true,
             ),
-            ("document", line.clone(), true, false),
+            ("document", line.clone(), true, true),
+            (
+                "document",
+                format!("<w:pPr>{fill}<w:numPr/></w:pPr>"),
+                true,
+                false,
+            ),
             ("numbering", line.clone(), true, false),
-            ("styles", style(r#"w:type="paragraph""#, &line), true, false),
+            ("styles", style(r#"w:type="paragraph""#, &line), true, true),
             (
                 "styles",
                 style(r#"w:type="character""#, &letters),
@@ -965,7 +1039,7 @@ mod tests {
                 false,
                 false,
             ),
-            ("styles", style(r#"w:type="table""#, &line), false, false),
+            ("styles", style(r#"w:type="table""#, &line), true, true),
             (
                 "styles",
                 style(r#"w:type="table""#, &format!("<w:tcPr>{fill}</w:tcPr>")),
@@ -987,7 +1061,10 @@ mod tests {
         ] {
             let signs = signs(root, &xml);
             assert_eq!(
-                (signs.prove(true, false), signs.prove(true, true)),
+                (
+                    signs.prove(true, false, false),
+                    signs.prove(true, true, false)
+                ),
                 (text, item),
                 "{xml}"
             );
