@@ -45,6 +45,7 @@ jxl-coding = "1.0"
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["image"] }
 libdeflater = "1.27"
 crc32fast = "1"
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 fontdb = "0.24"
 svgtypes = "0.16"
 exr = { version = "=1.74.3", default-features = false }
@@ -69,8 +70,7 @@ pdf-extract = "=0.12.1"
 unicode-normalization = "0.1.26"
 acadrust = { version = "=0.6.9", default-features = false, features = ["serde"] }
 
-# A browser starts no other program and gives no fonts, and the decoder of AVIF is written in C for processors.
+# A browser starts no other program, and the decoder of AVIF is written in C for processors.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 avif-decode = { version = "=1.0.1", default-features = false }
-resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 wait-timeout = "0.2"

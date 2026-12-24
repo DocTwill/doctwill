@@ -15,19 +15,7 @@ pub(crate) use modern::avif_size;
 mod opaque;
 mod patches;
 pub(crate) mod png;
-#[cfg(not(target_family = "wasm"))]
 mod svg;
-/// SVG is painted with the fonts of the machine, and a browser gives none.
-#[cfg(target_family = "wasm")]
-mod svg {
-    use super::Page;
-    use doctwill_core::{Error, Limits, Result};
-
-    pub(super) fn render(_: &[u8], _: &Limits, _: Option<u32>) -> Result<Page> {
-        let reason = "SVG not rendered: this build paints no drawings";
-        Err(Error::Unsupported(reason.into()))
-    }
-}
 mod texture;
 mod tiff;
 mod vector;
@@ -377,15 +365,17 @@ fn uncovered(im: &mut DynamicImage) {
 /// work gets a thread with room.
 fn roomy<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     // A browser starts no thread. How much stack there is was set when the program was linked.
-    #[cfg(target_family = "wasm")]
-    let done = std::io::Result::Ok(quietly(work));
-    #[cfg(not(target_family = "wasm"))]
-    let done = std::thread::scope(|scope| {
+    if cfg!(target_family = "wasm") {
+        return quietly(work).unwrap_or_else(|_| Err(invalid("the decoder panicked")));
+    }
+    std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(16 << 20);
         let thread = thread.spawn_scoped(scope, || quietly(work))?;
-        std::io::Result::Ok(thread.join().and_then(|done| done))
-    });
-    done?.unwrap_or_else(|_| Err(invalid("the decoder panicked")))
+        match thread.join() {
+            Ok(Ok(result)) => result,
+            _ => Err(invalid("the decoder panicked")),
+        }
+    })
 }
 
 /// Frames that the first picture of a JPEG XL file can be painted on. The decoder calls itself for

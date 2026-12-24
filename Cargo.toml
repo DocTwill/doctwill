@@ -62,3 +62,13 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Where most of the time goes: the pages of PDFs, searching, unpacking and tables of words.
+[profile.web.package]
+doctwill-pdf = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+foldhash = { opt-level = 3 }
+hashbrown = { opt-level = 3 }
+memchr = { opt-level = 3 }
+regex-automata = { opt-level = 3 }
+zlib-rs = { opt-level = 3 }
