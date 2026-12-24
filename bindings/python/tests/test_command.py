@@ -18,8 +18,9 @@ from types import SimpleNamespace
 
 import doctwill
 import pytest
-from model_server import Models
+from model_server import KEY, Models, Reply
 from test_convert import workbook
+from test_media_files import movie_deck, recording, tone
 from test_ocr_objects import scan
 from test_ocr_reading import page, scanned
 from test_ocr_together import docx
@@ -582,6 +583,30 @@ def test_nothing_leaves_without_the_name_of_a_service(command, files, tmp_path):
                 read = command(*arguments, cwd=files, **known)
                 assert (read.code, read.text.strip()) == (0, "INVENTORY"), read.err
         assert models.calls == []
+
+
+def test_a_recording_goes_to_a_model_only_when_it_is_named(command, tmp_path):
+    (tmp_path / "talk.pptx").write_bytes(movie_deck(tone(), recording(2, "audioFile", "s")))
+    speech = {"kind": "speech", "start_seconds": 0.1, "end_seconds": 0.5, "text": "Good morning"}
+    with Models(lambda call, turn: Reply({"status": "ok", "statements": [speech]})) as models:
+        known = {"cwd": tmp_path, "GEMINI_API_KEY": "not-this-one", "MINE": KEY}
+        assert "Good morning" not in command("talk.pptx", **known).text and models.calls == []
+        here = ["--video", "gemini", "--video-key-env", "MINE", "--video-set", f"base_url={models.url}"]
+        done = command("talk.pptx", *here, "--video-set", "language=English", **known)
+        assert done.code == 0 and "Good morning" in done.text, done.err
+        assert "note: a recording of 1.0 s in talk.pptx goes to gemini" in done.err and KEY not in done.err
+        assert "English" in models.calls[0].body["contents"][0]["parts"][-1]["text"]
+        lines = command(".", "-t", "passages", *here, "--quiet", **known)
+        assert (lines.code, lines.err) == (0, "") and "Good morning" in lines.text
+        assert len(models.calls) == 2
+        for more, word in (
+            (["--video-set", "api_key=sk-1234"], "--video-key-env"),
+            (["--video-set", "speed=9"], "speed"),
+        ):
+            wrong = command("talk.pptx", "--video", "gemini", *more, **known)
+            assert wrong.code == 2 and word in wrong.err and "1234" not in wrong.err, wrong.err
+    none = command("talk.pptx", "--video", "gemini", cwd=tmp_path)
+    assert none.code == 2 and "GEMINI_API_KEY" in none.err and "--video-key-env" in none.err, none.err
 
 
 # ------------------------------------------------------------------ how it feels
