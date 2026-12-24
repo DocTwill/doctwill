@@ -326,7 +326,7 @@ It can do what the Python calls can do: [all options](docs/convert.md#command-li
 the name of a service behind `--ocr` or `--video`, and one line says before the first request how many pictures go where.
 
 The same command exists as a program of its own that needs no Python. The
-[0.4.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.4.0) includes it for Linux (x86-64 and ARM64), macOS
+[0.4.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.4.1) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source).

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (24 December 2026)
 
 New are the command `doctwill` in the Python package and OCR by a hosted model without any other package. What DocTwill reads from a file without OCR is the same as in 0.4.0, so **your index stays as it is**. If you have given settings of LangChain to DocTwill, read [the third part](#settings-of-langchain).
 
