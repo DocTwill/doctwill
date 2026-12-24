@@ -30,6 +30,7 @@ OUTPUTS = {
     "chunks": "chunks",
     "chunk": "chunks",
     "passages": "passages",
+    "explain": "explain",
     "png": "png",
 }
 FORMATS = ("markdown", "json", "agent", "rows", "records", "batch")
@@ -56,19 +57,21 @@ ENDINGS = {
     "batch": ".jsonl",
     "chunks": ".jsonl",
     "passages": ".jsonl",
+    "explain": ".txt",
 }
 
 HELP = """\
 Documents as Markdown, JSON or passages that name their sources.
 
   doctwill report.pdf                               Markdown on the screen
-  doctwill plant.xlsm -t json -o plant.json         also text, html and xml
+  doctwill book.xlsm --explain                    formulas and macros in words
   doctwill reports/ -t passages -o passages.jsonl   a folder or ZIP, for search
   doctwill scan.pdf --ocr openai                    a model reads the pictures
 
 Usage: doctwill [OPTIONS] PATH      a file, folder, ZIP or TAR, or - for stdin
 
   -t, --to FORMAT        markdown, text, html, xml, json, chunks, passages, png
+      --explain          read one file as short passages with their sources
   -o, --output PATH      a file, or a folder that gets a file for each document
   -w, --workers N        files read at the same time
       --size N           the most tokens in a passage (4096)
@@ -87,6 +90,7 @@ Usage: doctwill [OPTIONS] PATH      a file, folder, ZIP or TAR, or - for stdin
 OPTIONS = (
     (
         "Output",
+        ("explain", "", "flag", "", "Read one file as cited passages with formulas and macros in words. Also --to explain"),
         ("to", "t", "output", "FORMAT", "markdown (md), text (txt), html, xml or json; chunks as convert() and passages as ingest() give them, one JSON line for each; or png, the pages of a PDF or picture. XML has formulas; JSON has formulas, table cells and workflows"),
         ("output", "o", "text", "PATH", "Write to this file. A folder (one that exists, or a name that ends in /) gets one file for each document; so does a name without an ending when PATH is a folder or an archive"),
         ("format", "f", FORMATS, "FORMAT", "markdown, json, agent, rows, records or batch: a document, or one JSON line for each row of a CSV or TSV file, record of a JSON Lines file, or file of a folder or archive (default markdown)"),
@@ -229,7 +233,7 @@ def _output(text):
     except KeyError:
         shown = text.replace("\\", "\\\\").replace('"', '\\"')
         raise ValueError(
-            f'unknown output "{shown}": choose markdown, text, html, xml, json, chunks, passages or png'
+            f'unknown output "{shown}": choose markdown, text, html, xml, json, chunks, passages, explain or png'
         ) from None
 
 
@@ -374,7 +378,7 @@ def parse(words):
         if doubt in paths and not os.path.exists(doubt):
             raise Wrong(f"unknown service for '--ocr': choose one of {', '.join(SERVICES)}")
         raise Wrong(f"unexpected argument '{paths[1]}' found: one file, folder or archive is read at a time")
-    for one, other in (("to", "format"),):
+    for one, other in (("to", "format"), ("explain", "to"), ("explain", "format")):
         if one in chosen and other in chosen:
             first, second = sorted((one, other), key=list(chosen).index)
             raise Wrong(f"the argument '{_named(first)}' cannot be used with '{_named(second)}'")
@@ -387,6 +391,8 @@ def parse(words):
         )
     if not paths[0]:
         raise Wrong("a value is required for '<PATH>' but none was supplied")
+    if "explain" in chosen:
+        chosen["to"] = "explain"
     chosen["path"] = paths[0]
     return chosen
 
@@ -789,6 +795,8 @@ class Run:
     def _check(self):
         """What does not go together, before anything is read."""
         chosen, passages = self.chosen, self.shape in ("chunks", "passages")
+        if self.shape == "explain" and "include-macro-source" in chosen:
+            raise Wrong("--explain cannot include macro source")
         if "size" in chosen:
             if not passages:
                 raise Wrong("the argument '--size <SIZE>' needs '--to chunks' or '--to passages'")
@@ -902,10 +910,21 @@ class Run:
 
     def one(self):
         """One document in one of the outputs of the Rust program."""
-        doc = self.document()
+        if self.shape == "explain":
+            if self.path == "-":
+                text, doc = self.loader._explain(self.name, self.data())
+            else:
+                text, doc = self.loader._explain(self.path)
+        else:
+            doc = self.document()
+            if message := doc._program_notice(self.shape):
+                self.warn([message], self.name)
         if self.service:
             self.service.look(doc.readings)
-        if self.format == "agent":
+        if self.shape == "explain":
+            self.warn(doc.warnings)
+            data = text.encode()
+        elif self.format == "agent":
             data = _rust(doc.to_agent()).encode()
         elif self.format == "json":
             data = doc.render("json", max_output_bytes=sys.maxsize).encode()
@@ -973,6 +992,8 @@ class Run:
                     line += f'"error":{_compact(item.error)}}}\n'
                 else:
                     line += f'"document":{item.document.render("json", max_output_bytes=sys.maxsize)}}}\n'
+                    if message := item.document._program_notice("json"):
+                        self.warn([message], Path(item.path).name)
                     self.pictures(item.document.images if "images" in self.chosen else ())
                     if self.service:
                         self.service.look(item.document.readings)
@@ -1047,7 +1068,10 @@ class Run:
             )
             lines = [_compact({"path": name, **chunk}) + "\n" for chunk in chunks]
             return "".join(lines).encode(), [text for text, _ in said], chunks.images if self.shows else ()
-        return self.rendered(doc, self.shape), doc.warnings, doc.images if "images" in self.chosen else ()
+        notes = doc.warnings
+        if message := doc._program_notice(self.shape):
+            notes.append(message)
+        return self.rendered(doc, self.shape), notes, doc.images if "images" in self.chosen else ()
 
     def all(self):
         """Every document of the input, into one place or into a file for each."""
@@ -1116,7 +1140,11 @@ class Run:
 
     def code(self):
         """Read and write, and return the exit code."""
-        if self.shape == "png":
+        if self.shape == "explain":
+            if self.path != "-" and self.many:
+                raise Stop("--explain reads one file, not a folder or an archive")
+            self.one()
+        elif self.shape == "png":
             self.png()
         elif self.format == "batch":
             self.batch()

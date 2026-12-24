@@ -61,6 +61,8 @@ socket2 = { version = "0.6", optional = true }
 tempfile = "3"
 
 [features]
+# Both commands count the same passages as the Python binding.
+explain = ["doctwill-chunking/tokens", "dep:serde_json"]
 # OCR by a model over the network: OpenAI and compatible servers, Anthropic, Gemini and both on Vertex AI. Without it
 # this crate has no network code.
 hosted-ocr = [

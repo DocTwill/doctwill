@@ -6,6 +6,7 @@ Use your own workbook or create `plant.xlsm` with the [example generator](../exa
 import doctwill
 
 doctwill.convert("plant.xlsm")                 # Markdown, a str
+doctwill.convert("plant.xlsm", to="explain")   # read the workbook with its calculations
 doctwill.convert("plant.xlsm", to="json")      # also "xml", "html", "text"
 doctwill.convert("plant.xlsm", to="chunks")    # passages of at most 4,096 tokens
 doctwill.convert("plant.xlsm", to="chunks", size=1024, layers=["content", "scope"])
@@ -58,6 +59,7 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 | `"html"` or `"htm"` | `str` | One page with headings, paragraphs, lists, spanned tables, code and figure placeholders. A Content Security Policy blocks scripts and external resources while allowing the page's inline styles. Web, mail and same-page fragment links remain clickable. |
 | `"xml"` | `str` | UTF-8 in the vocabulary below, with a schema in [convert.xsd](convert.xsd). |
 | `"json"` | `str` | The document model of `Document.to_dict()` with its `schema_version`: content, blocks with their sources, tables, metadata, warnings. |
+| `"explain"` | `str` | Each passage of one file, with its place in front. Workbook formulas and macros are described in words. |
 | `"chunks"` or `"chunk"` | `list[dict]` | Passages of at most `size` tokens, below. |
 
 In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`. A viewer counts the items of a list by itself, so it would show the item `5.` behind `2.` as 3. Such a number has a backslash too, `5\. five`, and stands in a paragraph of its own. A comment in a Markdown file, `<!-- so -->`, stays in its Markdown, and the page, the plain text and the XML leave it out. So do the lines `[label]: https://example.org` that only give a link `[words][label]` its address.
@@ -132,7 +134,7 @@ Without OCR, `extract_images=True` gives the pictures themselves, for `json` und
 
 ## Many files
 
-Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_macro_source=False, limits=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
+For `to="explain"`, use `convert()` on one file. Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_macro_source=False, limits=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
 
 By default four workers read ahead, or one when you pass your own recognizer or recording callback. An explicit worker count takes precedence. `max_batch_bytes` defaults to 256 MiB and controls admission of new inputs while earlier ones are being read or waiting for delivery. A single file runs on the caller. [Batch memory and closing](loaders.md#reading-many-files)
 
@@ -152,7 +154,7 @@ By default four workers read ahead, or one when you pass your own recognizer or 
 
 ~~~sh
 doctwill report.pdf                                 # Markdown
-doctwill plant.xlsm -t passages | jq -r .text       # a workbook with its formulas and macros in words
+doctwill plant.xlsm --explain                       # cited text, with formulas and macros in words
 doctwill report.pdf -t json -o report.json          # also text, html and xml
 doctwill reports/ -o converted/                     # a Markdown file for each document of a folder or archive
 doctwill reports/ -t passages -o passages.jsonl     # passages with their sources, for a search index
@@ -161,7 +163,9 @@ doctwill scan.pdf --ocr openai                      # a model reads them; its ke
 curl -sL https://example.org/a.pdf | doctwill - -t text
 ~~~
 
-The Markdown, text and HTML of a workbook hold its cells alone, and no note says what is missing. `-t passages` and `-t chunks` explain its formulas and macros in words, one JSON line for each passage.
+Use `--explain` to read one file. Each passage appears once, with its source on the line above it. Short citations save space on pages with little text. If even the shortest citation would add more than 30% to a single brief passage, its location appears in a note on standard error or in a Python warning. The text stays whole. The Rust program, the Python command and `convert(path, to="explain")` give the same text. No macro runs, no query is refreshed and no VBA source is included. For a search index, `-t passages` and `-t chunks` keep the evidence and search fields as JSON Lines.
+
+When the chosen output omits workbook formulas, macros or queries, the command gives the counts on standard error. Power BI rows also omit queries and measures. `--quiet` silences the note. In Python, `load()`, `load_bytes()` and `convert()` issue a `DocumentWarning` for this choice of output. `convert_all()` includes the note in the result's `warnings`. The note alone leaves the status and the serialized document unchanged.
 
 `PATH` is a file, a folder, a ZIP, TAR, TAR.GZ or TGZ archive, or `-` for standard input. `doctwill --help` shows the options that are used most, `doctwill --help-all` all of them.
 
@@ -170,6 +174,7 @@ The Markdown, text and HTML of a workbook hold its cells alone, and no note says
 | `--to` (`-t`) | What it writes |
 | --- | --- |
 | `markdown` (`md`), `text` (`txt`), `html`, `xml`, `json` | What `convert()` gives, byte for byte |
+| `explain` | The same text as `--explain`, for one file |
 | `chunks` | One JSON line for each chunk of `convert(..., to="chunks")`, with the `path` of its file in front |
 | `passages` | One JSON line for each packet of [`ingest()`](ingestion.md), with the `path` of its file in front and its [search units](ingestion.md#search-units) under `units` at the end |
 | `png` | The pages of a PDF, or a picture, as [PNG files](ocr.md#any-image-as-png) |

@@ -241,7 +241,7 @@ impl ModelRows {
                 return Err(Error::Limit("max_input_bytes", limits.max_input_bytes));
             }
             let mut package = Package::open(data, limits)?;
-            let (_, mut plan) = binary::read(&mut package, table)?;
+            let (mut schema, mut plan) = binary::read(&mut package, table)?;
             if !plan.directory.rows_supported {
                 return Err(invalid(VERSION));
             }
@@ -273,6 +273,34 @@ impl ModelRows {
             }
             if plan.permissions {
                 reader.warnings.insert(0, PERMISSIONS.to_owned());
+            }
+            // Rows are the one view without the model. Use the same visibility and
+            // redaction pass that writes the model, never names from the raw catalogue.
+            // An unreadable model description must not prevent a row stream.
+            let count = || -> Result<Option<String>> {
+                let mut out = Builder::new(
+                    std::path::Path::new("model.pbix"),
+                    Format::Pbix,
+                    &[],
+                    limits,
+                )?;
+                if package.has("DataMashup") {
+                    let _ = mashup::attach(&mut out, &mut package, &mut schema);
+                }
+                model::read(&mut out, &schema)?;
+                let Some(model) = out.doc.metadata.fields.get("powerbi_model") else {
+                    return Ok(None);
+                };
+                let count = |key: &str| model[key].as_u64().unwrap_or_default() as usize;
+                let omitted = doctwill_core::Programs {
+                    queries: count("query_count"),
+                    measures: count("measure_count"),
+                    ..Default::default()
+                };
+                Ok(omitted.notice())
+            };
+            if let Ok(Ok(Some(note))) = doctwill_core::quietly(count) {
+                reader.warnings.push(note);
             }
             Ok(reader)
         })

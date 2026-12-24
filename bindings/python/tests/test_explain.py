@@ -1,0 +1,249 @@
+"""A short reading and a note for the information the selected output omits."""
+
+import io
+import json
+import warnings
+
+import doctwill
+import pytest
+from test_macro_passages import control, macro_book, project, vml
+
+
+def workshop():
+    code = """Sub Finish()
+RecordCount
+End Sub
+Sub RecordCount()
+Worksheets("Plan").Range("C6").Value = 18
+End Sub"""
+    lines = ['<row r="1"><c r="A1" t="str"><v>Hours</v></c><c r="B1" t="str"><v>Minutes</v></c></row>']
+    for r in range(2, 6):
+        lines.append(
+            f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><f>A{r}*60</f><v>{r * 60}</v></c></row>'
+        )
+    return macro_book(
+        project(code), rows="".join(lines), controls=vml(control("Button", "Record", macro="[0]!Finish"))
+    )
+
+
+def test_load_and_convert_note_only_the_omitted_inventories(tmp_path):
+    path = tmp_path / "shifts.xlsm"
+    path.write_bytes(workshop())
+    with pytest.warns(doctwill.DocumentWarning, match="2 macros.*4 cells.*--explain") as found:
+        doc = doctwill.load(path)
+    assert len(found) == 1 and not doc.warnings
+    assert not ({"workflows", "formulas"} & doc.metadata.keys())
+    with pytest.warns(doctwill.DocumentWarning, match="2 macros.*4 cells.*--explain") as found:
+        assert doctwill.convert(path) == doc.content
+    assert len(found) == 1 and not issubclass(found[0].category, doctwill.IncompleteWarning)
+    with pytest.warns(doctwill.DocumentWarning, match="2 macros") as found:
+        doctwill.load_bytes(path.name, path.read_bytes(), include_formulas=True)
+    assert "4 cells" not in str(found[0].message)
+    with pytest.warns(doctwill.DocumentWarning, match="4 cells") as found:
+        doctwill.load(path, include_workflows=True)
+    assert "2 macros" not in str(found[0].message)
+    with pytest.warns(doctwill.DocumentWarning, match="2 macros") as found:
+        doctwill.convert(path, to="xml")
+    assert "4 cells" not in str(found[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", doctwill.DocumentWarning)
+        full = doctwill.load(path, include_formulas=True, include_workflows=True)
+        data = json.loads(doctwill.convert(path, to="json"))
+        assert len(data["metadata"]["formulas"]) == len(full.metadata["formulas"]) == 4
+    (item,) = doctwill.convert_all([path])
+    assert item.status == "ok" and len(item.warnings) == 1 and "2 macros" in item.warnings[0]
+
+
+def test_workbook_explanation_cites_each_passage_once(tmp_path):
+    p = tmp_path / "shifts.xlsm"
+    p.write_bytes(workshop())
+    chunks = doctwill.convert(p, to="chunks")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", doctwill.DocumentWarning)
+        text = doctwill.convert(p, to="explain")
+        with p.open("rb") as f:
+            assert doctwill.convert(f, to="explain") == text
+    assert isinstance(text, str) and "RecordCount" in text and "A2*60" in text
+    assert "Sub Finish()" not in text and "index_text" not in text
+    for c in chunks:
+        assert text.count(c["cite"] + "\n" + c["text"]) == 1
+    assert len(text.encode()) <= 1.3 * sum(len(c["text"].encode()) for c in chunks)
+    raw = doctwill.convert(io.BytesIO(workshop()), to="explain")
+    assert "RecordCount" in raw and "A2*60" in raw
+
+
+def test_hidden_and_plain_cells_do_not_trigger_advice(tmp_path):
+    import xlsxwriter
+
+    p = tmp_path / "plain.xlsx"
+    with xlsxwriter.Workbook(p) as book:
+        sheet = book.add_worksheet("Plan")
+        sheet.write_row("A1", ["Part", "Value"])
+        sheet.write_row("A2", ["Wheel", 5])
+        sheet.write_formula("D2", "=12345+3")
+        sheet.set_column("D:D", None, None, {"hidden": True})
+        sheet.write_formula("A4", "=99999+1")
+        sheet.set_row(3, None, None, {"hidden": True})
+        secret = book.add_worksheet("Secret")
+        secret.hide()
+        secret.write_formula("B2", "=750001+1")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", doctwill.DocumentWarning)
+        assert doctwill.load(p).content == doctwill.convert(p)
+        text = doctwill.convert(p, to="explain")
+    assert "Wheel" in text and not any(s in text for s in ("Secret", "12345", "99999", "750001"))
+
+
+def test_explanation_does_not_relax_limits_or_disclose_macro_source(tmp_path):
+    p = tmp_path / "small.xlsm"
+    p.write_bytes(workshop())
+    with pytest.warns(doctwill.IncompleteWarning):
+        partial = doctwill.convert(p, to="explain", limits={"max_output_bytes": 600})
+    assert len(partial.encode()) <= 600
+    # The body alone fits. Its citation does not.
+    with pytest.raises(doctwill.LimitError):
+        doctwill.convert(b"z" * 100, to="explain", limits={"max_output_bytes": 100})
+    with pytest.raises(ValueError):
+        doctwill.convert(p, to="explain", include_macro_source=True)
+    with pytest.raises(ValueError, match="one file"):
+        list(doctwill.convert_all([p], to="explain"))
+
+
+def test_a_visible_query_is_counted_and_its_description_can_be_read(tmp_path):
+    import xlsxwriter
+    from test_workbook_queries import _mashup_xml, _patch_xlsx
+
+    p = tmp_path / "tasks.xlsx"
+    with xlsxwriter.Workbook(tmp_path / "empty.xlsx") as book:
+        book.add_worksheet("Plan").write("A1", "Jobs")
+    m = "section Section1;\nshared OpenJobs = let Hours = 8 in Hours;"
+    _patch_xlsx(tmp_path / "empty.xlsx", p, {"customXml/item1.xml": _mashup_xml(m)})
+    with pytest.warns(doctwill.DocumentWarning, match="1 query.*--explain"):
+        doctwill.convert(p)
+    assert "OpenJobs" in doctwill.convert(p, to="explain")
+
+
+def test_a_cached_read_keeps_advice_out_of_document_json(tmp_path):
+    path = tmp_path / "form.xlsm"
+    path.write_bytes(workshop())
+    cache = tmp_path / "cache"
+    for _ in range(2):
+        with pytest.warns(doctwill.DocumentWarning, match="2 macros.*4 cells") as notes:
+            loaded = doctwill.load(path, cache_dir=cache)
+        assert len(notes) == 1
+        assert "--explain" not in loaded.render("json")
+        assert not loaded.warnings
+
+
+def test_disclosure_counts_respect_sheet_protection(tmp_path):
+    import xlsxwriter
+
+    p = tmp_path / "ledger.xlsx"
+    with xlsxwriter.Workbook(p) as b:
+        s = b.add_worksheet("Run")
+        s.write_formula("A1", "=5*275", None, 1375)
+        s.write_formula("B1", "=68221+1", b.add_format({"hidden": True}), 68222)
+        s.protect()
+    with pytest.warns(doctwill.DocumentWarning, match="formula in 1 cell"):
+        doctwill.load(p)
+    msg = doctwill.convert(p, to="explain")
+    assert "5*275" in msg and "68221" not in msg
+
+
+def test_explain_skips_a_query_that_only_reads_a_hidden_sheet(tmp_path):
+    import xlsxwriter
+    from test_workbook_queries import _mashup_xml, _patch_xlsx
+
+    p = tmp_path / "jobs.xlsx"
+    with xlsxwriter.Workbook(tmp_path / "source.xlsx") as book:
+        book.add_worksheet("Schedule").write("A1", "Job")
+        hidden = book.add_worksheet("Internal")
+        hidden.hide()
+        hidden.write("A1", "Unpublished field")
+    code = 'section Section1;\nshared Local = 12;\nshared Omitted = Excel.Workbook(File.Contents("z.xlsx")){[Item="Internal"]}[Data];'
+    _patch_xlsx(tmp_path / "source.xlsx", p, {"customXml/item1.xml": _mashup_xml(code)})
+    with pytest.warns(doctwill.DocumentWarning, match="1 query"):
+        doctwill.load(p)
+    text = doctwill.convert(p, to="explain")
+    assert "Local" in text
+    assert "Omitted" not in text and "Unpublished field" not in text
+
+
+def test_a_sparse_legacy_sheet_needs_no_column_of_empty_cells_in_every_passage(tmp_path):
+    import xlwt
+
+    path = tmp_path / "samples.xls"
+    b = xlwt.Workbook()
+    s = b.add_sheet("Readings")
+    s.write(0, 0, "Device")
+    for col in range(1, 181):
+        s.write(0, col, f"Instrument {col}")
+    for row in range(1, 141):
+        s.write(row, 0, f"Sensor {row}")
+        s.write(row, 1 + (17 * row) % 180, 10000 + row)
+    b.save(str(path))
+    data = doctwill.convert(path, to="explain")
+    (doc,) = doctwill.ingest(path)
+    assert all(str(10000 + row) in data for row in range(1, 141))
+    assert len(data.encode()) <= 1.3 * sum(len(c["text"].encode()) for c in doc.chunks)
+
+
+def test_a_short_citation_already_in_the_passage_is_not_repeated(tmp_path):
+    import xlsxwriter
+
+    path = tmp_path / "a_very_long_filename_for_a_short_sheet.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        book.add_worksheet("Machine readings").write_row("A1", ["Red", 1])
+    (doc,) = doctwill.ingest(path)
+    assert len(doc.chunks) == 1
+    body = doc.chunks[0]["text"]
+    text = doctwill.convert(path, to="explain")
+    assert body in text and text.count("Machine readings") == 1
+    assert len(text.encode()) <= 1.3 * len(body.encode())
+    with pytest.warns(doctwill.DocumentWarning, match="line 1"):
+        assert doctwill.convert(b"sample", to="explain") == "sample"
+
+
+def test_long_workbook_passages_use_the_same_boundaries_as_the_index(tmp_path):
+    import xlsxwriter
+
+    file = tmp_path / "shifts.xlsx"
+    with xlsxwriter.Workbook(file) as book:
+        for name in ["North", "South", "West"]:
+            s = book.add_worksheet(name)
+            s.write_row("A1", ["Station", "Days", "Hours", "Total"])
+            for r in range(1, 331):
+                s.write_row(r, 0, [f"Unit {r}", r % 7, 8])
+                s.write_formula(r, 3, f"=B{r + 1}*C{r + 1}", None, (r % 7) * 8)
+    chunks = doctwill.convert(file, to="chunks")
+    assert len(chunks) > 8
+    text = doctwill.convert(file, to="explain")
+    expected = "\n\n".join(c["cite"] + "\n" + c["text"] for c in chunks)
+    assert text == expected
+    assert len(text.encode()) <= 1.3 * sum(len(c["text"].encode()) for c in chunks)
+
+
+@pytest.mark.parametrize("position", ["above", "below", "continued"])
+def test_a_caption_beside_prose_belongs_to_the_table_only_once(position):
+    from test_table_titles import CAPTION, docx
+
+    prose = "The depot measured hourly demand over the entire year including weekends."
+    title = "Table 9"
+    detail = "Monthly totals"
+    table = [["Region", "Deliveries"], ["North", "7281"]]
+    caption = [(title, CAPTION), detail] if position == "continued" else [(title + " " + detail, CAPTION)]
+    parts = [prose, table, *caption] if position == "below" else [prose, *caption, table]
+    _, data = docx(*parts)
+    text = doctwill.convert(data, to="explain")
+    for part in (title, detail, prose, "7281"):
+        assert text.count(part) == 1
+    assert text.index(prose) < text.index("7281")
+
+
+def test_the_same_text_at_two_source_positions_is_not_a_duplicate():
+    from test_table_titles import CAPTION, docx
+
+    words = "The temperature was measured in the same room before and after each stage."
+    _, data = docx(words, ("Table 5: Readings", CAPTION), [["Day", "Max"], ["Monday", "35"]], words)
+    text = doctwill.convert(data, to="explain")
+    assert text.count(words) == 2 and text.count("Table 5: Readings") == 1

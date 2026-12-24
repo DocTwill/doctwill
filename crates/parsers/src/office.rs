@@ -716,8 +716,7 @@ fn read(
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| package.clone());
     let mut deck = (kind == Office::Pptx).then(|| package.clone());
     let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
-    let xls_bytes =
-        (kind == Office::Xls && session.options.include_workflows).then(|| package.file.clone());
+    let xls_bytes = (kind == Office::Xls).then(|| package.file.clone());
     let plotted = records.as_ref().is_some_and(|records| {
         let mut sheets = 0..records.sheets.len();
         sheets.any(|index| records.plotted(index).next().is_some())
@@ -1171,7 +1170,11 @@ fn read(
     if let Some(sheets) = &mut sheets {
         sheets.report(out);
         if let Some(xls_bytes) = &xls_bytes {
-            sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+            if session.options.include_workflows {
+                sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+            } else {
+                crate::workflows::count_xls(out, xls_bytes);
+            }
         }
     }
     crate::media::drawn_report(out, session);

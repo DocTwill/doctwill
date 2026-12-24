@@ -8,6 +8,9 @@ mod sheets;
 mod table;
 mod titles;
 #[doc(hidden)]
+#[cfg(feature = "tokens")]
+pub mod tokens;
+#[doc(hidden)]
 pub use index::table_values;
 pub use index::{index_rows, index_text, plain_index_rows, plain_index_text};
 pub use table::{Piece, Room, Style, pieces as table_pieces, titled_pieces};
@@ -188,6 +191,32 @@ pub fn passages(
     context_chars: usize,
     window: usize,
 ) -> Result<Vec<Passage<'_>>> {
+    make_passages(doc, max_chars, context_chars, window, None)
+}
+
+/// A single reading does not repeat the CAD location in the text and in its citation.
+/// Nor does it need the two additional copies for indexing and wider context.
+#[doc(hidden)]
+#[cfg(feature = "tokens")]
+pub fn for_reading(doc: &Document, max_chars: usize) -> Result<Vec<Passage<'_>>> {
+    let counter = std::cell::RefCell::new(tokens::Counter::default());
+    make_passages(
+        doc,
+        max_chars,
+        max_chars,
+        0,
+        Some(&|s| counter.borrow_mut().tokens(s)),
+    )
+}
+
+fn make_passages<'a>(
+    doc: &'a Document,
+    max_chars: usize,
+    context_chars: usize,
+    window: usize,
+    measure: Option<&dyn Fn(&str) -> usize>,
+) -> Result<Vec<Passage<'a>>> {
+    let indexed = measure.is_none();
     if max_chars == 0 || context_chars < max_chars {
         return Err(Error::Option(
             "expected 0 < max_chars <= context_chars".into(),
@@ -208,6 +237,13 @@ pub fn passages(
     let mut tables = doc.tables.iter().enumerate().peekable();
     let aside = doc.aside();
     let titles = Titles::read(doc);
+    // A table can claim its title only when the first piece is made.
+    // Keep it separate from earlier prose so the title can then be
+    // withdrawn without losing the prose. Leave index boundaries alone.
+    let mut starts = HashSet::new();
+    if !indexed {
+        starts.extend((0..doc.tables.len()).filter_map(|at| titles.of(at).first().copied()));
+    }
     let mut below: HashSet<usize> = HashSet::new();
     let mut next = 0;
     // Where the block before stands, of those that a passage shows.
@@ -229,6 +265,9 @@ pub fn passages(
             boundary += 1;
             headings.clear();
         }
+        if !indexed && starts.contains(&i) {
+            boundary += 1;
+        }
         before = Some(&block.source);
         while tables
             .next_if(|(_, t)| t.start_block < i || t.end_block <= t.start_block)
@@ -237,13 +276,18 @@ pub fn passages(
         if let Some((at, table)) = tables.next_if(|(_, t)| t.start_block == i) {
             let room = Room {
                 size: max_chars,
-                measure: &|text| text.chars().count(),
+                measure: measure.unwrap_or(&|text| text.chars().count()),
                 bytes: true,
             };
             let style = Style {
                 caption: titles.of(at),
                 inside: titles.inside(at),
                 sheet: titles.sheet(at),
+                // Use the same column grouping as the ingestion reader. A
+                // wide sparse table otherwise repeats empty columns on every row.
+                rule: !indexed,
+                lines: !indexed,
+                unit: if indexed { 0 } else { 384 },
                 ..Style::default()
             };
             let pieces = titled_pieces(doc, at, &room, style)?;
@@ -291,6 +335,23 @@ pub fn passages(
         if below.contains(&i) {
             continue;
         }
+        // Native drawing records have a structured body. The short reader
+        // turns each into text, so do not cut the record inside a coordinate.
+        if !indexed && block.kind == Kind::Record && matches!(block.source, Source::Cad { .. }) {
+            result.push(Passage {
+                index: result.len(),
+                text: plain.into_owned(),
+                index_text: String::new(),
+                document: String::new(),
+                block_ids: vec![id(i)],
+                sources: vec![&block.source],
+                headings: Vec::new(),
+                boundary,
+                parts: index::Parts::default(),
+            });
+            boundary += 1;
+            continue;
+        }
         if let Some(level) = block.level {
             boundary += 1;
             while headings.last().is_some_and(|(n, _)| *n >= level) {
@@ -300,7 +361,8 @@ pub fn passages(
         }
         let mut text = &*plain;
         let placed;
-        if let Some(place) = place(&block.source)
+        if indexed
+            && let Some(place) = place(&block.source)
             && place.chars().count() < max_chars / 2
         {
             placed = format!("{place}: {text}");
@@ -360,6 +422,9 @@ pub fn passages(
             });
             text = rest;
         }
+    }
+    if !indexed {
+        return Ok(result);
     }
     for p in &mut result {
         let parts = std::mem::take(&mut p.parts);

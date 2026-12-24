@@ -373,6 +373,8 @@ pub(crate) use doctwill_core::sha256 as digest;
 #[derive(Serialize, Deserialize)]
 struct Kept<D> {
     doc: D,
+    #[serde(default)]
+    programs: doctwill_core::Programs,
     unescaped: std::collections::BTreeMap<usize, String>,
     #[serde(default)]
     pictures: Option<Vec<usize>>,
@@ -581,10 +583,20 @@ impl Services {
         {
             None
         } else {
-            self.cache("documents", (&out.doc.metadata, options, &self.encoding))
+            let space = match out.doc.metadata.format {
+                doctwill_core::Format::Xlsx
+                | doctwill_core::Format::Xlsm
+                | doctwill_core::Format::Xls
+                | doctwill_core::Format::Gnumeric
+                | doctwill_core::Format::Slk
+                | doctwill_core::Format::Dif => "documents-with-counts",
+                _ => "documents",
+            };
+            self.cache(space, (&out.doc.metadata, options, &self.encoding))
         };
         if let Some(Kept {
             mut doc,
+            programs,
             unescaped,
             pictures,
         }) = self.read::<Kept<Document>>(&key)
@@ -606,6 +618,7 @@ impl Services {
                 }
             }
             fields.insert("cache_hit".into(), json!(true));
+            doc.programs = programs;
             doc.unescaped = unescaped;
             doc.pictures = pictures;
             return Ok(Read {
@@ -627,6 +640,7 @@ impl Services {
         let pictures = std::mem::take(&mut out.doc.pictures);
         let doc = &out.doc;
         let kept = Kept {
+            programs: doc.programs,
             doc,
             unescaped,
             pictures,

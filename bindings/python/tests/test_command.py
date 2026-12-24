@@ -845,3 +845,81 @@ def test_an_archive_names_no_place_outside_of_the_output(command, tmp_path):
     done = command("a.zip", "-o", "out", cwd=tmp_path)
     assert done.code == 1 and "evil" in done.err
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.md")) == ["out/good.txt.md"]
+
+
+def test_explain_and_missing_content_from_the_two_installed_commands(command, program, tmp_path):
+    from test_cad_native import _drawing
+    from test_explain import workshop
+
+    file = tmp_path / "book.xlsm"
+    file.write_bytes(workshop())
+    plain = doctwill.Loader().load(file).content.encode()
+    drawing = _drawing(tmp_path / "rooms.dxf", 9)
+    report = pdf(tmp_path / "paper.pdf", [TEXT, TEXT.replace("Pump list", "Valve list")])
+    for reader in (command, program):
+        got = reader(file)
+        assert got.code == 0 and got.out == plain
+        assert (
+            len(got.err.splitlines()) == 1
+            and "2 macros" in got.err
+            and "4 cells" in got.err
+            and "--explain" in got.err
+        )
+        silent = reader(file, "--quiet")
+        assert silent.out == plain and not silent.err
+        assert reader(file, "--format", "json").out == reader(file, "--format", "json", "--quiet").out
+        assert "2 macros" in reader(file, "--format", "json", "--include-formulas").err
+        assert not reader(file, "-t", "json").err
+        for path in (file, report, drawing):
+            out = reader(path, "--explain")
+            assert out.code == 0, out.err
+            assert out.out == doctwill.convert(path, to="explain").encode()
+            assert not out.err and "index_text" not in out.text
+            if path == drawing:
+                assert "LWPOLYLINE" in out.text and "handle 80" in out.text
+                assert '"type":' not in out.text and "vertex_count=9" in out.text
+            chunks = doctwill.convert(path, to="chunks")
+            assert len(out.out) <= 1.3 * sum(len(c["text"].encode()) for c in chunks)
+        assert reader(file, "--explain", "--format", "json").code == 2
+        assert reader(file, "--explain", "--to", "text").code == 2
+    assert (
+        command("-", "--name", file.name, "--explain", input=file.read_bytes()).out
+        == command(file, "--explain").out
+    )
+
+
+def test_power_bi_only_the_rows_lack_measures_and_queries(command, program, tmp_path):
+    from test_powerbi import stored_report
+
+    p = stored_report(
+        tmp_path,
+        change="""
+        CREATE TABLE Measure (ID INTEGER PRIMARY KEY, TableID INTEGER, Name TEXT, Expression TEXT, FormatString TEXT, IsHidden INTEGER);
+        INSERT INTO Measure VALUES(1,1,'Total','SUM(Orders[Amount])','',0),(2,1,'Private','7','',1);
+    """,
+    )
+    for reader in (command, program):
+        shown = reader(p, "--format", "rows")
+        assert (
+            shown.code == 0
+            and "1 measure" in shown.err
+            and "1 query" in shown.err
+            and "--explain" in shown.err
+        )
+        silent = reader(p, "--format", "rows", "-q")
+        assert shown.out == silent.out and not silent.err
+        full = reader(p, "--explain")
+        assert full.code == 0 and "SUM(Orders[Amount])" in full.text and "Private" not in full.text
+        assert "--explain" not in reader(p).err
+
+
+def test_a_page_shorter_than_its_citation_keeps_the_text_and_tells_the_place(command, program, tmp_path):
+    path = pdf(tmp_path / "short.pdf", [TEXT.replace("Pump list", "Valve")])
+    with pytest.warns(doctwill.DocumentWarning, match="page 1") as records:
+        assert doctwill.convert(path, to="explain") == "Valve"
+    assert not issubclass(records[0].category, doctwill.IncompleteWarning)
+    for reader in (command, program):
+        done = reader(path, "--explain")
+        assert done.out == b"Valve" and "page 1" in done.err
+        quiet = reader(path, "--explain", "--quiet")
+        assert quiet.out == done.out and not quiet.err

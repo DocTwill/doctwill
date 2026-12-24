@@ -1,5 +1,12 @@
 //! Local document loading with a single Rust implementation for every binding.
 mod batch;
+#[cfg(feature = "explain")]
+mod explain;
+#[doc(hidden)]
+#[cfg(feature = "explain")]
+pub use doctwill_chunking::tokens;
+#[cfg(feature = "explain")]
+pub use explain::Explanation;
 #[cfg(feature = "hosted-ocr")]
 pub mod hosted;
 mod input;

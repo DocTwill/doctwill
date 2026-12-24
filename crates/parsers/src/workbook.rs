@@ -147,6 +147,51 @@ impl Workbook {
     }
 }
 
+/// Count only queries eligible for a passage. An empty sheet model keeps
+/// the same sheet parts, names and visibility without copying their cells.
+pub(crate) fn query_count(
+    bytes: &[u8],
+    names: &[String],
+    visibility: HashMap<String, crate::visibility::Hidden>,
+    limit: usize,
+) -> usize {
+    let Some(mut package) = package::Package::open(bytes) else {
+        return 0;
+    };
+    if !package.has("xl/connections.xml")
+        && package.custom_xml_parts().is_empty()
+        && !package
+            .links("xl/workbook.xml")
+            .iter()
+            .any(|link| !link.external && link.kind == "customXml")
+    {
+        return 0;
+    }
+    let mut book = Book::new(limit);
+    for name in names {
+        if let Some(sheet) = visibility.get(name) {
+            book.sheet(name, sheet);
+        }
+    }
+    book.hidden = visibility;
+    let mut structured = structured::Tables::default();
+    marks::read(&book, bytes, &mut structured);
+    let tables: Vec<_> = book.sheets.iter().map(|_| Vec::new()).collect();
+    let labels = labels::Labels::new(&book, &tables);
+    let parts = parts::read(&mut package);
+    let mut maker = Maker::new(4096, Measure::Own(&str::len));
+    queries::passages(
+        &mut maker,
+        &labels,
+        &parts,
+        &structured,
+        &mut package,
+        &HashMap::new(),
+        &mut Vec::new(),
+    )
+    .len()
+}
+
 /// Writes the passages of a workbook that `spreadsheet::xlsx` has read.
 pub(crate) fn describe(
     mut document: Document,

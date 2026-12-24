@@ -56,6 +56,46 @@ fn read_project(zip: &mut Package<'_>, path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn project_name(zip: &mut Package<'_>) -> Option<String> {
+    links(zip, "xl/workbook.xml", "vbaProject")
+        .ok()
+        .and_then(|parts| parts.into_values().next())
+        .or_else(|| {
+            zip.index_for_name("xl/vbaProject.bin")
+                .map(|_| "xl/vbaProject.bin".to_string())
+        })
+}
+
+fn counted(out: &mut Builder, project: Option<project::Project>) {
+    match quietly(|| project.and_then(|p| analysis::count(&p.modules, out.limits.max_output_bytes)))
+        .ok()
+        .flatten()
+    {
+        Some(n) => out.doc.programs.macros = n,
+        None => out.doc.programs.unreadable_vba = true,
+    }
+}
+
+/// The project reader is bounded and never executes code. For a view of cells
+/// alone stop at the declarations, before resolving calls or describing steps.
+pub(super) fn count(out: &mut Builder, bytes: &[u8]) {
+    let Ok(mut zip) = ZipArchive::new(Cursor::new(bytes)) else {
+        return;
+    };
+    if let Some(path) = project_name(&mut zip) {
+        let project = read_project(&mut zip, &path)
+            .ok()
+            .and_then(|data| quietly(|| project::read(data)).ok().flatten());
+        counted(out, project);
+    }
+}
+
+pub(super) fn count_xls(out: &mut Builder, bytes: &[u8]) {
+    if project::has_xls_vba(bytes) {
+        counted(out, quietly(|| project::read_xls(bytes)).ok().flatten());
+    }
+}
+
 /// Keep the caption and the exact anchor of a visible control with the procedure
 /// it starts. The XML name, not the caption, determines an ActiveX event handler.
 fn controls(
@@ -476,13 +516,7 @@ pub(super) fn inspect(
     }
     let mut symbols = analysis::Symbols::default();
     let limit = out.limits.max_output_bytes;
-    let project = links(&mut zip, "xl/workbook.xml", "vbaProject")
-        .ok()
-        .and_then(|parts| parts.into_values().next())
-        .or_else(|| {
-            zip.index_for_name("xl/vbaProject.bin")
-                .map(|_| "xl/vbaProject.bin".to_string())
-        });
+    let project = project_name(&mut zip);
     if let Some(path) = project {
         let loaded = read_project(&mut zip, &path)
             .ok()
@@ -538,6 +572,8 @@ pub(super) fn inspect(
         partial = true;
         out.warn("Legacy macro sheets are not interpreted.".into());
     }
+    out.doc.programs.macros = procedures.len();
+    out.doc.programs.unreadable_vba = status == "unreadable";
     out.field("workflows",json!({"analysis":"static","vba":status,"partial":partial,
         "code_names":code_names,"modules":modules,"procedures":procedures,"controls":told(buttons),"named_ranges":ranges,"macro_sheets":macro_sheets}));
     if with_source && let Some(flows) = out.doc.metadata.fields.get_mut("workflows") {
@@ -633,6 +669,8 @@ pub(super) fn inspect_xls(
         partial = true;
         out.warn("Legacy macro sheets are not interpreted.".into());
     }
+    out.doc.programs.macros = procedures.len();
+    out.doc.programs.unreadable_vba = status == "unreadable";
     out.field(
         "workflows",
         json!({

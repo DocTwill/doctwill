@@ -34,10 +34,13 @@ enum Output {
 struct Args {
     /// Input file, or a directory or archive with --format batch.
     path: PathBuf,
-    /// Render one document as markdown (md), text (txt), html, xml or json.
+    /// Read one file as short cited passages, including formulas and macros in words.
+    #[arg(long, conflicts_with_all=["to","format","include_macro_source"])]
+    explain: bool,
+    /// Render one document as markdown (md), text (txt), html, xml, json or explain.
     /// XML requests formulas. JSON also requests table cells and workbook workflows.
     #[arg(long, short = 't', value_parser = to, conflicts_with = "format")]
-    to: Option<doctwill::Output>,
+    to: Option<Destination>,
     /// Choose document output or stream one JSON value per CSV/TSV row, JSON Lines record
     /// or batch item. Use --to json to request all workbook inventories automatically.
     #[arg(long, short, value_enum, default_value = "markdown")]
@@ -125,8 +128,25 @@ const LIMITS: [&str; 6] = [
     "max_cells",
 ];
 
-fn to(name: &str) -> std::result::Result<doctwill::Output, String> {
-    name.parse().map_err(|e: Error| e.to_string())
+#[derive(Clone, Copy)]
+enum Destination {
+    Render(doctwill::Output),
+    Explain,
+}
+
+fn to(name: &str) -> std::result::Result<Destination, String> {
+    if name.trim().eq_ignore_ascii_case("explain") {
+        return Ok(Destination::Explain);
+    }
+    name.parse()
+        .map(Destination::Render)
+        .map_err(|e: Error| e.to_string())
+}
+
+fn omitted(doc: &Document, view: &str) {
+    if let Some(note) = doc.program_notice(view) {
+        say(&format!("warning: {}: {note}", doc.metadata.filename));
+    }
 }
 
 /// Signs that move the cursor of a terminal, hide a line or turn the order of its letters are shown as numbers: the
@@ -214,9 +234,14 @@ fn run(args: Args) -> Result<bool> {
     loader.services.cache_ttl = args.cache_ttl.map(Duration::from_secs);
     loader.services.encoding = args.encoding;
     loader.options.table_style = args.table_style.parse()?;
-    let markdown = match args.to {
+    let short = args.explain || matches!(args.to, Some(Destination::Explain));
+    let output = match args.to {
+        Some(Destination::Render(to)) => Some(to),
+        _ => None,
+    };
+    let markdown = match output {
         Some(to) => to == doctwill::Output::Markdown,
-        None => matches!(args.format, Output::Markdown),
+        None => !short && matches!(args.format, Output::Markdown),
     };
     loader.options.math = match args.math.parse()? {
         Math::Latex if !markdown => {
@@ -231,7 +256,7 @@ fn run(args: Args) -> Result<bool> {
     loader.options.include_table_cells =
         args.include_table_cells || matches!(args.format, Output::Agent);
     loader.options.force_ocr = args.pictures.force_ocr;
-    if let Some(to) = args.to {
+    if let Some(to) = output {
         use doctwill::Output::{Json, Xml};
         // What each output can show is read: formulas for XML and JSON, cells and workflows for JSON.
         loader.options.include_formulas |= matches!(to, Xml | Json);
@@ -268,10 +293,28 @@ fn run(args: Args) -> Result<bool> {
     }
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut success = true;
-    if let Some(to) = args.to {
+    if short {
+        if args.include_macro_source {
+            return Err(Error::Option(
+                "--explain cannot include macro source".into(),
+            ));
+        }
+        let shown = loader.explain(args.path)?;
+        if !args.quiet {
+            warn(&shown.document, ocr);
+        }
+        out.write_all(shown.text.as_bytes())?;
+        out.flush()?;
+        if hosted {
+            tally.look(&shown.document.readings);
+        }
+        return Ok(!tally.nothing());
+    }
+    if let Some(to) = output {
         let limit = loader.options.limits.max_output_bytes;
         let doc = loader.load(args.path)?;
         if !args.quiet {
+            omitted(&doc, to.name());
             warn(&doc, ocr);
         }
         out.write_all(doctwill::render(&doc, to, limit)?.as_bytes())?;
@@ -297,6 +340,9 @@ fn run(args: Args) -> Result<bool> {
                 write!(out, "{{\"path\":{},", serde_json::json!(item.path))?;
                 match result {
                     Ok(doc) => {
+                        if !args.quiet {
+                            omitted(&doc, "json");
+                        }
                         write!(out, "\"document\":")?;
                         json(&mut out, &doc)?;
                         if hosted {
@@ -343,6 +389,16 @@ fn run(args: Args) -> Result<bool> {
         }
         output => {
             let doc = loader.load(args.path)?;
+            if !args.quiet {
+                omitted(
+                    &doc,
+                    match output {
+                        Output::Agent => "agent",
+                        Output::Json => "json",
+                        _ => "markdown",
+                    },
+                );
+            }
             match output {
                 Output::Agent => json(&mut out, &doc.to_agent())?,
                 Output::Json => json(&mut out, &doc)?,

@@ -579,11 +579,14 @@ fn routes(entries: &mut [Procedure], symbols: &mut Symbols) -> Routes {
     all
 }
 
-pub(super) fn procedures(
-    modules: &[Module],
-    context: &Context,
-    limit: usize,
-) -> Option<(Vec<Procedure>, Symbols)> {
+/// The declaration pass alone gives the count for a reader that
+/// does not need the descriptions. It resolves alternative signatures once.
+pub(super) fn count(modules: &[Module], limit: usize) -> Option<usize> {
+    let (entries, symbols, _) = signatures(modules, limit)?;
+    (!symbols.incomplete).then_some(entries.len())
+}
+
+fn signatures(modules: &[Module], limit: usize) -> Option<(Vec<Procedure>, Symbols, usize)> {
     let mut entries: Vec<Procedure> = Vec::new();
     let mut symbols = Symbols::default();
     let mut room = limit.min(super::MAX_PART);
@@ -659,6 +662,15 @@ pub(super) fn procedures(
             break;
         }
     }
+    Some((entries, symbols, room))
+}
+
+pub(super) fn procedures(
+    modules: &[Module],
+    context: &Context,
+    limit: usize,
+) -> Option<(Vec<Procedure>, Symbols)> {
+    let (mut entries, mut symbols, room) = signatures(modules, limit)?;
     trace(modules, context, &mut entries, &mut symbols, room, true);
     passwords(modules, &mut entries, &mut symbols);
     symbols.moves = changed_by(&entries);
