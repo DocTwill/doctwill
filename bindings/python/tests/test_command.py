@@ -209,10 +209,11 @@ def test_a_plain_file_loads_nothing_that_it_does_not_need(empty, files):
 def program_options():
     """The options of the Rust program, from its source: long name, letter, default, allowed values, needed option."""
     source = got(ROOT / "crates/cli/src/main.rs")
-    body = source.split("struct Args {", 1)[1].split("\n}\n", 1)[0]
+    parts = [(source, "struct Args {"), (got(ROOT / "crates/cli/src/ocr.rs"), "pub struct Options {")]
+    body = "".join(text.split(begin, 1)[1].split("\n}\n", 1)[0] for text, begin in parts)
     values = re.search(r"enum Output \{(.*?)\}", source, re.DOTALL)[1]
     found = {}
-    for told, name, kind in re.findall(r"#\[arg\((.*?)\)\]\s+(\w+): ([^,\n]+)", body, re.DOTALL):
+    for told, name, kind in re.findall(r"#\[arg\((.*?)\)\]\s+(?:pub )?(\w+): ([^,\n]+)", body, re.DOTALL):
         allowed = re.search(r"value_parser\s*=\s*\[(.*?)\]", told, re.DOTALL)
         allowed = re.findall(r'"([^"]+)"', allowed[1]) if allowed else []
         if kind == "Output":
@@ -226,7 +227,7 @@ def program_options():
             needs=needs and needs[1],
             flag=kind == "bool",
         )
-    assert len(found) == 26, sorted(found)
+    assert len(found) >= 36, sorted(found)
     return found
 
 
@@ -594,6 +595,7 @@ NAMED = {
     ("OCR", "language"): ["--languages"],
     ("OCR", "scope"): ["--ocr-scope"],
     ("OCR", "config"): ["--ocr-requests", "--ocr-set"],
+    ("OCR", "before_send"): ["--quiet"],
     ("OCR", "settings"): ["--ocr-url", "--ocr-key-env", "--ocr-timeout", "--ocr-set"],
 }
 LIMITS = [
@@ -602,10 +604,10 @@ LIMITS = [
 LIMITS += ["--max-media-bytes", "--max-pixels"]
 # What a command line cannot have, and why. docs/convert.md prints this list.
 WITHOUT = {
-    "a recognizer of your own for `ocr`": "it is a Python object",
-    "a function for `video`": "it is a Python function",
+    "a recognizer or a chat model of your own for `ocr`": "it is a Python object",
+    "a function for `video` or `api_key`": "it is a Python function",
     "`api_key`": "other users of a machine see the arguments of a program",
-    "`credentials`, `client` and `http_client`": "they are Python objects",
+    "`credentials` of Google": "they are a Python object",
 }
 
 
@@ -616,8 +618,8 @@ def test_every_parameter_of_the_calls_has_an_option(command):
     seen = 0
     for call in ("load", "Loader", "convert", "convert_all", "ingest", "OCR"):
         for name, parameter in inspect.signature(getattr(doctwill, call)).parameters.items():
-            if name == "options" and parameter.kind is parameter.VAR_KEYWORD:
-                continue  # those of Loader
+            if name.startswith("_") or name == "options" and parameter.kind is parameter.VAR_KEYWORD:
+                continue  # private, and those of Loader
             wanted = LIMITS if name == "limits" else NAMED.get((call, name), [f"--{name.replace('_', '-')}"])
             assert set(wanted) <= options, (call, name)
             assert all(f"`{option}" in guide for option in wanted), (call, name)

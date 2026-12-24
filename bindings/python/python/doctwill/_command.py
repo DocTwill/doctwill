@@ -9,10 +9,10 @@ import errno
 import os
 import re
 import sys
+import warnings
 from _thread import allocate_lock
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 from ._native import DocumentError, LimitError, Loader, UnsupportedFormatError, _json
 
@@ -454,8 +454,8 @@ class Count:
         self.files += files
         self.pictures += pictures
         if self.wanted:
-            pictures = f", {self.pictures} pictures sent" if self.pictures else ""
-            say(f"{self.files} files{pictures}", counted=True)
+            pictures = f", {self.pictures} picture{'s' * (self.pictures != 1)} sent" if self.pictures else ""
+            say(f"{self.files} file{'s' * (self.files != 1)}{pictures}", counted=True)
 
 
 def sentence(error):
@@ -607,12 +607,12 @@ def _write(data, flush=False):
 # ------------------------------------------------------------------ what leaves this machine
 
 
-def _setting(scope, reader):
-    """An OCR setting for a reader that is made already: the word tesseract, or an object that recognizes."""
+def _tesseract(scope):
+    """Tesseract as the Rust program has it: it is looked for when a picture needs it, not before."""
     from .ocr.setting import OCR
 
     setting = OCR("tesseract", scope=scope)
-    setting.provider, setting.agent = "ready", lambda: reader
+    setting.provider, setting.agent = "ready", lambda: "tesseract"
     return setting
 
 
@@ -634,14 +634,15 @@ class Service:
     """The model that reads the pictures, and what a run has to tell about it."""
 
     def __init__(self, chosen, quiet):
+        from ._native import _ocr_is_near
         from .ocr import OCRConfig
         from .ocr.setting import DEFAULT_MODELS, KEYS, OCR
 
         self.label, model = chosen["ocr"]
         self.count = Count(False)
         provider = self.label.replace("-", "_")
-        self.quiet, self.stopped, self.last = quiet, None, None
-        self.asked = self.read = 0
+        self.quiet, self.last = quiet, None
+        self.sent = self.read = 0
         model = chosen.get("ocr-model") or model or DEFAULT_MODELS.get(provider, ("",))[0]
         url, key = chosen.get("ocr-url"), _key("ocr-key-env", chosen)
         if not model:
@@ -649,8 +650,8 @@ class Service:
         if self.label == "openai-compatible" and not url:
             raise Stop("OCR with openai-compatible needs --ocr-url, normally with /v1 at the end.")
         names = KEYS.get(provider, ())
-        # A server on this machine mostly has no key. Then none is sent.
-        if url and key is None and (names or not _near(url)):
+        # A server on this machine or in a network of one's own mostly has no key. Then none is sent.
+        if url and key is None and (names or not _ocr_is_near(url)):
             raise Stop(
                 f"OCR at the address of --ocr-url needs --ocr-key-env, the variable with the key of that server"
                 f"{f': the one in {names[0]} is not sent there' if names else ''}."
@@ -665,134 +666,75 @@ class Service:
         for name, option in {**own, "context_pages": "context-pages", "provider": "ocr"}.items():
             if name in settings:
                 raise Stop(f"--ocr-set does not take {name}: use --{option}.")
-        config = {name: settings.pop(name) for name in ("structured", "max_concurrency") if name in settings}
-        if "ocr-requests" in chosen:
-            config["max_concurrency"] = chosen["ocr-requests"]
+        config = {"structured": settings.pop("structured")} if "structured" in settings else {}
+        most = chosen.get("ocr-requests", settings.pop("max_concurrency", None))
+        if type(most) is int:
+            config["max_concurrency"] = most
+        elif most is not None:
+            # The agent says what is wrong with it. OCRConfig would only compare it.
+            settings["max_workers"] = most
         if "ocr-timeout" in chosen:
             settings["timeout"] = chosen["ocr-timeout"]
         if "cache-dir" in chosen:
             # The folder belongs to who runs this. Without a name of their own the answers would not be kept.
             settings.setdefault("cache_namespace", "command line")
         settings.update({name: v for name, v in (("api_key", key), ("base_url", url)) if v is not None})
-        self.key = bool(key or names)
-        self.scope = chosen.get("ocr-scope", "auto")
         try:
-            setting = OCR(
+            self.setting = OCR(
                 self.label,
                 model=model,
                 language=chosen.get("languages"),
+                scope=chosen.get("ocr-scope", "auto"),
                 config=OCRConfig(**config),
+                before_send=self.tell,
+                _names="command",
                 **settings,
             )
-            self.agent = setting.agent()
+            # Made at once, so that a wrong setting is told before a file is read.
+            agent = self.setting.agent()
+            agent._native()
+            self.setting.agent = lambda: agent
         except TypeError as error:
             raise Stop(f"A setting of --ocr-set does not fit: {_hushed(error, settings)}") from None
         except ValueError as error:
             raise Stop(_hushed(error, chosen.get("ocr-set", {}))) from None
-        from urllib.parse import urlsplit
 
-        from .ocr import setting as known
-
-        address = getattr(known, "address", None)
-        self.host = urlsplit(url or (address(provider) if address else "")).netloc or "its usual address"
-
-    def setting(self, name):
-        """The OCR setting for the reader of one file."""
-        return _setting(self.scope, _Told(self, name))
-
-    def tell(self, name, count, beside, again):
-        """Say what is about to leave, before it does."""
+    def tell(self, told):
+        """Say what is about to leave, before it does. The agent calls this with what it knows."""
+        count = told["pictures"]
+        self.count.add(pictures=count)
         if self.quiet:
             return
-        pictures = f"{count} {'more ' if again else ''}picture{'' if count == 1 else 's'} of {name}"
-        pages = " with the pages beside" if beside else ""
+        pictures = (
+            f"{count} {'more ' if told['again'] else ''}picture{'' if count == 1 else 's'} of {told['file']}"
+        )
+        pages = " with the pages beside" if told["beside"] else ""
         verb = "goes" if count == 1 else "go"
-        say(f"note: {pictures}{pages} {verb} to {self.label} ({self.host}), model {self.agent.model}.")
+        say(f"note: {pictures}{pages} {verb} to {self.label} ({told['host']}), model {told['model']}.")
 
-    def seen(self, answer):
-        """Count an answer. A service that cannot be reached at all ends the run at its first picture."""
-        self.asked += 1
-        if not isinstance(answer, Exception):
-            told = {"text": answer} if isinstance(answer, str) else answer
-            self.read += bool(told.get("text") or told.get("empty"))
-            return answer
-        from .ocr.setting import OCRSettingError
-
-        if getattr(answer, "setting", False):
-            self.stopped = str(answer)
-            if not self.key and "credentials" in self.stopped:
-                self.stopped += " Name the variable that holds it with --ocr-key-env."
-            return OCRSettingError(self.stopped)
-        if not self.read and _unreachable(answer):
-            why = getattr(answer, "sentence", None) or f"{self.host} cannot be reached"
-            self.stopped = f"{why}: check the address and the network, or HTTPS_PROXY where one is needed."
-            return OCRSettingError(self.stopped)
-        self.last = getattr(answer, "sentence", None) or f"{self.host}: {type(answer).__name__}"
-        return answer
+    def look(self, readings):
+        """Count what came back for the pictures of a document."""
+        for reading in readings:
+            if reading.get("sent"):
+                self.sent += 1
+                self.read += reading["status"] in ("read", "empty")
+                if reading["status"] == "failed":
+                    self.last = reading.get("reason")
 
     def nothing(self):
         """Whether pictures were sent and none came back read."""
-        if not self.asked or self.read:
+        if not self.sent or self.read:
             return False
         if self.last:
-            many = "the picture" if self.asked == 1 else f"any of the {self.asked} pictures"
-            say(f"doctwill: {self.label} did not read {many}: {self.last}. Try again later.")
+            many = "the picture" if self.sent == 1 else f"any of the {self.sent} pictures"
+            say(f"doctwill: {self.label} did not read {many}: {self.last.rstrip('.')}. Try again later.")
         return True
-
-
-def _near(url):
-    """Whether an address is on this machine or in a network of one's own."""
-    from ipaddress import ip_address
-    from urllib.parse import urlsplit
-
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:
-        return False
-    try:
-        return ip_address(host).is_private
-    except ValueError:
-        return host == "localhost" or host.endswith((".localhost", ".local", ".internal")) or "." not in host
-
-
-def _unreachable(error):
-    """Whether no connection was made at all, for this transport and for those of the extras."""
-    while error is not None:
-        name = type(error).__name__
-        if name in ("NoConnection", "ConnectError", "ConnectTimeout", "APIConnectionError"):
-            return True
-        error = error.__cause__ or error.__context__
-    return False
-
-
-class _Told:
-    """The agent for the pictures of one file."""
-
-    def __init__(self, service, name):
-        agent = service.agent
-        self._service, self._name, self._again = service, name, False
-        self.provider, self.model, self.markdown = agent.provider, agent.model, agent.markdown
-        self.picture_profile, self.cache_key = agent.picture_profile, agent.cache_key
-
-    # Without max_concurrency the reader collects all pictures of the file first, so that their number can be told.
-    def recognize_many(self, pictures, neighbors=None):
-        self._service.tell(self._name, len(pictures), any(neighbors or ()), self._again)
-        self._service.count.add(pictures=len(pictures))
-        self._again = True
-        answers = self._service.agent.recognize_many(pictures, neighbors)
-        return [answer if answer is None else self._service.seen(answer) for answer in answers]
-
-    def recognize(self, picture, neighbors=()):
-        (answer,) = self.recognize_many([picture], [neighbors])
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
 
 
 class Recordings:
     """The model that describes embedded recordings."""
 
-    def __init__(self, chosen, quiet):
+    def __init__(self, chosen, quiet, place):
         from .video import Video
 
         name, _, model = chosen["video"].partition(":")
@@ -808,22 +750,15 @@ class Recordings:
                 r"requires api_key or (.*)\.$", r"needs a key: set \1, or --video-key-env.", str(error)
             )
             raise Stop(_hushed(text, chosen.get("video-set", {}))) from None
-        self.quiet = quiet
+        if not quiet:
+            self._ask, self.reader.recognize = self.reader.recognize, self._told
+        self.place = place
 
-    def named(self, name):
-        import copy
-
-        reader, ask = copy.copy(self.reader), self.reader.recognize
-
-        def recognize(data, clip):
-            if not self.quiet:
-                seconds = round(clip.get("duration_seconds") or 0, 1)
-                label = reader.provider.replace("_", "-")
-                say(f"note: a recording of {seconds} s in {name} goes to {label}, model {reader.model}.")
-            return ask(data, clip)
-
-        reader.recognize = recognize
-        return reader
+    def _told(self, data, clip):
+        """Say what is about to leave, before it does."""
+        seconds, label = round(clip.get("duration_seconds") or 0, 1), self.reader.provider.replace("_", "-")
+        say(f"note: a recording of {seconds} s in {self.place} goes to {label}, model {self.reader.model}.")
+        return self._ask(data, clip)
 
 
 # ------------------------------------------------------------------ the run
@@ -849,8 +784,7 @@ class Run:
             self.target.spare(self.path)
         self.ocr = chosen.get("ocr")
         self.service = Service(chosen, self.quiet) if self.ocr and self.ocr[0] != "tesseract" else None
-        self.recordings = Recordings(chosen, self.quiet) if "video" in chosen else None
-        self.options = self._options()
+        self.loader = Loader(**self._options())
 
     def _check(self):
         """What does not go together, before anything is read."""
@@ -914,20 +848,17 @@ class Run:
             options["extract_images"] = True
         if "readings" in chosen:
             options["readings"] = _readings(Path(chosen["readings"]))
-        if self.ocr and not self.service:
-            options["ocr"] = _setting(chosen.get("ocr-scope", "auto"), "tesseract")
+        if self.service:
+            options["ocr"] = self.service.setting
+        elif self.ocr:
+            options["ocr"] = _tesseract(chosen.get("ocr-scope", "auto"))
             if "ocr-timeout" in chosen:
                 options["timeout"] = max(1, round(chosen["ocr-timeout"]))
+        if "video" in chosen:
+            place = f"a file of {_shown(self.path)}" if self.many else self.name
+            options["video"] = Recordings(chosen, self.quiet, place).reader
+        self.shows = options.get("extract_images", False)
         return options
-
-    def loader(self, name=None):
-        """The reader for one file, or for all where nothing leaves this machine."""
-        options = dict(self.options)
-        if self.service:
-            options["ocr"] = self.service.setting(name)
-        if self.recordings:
-            options["video"] = self.recordings.named(name)
-        return Loader(**options)
 
     def warn(self, warnings, name=None):
         if not self.quiet:
@@ -956,8 +887,9 @@ class Run:
         return self.input
 
     def document(self):
-        loader = self.loader(self.name)
-        return loader.load_bytes(self.name, self.data()) if self.path == "-" else loader.load(self.path)
+        if self.path == "-":
+            return self.loader.load_bytes(self.name, self.data())
+        return self.loader.load(self.path)
 
     def rendered(self, doc, to):
         """A document in one of the text outputs."""
@@ -971,6 +903,8 @@ class Run:
     def one(self):
         """One document in one of the outputs of the Rust program."""
         doc = self.document()
+        if self.service:
+            self.service.look(doc.readings)
         if self.format == "agent":
             data = _rust(doc.to_agent()).encode()
         elif self.format == "json":
@@ -988,16 +922,15 @@ class Run:
         """The rows of a table or the records of a JSON Lines file."""
         if self.path == "-":
             raise Stop(f"--format {self.format} reads a file, not standard input.")
-        loader = Loader(**self.options)
         write = self.target.write
         if self.target.folder:
             self.target.folder.mkdir(parents=True, exist_ok=True)
             self.target.file, self.target.folder = self.target.folder / (self.name + self.target.ending), None
         if self.format == "records":
-            for number, value in loader.records(self.path):
+            for number, value in self.loader.records(self.path):
                 write((_rust({"line": number, "value": value}) + "\n").encode())
             return
-        rows = loader.rows(self.path, table=self.chosen.get("table"))
+        rows = self.loader.rows(self.path, table=self.chosen.get("table"))
         if not self.quiet:
             for warning in rows.warnings:
                 say(warning)
@@ -1026,42 +959,30 @@ class Run:
         """The documents of a folder or an archive, one JSON line for each."""
         if self.path == "-":
             raise Stop("--format batch reads a folder or an archive, not standard input.")
-        own = self._own()
-        for name, doc, error in self._batch():
-            if own(name):
-                continue
-            line = f'{{"path":{_compact(name)},'
-            if doc is None:
-                self.failed += 1
-                line += f'"error":{_compact(error)}}}\n'
-            else:
-                line += f'"document":{doc.render("json", max_output_bytes=sys.maxsize)}}}\n'
-                self.pictures(doc.images if "images" in self.chosen else ())
-            self.write_line(line.encode())
-            if self.service and self.service.stopped:
-                raise Stop(self.service.stopped)
+        own, count, most = self._own(), self._count(), self.chosen.get("max-batch-bytes")
+        with closing(
+            self.loader.batch(self.path, workers=self.chosen.get("workers", 1), max_batch_bytes=most)
+        ) as items:
+            for item in items:
+                if own(item.path):
+                    continue
+                count.add(files=1)
+                line = f'{{"path":{_compact(item.path)},'
+                if item.document is None:
+                    self.failed += 1
+                    line += f'"error":{_compact(item.error)}}}\n'
+                else:
+                    line += f'"document":{item.document.render("json", max_output_bytes=sys.maxsize)}}}\n'
+                    self.pictures(item.document.images if "images" in self.chosen else ())
+                    if self.service:
+                        self.service.look(item.document.readings)
+                self.write_line(line.encode())
 
-    def _batch(self):
-        most = self.chosen.get("max-batch-bytes")
-        if not (self.service or self.recordings):
-            with closing(
-                Loader(**self.options).batch(
-                    self.path, workers=self.chosen.get("workers", 1), max_batch_bytes=most
-                )
-            ) as batch:
-                for item in batch:
-                    yield item.path, item.document, item.error
-            return
-        from .core import DocumentFormat
-
-        # A folder gives the files whose names say what they are.
-        endings = {kind.value for kind in DocumentFormat} if os.path.isdir(self.path) else None
-
-        def read(name, data):
-            return self.loader(name).load_bytes(name, data)
-
-        for name, doc, error in self._ahead(read, endings, self.chosen.get("workers", 1)):
-            yield name, doc, None if error is None else str(error)
+    def _count(self):
+        count = Count(self.many and not self.quiet and not self.target.terminal)
+        if self.service:
+            self.service.count = count
+        return count
 
     def write_line(self, data):
         if self.target.folder:
@@ -1101,79 +1022,12 @@ class Run:
             )
         return lambda name: any(name == own or name.startswith(own + "/") for own in inside)
 
-    def _ahead(self, read, endings, workers):
-        """Each file read on a thread of its own, so many at the same time, and the results in order. A file whose
-        pictures leave this machine is read alone, so that its name can be told with them."""
-        import threading
-        from collections import deque
-
-        if not 1 <= workers <= 64:
-            raise Stop("workers must be in 1..=64")
-        most, own, waiting = self.chosen.get("max-batch-bytes", 256 << 20), self._own(), deque()
-        if most < 1:
-            raise Stop("max_batch_bytes must be positive")
-
-        def work(box):
-            try:
-                box.result = read(box.name, box.data)
-            except Exception as error:  # noqa: BLE001 - told with the name of its file
-                box.error = error
-            box.data = None
-            box.done.set()
-
-        def first():
-            box = waiting.popleft()
-            while not box.done.wait(0.2):
-                pass  # Windows sees Ctrl-C only between two waits
-            return box.name, box.result, box.error
-
-        with closing(Loader(**self.options)._inputs(self.path)) as inputs:
-            for name, data, error in inputs:
-                if own(name) or (endings is not None and name.rpartition(".")[2].lower() not in endings):
-                    continue
-                size = len(data or b"")
-                while waiting and (len(waiting) >= workers or sum(b.size for b in waiting) + size > most):
-                    yield first()
-                box = SimpleNamespace(name=name, data=data, size=size, result=None, error=None)
-                box.done = threading.Event()
-                waiting.append(box)
-                if error is not None:
-                    box.error = DocumentError(error)
-                    box.done.set()
-                else:
-                    threading.Thread(target=work, args=(box,), daemon=True).start()
-        while waiting:
-            yield first()
-
-    def _stream(self, size, convert):
-        """The parsed files in order: the name, what was read, the error."""
-        workers, most = self.chosen.get("workers", 4), self.chosen.get("max-batch-bytes")
-        if self.path == "-":
-            with closing(
-                self.loader(self.name)._parsed((self.name, self.data()), 1, None, size, convert)
-            ) as one:
-                yield from one
-        elif self.service or self.recordings:
-
-            def read(name, data):
-                with closing(self.loader(name)._parsed((name, data), 1, None, size, convert)) as one:
-                    _, parsed, error = next(iter(one))
-                if error is not None:
-                    raise error
-                return parsed
-
-            yield from self._ahead(read, None, workers)
-        else:
-            with closing(
-                Loader(**self.options)._parsed(self.path, workers, most, size, convert)
-            ) as all_of_them:
-                yield from all_of_them
-
     def _made(self, name, parsed):
         """What one parsed file gives: its bytes, its notes and its pictures."""
         reader, notice, doc, package, book, notes = parsed
         size, label = self.chosen.get("size", 4096), Path(name).name or name
-        images = "extract_images" in self.options
+        if self.service:
+            self.service.look(doc.readings)
         # Only whether there is OCR is asked for here.
         ocr = self.ocr and True
         if self.shape == "passages":
@@ -1187,12 +1041,12 @@ class Run:
         if self.shape == "chunks":
             from ._convert import _read
 
-            options = {"extract_images": True} if images else {}
+            options = {"extract_images": True} if self.shows else {}
             _, chunks, said, _ = _read(
                 label, None, None, "chunks", size, self.layers, None, ocr, parsed, None, **options
             )
             lines = [_compact({"path": name, **chunk}) + "\n" for chunk in chunks]
-            return "".join(lines).encode(), [text for text, _ in said], chunks.images if images else ()
+            return "".join(lines).encode(), [text for text, _ in said], chunks.images if self.shows else ()
         return self.rendered(doc, self.shape), doc.warnings, doc.images if "images" in self.chosen else ()
 
     def all(self):
@@ -1202,42 +1056,46 @@ class Run:
             raise Stop(f"{self.shape.upper()} of many files needs a folder: end the name of --output with /")
         own = self._own()
         size = self.chosen.get("size", 4096) if passages else None
-        count = Count(self.many and not self.quiet and not self.target.terminal)
-        if self.service:
-            self.service.count = count
-        for name, parsed, error in self._stream(size, self.shape != "passages"):
-            if own(name):
-                continue
-            self.files += 1
-            count.add(files=1)
-            # An archive is known by its content, whatever its name.
-            self.many = self.many or name != self.name
-            if error is None:
-                try:
-                    data, warnings, images = self._made(name, parsed)
-                except Exception as problem:  # noqa: BLE001 - one file never ends the run
-                    error = problem
-            if error is None:
-                self.warn(warnings, name if self.many else None)
-                self.pictures(images)
-                if not self.target.folder:
-                    # What cannot be written ends the run: the next file would fare no better.
-                    self.write_line(data if passages else self._joined(name, data))
-                    continue
-                try:
-                    self.target.put(name, data)
-                    continue
-                except (Stop, OSError) as problem:
-                    if getattr(problem, "errno", None) in (errno.ENOSPC, errno.EROFS, errno.EDQUOT):
-                        raise
-                    error = problem
-            if self.service and self.service.stopped:
-                raise Stop(self.service.stopped)
-            if not self.many:
-                raise error
-            self._unread(name, error)
+        count = self._count()
+        source = (self.name, self.data()) if self.path == "-" else self.path
+        workers, most = self.chosen.get("workers", 4), self.chosen.get("max-batch-bytes")
+        with closing(self.loader._parsed(source, workers, most, size, self.shape != "passages")) as files:
+            for name, parsed, error in files:
+                if not own(name):
+                    count.add(files=1)
+                    self._file(name, parsed, error)
         if self.failed:
             say(f"doctwill: {self.failed} of {self.files} files could not be read.")
+
+    def _file(self, name, parsed, error):
+        """Write one document of the input, or tell why there is none."""
+        self.files += 1
+        # An archive is known by its content, whatever its name.
+        self.many = self.many or name != self.name
+        if error is None:
+            try:
+                data, warnings, images = self._made(name, parsed)
+            except Exception as problem:  # noqa: BLE001 - one file never ends the run
+                error = problem
+        elif self.service and type(error) is ValueError:
+            raise error  # a wrong key or an address without a server: the next file would meet it too
+        if error is None:
+            self.warn(warnings, name if self.many else None)
+            self.pictures(images)
+            if not self.target.folder:
+                # What cannot be written ends the run: the next file would fare no better.
+                self.write_line(data if self.to in ("chunks", "passages") else self._joined(name, data))
+                return
+            try:
+                self.target.put(name, data)
+                return
+            except (Stop, OSError) as problem:
+                if getattr(problem, "errno", None) in (errno.ENOSPC, errno.EROFS, errno.EDQUOT):
+                    raise
+                error = problem
+        if not self.many:
+            raise error
+        self._unread(name, error)
 
     def _unread(self, name, error):
         # The file managers of three systems leave these behind.
@@ -1340,8 +1198,12 @@ def main(words=None):
             if name in chosen:
                 _write(text().encode(), flush=True)
                 return 0
-        run = Run(chosen)
-        return run.code()
+        with warnings.catch_warnings():
+            # What the agent has to say about its settings is a line as all others are, and no line with --quiet.
+            warnings.simplefilter("ignore" if "quiet" in chosen else "always", UserWarning)
+            warnings.showwarning = lambda message, *_, **__: say(f"warning: {message}")
+            run = Run(chosen)
+            return run.code()
     except _Gone:
         # Nobody reads on, which is no error.
         _drop()
