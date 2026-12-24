@@ -66,9 +66,17 @@ pub(super) fn read(
 /// Each packet with the units to search it by. The book gives its packets away one by one, so that
 /// the memory never holds all of them twice.
 pub(super) fn packets<'py>(py: Python<'py>, book: &mut Workbook) -> PyResult<Bound<'py, PyList>> {
-    let list = PyList::empty(py);
     let packets = std::mem::take(&mut book.packets);
-    let meta = &book.document.metadata;
+    from_packets(py, &book.document.metadata, packets, Some(book))
+}
+
+pub(super) fn from_packets<'py>(
+    py: Python<'py>,
+    meta: &doctwill::Metadata,
+    packets: Vec<doctwill::workbook::Packet>,
+    book: Option<&Workbook>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
     let (file, digest) = (
         PyString::new(py, &meta.filename),
         PyString::new(py, &meta.sha256),
@@ -98,6 +106,8 @@ pub(super) fn packets<'py>(py: Python<'py>, book: &mut Workbook) -> PyResult<Bou
         item.set_item(intern!(py, "evidence"), view(py, &packet.evidence)?)?;
         item.set_item(intern!(py, "limitations"), &packet.limitations)?;
         if let Some(sheet) = &packet.sheet {
+            let book =
+                book.ok_or_else(|| DocumentError::new_err("worksheet packet without cell data"))?;
             let data = PyDict::new(py);
             data.set_item(intern!(py, "sheet"), shared.names.get(py, sheet))?;
             data.set_item(intern!(py, "cells"), cells(py, book, &packet, &mut shared)?)?;

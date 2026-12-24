@@ -12,6 +12,7 @@ mod formatting;
 pub(crate) mod formula;
 mod labels;
 mod layout;
+mod legacy;
 mod marks;
 mod model;
 mod notes;
@@ -28,6 +29,8 @@ mod tally;
 mod words;
 pub(crate) use formula::Template;
 pub(crate) use labels::{Name, label};
+#[doc(hidden)]
+pub use legacy::{XlsFormulas, legacy_formulas};
 pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
 pub(crate) use words::plain;

@@ -1571,7 +1571,7 @@ fn range(range: &str) -> Option<(usize, usize, usize, usize)> {
     (left <= right && top <= bottom).then_some((left, top, right, bottom))
 }
 
-fn reference(text: &str) -> Option<(usize, usize)> {
+pub(super) fn reference(text: &str) -> Option<(usize, usize)> {
     let text = text.trim().trim_start_matches('$');
     let split = text.find(|c: char| !c.is_ascii_alphabetic())?;
     let (letters, digits) = text.split_at(split);

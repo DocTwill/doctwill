@@ -10,7 +10,7 @@ pub(crate) mod together;
 use crate::{
     digest::Digest,
     programs::ChildExt,
-    workbook::{Count, Measure},
+    workbook::{Count, Measure, XlsFormulas},
 };
 use bytes::Bytes;
 use doctwill_core::{
@@ -486,7 +486,7 @@ impl Services {
             let mut out = Builder::new(path, doctwill_core::Format::Pbix, bytes, options.limits)?;
             super::powerbi::parse(&mut out, bytes, options.location_markers, true)?;
             super::without_text::file(&mut out);
-            clear(&mut out, &mut []);
+            clear(&mut out, &mut [], 0);
             Ok(out.doc)
         })
     }
@@ -518,8 +518,11 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            let asks = [false, asks, false];
-            self.load_as(path, bytes.into(), options, route, package, asks)
+            let how = ReadMode {
+                asks,
+                ..Default::default()
+            };
+            self.load_as(path, bytes.into(), options, route, package, how)
         })
     }
 
@@ -534,6 +537,27 @@ impl Services {
         options: Options,
         notes: bool,
     ) -> Result<(Document, Option<Vec<u8>>, Vec<(Beside, String)>)> {
+        let (doc, package, notes, _) = self.indexed(path, bytes, options, notes, false)?;
+        Ok((doc, package, notes))
+    }
+
+    /// Like noted, with the option to keep the formula inventory for the
+    /// calculation reader alone. A recording still needs the public metadata.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn indexed(
+        &self,
+        path: &Path,
+        bytes: Bytes,
+        options: Options,
+        notes: bool,
+        direct: bool,
+    ) -> Result<(
+        Document,
+        Option<Vec<u8>>,
+        Vec<(Beside, String)>,
+        Option<Box<XlsFormulas>>,
+    )> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -546,13 +570,22 @@ impl Services {
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
         let notes = notes && Beside::format(route.format);
         let read = doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, [notes, true, true])
+            let xls = direct
+                && options.include_formulas
+                && route.format == doctwill_core::Format::Xls
+                && self.video.is_none();
+            let how = ReadMode {
+                notes,
+                asks: true,
+                passages: true,
+                xls,
+            };
+            self.load_as(path, bytes, options, route, package, how)
         });
         let read = read?.settled();
-        Ok((read.doc, read.package, read.notes))
+        Ok((read.doc, read.package, read.notes, read.xls))
     }
 
-    /// The caller can want the `notes`, it can be sure to ask for the digest, and it can read the file for passages.
     fn load_as(
         &self,
         path: &Path,
@@ -560,7 +593,12 @@ impl Services {
         options: Options,
         route: crate::Route,
         package: Option<Vec<u8>>,
-        [notes, asks, passages]: [bool; 3],
+        ReadMode {
+            notes,
+            asks,
+            passages,
+            xls,
+        }: ReadMode,
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
         let later = self.cache_dir.is_none().then_some(asks);
@@ -584,9 +622,9 @@ impl Services {
             None
         } else {
             let space = match out.doc.metadata.format {
+                doctwill_core::Format::Xls => "documents-with-xls-formulas",
                 doctwill_core::Format::Xlsx
                 | doctwill_core::Format::Xlsm
-                | doctwill_core::Format::Xls
                 | doctwill_core::Format::Gnumeric
                 | doctwill_core::Format::Slk
                 | doctwill_core::Format::Dif => "documents-with-counts",
@@ -625,17 +663,21 @@ impl Services {
                 doc,
                 package: None,
                 notes: Vec::new(),
+                xls: None,
                 digest,
             });
         }
         let mut session = self.parsed(&mut out, bytes, path, |services| {
             let mut session = Session::new(services, options);
             session.notes = notes.then(Vec::new);
+            session.xls = xls.then(Box::default);
             session
         })?;
         session.report(&mut out);
         let mut notes = session.notes.take().unwrap_or_default();
-        clear(&mut out, &mut notes);
+        let mut xls = session.xls.take();
+        let removed = xls.as_deref_mut().map_or(0, XlsFormulas::clear);
+        clear(&mut out, &mut notes, removed);
         let unescaped = std::mem::take(&mut out.doc.unescaped);
         let pictures = std::mem::take(&mut out.doc.pictures);
         let doc = &out.doc;
@@ -654,6 +696,7 @@ impl Services {
             doc: out.doc,
             package: session.recovered.map(Into::into),
             notes,
+            xls,
             digest,
         })
     }
@@ -731,8 +774,8 @@ impl Services {
 }
 
 /// The last step of every reader: leaves out the signs that no viewer shows.
-fn clear(out: &mut Builder, notes: &mut [(Beside, String)]) {
-    let mut count = out.doc.clear();
+fn clear(out: &mut Builder, notes: &mut [(Beside, String)], removed: usize) {
+    let mut count = out.doc.clear_after(removed);
     for (beside, text) in notes {
         count += clear_in(text);
         if let Beside::Cell(sheet, _) = beside {
@@ -767,9 +810,20 @@ impl Beside {
     }
 }
 
+#[derive(Default)]
+struct ReadMode {
+    notes: bool,
+    /// The caller is sure to ask for the digest.
+    asks: bool,
+    passages: bool,
+    /// The consumer of the formulas is the calculation reader.
+    xls: bool,
+}
+
 /// A file as it was read, and what a second look at it may need.
 struct Read {
     doc: Document,
+    xls: Option<Box<XlsFormulas>>,
     package: Option<Vec<u8>>,
     notes: Vec<(Beside, String)>,
     /// Still to come.
@@ -912,6 +966,7 @@ pub(crate) struct Session<'a> {
     pub(crate) unlisted: bool,
     /// Takes the notes of a deck or an XLS workbook that is read for passages.
     pub notes: Option<Vec<(Beside, String)>>,
+    pub(crate) xls: Option<Box<XlsFormulas>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
     /// number of its bytes, their digest and whether it stands on a dark ground, which can show other
     /// words. None for one whose words are not told there.
@@ -966,6 +1021,7 @@ impl<'a> Session<'a> {
             book: None,
             unlisted: false,
             notes: None,
+            xls: None,
             drawn: HashMap::new(),
             drawn_left: DrawnLeft::default(),
             cut: None,

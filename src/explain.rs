@@ -59,14 +59,16 @@ impl Loader {
             }
             doc
         } else {
-            let (doc, _, notes) = if format == Format::Pbix {
+            let (mut doc, _, notes, stored) = if format == Format::Pbix {
                 (
                     self.services.powerbi_passages(&reader, &bytes, options)?,
                     None,
                     Vec::new(),
+                    None,
                 )
             } else {
-                self.services.noted(&reader, bytes.into(), options, true)?
+                self.services
+                    .indexed(&reader, bytes.into(), options, true, true)?
             };
             for part in doctwill_chunking::for_reading(&doc, SIZE)? {
                 let place = location(&part.sources);
@@ -93,6 +95,21 @@ impl Loader {
                     }
                 };
                 out.add(at, text)?;
+            }
+            if format == Format::Xls {
+                let counter = std::cell::RefCell::new(crate::tokens::Counter::default());
+                let (formulas, lost) = crate::workbook::legacy_formulas(
+                    &doc,
+                    SIZE,
+                    doc.blocks.len(),
+                    limits.max_output_bytes,
+                    stored.as_deref(),
+                    &|s| counter.borrow_mut().tokens(s),
+                );
+                for p in formulas {
+                    out.add(workbook_place(&p.evidence), p.text)?;
+                }
+                doc.warnings.extend(lost);
             }
             doc
         };

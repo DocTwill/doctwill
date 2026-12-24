@@ -646,11 +646,13 @@ fn read(
         let most = &mut settings.limits.text_chars;
         *most = (*most).min(scaled.max(TEXT_BUDGET_FLOOR_CHARS));
     }
+    let mut workbook_stream = None;
     let records = match kind {
         Office::Xls => {
-            let (records, clear) =
+            let (records, clear, stream) =
                 crate::xls_records::Records::workbook(&bytes.file, session.media(), true);
             aligned = clear.map(Joined::from);
+            workbook_stream = stream;
             Some(records)
         }
         _ => None,
@@ -717,6 +719,15 @@ fn read(
     let mut deck = (kind == Office::Pptx).then(|| package.clone());
     let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
     let xls_bytes = (kind == Office::Xls).then(|| package.file.clone());
+    let formulas = records.as_ref().and_then(|records| {
+        crate::xls_book::inventory::Inventory::new(
+            out,
+            &package.file,
+            workbook_stream,
+            records,
+            session.options.include_formulas,
+        )
+    });
     let plotted = records.as_ref().is_some_and(|records| {
         let mut sheets = 0..records.sheets.len();
         sheets.any(|index| records.plotted(index).next().is_some())
@@ -898,7 +909,7 @@ fn read(
     let mut sheets = records
         .zip((document.as_ref()).and_then(|document| document.one().as_xls()))
         .map(|(records, book)| {
-            crate::xls::Sheets::new(out, records, book, plotted, &mut ir.sections)
+            crate::xls::Sheets::new(out, records, book, plotted, formulas, &mut ir.sections)
         });
     // The shared reader reports damage it read around only in its metadata.
     for warning in &ir.metadata.warnings {
@@ -1137,6 +1148,7 @@ fn read(
             }
         }
         if let Some(sheets) = &mut sheets {
+            sheets.expressions(session.xls.as_deref_mut(), index);
             sheets.shapes(out, index)?;
             sheets.charts(out, index)?;
             sheets.notes(out, index, session.notes.as_mut());

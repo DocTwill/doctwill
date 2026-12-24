@@ -10,6 +10,8 @@ pub struct Programs {
     pub macros: usize,
     pub unreadable_vba: bool,
     pub formulas: usize,
+    #[serde(default)]
+    pub uncounted_formulas: bool,
     pub queries: usize,
     pub measures: usize,
 }
@@ -26,6 +28,9 @@ impl Programs {
         parts.extend(add(self.macros, "macro", "macros"));
         if self.unreadable_vba {
             parts.push("a VBA project whose macros could not be counted".into());
+        }
+        if self.uncounted_formulas {
+            parts.push("workbook formulas that could not be counted".into());
         }
         match self.formulas {
             0 => (),

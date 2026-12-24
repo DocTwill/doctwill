@@ -233,7 +233,32 @@ fn xml(doc: &Document, limit: usize) -> Result<String> {
         xml_reading(&mut w, index, reading);
     }
     let mut sections = Vec::new();
-    outline::walk(doc, true, |part| xml_part(&mut w, &part, &mut sections))?;
+    // Some legacy Excel writers leave no value, hence no rendered row, for a
+    // formula. XML can carry its expression without inventing a cached value.
+    let mut pending = std::collections::HashMap::<&str, Vec<(&str, &str)>>::new();
+    if doc.metadata.format == Format::Xls
+        && let Some(Value::Array(items)) = doc.metadata.fields.get("formulas")
+    {
+        for item in items {
+            if item["cached"].as_str().is_none_or(str::is_empty)
+                && let (Some(sheet), Some(cell), Some(expr)) = (
+                    item["sheet"].as_str(),
+                    item["cell"].as_str(),
+                    item["formula"].as_str(),
+                )
+            {
+                pending.entry(sheet).or_default().push((cell, expr));
+            }
+        }
+    }
+    outline::walk(doc, true, |mut part| {
+        if let Place::Sheet(sheet) = part.place
+            && let Some(items) = pending.remove(sheet)
+        {
+            formula_cells(&mut part, items);
+        }
+        xml_part(&mut w, &part, &mut sections)
+    })?;
     close_sections(&mut w, &mut sections, 0);
     w.raw("</document>\n");
     w.check()?;
@@ -333,6 +358,55 @@ fn close_sections(w: &mut Writer, open: &mut Vec<u8>, level: u8) {
     while open.last().is_some_and(|&l| l >= level) {
         open.pop();
         w.raw("</section>\n");
+    }
+}
+
+/// One sparse grid of cells with no displayed result, in workbook order. A
+/// blank between other values can already be present in an ordinary row.
+fn formula_cells<'a>(part: &mut Part<'a>, items: Vec<(&'a str, &'a str)>) {
+    let mut present = std::collections::HashSet::new();
+    for item in &part.items {
+        if let Item::Table(grid) = item {
+            for cell in grid.rows.iter().flat_map(|r| &r.cells) {
+                if cell.formula.is_some()
+                    && let Some(at) = cell.address.as_deref()
+                {
+                    present.insert(at);
+                }
+            }
+        }
+    }
+    let mut grid = Grid {
+        range: None,
+        object: None,
+        columns: 0,
+        rows: Vec::new(),
+    };
+    for (at, expr) in items {
+        let Some((column, row)) = outline::reference(at).filter(|_| !present.contains(at)) else {
+            continue;
+        };
+        grid.columns = grid.columns.max(column);
+        if grid.rows.last().is_none_or(|last| last.number != Some(row)) {
+            grid.rows.push(outline::Row {
+                number: Some(row),
+                header: false,
+                cells: Vec::new(),
+            });
+        }
+        grid.rows.last_mut().unwrap().cells.push(Cell {
+            column,
+            rowspan: 1,
+            colspan: 1,
+            address: Some(at.to_owned()),
+            formula: Some(expr),
+            spans: Vec::new(),
+            items: Vec::new(),
+        });
+    }
+    if !grid.rows.is_empty() {
+        part.readings.push((part.items.len(), None));
+        part.items.push(Item::Table(grid));
     }
 }
 

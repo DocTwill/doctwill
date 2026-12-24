@@ -9,6 +9,7 @@ mod charts;
 mod drawings;
 pub(crate) mod formulas;
 mod graph;
+pub(crate) mod inventory;
 mod parts;
 pub(crate) mod plots;
 pub(crate) mod sheets;
@@ -603,10 +604,15 @@ impl<'a> Sheet<'a> {
                     last = word(data, 0).zip(word(data, 2));
                     let formula = tokens(data, if old { 16 } else { 20 });
                     let formula = formula.unwrap_or_default();
-                    sheet.formulas.push(formula);
+                    let next = sheet.cells.len();
                     sheet.cell(data, value, room, caps)?;
-                    if let Some(cell) = sheet.cells.last_mut() {
+                    if let Some(cell) = sheet.cells.get_mut(next) {
+                        sheet.formulas.push(formula);
                         cell.formula = sheet.formulas.len() as u32;
+                    } else {
+                        // A short record must not attach its expression to the preceding cell.
+                        waits = false;
+                        last = None;
                     }
                 }
                 // The text of the last formula
@@ -1000,36 +1006,49 @@ struct Writer<'a> {
     columns: &'a [String],
 }
 
-impl Writer<'_> {
-    /// A formula and its tag. Nothing for a cell whose value comes from the formula of another one.
-    fn formula(&mut self, sheet: &Sheet<'_>, cell: &Cell) -> Option<(String, String)> {
+impl Sheet<'_> {
+    /// A formula and its tag. Nothing for a cell whose result belongs to
+    /// another cell's array. For a count alone, skip decoding the tokens.
+    fn formula(
+        &self,
+        cell: &Cell,
+        links: Option<&Links>,
+        room: &mut usize,
+    ) -> Option<(Cow<'static, str>, String)> {
         let at = (cell.row, cell.column);
-        let &(tokens, extra) = sheet.formulas.get(cell.formula.checked_sub(1)? as usize)?;
+        let &(tokens, extra) = self.formulas.get(cell.formula.checked_sub(1)? as usize)?;
         // A token that points to the cell with the formula of an area
         let common = match tokens {
             [1 | 2, place @ ..] => {
                 let place = word(place, 0).zip(word(place, 2));
-                Some(place.and_then(|place| Some((place, sheet.common.get(&place)?))))
+                Some(place.and_then(|place| Some((place, self.common.get(&place)?))))
             }
             _ => None,
         };
-        let (links, room) = (&self.globals.links, &mut *self.room);
+        if let Some(Some((origin, area))) = common
+            && area.kind != 0x04bc
+            && origin != at
+        {
+            return None;
+        }
+        let Some(links) = links else {
+            return Some((Cow::Borrowed("<f>"), String::new()));
+        };
         let (tag, text) = match common {
-            None => (String::from("<f>"), links.text(tokens, extra, None, room)),
-            Some(None) => (String::from("<f>"), None),
+            None => (Cow::Borrowed("<f>"), links.text(tokens, extra, None, room)),
+            Some(None) => (Cow::Borrowed("<f>"), None),
             Some(Some((_, common))) if common.kind == 0x04bc => {
                 let (tokens, extra) = common.tokens;
                 let text = links.text(tokens, extra, Some(at), room);
-                (String::from("<f>"), text)
+                (Cow::Borrowed("<f>"), text)
             }
-            Some(Some((place, _))) if place != at => return None,
             Some(Some((_, common))) => {
                 let area = range(common.area);
                 let (tokens, extra) = common.tokens;
                 match common.kind {
-                    0x0236 => (format!("<f t=\"dataTable\" ref=\"{area}\">"), None),
+                    0x0236 => (format!("<f t=\"dataTable\" ref=\"{area}\">").into(), None),
                     _ => (
-                        format!("<f t=\"array\" ref=\"{area}\">"),
+                        format!("<f t=\"array\" ref=\"{area}\">").into(),
                         links.text(tokens, extra, Some(at), room),
                     ),
                 }
@@ -1037,11 +1056,13 @@ impl Writer<'_> {
         };
         Some((tag, text.unwrap_or_default()))
     }
+}
 
+impl Writer<'_> {
     fn cell(&mut self, sheet: &Sheet<'_>, cell: &Cell) {
         let unknown = matches!(cell.value, Value::Unknown);
         let formula = match self.formulas || unknown {
-            true => self.formula(sheet, cell),
+            true => sheet.formula(cell, Some(&self.globals.links), self.room),
             false => None,
         };
         if unknown && formula.is_none() {
@@ -1161,6 +1182,11 @@ pub(super) fn is_of_excel_2(bytes: &[u8]) -> bool {
 
 /// The records of a workbook, and whether they stand alone, without a compound file.
 fn stream(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Version)> {
+    workbook_stream(bytes, None)
+}
+
+/// The original stream can already be in memory from the visibility pass.
+fn workbook_stream(bytes: &[u8], held: Option<Vec<u8>>) -> Result<(Cow<'_, [u8]>, Version)> {
     let version = match word(bytes, 0) {
         Some(0x0009) => Some(Version::Two),
         Some(0x0209) => Some(Version::Three),
@@ -1170,11 +1196,15 @@ fn stream(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Version)> {
     if let Some(version) = version {
         return Ok((bytes.into(), version));
     }
-    let mut file = CfbReader::new(Cursor::new(bytes)).map_err(invalid)?;
-    let name = ["Workbook", "Book"].into_iter();
-    let name = name.into_iter().find(|name| file.has_stream(name));
-    let name = name.ok_or_else(|| invalid("the file holds no workbook"))?;
-    let stream = file.open_stream(name).map_err(invalid)?;
+    let stream = if let Some(stream) = held {
+        stream
+    } else {
+        let mut file = CfbReader::new(Cursor::new(bytes)).map_err(invalid)?;
+        let name = ["Workbook", "Book"].into_iter();
+        let name = name.into_iter().find(|name| file.has_stream(name));
+        let name = name.ok_or_else(|| invalid("the file holds no workbook"))?;
+        file.open_stream(name).map_err(invalid)?
+    };
     let version = match (word(&stream, 0), word(&stream, 4)) {
         (Some(BOF), Some(0x0600 | GRAPH)) => Version::Eight,
         _ => Version::Five,
@@ -1188,9 +1218,9 @@ fn stream(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Version)> {
 pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     let settled = xls_flat::settle(bytes);
     let bytes = settled.as_deref().unwrap_or(bytes);
-    let (records, clear) = Records::workbook(bytes, true, true);
+    let (records, clear, held) = Records::workbook(bytes, true, true);
     let bytes = clear.as_deref().unwrap_or(bytes);
-    let (stream, version) = stream(bytes)?;
+    let (stream, version) = workbook_stream(bytes, held)?;
     if clear.is_none() && locked(&stream) {
         return Err(invalid("password-protected workbook"));
     }

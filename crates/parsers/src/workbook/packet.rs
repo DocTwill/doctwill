@@ -470,6 +470,11 @@ impl<'m> Maker<'m> {
         }
     }
 
+    /// Begin after the evidence identifiers of the row passages already made.
+    pub fn reserve_ids(&mut self, ids: usize) {
+        self.ids = ids;
+    }
+
     pub fn id(&mut self) -> String {
         self.ids += 1;
         format!("g{}", self.ids)

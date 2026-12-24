@@ -523,7 +523,7 @@ def _one(
         options["include_macro_source"] = include_macro_source
     if fmt in ("pptx", "ppt", "pps", "xls", "ods"):
         # Read so, the links on the cells of a worksheet give their words alone.
-        doc, notes = Loader(**options)._noted(reader_name.name, data)
+        doc, notes = Loader(**options)._noted(reader_name.name, data, passages=True)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []
     return _ingested(name, reader_name, doc, data, None, size, ocr, notices, notes)
@@ -554,9 +554,23 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         graph = _graph(doc, data, reader_name, ocr, notes, meta)
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size, meta=meta)
+        if meta.get("format") == "xls":
+            try:
+                # Like XLSX, a formula can abbreviate an input whose complete value is
+                # in the rows. Its packet records that limit. Missing expressions or
+                # calculation groups still make the whole document partial.
+                packets, lost = doc._xls_formulas(size, len(graph.blocks))
+                for i, (packet, units) in enumerate(packets, len(result.chunks) + 1):
+                    packet["id"] = f"c{i}"
+                    packet["document"]["name"] = path.name
+                    linked.append(ChunkPacket(packet, size, units))
+                result.warnings.extend(lost)
+            except Exception as exc:  # noqa: BLE001 - the visible rows and macros are still useful
+                result.warnings.append("XLS formula passages are missing: " + _named(exc))
         if meta.get("format") == "xls" and "workflows" in meta:
-            linked = _linked(doc, reader_name, size, len(result.chunks), meta)
-            for chunk in linked:
+            macros = _linked(doc, reader_name, size, len(result.chunks) + len(linked), meta)
+            linked.extend(macros)
+            for chunk in macros:
                 chunk["document"]["name"] = path.name
         result.warnings.extend(graph.warnings)
         if noted := {b.source["slide"] for b in graph.blocks if b.kind == "notes"}:
