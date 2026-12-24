@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF tables whose columns are printed in alternating passes now keep each aligned record in one row. [#121](https://github.com/DocTwill/doctwill/issues/121)
 - When several letters share an opening paragraph, the PDF reader keeps it in each letter if it follows the spacing, type and margins of the individual text. [#183](https://github.com/DocTwill/doctwill/issues/183)
 - Automatic PDF OCR checks the text over each picture separately. Figures beside native text on a full-page background can now be read without rereading the scan. [#49](https://github.com/DocTwill/doctwill/issues/49)
 - A final row below an incomplete PDF grid stays in the table when its values, spacing and column edges match the preceding rows. [#120](https://github.com/DocTwill/doctwill/issues/120)
