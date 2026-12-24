@@ -206,23 +206,69 @@ def post(url, body, headers, timeout=240):
         return json.loads(reply.read())
 
 
-def patient(call, hold):
-    """Wait and try again until it works. A request that the server calls wrong (400, 404, 422) ends the run."""
-    wait = 4.0
+LONGEST = 128  # seconds
+
+
+def longer(seconds):
+    """1, 2, 4 ... 128 seconds, and from then on 128 each time."""
+    return min(LONGEST, 2 * seconds) or 1
+
+
+class Limit:
+    """What the requests of a run share when a service says that its limit is reached (HTTP 429). Then all of them wait
+    and one alone tries again, after 1, 2, 4 ... 128 seconds and then every 128 seconds, as often as it takes. When it
+    is answered, the others go on, and the next wait is 1 second again."""
+
+    def __init__(self, sleep=time.sleep):
+        self.sleep, self.turn, self.seconds, self.trying = sleep, threading.Condition(), 0, False
+
+    def enter(self):
+        """Wait for the turn of a request. True: it is the one that tries whether the limit is still reached."""
+        with self.turn:
+            while self.seconds and self.trying:
+                self.turn.wait()
+            if not self.seconds:
+                return False
+            self.trying = True
+        self.sleep(self.seconds)
+        return True
+
+    def leave(self, tried, reached):
+        """`reached`: the service refused the request, or the one that tried has no answer."""
+        with self.turn:
+            if tried:
+                self.seconds, self.trying = longer(self.seconds) if reached else 0, False
+            elif reached and not self.seconds:
+                self.seconds = longer(0)
+            self.turn.notify_all()
+
+
+def patient(call, hold, limit):
+    """Wait and try again until it works, however often that is. A request that the server calls wrong (400, 404, 422)
+    ends the run."""
+    wait = 0
     while True:
         while hold.exists():
             time.sleep(5)
+        tried, reached, answered = limit.enter(), False, False
         try:
-            return call()
+            got = call()
+            answered = True
+            return got
         except urllib.error.HTTPError as error:
             if error.code in (400, 404, 422):
                 raise SystemExit(
                     f"HTTP {error.code}: {error.read().decode(errors='replace')[:300]}"
                 ) from error
+            reached = error.code == 429
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             pass
-        time.sleep(wait)
-        wait = min(300.0, wait * 1.6)
+        finally:
+            limit.leave(tried, reached or (tried and not answered))
+        if not reached and not tried:
+            # A fault of this request alone: the others go on.
+            wait = longer(wait)
+            limit.sleep(wait)
 
 
 def join(p):
@@ -339,7 +385,7 @@ def ask(states, path, options):
     done = {json.loads(line)["pair"] for line in path.open(encoding="utf-8")} if path.exists() else set()
     open_ = [k for k in sorted(states) if k not in done][: options.limit]
     groups = [open_[i : i + size] for i in range(0, len(open_), size)]
-    hold, start, counts = path.parent / "PAUSE", time.time(), Counter()
+    hold, limit, start, counts = path.parent / "PAUSE", Limit(), time.time(), Counter()
     print(
         f"{options.grader}: {len(states):,} pairs, {len(done):,} graded before, {len(open_):,} to ask",
         flush=True,
@@ -349,7 +395,7 @@ def ask(states, path, options):
         concurrent.futures.ThreadPoolExecutor(options.at_once or at_once) as pool,
     ):
         for group, (got, tokens) in pool.map(
-            lambda g: (g, patient(lambda: call([states[k] for k in g], options), hold)), groups
+            lambda g: (g, patient(lambda: call([states[k] for k in g], options), hold, limit)), groups
         ):
             for k, verdict in zip(group, got, strict=True):
                 f.write(json.dumps({"pair": k, **verdict}, ensure_ascii=False) + "\n")
