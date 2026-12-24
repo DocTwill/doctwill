@@ -261,3 +261,24 @@ def test_without_room_for_the_context_the_cells_of_all_tables_go(tmp_path):
     data = [packet["data"], *packet["data"]["further"]]
     assert packet["text"] == whole["text"] and not any("cells" in table for table in data)
     assert [table["rows"] for table in data] == [[1, 3], [1, 2], [1, 2]]
+
+
+def test_runs_of_tables_between_texts_preserve_each_source_and_its_span():
+    graph = DocumentGraph("records.docx", "d")
+    head = graph.add("heading", "Measurements", {"page": 1})
+    texts = {}
+    for n in range(72):
+        source = {"page": n // 12 + 1}
+        if n % 6 == 0:
+            for line in (f"Survey district {n}.", "**Pressure readings**", "Units:"):
+                texts[graph.add("normal", line, source, head)] = line
+        grid = table(("Station", "KPa"), (f"S{chr(65 + n // 26)}{chr(65 + n % 26)}", str(101 + n)))
+        texts[graph.add("table", grid, source, head)] = grid
+    chunks = passages(graph, 180)
+    assert len(chunks) > 3
+    for chunk in chunks:
+        assert count_tokens(chunk.text) <= 180
+        if chunk.places:
+            assert [chunk.text[a:b] for a, b in chunk.places.values()] == [
+                texts[key] for key in chunk.block_ids
+            ]

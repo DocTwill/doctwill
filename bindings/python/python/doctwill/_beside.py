@@ -68,13 +68,22 @@ def beside(parts, lookup, max_size, measure):
     areas = Counter(area for _, area in found)
     whole = {i for i, area in found if areas[area] == 1}
     places = {}
+    # Only try to take text on a side that has any. Often hundreds of tables stand
+    # directly one after another, without even one paragraph between them.
+    prose = {-1: [], 1: []}
     for i, _ in found:
+        if i not in whole:
+            continue
         source = parts[i][0].sources[0]
         place = ("prose", source.get("sheet"), source.get("layout"), source.get("layer"))
-        if i in whole and any(
-            j in whole or parts[j][1] == place for j in (i - 1, i + 1) if 0 <= j < len(parts)
-        ):
+        above = i > 0 and parts[i - 1][1] == place
+        below = i + 1 < len(parts) and parts[i + 1][1] == place
+        if above or below or i - 1 in whole or i + 1 in whole:
             places[i] = place
+        if above:
+            prose[-1].append(i)
+        if below:
+            prose[1].append(i)
     if not places:
         return parts
     tables = {i: ([], []) for i in places}
@@ -96,12 +105,12 @@ def beside(parts, lookup, max_size, measure):
             if j not in texts:
                 texts[j] = paragraphs(lookup, *parts[j])
             if texts[j]:
-                yield texts[j]
+                yield j, texts[j]
             j += step
 
-    def goes_on(i, left):
+    def goes_on(i, j, left):
         """Whether more of the same place and slide stands below these texts, which stand below table i."""
-        j = next(j for j in range(i + 1, len(parts)) if texts.get(j) is left) + 1
+        j += 1
         if j == len(parts) or parts[j][1] is None:
             return False
         source = parts[j][0].sources[0]
@@ -141,9 +150,9 @@ def beside(parts, lookup, max_size, measure):
         return True
 
     def nearest(i, step):
-        """Whether table i took the nearest text above or below it: a paragraph of its own section and slide, or all
-        that stands there of another one."""
-        left = next(near(i, step), None)
+        """Take the nearest paragraph of this section and slide or a whole neighbouring section.
+        Return whether there can be more to take on the next turn."""
+        j, left = next(near(i, step), (None, None))
         if left is None:
             return False
         chunk, _, head = parts[i]
@@ -154,34 +163,37 @@ def beside(parts, lookup, max_size, measure):
             end = len(left) if whole else 1
             while end < len(left) and left[end - 1].announces():
                 end += 1
-            if end == len(left) and goes_on(i, left):
+            if end == len(left) and goes_on(i, j, left):
                 end -= titles(left)
             chosen = slice(end)
-        if not left[chosen] or not take(i, step, left[chosen], UNIT):
+        if not (selected := left[chosen]) or not take(i, step, selected, UNIT):
             return False
         del left[chosen]
-        return True
+        j += step
+        return bool(left) or 0 <= j < len(parts) and parts[j][1] == places[i]
 
     # In turns, so that each table gets what stands right above it and right below it before any gets more.
-    turns = [(i, step) for step in (-1, 1) for i in small]
+    turns = [(i, step) for step, side in prose.items() for i in side if sizes[i] < UNIT]
     while turns:
         turns = [turn for turn in turns if nearest(*turn)]
     # A few words that are left between two tables introduce the one below, or else belong to the one above.
-    for step in (-1, 1):
-        for i in tables:
+    for step, side in prose.items():
+        for i in side:
             left, size = [], 0
-            for part in near(i, step):
+            for _, part in near(i, step):
                 left.append(part)
                 size += sum(count(text.text) + 1 for text in part)
                 if size >= FEW:
                     break
+            if not 0 < size < FEW:
+                continue
             chosen = [text for part in (left[::-1] if step < 0 else left) for text in part]
-            if 0 < size < FEW and take(i, step, chosen, max_size):
+            if take(i, step, chosen, max_size):
                 for part in left:
                     part.clear()
     # Titles that are left right above a table announce it, whatever its size.
-    for i in tables:
-        left = next(near(i, -1), None)
+    for i in prose[-1]:
+        _, left = next(near(i, -1), (None, None))
         if left and left[-1].slide == parts[i][0].sources[0].get("slide"):
             chosen = left[len(left) - titles(left) :]
             if chosen and take(i, -1, chosen, max_size):
@@ -249,7 +261,10 @@ def beside(parts, lookup, max_size, measure):
 
 def titles(texts):
     """How many of the last texts announce what stands below them."""
-    return next((n for n, text in enumerate(reversed(texts)) if not text.announces()), len(texts))
+    for n, text in enumerate(reversed(texts)):
+        if not text.announces():
+            return n
+    return len(texts)
 
 
 def stands(lookup, above, below):
@@ -341,6 +356,8 @@ def _table(lookup, chunk, head):
         above = len(chunk.text) - len(own)
         places = [(a - above, b - above) for a, b in map(chunk.places.get, chunk.block_ids)]
         return _Text(head, slide, own, chunk.block_ids, chunk.sources, places)
+    if not others:
+        return _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, len(own.rstrip("\n")))])
     places = _places(lookup, others, own)
     charts = (a for key, (a, _) in zip(others, places, strict=True) if a and lookup[key].kind in FIGURES)
     end = len(own[: min(charts, default=len(own))].rstrip("\n"))
@@ -354,7 +371,11 @@ def _shared(lookup, *tables):
     texts, figures, more, slices = [], [], {}, {}
     for chunk, head, above, below in tables:
         table = _table(lookup, chunk, head)
-        texts += [*((text, None) for text in above), (table, chunk), *((text, None) for text in below)]
+        if above:
+            texts.extend((text, None) for text in above)
+        texts.append((table, chunk))
+        if below:
+            texts.extend((text, None) for text in below)
         if chunk is not first:
             more[chunk.block_ids[0]] = chunk.rows, chunk.columns
         more.update(chunk.more or {})

@@ -1293,9 +1293,14 @@ def _announces(line, measure, most=UNIT // 2):
     end. A longer one says enough by itself, and what it introduces would have little room beside it in a unit."""
     line = line.strip()
     bare = line.rstrip("*_ ")
+    colon = bare.endswith((":", "："))
+    # A heading starts with a hash or an emphasis mark. Ordinary prose needs no
+    # search for letters or bold spans unless it ends in a colon.
+    if not colon and not line.startswith(("#", "*", "_")):
+        return False
     if line.startswith("|") or not _LETTER.search(bare):
         return False
-    if not bare.endswith((":", "：")):
+    if not colon:
         most = FEW
         plain = line.split("**")[::2]
         bold = len(plain) > 1 and not any(part.strip("*_ ") for part in plain) and not bare.endswith(_ENDS)
