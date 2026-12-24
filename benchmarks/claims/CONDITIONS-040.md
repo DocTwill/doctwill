@@ -741,3 +741,48 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **What the numbers are made with:** [recount.py](../words/recount.py) makes all of the text from the public rows,
       [merged_sums.py](merged_sums.py) those of merged cells, and [recount.py](../metadata/recount.py) those of metadata
       and markup.
+28. **Tika with macros on, over the whole index.** *Written on 24 December 2026, 17:12, after every result of rules 21
+    to 27 was known, and before a request of this rule was built.* The owner of DocTwill asked for this number at 16:49,
+    when the pages were finished. For Tika with macros on they said "asked in a smaller index" where all files are
+    searched, and its share given the right file rested on 323 of the 454 questions on formulas and macros. Both are
+    asked again over all 454 questions, in both ways and for both outputs.
+    - **What was known.** Every number of rule 26, those of this block, too: `ingest()` 59.5 % searching all files and
+      62.0 % given the right file, Tika with macros on 63.6 % given the right file (plain text 63.7 %) on the 323
+      questions, and its shares in the smaller index: 59.9, 56.6 and 45.7 % in the sets D, E and F. No set is blind for
+      this rule, not even set F.
+    - **What was wrong with the old index.** It held Tika's text with macros on for the XLSM files of the sets D, E and
+      F alone, and it lacked the other new files of the sets.
+    - **What is asked.** All 458 questions of the block; the shares count the 454 that have an answer in their file. Of
+      these, 131 had not been asked with macros on: all of the sets A, B and C, and 7 of set F that belong to the block
+      by their type.
+    - **The texts.** Tika 4.3.0 read all 8,768 files of the index that are no pictures once more with its extraction of
+      macros switched on and nothing else changed, in both outputs. The text differs in 473 files in Markdown and in 477
+      in plain text. Each of them holds a macro project by a program of ours that does not use Tika. In every other file
+      the text is the same, letter for letter. The files that had been read with macros on before gave the same text
+      again.
+    - **One file more in plain text.** The index holds the files of Tika's row without macros. In plain text there is
+      one more: a workbook of set D whose sheets are empty. Without macros its plain text is empty, with them it has
+      2,852 words. Three questions ask about it. Leaving it out would take from Tika what it gives.
+    - **What stays:** rule 26 as it stands. Nothing is taken off a text; the cutter, the search, the 8,000 characters,
+      the answering model with its version and settings, the three graders and the conditions for a lead are the same. A
+      request that is the same as an earlier one, letter for letter, keeps its reply and its verdicts.
+    - **The answering box did not pass the check that we had set for it.** *Entered at 17:36, before a reply of this
+      rule was graded.* 1,348 of the 1,820 requests are the same as an earlier one; 444 different ones are new, and a
+      rented machine answered them with the model, the version and the settings of rule 21. Before that it was asked 150
+      known requests of set D at each of its two cards. We had written that at least 128 of the 150 replies must be the
+      stored ones, letter for letter. They were 121 and 122. The bar stood on a wrong count. The report of rule 26 says
+      that its machines gave 132 to 140 of the 150 replies again, and we had read that as letter for letter. The report
+      of rule 24, which used the same program, says how it counts: without the number of the passage at the end of a
+      reply. Counted like that, this machine gave 134 and 135 by the program of rule 26 and 130 and 132 by another; its
+      two cards agree with each other in 133, those of the machine of rule 24 in 131. On 150 requests of rule 26 for
+      Tika with macros on, the cards gave 104 and 109 stored replies again, letter for letter, and they agree with each
+      other in 103. So the engine scatters, and this machine no more than the others. It was decided to go on at 17:32,
+      after these figures were seen and before a new request was sent or graded.
+    - **The control for it,** fixed at 17:32, too: the machine was asked every request with a stored reply once more,
+      and the same three models graded these repeats. They enter no number. *The rest entered at 17:42, after the
+      count.* 1,340 of the 1,348 requests have an answer in their file. The repeated replies are right in 779 of them,
+      the stored ones in 777. Counted by maker, as the block is, the difference is +0.3 points (−1.3 to +2.1) for all of
+      them together; for the Markdown +0.7 (−1.8 to +3.2) searching all files and −0.9 (−3.8 to +1.8) given the right
+      file, for the plain text +1.6 (−0.3 to +4.2) and −0.6 (−2.4 to +0.9). No interval leaves zero out.
+    - **The new numbers take the place of the old ones on these two rows, whatever they say,** also where Tika with
+      macros on is ahead of us. No other number moves. No second form is tried beside it.

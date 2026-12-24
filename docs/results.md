@@ -234,6 +234,7 @@ so PyMuPDF4LLM stands only where a table is about PDF, the format it is made for
 `convert()` gives, and `ingest()`'s passages are what `convert(path, to="chunks")` gives; in the files of the benchmark
 they are `doctwill` and `doctwill-ingest`. Bold is the best value of a column, not a proven lead, and we claim no
 advantage from it. Equal values are all bold; the columns of accuracy have none. ↑ higher is better, ↓ lower is better.
+Shares have one decimal; from 99.85 % on and below 0.05 % they have two, so that none reads as 100.0 or 0.0 that is not.
 
 - **Recall:** the share of the words on the page that the reader gives. **Precision:** the share of its words that stand
   on the page, over the files for which it gave words. **F1:** one number for both, counted for each file; it is low
@@ -410,10 +411,10 @@ Docling and PyMuPDF4LLM; against Tika the gap may be chance.
 
 | Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
-| DocTwill `load()` | **1.0×** | **543.8** | **10.2** |
-| DocTwill `ingest()` | 1.3× | 683.8 | 12.7 |
-| Tika | 1.8× | 998.1 | 18.1 |
-| Tika, plain text | 1.8× | 979.6 | 17.7 |
+| DocTwill `load()` | **1.0×** | **544** | **10.2** |
+| DocTwill `ingest()` | 1.3× | 684 | 12.7 |
+| Tika | 1.8× | 998 | 18.1 |
+| Tika, plain text | 1.8× | 980 | 17.7 |
 | Xberg | 3.1× | 1,666 | 22.9 |
 | MarkItDown | 37× | 20,197 | 303.2 |
 | Docling † | 534× | 290,132 | 3,255.0 |
@@ -433,9 +434,9 @@ these numbers are not comparable ([why](#speed-and-memory)).
 | DocTwill `ingest()` | 99.93 % | 98.6 % | 99.2 % | 97.9 % | 99.93 % | 98.5 % | 99.2 % | 0.38 | **0** | **0** |
 | Tika | 99.94 % | 98.3 % | 98.9 % | 0.7 % | 99.93 % | 98.4 % | 99.2 % | 0.83 | **0** | **0** |
 | Tika, plain text | **99.97 %** | 98.5 % | 99.0 % | no tables | **99.96 %** | 98.8 % | 99.4 % | 0.29 | **0** | **0** |
-| Xberg | 98.0 % | **99.8 %** | 98.7 % | 0.1 % | 98.9 % | 97.6 % | 98.2 % | 4.2 | 76 | 23 |
-| MarkItDown | 98.2 % | 99.6 % | 98.7 % | 1.0 % | 97.8 % | **99.6 %** | 98.7 % | 4.8 | 51 | 31 |
-| Docling † | 97.8 % | 93.2 % | 94.0 % | 97.7 % | 97.9 % | 82.3 % | 89.4 % | 12 | 79 | 26 |
+| Xberg | 98.0 % | **99.8 %** | 98.7 % | 0.1 % | 98.9 % | 97.6 % | 98.2 % | 4.23 | 76 | 23 |
+| MarkItDown | 98.2 % | 99.6 % | 98.7 % | 1.0 % | 97.8 % | **99.6 %** | 98.7 % | 4.82 | 51 | 31 |
+| Docling † | 97.8 % | 93.2 % | 94.0 % | 97.7 % | 97.9 % | 82.3 % | 89.4 % | 12.33 | 79 | 26 |
 
 **Ahead of DocTwill beyond the measuring error:** precision, of `ingest()` Xberg by 1.22 points (1.10 to 1.36) and
 MarkItDown by 1.09 (0.98 to 1.20). Recall, of `ingest()` Tika's plain text by 0.04 points (0.02 to 0.06).
@@ -480,11 +481,11 @@ Given the right file, `load()` is ahead of Docling; against Tika, Xberg and Mark
 
 | Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
-| DocTwill `load()` | **1.0×** | **102.4** | **2.5** |
-| DocTwill `ingest()` | 1.6× | 166.0 | 3.8 |
-| Tika | 2.9× | 292.4 | 7.3 |
-| Tika, plain text | 2.8× | 288.0 | 7.2 |
-| Xberg | 1.3× | 132.7 | 3.5 |
+| DocTwill `load()` | **1.0×** | **102** | **2.5** |
+| DocTwill `ingest()` | 1.6× | 166 | 3.8 |
+| Tika | 2.9× | 292 | 7.3 |
+| Tika, plain text | 2.8× | 288 | 7.2 |
+| Xberg | 1.3× | 133 | 3.5 |
 | MarkItDown | 54× | 5,524 | 102.6 |
 | Docling † | 206× | 21,073 | 86.0 |
 
@@ -499,11 +500,11 @@ reader took more than 300 seconds for a file.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 99.7 % | 98.4 % | **98.8 %** | **99.99 %** | 99.6 % | 98.0 % | **98.8 %** | 0.45 | 7 | **0** |
 | DocTwill `ingest()` | 99.0 % | 98.1 % | 98.3 % | 99.2 % | 98.8 % | 97.6 % | 98.2 % | 0.37 | 7 | **0** |
-| Tika | 99.8 % | 95.1 % | 96.7 % | 0.8 % | 99.7 % | 91.4 % | 95.4 % | 1.3 | 7 | 5 |
+| Tika | 99.8 % | 95.1 % | 96.7 % | 0.8 % | 99.7 % | 91.4 % | 95.4 % | 1.33 | 7 | 5 |
 | Tika, plain text | **99.86 %** | 95.3 % | 96.8 % | no tables | **99.8 %** | 91.7 % | 95.6 % | 0.91 | 7 | 5 |
-| Xberg | 99.1 % | 98.6 % | 98.6 % | 0.5 % | 99.3 % | 97.8 % | 98.6 % | 3.2 | **5** | 9 |
-| MarkItDown | 97.1 % | **98.9 %** | 97.4 % | 0.5 % | 97.4 % | **98.5 %** | 98.0 % | 14 | 34 | 36 |
-| Docling † | 96.0 % | 98.8 % | 96.7 % | 98.7 % | 96.5 % | 97.7 % | 97.1 % | 20 | 35 | 34 |
+| Xberg | 99.1 % | 98.6 % | 98.6 % | 0.5 % | 99.3 % | 97.8 % | 98.6 % | 3.21 | **5** | 9 |
+| MarkItDown | 97.1 % | **98.9 %** | 97.4 % | 0.5 % | 97.4 % | **98.5 %** | 98.0 % | 14.44 | 34 | 36 |
+| Docling † | 96.0 % | 98.8 % | 96.7 % | 98.7 % | 96.5 % | 97.7 % | 97.1 % | 20.24 | 35 | 34 |
 
 **Ahead of DocTwill beyond the measuring error:** precision, of `load()` MarkItDown by 0.51 points (0.28 to 0.74); of
 `ingest()` MarkItDown by 0.82 points (0.58 to 1.06) and Docling by 0.72 (0.49 to 0.95). Recall, of `load()` Tika's plain
@@ -567,12 +568,12 @@ Given the right file, `load()` is behind Tika; against Xberg, MarkItDown and Doc
 
 | Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
-| DocTwill `load()` | 1.0× | 62.3 | 4.3 |
-| DocTwill `ingest()` | 1.8× | 113.2 | 7.2 |
-| Tika | 6.9× | 428.1 | 21.2 |
-| Tika, plain text | 6.7× | 416.6 | 21.0 |
-| Xberg | **0.9×** | **57.9** | **4.0** |
-| MarkItDown | 12× | 769.1 | 39.6 |
+| DocTwill `load()` | 1.0× | 62 | 4.3 |
+| DocTwill `ingest()` | 1.8× | 113 | 7.2 |
+| Tika | 6.9× | 428 | 21.2 |
+| Tika, plain text | 6.7× | 417 | 21.0 |
+| Xberg | **0.9×** | **58** | **4.0** |
+| MarkItDown | 12× | 769 | 39.6 |
 | Docling † | 322× | 20,043 | 528.5 |
 
 On the files that both read, seconds of the other reader to seconds of `load()`, and their ratio with its 95 % interval:
@@ -584,13 +585,13 @@ more than 300 seconds for a file.
 
 | Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Left out without a notice ↓ | Failed ↓, of 15,000 | No visible word ↓, of 14,892 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **99.5 %** | **98.5 %** | **98.8 %** | **99.2 %** | 99.5 % | **99.6 %** | **99.6 %** | 0.00053 | **2** | **0** |
-| DocTwill `ingest()` | **99.5 %** | 93.7 % | 95.9 % | 82.6 % | **99.7 %** | 98.7 % | 99.2 % | 0.066 | **2** | **0** |
-| Tika | 99.3 % | 93.3 % | 94.8 % | 2.3 % | 97.4 % | 95.0 % | 96.2 % | 2.3 | 5 | 4 |
-| Tika, plain text | 99.3 % | 93.3 % | 94.8 % | no tables | 97.4 % | 95.0 % | 96.2 % | 0.081 | 5 | 4 |
-| Xberg | 92.6 % | 91.5 % | 90.0 % | 2.1 % | 22.0 % | 88.1 % | 35.2 % | 1.3 | 29 | 26 |
-| MarkItDown | 92.6 % | 69.6 % | 75.2 % | 2.1 % | 31.0 % | 74.7 % | 43.8 % | 16 | 349 | 338 |
-| Docling † | 94.3 % | 75.4 % | 79.0 % | 94.7 % | 51.2 % | 83.8 % | 63.6 % | 17 | 295 | 282 |
+| DocTwill `load()` | **99.5 %** | **98.5 %** | **98.8 %** | **99.2 %** | 99.5 % | **99.6 %** | **99.6 %** | <0.01 | **2** | **0** |
+| DocTwill `ingest()` | **99.5 %** | 93.7 % | 95.9 % | 82.6 % | **99.7 %** | 98.7 % | 99.2 % | 0.07 | **2** | **0** |
+| Tika | 99.3 % | 93.3 % | 94.8 % | 2.3 % | 97.4 % | 95.0 % | 96.2 % | 2.29 | 5 | 4 |
+| Tika, plain text | 99.3 % | 93.3 % | 94.8 % | no tables | 97.4 % | 95.0 % | 96.2 % | 0.08 | 5 | 4 |
+| Xberg | 92.6 % | 91.5 % | 90.0 % | 2.1 % | 22.0 % | 88.1 % | 35.2 % | 1.35 | 29 | 26 |
+| MarkItDown | 92.6 % | 69.6 % | 75.2 % | 2.1 % | 31.0 % | 74.7 % | 43.8 % | 15.58 | 349 | 338 |
+| Docling † | 94.3 % | 75.4 % | 79.0 % | 94.7 % | 51.2 % | 83.8 % | 63.6 % | 17.35 | 295 | 282 |
 
 Merged cells are counted on 4,577 Excel workbooks ([more](#merged-cells)). `load()` leads on merged cells, `ingest()` is
 behind Docling. On the 90 [questions about merged cells](#questions-about-merged-cells) Tika's plain text is ahead of
@@ -638,11 +639,11 @@ Given the right file, `load()` is ahead of Docling; against Tika, Xberg and Mark
 
 | Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
-| DocTwill `load()` | **1.0×** | **128.3** | **1.3** |
-| DocTwill `ingest()` | 2.4× | 303.5 | 2.7 |
-| Tika | 4.9× | 629.7 | 5.7 |
-| Tika, plain text | 4.0× | 514.8 | 5.1 |
-| Xberg | 4.8× | 614.3 | 5.0 |
+| DocTwill `load()` | **1.0×** | **128** | **1.3** |
+| DocTwill `ingest()` | 2.4× | 303 | 2.7 |
+| Tika | 4.9× | 630 | 5.7 |
+| Tika, plain text | 4.0× | 515 | 5.1 |
+| Xberg | 4.8× | 614 | 5.0 |
 | MarkItDown | 76× | 9,805 | 46.5 |
 | Docling † | 79× | 10,173 | 31.8 |
 
@@ -655,13 +656,13 @@ reader took more than 300 seconds for a file.
 
 | Reader | Recall ↑ | Precision ↑ | F1 ↑ | Merged cells, F1 ↑ | Recall ↑, all words together | Precision ↑, all words together | F1 ↑, all words together | Left out without a notice ↓ | Failed ↓, of 7,400 | No visible word ↓, of 6,957 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | **98.5 %** | **95.6 %** | **96.5 %** | **99.3 %** | 97.8 % | **97.4 %** | **97.6 %** | 0.0054 | **0** | **2** |
-| DocTwill `ingest()` | **98.5 %** | 85.1 % | 90.1 % | 78.0 % | **98.1 %** | 94.6 % | 96.3 % | 0.100 | **0** | **2** |
-| Tika | 98.2 % | 66.3 % | 72.1 % | 0.7 % | 76.2 % | 50.7 % | 60.9 % | 3.5 | 2 | 10 |
-| Tika, plain text | 98.2 % | 66.5 % | 72.2 % | no tables | 76.2 % | 50.4 % | 60.6 % | 0.059 | 2 | 10 |
-| Xberg | 89.7 % | 66.7 % | 68.6 % | 0.2 % | 28.4 % | 55.3 % | 37.5 % | 8.5 | 40 | 41 |
-| MarkItDown | 88.7 % | 35.6 % | 43.2 % | 0.2 % | 29.8 % | 26.9 % | 28.3 % | 46 | 406 | 346 |
-| Docling † | 93.2 % | 55.7 % | 62.3 % | 93.9 % | 52.4 % | 43.1 % | 47.3 % | 270 | 185 | 169 |
+| DocTwill `load()` | **98.5 %** | **95.6 %** | **96.5 %** | **99.3 %** | 97.8 % | **97.4 %** | **97.6 %** | 0.01 | **0** | **2** |
+| DocTwill `ingest()` | **98.5 %** | 85.1 % | 90.1 % | 78.0 % | **98.1 %** | 94.6 % | 96.3 % | 0.10 | **0** | **2** |
+| Tika | 98.2 % | 66.3 % | 72.1 % | 0.7 % | 76.2 % | 50.7 % | 60.9 % | 3.49 | 2 | 10 |
+| Tika, plain text | 98.2 % | 66.5 % | 72.2 % | no tables | 76.2 % | 50.4 % | 60.6 % | 0.06 | 2 | 10 |
+| Xberg | 89.7 % | 66.7 % | 68.6 % | 0.2 % | 28.4 % | 55.3 % | 37.5 % | 8.54 | 40 | 41 |
+| MarkItDown | 88.7 % | 35.6 % | 43.2 % | 0.2 % | 29.8 % | 26.9 % | 28.3 % | 45.69 | 406 | 346 |
+| Docling † | 93.2 % | 55.7 % | 62.3 % | 93.9 % | 52.4 % | 43.1 % | 47.3 % | 269.68 | 185 | 169 |
 
 Merged cells are counted on 3,345 Excel workbooks with macros ([more](#merged-cells)). `load()` leads on merged cells,
 `ingest()` is behind Docling. On the 90 [questions about merged cells](#questions-about-merged-cells) Tika's plain text
@@ -706,11 +707,11 @@ Given the right file, `load()` is ahead of Xberg, MarkItDown and Docling; agains
 
 | Reader | Time ↓ | Seconds ↓ | Median ↓ of a file, ms |
 | --- | ---: | ---: | ---: |
-| DocTwill `load()` | **1.0×** | **102.8** | **5.4** |
-| DocTwill `ingest()` | 4.8× | 494.9 | 19.3 |
-| Tika | 5.4× | 554.6 | 25.1 |
-| Tika, plain text | 4.5× | 466.7 | 22.2 |
-| Xberg | 5.5× | 561.5 | 28.4 |
+| DocTwill `load()` | **1.0×** | **103** | **5.4** |
+| DocTwill `ingest()` | 4.8× | 495 | 19.3 |
+| Tika | 5.4× | 555 | 25.1 |
+| Tika, plain text | 4.5× | 467 | 22.2 |
+| Xberg | 5.5× | 562 | 28.4 |
 | MarkItDown | 98× | 10,100 | 405.2 |
 | Docling † | 92× | 9,428 | 327.5 |
 
@@ -760,7 +761,8 @@ them in its spans, computes formulas anew and writes some rows too short; with n
 - **Recall:** the share of the pairs that the output keeps. **Precision:** the share of right ones among the pairs that
   it ties together; the wrong ones that we know are those next to a merged cell, and a file in which it ties no pair has
   none. **F1:** one number for both, counted for each file, as in the tables above. All are averages over the files. A
-  file that a reader did not finish counts as nothing kept.
+  file that a reader did not finish counts as nothing kept. Here, too, shares from 99.85 % on and below 0.05 % have two
+  decimals.
 - **Arrow signs:** where `ingest()` does not repeat a long text in a covered cell, it writes `←` or `↑` into the cell. A
   cell with nothing but such a sign is read as the text of the nearest filled cell to its left or above it, in the same
   table and the same passage. That helps DocTwill, and no other reader that we know writes such a sign. So `ingest()`
@@ -1063,7 +1065,7 @@ each format once, all question sets together; time, memory and failures count th
 
 | Reader | Recall of the right file ↑ | Accuracy ↑, all files | Accuracy ↑, right file | Time ↓ | Seconds ↓ | Median ↓ of a file, ms | Memory ↓, MiB | Highest ↓ of 75,336 files, MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 96.6 % | 84.2 % | 86.3 % | **1.0×** | **939.6** | **4.6** | **148** | **947** |
+| DocTwill `load()` | 96.6 % | 84.2 % | 86.3 % | **1.0×** | **940** | **4.6** | **148** | **947** |
 | DocTwill `ingest()` | 97.2 % | 87.2 % | 88.4 % | 1.9× | 1,761 | 7.3 | 200 | 1,985 |
 | Tika | 97.2 % | 85.7 % | 87.5 % | 3.1× | 2,903 | 11.9 | 692 | 8,010 |
 | Tika, plain text | 96.9 % | 85.9 % | 86.7 % | 2.8× | 2,666 | 11.4 | 631 | 2,621 |
@@ -1113,9 +1115,9 @@ formats; the leads in single formats are a first look.
 **Words left out without a notice.** One notice excuses every missing word of its file, and the readers give notices
 very differently: `load()` gives one on 67 % of the XLSM files, Tika on 6 %, Xberg on 16 %, MarkItDown on 5 %, Docling
 on 12 %. On the files for which no reader gave a notice, `load()` still leaves out fewer words than every other reader
-in DOCX, XLSX and XLSM, per 1,000 words: DOCX 0.13 against Tika's 0.51 (0.23 as plain text), XLSX 0.0050 against Tika's
-1.8 (0.73 as plain text), XLSM 0.033 against Tika's 4.9 (0.094 as plain text). In PPTX `load()` leaves out 0.85 per
-1,000 words, Tika's plain text 0.51.
+in DOCX, XLSX and XLSM, per 1,000 words: DOCX 0.13 against Tika's 0.51 (0.23 as plain text), XLSX less than 0.01 against
+Tika's 1.84 (0.73 as plain text), XLSM 0.03 against Tika's 4.86 (0.09 as plain text). In PPTX `load()` leaves out 0.85
+per 1,000 words, Tika's plain text 0.51.
 
 ### Beside the pages, and markup
 
@@ -1158,11 +1160,13 @@ of `load()`'s 14.1 %.
 
 ## Formulas and macros of XLSM workbooks
 
+**Ahead of DocTwill beyond the measuring error:** of `load()` Tika with macros on by 36.7 points (31.2 to 42.3) over all
+files and by 43.9 (38.1 to 49.9) in the right file and Tika as installed by 3.2 (0.7 to 5.9) over all files.
+
 A block of its own, as the rules say: 454 questions about formulas, macros, controls, named ranges and steps, from 168
 makers. Each share is the mean over these makers, not a share of the questions. Every reader ran as installed; Tika also
-with its extraction of macros switched on. Tika with macros on was asked 323 of the 454 questions; the difference is
-counted on these. Searching all files, the two rows with macros on were asked in a smaller index only, without the other
-new files, so they have no number here.
+with its extraction of macros switched on, for every file in which the search looks ([rule
+28](../benchmarks/claims/CONDITIONS-040.md)).
 
 | Reader | Accuracy ↑, all files | Accuracy ↑, right file |
 | --- | ---: | ---: |
@@ -1170,8 +1174,8 @@ new files, so they have no number here.
 | DocTwill `ingest()` | 59.5 % (53.7 % to 65.1 %) | 62.0 % (56.3 % to 67.3 %) |
 | Tika | 19.8 % (15.6 % to 24.3 %) | 19.7 % (15.4 % to 24.0 %) |
 | Tika, plain text | 19.4 % (15.3 % to 23.9 %) | 19.2 % (15.0 % to 23.7 %) |
-| Tika, macros on | asked in a smaller index | 63.6 % (57.4 % to 69.9 %) |
-| Tika, plain text, macros on | asked in a smaller index | 63.7 % (57.1 % to 69.8 %) |
+| Tika, macros on | 53.3 % (47.6 % to 58.7 %) | 61.9 % (56.5 % to 67.2 %) |
+| Tika, plain text, macros on | 50.6 % (44.8 % to 56.2 %) | 60.6 % (55.4 % to 65.7 %) |
 | Xberg | 15.1 % (11.2 % to 19.5 %) | 14.9 % (11.2 % to 19.2 %) |
 | MarkItDown | 12.4 % (8.8 % to 16.3 %) | 13.4 % (9.7 % to 17.5 %) |
 | Docling † | 14.2 % (10.1 % to 18.3 %) | 13.9 % (9.9 % to 18.0 %) |
@@ -1180,16 +1184,18 @@ new files, so they have no number here.
 | --- | ---: | ---: |
 | Tika | +39.7 (+33.3 to +45.9) | +42.3 (+35.7 to +48.2) |
 | Tika, plain text | +40.1 (+34.3 to +46.0) | +42.8 (+36.6 to +48.5) |
-| Tika, macros on | asked in a smaller index | −1.8 (−8.5 to +4.8) |
-| Tika, plain text, macros on | asked in a smaller index | −1.9 (−8.5 to +4.6) |
+| Tika, macros on | +6.2 (+0.1 to +12.3) | +0.1 (−5.4 to +5.6) |
+| Tika, plain text, macros on | +8.9 (+2.9 to +14.9) | +1.5 (−4.0 to +6.8) |
 
-Tika with macros on answers more of them than `ingest()`, but the gap may be chance; `ingest()` is ahead of Tika as
-installed beyond the measuring error with each of the three graders, given the right file and searching all files.
-`load()` leaves formulas and macros out of its text. Given the right file, it is behind Tika with macros on beyond the
-measuring error with each of the three graders, −53.5 (−59.9 to −47.0), as plain text −53.6 (−60.4 to −46.1), and its
-gap to Tika as installed may be chance, −1.7 (−4.6 to +1.0), as plain text −1.2 (−4.7 to +2.0); searching all files, it
-is behind Tika as installed beyond the measuring error with each of the three graders, −3.2 (−5.9 to −0.7), as plain
-text −2.8 (−6.2 to +0.6).
+Given the right file, the gap between `ingest()` and Tika with macros on may be chance; searching all files, the gap
+between `ingest()` and Tika with macros on is not clear. `ingest()` is ahead of Tika as installed beyond the measuring
+error with each of the three graders, given the right file and searching all files. `load()` leaves formulas and macros
+out of its text. Given the right file, it is behind Tika with macros on beyond the measuring error with each of the
+three graders, −43.9 (−49.9 to −38.1), as plain text −42.6 (−48.7 to −36.4), and its gap to Tika as installed may be
+chance, −1.7 (−4.6 to +1.0), as plain text −1.2 (−4.7 to +2.0); searching all files, it is behind Tika with macros on
+beyond the measuring error with each of the three graders, −36.7 (−42.3 to −31.2), as plain text −34.0 (−40.4 to −27.8),
+and it is behind Tika as installed beyond the measuring error with each of the three graders, −3.2 (−5.9 to −0.7), as
+plain text −2.8 (−6.2 to +0.6).
 
 Tika ran as installed, with its extraction of macros off; switched on, it prints their source and names 261 of the 267
 procedures in the workbooks checked, and `ingest()` names 260.
@@ -1577,7 +1583,7 @@ Accuracy ↑ searching all files; in the two last columns above 0 is better for 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Set F, public files, fourth draw (unseen) | 676 | 84.5 % | 88.4 % | 85.3 % | −0.8 (−3.5 to +1.8) | +3.1 (+0.4 to +5.8) |
 | Set F, public files, fourth draw (unseen), Tika's plain text | 676 | 84.5 % | 88.4 % | 86.1 % | −1.7 (−4.3 to +0.8) | +2.2 (−0.3 to +4.8) |
-| Set E, public files, third draw | 618 | 90.0 % | 89.8 % | 90.0 % | −0.02 (−2.0 to +2.1) | −0.2 (−2.5 to +2.2) |
+| Set E, public files, third draw | 618 | 90.0 % | 89.8 % | 90.0 % | 0.0 (−2.0 to +2.1) | −0.2 (−2.5 to +2.2) |
 | Set E, public files, third draw, Tika's plain text | 618 | 90.0 % | 89.8 % | 90.4 % | −0.5 (−2.6 to +1.6) | −0.6 (−2.8 to +1.7) |
 | Set D, public files, second draw | 652 | 84.7 % | 87.8 % | 87.6 % | −2.8 (−5.1 to −0.5) | +0.2 (−1.9 to +2.5) |
 | Set D, public files, second draw, Tika's plain text | 652 | 84.7 % | 87.8 % | 86.3 % | −1.5 (−3.9 to +0.7) | +1.5 (−0.4 to +3.5) |
@@ -1602,7 +1608,7 @@ Accuracy ↑ given the right file; in the two last columns above 0 is better for
 | Set C, public files, first draw, Tika's plain text | 614 | 87.6 % | 89.6 % | 89.4 % | −1.8 (−4.1 to +0.4) | +0.2 (−2.3 to +2.7) |
 | Set A, benchmark files | 533 | 82.2 % | 83.1 % | 82.5 % | −0.3 (−1.6 to +1.3) | +0.6 (−2.7 to +4.0) |
 | Set A, benchmark files, Tika's plain text | 533 | 82.2 % | 83.1 % | 80.2 % | +2.0 (−0.1 to +4.4) | +2.9 (−1.0 to +6.9) |
-| Set B, newly collected documents | 532 | 89.3 % | 89.9 % | 89.3 % | −0.00 (−2.6 to +2.8) | +0.6 (−2.3 to +3.5) |
+| Set B, newly collected documents | 532 | 89.3 % | 89.9 % | 89.3 % | 0.0 (−2.6 to +2.8) | +0.6 (−2.3 to +3.5) |
 | Set B, newly collected documents, Tika's plain text | 532 | 89.3 % | 89.9 % | 87.5 % | +1.8 (−1.0 to +4.6) | +2.4 (−0.5 to +5.3) |
 
 ### The five formats by set
@@ -1756,48 +1762,45 @@ Benchmark files (set A), DWG and DXF together (5 makers, 154 questions):
 ### Formulas and macros by set
 
 **Four sets have such a block**: 121 questions from 44 makers in set F (unseen), 102 from 39 makers in set E, 107 from
-48 makers in set D and 118 from 41 makers in set A. Each share is the mean over the makers of its set. In sets F, E and
-D Tika ran as installed and, given the right file, also with its extraction of macros switched on; in set A as installed
-only. The second row of a set has Tika's plain text in the place of its Markdown. The last columns give the difference
-in points, with its 95 % interval.
+48 makers in set D and 118 from 41 makers in set A. Each share is the mean over the makers of its set. Tika ran as
+installed and also with its extraction of macros switched on. The second row of a set has Tika's plain text in the place
+of its Markdown. The last columns give the difference in points, with its 95 % interval.
 
 Accuracy ↑ given the right file; in the two last columns above 0 is better for DocTwill:
 
 | Set | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, macros on | `ingest()` minus Tika | `ingest()` minus Tika, macros on |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Set F (unseen) | 13.6 % | 59.1 % | 14.0 % | 60.9 % | +45.1 (+34.8 to +55.3) | −1.2 (−9.7 to +7.8) |
-| Set F (unseen), Tika's plain text | 13.6 % | 59.1 % | 14.2 % | 59.3 % | +44.9 (+34.8 to +55.1) | +0.4 (−9.7 to +9.7) |
+| Set F (unseen) | 13.6 % | 59.1 % | 14.0 % | 58.9 % | +45.1 (+34.8 to +55.3) | +0.2 (−8.3 to +8.5) |
+| Set F (unseen), Tika's plain text | 13.6 % | 59.1 % | 14.2 % | 57.2 % | +44.9 (+34.8 to +55.1) | +1.9 (−7.6 to +11.0) |
 | Set E | 11.6 % | 65.3 % | 13.2 % | 61.9 % | +52.1 (+42.2 to +62.5) | +3.4 (−6.8 to +13.2) |
 | Set E, Tika's plain text | 11.6 % | 65.3 % | 11.5 % | 60.1 % | +53.8 (+43.6 to +63.9) | +5.2 (−5.9 to +16.3) |
 | Set D | 6.7 % | 61.8 % | 14.7 % | 67.7 % | +47.1 (+32.8 to +61.2) | −5.9 (−18.2 to +5.9) |
 | Set D, Tika's plain text | 6.7 % | 61.8 % | 15.1 % | 70.3 % | +46.8 (+33.0 to +60.6) | −8.5 (−19.2 to +2.0) |
 
-Accuracy ↑ searching all files; in the last column above 0 is better for DocTwill:
+Accuracy ↑ searching all files; in the two last columns above 0 is better for DocTwill:
 
-| Set | DocTwill `load()` | DocTwill `ingest()` | Tika | `ingest()` minus Tika |
-| --- | ---: | ---: | ---: | ---: |
-| Set F (unseen) | 13.4 % | 55.9 % | 13.4 % | +42.4 (+32.2 to +52.8) |
-| Set F (unseen), Tika's plain text | 13.4 % | 55.9 % | 13.4 % | +42.4 (+32.2 to +52.8) |
-| Set E | 11.1 % | 59.7 % | 14.6 % | +45.1 (+35.3 to +55.4) |
-| Set E, Tika's plain text | 11.1 % | 59.7 % | 13.8 % | +46.0 (+35.9 to +56.0) |
-| Set D | 5.7 % | 61.2 % | 13.0 % | +48.2 (+33.6 to +62.7) |
-| Set D, Tika's plain text | 5.7 % | 61.2 % | 15.1 % | +46.1 (+32.7 to +60.4) |
-
-Searching all files, Tika with macros on stands in no column: it was asked only in an index without the sets' other new
-files, and gave an accuracy of 45.7 % (41.1 % as plain text) in set F, 56.6 % in set E and 59.9 % (55.9 % as plain text)
-in set D.
+| Set | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, macros on | `ingest()` minus Tika | `ingest()` minus Tika, macros on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Set F (unseen) | 13.4 % | 55.9 % | 13.4 % | 43.6 % | +42.4 (+32.2 to +52.8) | +12.3 (+3.2 to +22.3) |
+| Set F (unseen), Tika's plain text | 13.4 % | 55.9 % | 13.4 % | 40.5 % | +42.4 (+32.2 to +52.8) | +15.3 (+4.9 to +25.8) |
+| Set E | 11.1 % | 59.7 % | 14.6 % | 54.4 % | +45.1 (+35.3 to +55.4) | +5.3 (−8.0 to +19.0) |
+| Set E, Tika's plain text | 11.1 % | 59.7 % | 13.8 % | 57.0 % | +46.0 (+35.9 to +56.0) | +2.7 (−10.1 to +15.6) |
+| Set D | 5.7 % | 61.2 % | 13.0 % | 61.0 % | +48.2 (+33.6 to +62.7) | +0.2 (−13.2 to +13.1) |
+| Set D, Tika's plain text | 5.7 % | 61.2 % | 15.1 % | 58.0 % | +46.1 (+32.7 to +60.4) | +3.2 (−9.2 to +14.8) |
 
 Set A, benchmark files, 41 makers, 118 questions:
 
 | Reader | Accuracy ↑, all files | Accuracy ↑, right file |
 | --- | ---: | ---: |
-| DocTwill `load()` | 29.3 % | 32.9 % |
-| DocTwill `ingest()` | 54.8 % | 57.7 % |
-| Tika | 30.9 % | 30.0 % |
-| Tika, plain text | 27.7 % | 29.1 % |
-| Xberg | 21.9 % | 21.7 % |
-| MarkItDown | 17.5 % | 19.1 % |
-| Docling † | 25.5 % | 25.0 % |
+| DocTwill `load()` | 29.3 % | 32.9 % |
+| DocTwill `ingest()` | 54.8 % | 57.7 % |
+| Tika | 30.9 % | 30.0 % |
+| Tika, plain text | 27.7 % | 29.1 % |
+| Tika, macros on | 51.4 % | 55.7 % |
+| Tika, plain text, macros on | 47.4 % | 52.7 % |
+| Xberg | 21.9 % | 21.7 % |
+| MarkItDown | 17.5 % | 19.1 % |
+| Docling † | 25.5 % | 25.0 % |
 
 ### Questions without an answer in the file, by set
 

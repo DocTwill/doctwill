@@ -118,12 +118,12 @@ sheets, rows, columns and values stay out of the text; the document counts the h
 columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
 In the measurement, 454 questions ask about the formulas and macros of workbooks, from 168 makers. Each share is the
-mean over these makers, not a share of the questions. Given the right file, accuracy is 62.0 % with `ingest()`, 63.6 %
-with Tika and its extraction of macros switched on, and 19.7 % with Tika as installed; searching all files, it is 59.5 %
-with `ingest()` and 19.8 % with Tika as installed. As plain text Tika gets 63.7 % with macros on and 19.2 % as
-installed, 19.4 % searching all files. Tika with macros on was asked 323 of the 454 questions; the difference is counted
-on these. Tika with macros on answers more of them than `ingest()`, but the gap may be chance; `ingest()` is ahead of
-Tika as installed beyond the measuring error with each of the [three models that graded the
+mean over these makers, not a share of the questions. Given the right file, accuracy is 62.0 % with `ingest()`, 61.9 %
+with Tika and its extraction of macros switched on, and 19.7 % with Tika as installed; searching all files, it is 59.5
+%, 53.3 % and 19.8 %. As plain text Tika gets 60.6 % with macros on and 19.2 % as installed given the right file, 50.6 %
+and 19.4 % searching all files. Given the right file, the gap between `ingest()` and Tika with macros on may be chance;
+searching all files, the gap between `ingest()` and Tika with macros on is not clear. `ingest()` is ahead of Tika as
+installed beyond the measuring error with each of the [three models that graded the
 answers](docs/results.md#each-grader-on-its-own), given the right file and searching all files. In every other
 measurement Tika ran as installed, with its extraction of macros off; switched on, it prints their source and names 261
 of the 267 procedures in the workbooks checked, and `ingest()` names 260.
@@ -198,7 +198,8 @@ read than about the room that their tables take. That is likely, and not proved.
   file* is the share of the questions for which the search over all files hands the model text of the right file.
 - **Time:** added up over the 75,336 of 81,655 files that gave every reader text within 300 s, read one after the other, without a GPU;
   `load()` = 1. **Failed:** error, time-out or crash. A file of which a reader gave only a part counts as read, for every reader.
-- Bold is the best value of a column, not a proven lead; accuracy has none. ↑ higher is better, ↓ lower is better.
+- Bold is the best value of a column, not a proven lead; accuracy has none. ↑ higher is better, ↓ lower is better. Shares have one decimal;
+  from 99.85 % on and below 0.05 % they have two, so that none reads as 100.0 or 0.0 that is not.
 
 ### PDF
 

@@ -15149,8 +15149,8 @@ new3-held-1036,macros,xlsm,599,119,1,0,0,Xberg,all,refused,0,refused,refused,ref
 new3-held-1036,macros,xlsm,599,119,1,0,0,Docling,all,refused,0,refused,refused,refused
 new3-held-1036,macros,xlsm,599,119,1,0,0,MarkItDown,all,refused,0,refused,refused,refused
 new3-held-1036,macros,xlsm,599,119,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
-new3-held-1036,macros,xlsm,599,119,1,0,0,"Tika, macros on",all,right,1,right,right,right
-new3-held-1036,macros,xlsm,599,119,1,0,0,"Tika, plain text, macros on",all,right,1,right,right,right
+new3-held-1036,macros,xlsm,599,119,1,0,0,"Tika, macros on",all,refused,0,refused,refused,refused
+new3-held-1036,macros,xlsm,599,119,1,0,0,"Tika, plain text, macros on",all,refused,0,refused,refused,refused
 new3-held-1037,macros,xlsm,661,719,1,0,0,DocTwill ingest(),right,right,1,right,right,right
 new3-held-1037,macros,xlsm,661,719,1,0,0,DocTwill load(),right,refused,0,refused,refused,refused
 new3-held-1037,macros,xlsm,661,719,1,0,0,Tika,right,right,1,right,right,right
@@ -15590,7 +15590,7 @@ new3-held-1058,macros,xlsm,740,514,1,0,0,Docling,all,refused,0,refused,refused,r
 new3-held-1058,macros,xlsm,740,514,1,0,0,MarkItDown,all,refused,0,refused,refused,refused
 new3-held-1058,macros,xlsm,740,514,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
 new3-held-1058,macros,xlsm,740,514,1,0,0,"Tika, macros on",all,refused,0,refused,refused,refused
-new3-held-1058,macros,xlsm,740,514,1,0,0,"Tika, plain text, macros on",all,refused,0,refused,refused,refused
+new3-held-1058,macros,xlsm,740,514,1,0,0,"Tika, plain text, macros on",all,wrong,0,wrong,wrong,wrong
 new3-held-1059,macros,xlsm,740,514,1,0,0,DocTwill ingest(),right,right,1,right,right,right
 new3-held-1059,macros,xlsm,740,514,1,0,0,DocTwill load(),right,refused,0,refused,refused,refused
 new3-held-1059,macros,xlsm,740,514,1,0,0,Tika,right,wrong,0,wrong,wrong,wrong
@@ -15990,7 +15990,7 @@ new3-held-1121,macros,xlsm,1058,1426,1,0,0,Docling,all,refused,0,refused,refused
 new3-held-1121,macros,xlsm,1058,1426,1,0,0,MarkItDown,all,refused,0,refused,refused,refused
 new3-held-1121,macros,xlsm,1058,1426,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
 new3-held-1121,macros,xlsm,1058,1426,1,0,0,"Tika, macros on",all,right,1,right,right,right
-new3-held-1121,macros,xlsm,1058,1426,1,0,0,"Tika, plain text, macros on",all,refused,0,refused,refused,refused
+new3-held-1121,macros,xlsm,1058,1426,1,0,0,"Tika, plain text, macros on",all,right,1,right,right,right
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,DocTwill ingest(),right,right,1,right,right,right
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,DocTwill load(),right,refused,0,refused,refused,refused
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,Tika,right,refused,0,refused,refused,refused
@@ -16009,7 +16009,7 @@ new3-held-1122,macros,xlsm,1058,1426,1,0,0,Xberg,all,refused,0,refused,refused,r
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,Docling,all,refused,0,refused,refused,refused
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,MarkItDown,all,refused,0,refused,refused,refused
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
-new3-held-1122,macros,xlsm,1058,1426,1,0,0,"Tika, macros on",all,right,1,right,right,right
+new3-held-1122,macros,xlsm,1058,1426,1,0,0,"Tika, macros on",all,several,0,several,several,several
 new3-held-1122,macros,xlsm,1058,1426,1,0,0,"Tika, plain text, macros on",all,right,1,right,right,right
 new3-held-1123,macros,xlsm,1058,1426,1,0,0,DocTwill ingest(),right,right,1,right,right,right
 new3-held-1123,macros,xlsm,1058,1426,1,0,0,DocTwill load(),right,right,1,right,right,right
@@ -16319,7 +16319,7 @@ new3-held-1144,macros,xlsm,974,1850,1,0,0,Xberg,right,refused,0,refused,refused,
 new3-held-1144,macros,xlsm,974,1850,1,0,0,Docling,right,refused,0,refused,refused,refused
 new3-held-1144,macros,xlsm,974,1850,1,0,0,MarkItDown,right,refused,0,refused,refused,refused
 new3-held-1144,macros,xlsm,974,1850,1,0,0,PyMuPDF4LLM,right,no passage,0,no passage,no passage,no passage
-new3-held-1144,macros,xlsm,974,1850,1,0,0,"Tika, macros on",right,wrong,0,wrong,wrong,wrong
+new3-held-1144,macros,xlsm,974,1850,1,0,0,"Tika, macros on",right,refused,0,refused,refused,refused
 new3-held-1144,macros,xlsm,974,1850,1,0,0,"Tika, plain text, macros on",right,refused,0,refused,refused,refused
 new3-held-1144,macros,xlsm,974,1850,1,0,0,DocTwill ingest(),all,refused,0,refused,refused,refused
 new3-held-1144,macros,xlsm,974,1850,1,0,0,DocTwill load(),all,refused,0,refused,refused,refused
@@ -16330,7 +16330,7 @@ new3-held-1144,macros,xlsm,974,1850,1,0,0,Docling,all,refused,0,refused,refused,
 new3-held-1144,macros,xlsm,974,1850,1,0,0,MarkItDown,all,several,0,several,wrong,several
 new3-held-1144,macros,xlsm,974,1850,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
 new3-held-1144,macros,xlsm,974,1850,1,0,0,"Tika, macros on",all,right,1,right,right,right
-new3-held-1144,macros,xlsm,974,1850,1,0,0,"Tika, plain text, macros on",all,refused,0,refused,refused,refused
+new3-held-1144,macros,xlsm,974,1850,1,0,0,"Tika, plain text, macros on",all,right,1,right,right,right
 new3-held-1145,macros,xlsm,1133,307,1,0,0,DocTwill ingest(),right,refused,0,refused,refused,refused
 new3-held-1145,macros,xlsm,1133,307,1,0,0,DocTwill load(),right,refused,0,refused,refused,refused
 new3-held-1145,macros,xlsm,1133,307,1,0,0,Tika,right,refused,0,refused,refused,refused
@@ -16429,7 +16429,7 @@ new3-held-1149,macros,xlsm,1194,1533,1,0,0,Xberg,all,wrong,0,wrong,wrong,wrong
 new3-held-1149,macros,xlsm,1194,1533,1,0,0,Docling,all,refused,0,refused,refused,refused
 new3-held-1149,macros,xlsm,1194,1533,1,0,0,MarkItDown,all,wrong,0,wrong,wrong,wrong
 new3-held-1149,macros,xlsm,1194,1533,1,0,0,PyMuPDF4LLM,all,not graded,0,not graded,not graded,not graded
-new3-held-1149,macros,xlsm,1194,1533,1,0,0,"Tika, macros on",all,wrong,0,wrong,wrong,wrong
+new3-held-1149,macros,xlsm,1194,1533,1,0,0,"Tika, macros on",all,refused,0,refused,refused,refused
 new3-held-1149,macros,xlsm,1194,1533,1,0,0,"Tika, plain text, macros on",all,refused,0,refused,refused,refused
 new3-held-1150,macros,xlsm,1194,1533,1,0,0,DocTwill ingest(),right,right,1,right,right,right
 new3-held-1150,macros,xlsm,1194,1533,1,0,0,DocTwill load(),right,refused,0,refused,refused,refused
