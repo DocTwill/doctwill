@@ -91,8 +91,8 @@ New is a short reading of one file for one reader: `doctwill plant.xlsm --explai
 
 ### Speed and memory
 
-- **`ingest()` takes 8 % less processor time** over 746 files of 31 formats: 14 % less for XLSM, about 10 % for XLS, CSV and XML, 8 % for XLSX, 5 % for DOCX, 2 % for PDF. `load()` takes the same, with 1 % more in sum. Both versions were built alike and ran in turn on one core of an ARM server that had other work to do.
-- **`ingest()` of a large workbook needs less memory:** 17 % less for XLSX and 13 % less for XLSM over 24 files of each, half of them the largest of our collections, and up to 26 % less for one file. The other formats and `load()` stay within about 3 % in sum; the highest single value is 29 % more, 243 MB where it was 189.
+- **As quick as before, with two exceptions.** Over 104,386 public files on 32 equal machines, each reading with both versions in turn, `ingest()` takes 1.00 of the time of 0.4.0 and `load()` 1.01. It takes longer where more is read: `ingest()` of old workbooks (`.xls`) 17 %, because their formulas are read and explained now, and `load()` of XLSM files 6 %, 6.7 ms where it was 5.7 for the middle file. `ingest()` of XLSM files is 2 % quicker. (Until the morning of 25 December this section said that `ingest()` takes 8 % less time. That was counted over 746 files on a busy server and does not hold for all files.)
+- **`ingest()` of XLSX files needs less memory:** 398 MiB for the middle file, where it was 447. The other formats and `load()` stay about the same.
 - The Python package is 0.2 MB larger, the Rust program 5 MB, by the list of words with which `--explain` counts. `import doctwill` takes as long as before.
 
 ### Worse than in 0.4.1, and known limits
