@@ -30,54 +30,23 @@ def xberg_grids(nodes):
             )
 
 
-TIKA_VERSION = "3.3.1"
+TIKA_VERSION = "4.3.0"
 
 
-def tika_plain_text():
-    """One persistent JVM per pass. Only local text, no rendered-page or embedded OCR."""
-    import jdk4py
-    import jpype
+def tika(form):
+    """One persistent JVM per pass, through tika4.py. No text from pictures or rendered pages."""
+    import importlib.util
 
-    jar = Path(sys.prefix) / f"tika-app-{TIKA_VERSION}.jar"
-    if (
-        hashlib.sha256(jar.read_bytes()).hexdigest()
-        != "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103"
-    ):
-        raise ValueError("Unexpected Tika JAR")
-    lib = next(p for p in jdk4py.JAVA_HOME.rglob("libjvm.*") if p.name in {"libjvm.dylib", "libjvm.so"})
-    jpype.startJVM(str(lib), "-Xmx4g", "-XX:ActiveProcessorCount=4", classpath=[str(jar)])
-    cls = jpype.JClass
-    reader = cls("org.apache.tika.parser.AutoDetectParser")()
-    pdf = cls("org.apache.tika.parser.pdf.PDFParserConfig")
-    ocr = cls("org.apache.tika.parser.ocr.TesseractOCRConfig")
-    ctx = cls("org.apache.tika.parser.ParseContext")
-    handler = cls("org.apache.tika.sax.BodyContentHandler")
-    metadata = cls("org.apache.tika.metadata.Metadata")
-    stream = cls("java.io.FileInputStream")
-
-    def convert(path):
-        options = ctx()
-        settings = pdf()
-        settings.setOcrStrategy(pdf.OCR_STRATEGY.NO_OCR)
-        options.set(pdf.class_, settings)
-        images = ocr()
-        images.setSkipOcr(True)
-        options.set(ocr.class_, images)
-        options.set(cls("org.apache.tika.parser.Parser").class_, reader)
-        output = handler(32 << 20)
-        data = stream(str(path))
-        try:
-            reader.parse(data, output, metadata(), options)
-            return str(output.toString())
-        finally:
-            data.close()
-
-    return convert
+    spec = importlib.util.spec_from_file_location("tika4", Path(__file__).resolve().with_name("tika4.py"))
+    tika4 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tika4)
+    reader = tika4.Tika(heap=os.environ.get("TIKA_HEAP", "4g"), processors=4)
+    return lambda path: reader.convert(path, form)
 
 
 def converter(engine, tables=False):
-    if engine == "tika":
-        return tika_plain_text()
+    if engine in ("tika", "tika-text"):
+        return tika("text" if engine == "tika-text" else "markdown")
     if engine == "docling":
         from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
         from docling.datamodel.base_models import ConversionStatus, InputFormat
@@ -210,7 +179,7 @@ def main():
 
     send(
         setup_ms=(time.perf_counter_ns() - start) / 1e6,
-        version=TIKA_VERSION if args.engine == "tika" else importlib.metadata.version(args.engine),
+        version=TIKA_VERSION if args.engine.startswith("tika") else importlib.metadata.version(args.engine),
     )
     for line in sys.stdin:
         req = json.loads(line)

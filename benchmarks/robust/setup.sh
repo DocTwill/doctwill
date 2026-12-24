@@ -29,11 +29,12 @@ for engine in "$@"; do
             (cd "$dest/release" && maturin build --locked --release -q -o "$dest/wheels")
             ls "$dest"/wheels/doctwill-0.1.1-*.whl > "$env/pins.txt" ;;
         tika)
-            printf '%s\n' 'jdk4py==25.0.5.1' 'jpype1==1.8.1' 'packaging' > "$env/pins.txt"
-            jar="$env/tika-app-3.3.1.jar"
-            [ -f "$jar" ] || curl -fsSL --max-time 300 -o "$jar" \
-                https://repo.maven.apache.org/maven2/org/apache/tika/tika-app/3.3.1/tika-app-3.3.1.jar
-            echo "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103  $jar" | sha256sum -c - ;;
+            # Tika 4.3.0 with its libraries, and Temurin's Java runtime: the timing run has their addresses and hashes.
+            printf '%s\n' 'jpype1==1.8.1' 'packaging' > "$env/pins.txt"
+            if [ ! -d "$env/jre" ]; then
+                BENCH_TARGET="$dest/tika-parts" bash "$sources/benchmarks/speed/setup.sh" tika
+                cp -a "$dest/tika-parts/envs/tika/tika-app-4.3.0" "$dest/tika-parts/envs/tika/jre" "$env/"
+            fi ;;
         xberg|markitdown|pymupdf4llm|docling)
             sed '/^doctwill==/d' "$pins/$engine.txt" > "$env/pins.txt"
             if [ "$engine" = docling ]; then echo 'odfdo==3.28.0' >> "$env/pins.txt"; fi ;;

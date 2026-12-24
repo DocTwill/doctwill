@@ -63,43 +63,16 @@ def passages():
 
 
 def xhtml(threads):
-    """worker.py's Tika, with ToXMLContentHandler as its handler. What it wrote before an exception is kept."""
-    import jdk4py
-    import jpype
+    """engines/tika4.py's Tika with the handler that writes XHTML. What it wrote before an exception is kept."""
+    import tika4
 
-    jar = Path(sys.prefix) / "tika-app-3.3.1.jar"
-    digest = hashlib.sha256(jar.read_bytes()).hexdigest()
-    if digest != "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103":
-        raise ValueError("Unexpected Tika JAR")
-    lib = next(jdk4py.JAVA_HOME.rglob("libjvm.so"))
-    heap = "-Xmx" + os.environ.get("TIKA_HEAP", "4g")
-    jpype.startJVM(str(lib), heap, f"-XX:ActiveProcessorCount={threads}", classpath=[str(jar)])
-    cls = jpype.JClass
-    reader = cls("org.apache.tika.parser.AutoDetectParser")()
-    pdf = cls("org.apache.tika.parser.pdf.PDFParserConfig")
-    ocr = cls("org.apache.tika.parser.ocr.TesseractOCRConfig")
+    tika = tika4.Tika(heap=os.environ.get("TIKA_HEAP", "4g"), processors=threads)
 
     def convert(path):
-        options = cls("org.apache.tika.parser.ParseContext")()
-        settings = pdf()
-        settings.setOcrStrategy(pdf.OCR_STRATEGY.NO_OCR)
-        options.set(pdf.class_, settings)
-        images = ocr()
-        images.setSkipOcr(True)
-        options.set(ocr.class_, images)
-        options.set(cls("org.apache.tika.parser.Parser").class_, reader)
-        output = cls("org.apache.tika.sax.ToXMLContentHandler")()
-        data = cls("java.io.FileInputStream")(str(path))
-        try:
-            reader.parse(data, output, cls("org.apache.tika.metadata.Metadata")(), options)
-        except jpype.JException as exc:
-            text = str(output.toString())
-            if "<body" not in text:
-                raise
-            return text, f"{type(exc).__name__}: {exc}"[:200]
-        finally:
-            data.close()
-        return str(output.toString())
+        made = tika.read(path, "xhtml")
+        if made.error is not None and "<body" not in made.text:
+            raise ValueError(made.error)
+        return made.text, None if made.error is None else made.error[:200]
 
     return convert
 

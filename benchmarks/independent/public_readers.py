@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ENGINES = ("doctwill", "tika", "xberg", "markitdown", "pymupdf4llm", "docling")
+ENGINES = ("doctwill", "tika", "tika-text", "xberg", "markitdown", "pymupdf4llm", "docling")
 DEADLINE = 300  # seconds for one file, as in the timing run
 STARTUP = 600
 MEMORY_GIB = 32

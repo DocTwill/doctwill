@@ -6,7 +6,7 @@
   python benchmarks/independent/parsebench2.py run doctwill_0_4_0 --dataset parsebench-2 --input_dir DATA \
       --output_dir OUT --skip_inference --open_report False                          the score of all subsets
 
-This file adds six pipelines to ParseBench through `parse_bench.extensions`, the way that its makers describe in
+This file adds seven pipelines to ParseBench through `parse_bench.extensions`, the way that its makers describe in
 docs/extending.md, and then calls its command line; every command and option is ParseBench's. Scoring runs in the
 environment of ParseBench's lock file. Reading runs in a second one that differs by docling-core 2.110.0, which Docling
 2.159.0 writes its documents with (setup_public.sh); each reader runs in processes of its own (public_readers.py).
@@ -40,7 +40,8 @@ sys.path.insert(0, str(HERE))
 
 PIPELINES = {  # ParseBench's name for each reader -> the reader's environment
     "doctwill_0_4_0": "doctwill",
-    "tika_3_3_1": "tika",
+    "tika_4_3_0": "tika",
+    "tika_text_4_3_0": "tika-text",
     "xberg_1_5_5": "xberg",
     "markitdown_0_1_10": "markitdown",
     "pymupdf4llm_2_2": "pymupdf4llm",
@@ -136,7 +137,7 @@ def pieces(engine, answer, frames):
 
 
 def register(reading):
-    """Add the six pipelines, and for reading also the readers behind them. ParseBench is imported here, so that the
+    """Add the seven pipelines, and for reading also the readers behind them. ParseBench is imported here, so that the
     functions above can be tested without it."""
     from parse_bench.evaluation.layout_adapters.adapters import (
         DoclingParseLayoutAdapter,

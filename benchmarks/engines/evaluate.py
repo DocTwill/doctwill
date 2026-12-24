@@ -16,12 +16,23 @@ from statistics import mean, median, quantiles
 from compare import ENGINES, HERE, load_inputs
 
 sys.path.insert(0, str(HERE.parent / "realworld"))
-from score import TAGS, TAGS_032, tokens  # noqa: F401 - TAGS_032 for claims/seen.py
+from score import TAGS, TAGS_032, tokens
 from sources import reference
+
+
+# ![description](address of a picture): the address is no word of the page, whoever writes it (rule 24 of
+# claims/CONDITIONS-040.md). By the rules of 0.3.2, whose list of marks is TAGS_032, it counts.
+PICTURE = re.compile(
+    r"(!\[(?:(?!!\[|\]\(|\n[ \t]*\n).){0,4000}\])"
+    r"\((?:<[^<>\n]{0,8192}>|[^()\n]{0,8192}(?:\([^()\n]{0,4096}\)[^()\n]{0,4096}){0,8})\)",
+    re.DOTALL,
+)
 
 
 def markdown_words(body, tags=TAGS):
     # An embedded link target is usually absent from the visible text.
+    if tags is not TAGS_032:
+        body = PICTURE.sub(r"\1 ", body)
     return tokens(
         re.sub(r"(?<=\])\((?:https?://|mailto:)[^()\n]{1,4096}\)", " ", body, flags=re.IGNORECASE), True, tags
     )

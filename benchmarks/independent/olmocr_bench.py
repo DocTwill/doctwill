@@ -54,7 +54,7 @@ def timing_run():
 
 speed = timing_run()
 
-ENGINES = ("doctwill", "tika", "xberg", "markitdown", "pymupdf4llm", "docling")
+ENGINES = ("doctwill", "tika", "tika-text", "xberg", "markitdown", "pymupdf4llm", "docling")
 DEV = frozenset("0123")
 DATA_REVISION = "54a96a6fb6a2bd3b297e59869491db4d3625b711"  # huggingface.co/datasets/allenai/olmOCR-bench
 SCORER_COMMIT = "f7cfe4c22098b154c76b6ec950d1c0a464eecf8d"  # github.com/allenai/olmocr

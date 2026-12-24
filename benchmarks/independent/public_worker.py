@@ -6,7 +6,7 @@ Requests arrive on stdin as JSON lines, `{"path": ..., "save": ...}`. The worker
 settings of the timing run (benchmarks/speed/worker.py, whose code it uses), writes what the reader returned to `save`
 as JSON and answers with one line: status, milliseconds, letters.
 
-`markdown` saves the reader's Markdown (plain text for Tika) and nothing else. `parsebench` saves, from one call as
+`markdown` saves the reader's Markdown (plain text for tika-text) and nothing else. `parsebench` saves, from one call as
 well, what ParseBench 2 can score: the text, and the places on the page where the reader gives them:
 
   doctwill      `load(path)`: `content`, its `blocks` and `metadata["block_boxes"]`
@@ -277,7 +277,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument(
         "engine",
-        choices=("doctwill", "doctwill-ingest", "tika", "xberg", "markitdown", "pymupdf4llm", "docling"),
+        choices=(
+            "doctwill",
+            "doctwill-ingest",
+            "tika",
+            "tika-text",
+            "xberg",
+            "markitdown",
+            "pymupdf4llm",
+            "docling",
+        ),
     )
     p.add_argument("--form", choices=("markdown", "parsebench", "office"), required=True)
     p.add_argument("--device", default="cpu")

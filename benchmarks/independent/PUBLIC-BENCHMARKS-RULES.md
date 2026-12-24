@@ -234,3 +234,24 @@ file of these benchmarks.
   developers were not allowed to use a file of these benchmarks in any form.
 - **The page shows the numbers of 0.4.0** in the place of those of 0.3.2, whether they are better or worse. The first
   run stays in the history of the page (commit `6b5682e30eb0`).
+
+## Apache Tika 4.3.0 in the place of 3.3.1
+
+Written on 24 December 2026, 12:17 Taipei time, before Tika 4.3.0 had read one file of these benchmarks. Every score of
+3.3.1 was known. The reason stands in rule 24 of [our own conditions](../claims/CONDITIONS-040.md): the first runs were
+made with the Tika of May, and version 4 was out by then.
+
+- **Tika 4.3.0** reads through [tika4.py](../engines/tika4.py), as in our own measurement: the defaults of its library,
+  OCR off, the same Java runtime.
+- **Two outputs.** Since version 4 the default of Tika is Markdown. It stands in the tables under the name Tika. Its
+  plain text, which the first runs took, is read and scored as well and stands beside it.
+- **opendataloader-bench and ParseBench 2.** Both outputs are handed over as they come. In ParseBench 2 a Markdown table
+  becomes HTML through the function that ParseBench has for MarkItDown, as for the others. Tika gives no places on the
+  page, so its layout score stays 0. Revisions, scorers, limits and the rule for failures stay.
+- **Microsoft's questions.** The default Markdown is handed over like the text of every other reader. Beside it stands
+  what the makers' own `tika_parser.py`, unchanged, makes of a Tika server 4.3.0. It asks the server for XHTML and keeps
+  the tables, so it takes the place of the plain text here. The model, the judge and the prompts stay.
+- **The other readers are not read, asked or judged again.** Their scores stay. The intervals are drawn again, with the
+  same draw for every reader.
+- **The page shows 4.3.0 in the place of 3.3.1**, whether its numbers are better or worse. The runs of 3.3.1 stay in the
+  history of the page.
