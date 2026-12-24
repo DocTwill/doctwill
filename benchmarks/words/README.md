@@ -49,8 +49,8 @@ reader:
 - the title of a section that `ingest()` repeats in each passage, and its own sentences on conditional formats and hidden
   cells;
 - values that Docling repeats in each cell of a merged area;
-- dates written another way than Excel shows them, such as `2020-01-02` for 1/2/2020, by every reader, `load()` in fewer files
-  than the others that we looked at (Xberg, Docling, MarkItDown);
+- dates written another way than Excel shows them, such as `2020-01-02` for 1/2/2020: in 75 of 1,500 workbooks by `load()`, in
+  161 by Xberg, 165 by MarkItDown and 200 by Docling (we did not look at the others);
 - codes of page headers in Excel, such as `&"Times New Roman"&P`, as they stand in the file (Tika).
 
 ## Limits
