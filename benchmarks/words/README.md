@@ -1,8 +1,8 @@
-# Words found, and words really there
+# Recall, precision and F1 of the text
 
 Every reader was given the public PDF, Word, PowerPoint and Excel files of the [results page](../../docs/results.md#public-files).
-This folder has one row for each of the 77,207 files that show at least one word, and the program that makes the shares of
-words on the results page from these rows:
+This folder has one row for each of the 77,207 files that show at least one word, and the program that makes recall,
+precision and F1 on the results page from these rows:
 
 ```sh
 python -I benchmarks/words/recount.py
@@ -21,9 +21,15 @@ It needs NumPy and takes about ten seconds. The rows name no file.
 
 `tika` is Apache Tika 4.3.0 by its default Markdown, `tika-text` its plain text. PyMuPDF4LLM reads PDF files alone.
 
-**Words found** is found divided by expected: what a reader leaves out lowers it. **Words really there** is there divided by
-written: what a reader makes up, writes twice or takes from where nobody sees it lowers it. The results page gives the mean
-over the files, where each file counts once, and beside it all words together, where a few very large files decide.
+- **Recall** is found divided by expected. What a reader leaves out lowers it.
+- **Precision** is there divided by written. What a reader makes up, writes twice or takes from where nobody sees it lowers
+  it. A file for which a reader writes no word has no precision and is left out of its mean.
+- **F1** is the harmonic mean of the two, made on each file. It is 0 where a reader writes nothing.
+
+The results page gives the mean over the files, where each file counts once, and beside it all words together, where a few
+very large files decide ([rule 27](../claims/CONDITIONS-040.md)). For each call of DocTwill the program also prints the
+difference to every other reader, file by file, with its interval. That is not yet a verdict: a text of ours speaks of a lead
+only where the reader is also better on at least as many files as it is worse, and where both hold in each half.
 
 What the pages show is taken from the file itself by [seen.py](../claims/seen.py), with LibreOffice for the cells of a
 workbook and pdftotext for PDF files.

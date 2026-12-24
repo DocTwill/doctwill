@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import itertools
 import json
+import math
 import random
 import sys
 from io import BytesIO
@@ -1578,6 +1579,17 @@ def test_html_of_pymupdf4llm_differs_from_its_markdown_only_in_the_tables(monkey
     importlib.import_module("merged_read").html()(Path("a.pdf"))
     (path, usual), (again, asked) = calls
     assert path == again == "a.pdf" and asked == usual | {"table_output": "html"}
+
+
+def test_precision_and_f1_of_a_file():
+    """Rule 27: of the pairs that an output ties together, right and false ones, the share that is right; F1 with the recall."""
+    module = importlib.import_module("merged_sums")
+    precision, f1 = module.balance({"kept": "1100", "false": "010"})
+    assert precision == pytest.approx(2 / 3) and f1 == pytest.approx(2 * (2 / 3) * 0.5 / (2 / 3 + 0.5))
+    assert module.balance({"kept": "11", "false": "0"}) == (1.0, 1.0)
+    assert module.balance({"kept": "00", "false": "1"}) == (0.0, 0.0)
+    precision, f1 = module.balance({"kept": "00", "false": "0"})
+    assert math.isnan(precision) and f1 == 0.0  # no pair tied: no precision, and F1 counts as 0
 
 
 def test_a_file_that_a_reader_never_got_stops_the_sums(tmp_path):

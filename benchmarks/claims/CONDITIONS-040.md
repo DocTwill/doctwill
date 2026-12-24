@@ -668,3 +668,40 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       ... 128 seconds, then 128 each time, without an end. What the graders are asked, and how a verdict is made from
       their answers, is that of rule 22. Its SHA-256 is now
       `0503f7d0fa06b9ac072e88bcc8b66c203532a9926cbc5faa0068f340201e1666`.
+27. **Recall, precision and F1.** *Written on 24 December 2026, 15:00.* The owner of DocTwill decided at 14:43 that the
+    comparison uses recall, precision and F1 in the place of percentages with names of our own. Every recall and every
+    precision of this rule was known then, under those names. The F1 of the text was counted at 14:44, before this rule
+    was written, and `load()` has the best mean in all five formats. So F1 was not chosen blind. No value of recall or
+    precision changes by this rule, only their names.
+    - **Text.** The recall of a file is the share of the words of its pages that a reader has (called "words found" so
+      far). Its precision is the share of the words that the reader wrote, and that count, that the pages show ("words
+      really there"). F1 is the harmonic mean of the two. Each measure is given as the mean over the files, and over all
+      words together beside it; there F1 is made from the two sums. A file for which a reader gives no word has recall 0
+      and F1 0. It has no precision, and is left out of the mean of precision as before. So the mean of F1 is not the F1
+      of the two means.
+    - **Merged cells.** Recall is the share of the right pairs of rule 15 that the output keeps. Precision is the share of
+      right pairs among those that the output ties together, the right and the false pairs of rule 15. We know no other
+      false pairs than those next to a merged cell, so this precision says how often a reader ties a value to the
+      neighbouring label, not how often it is wrong in every way. A file where a reader ties no pair has no precision and
+      F1 0. A lead of DocTwill needs everything that rule 15 asks for, for the recall and for F1 as well: on all files
+      with the nearer end a twentieth of the width from zero, in each half with an interval that leaves out zero, also
+      with titles read generously, and before the tables that others offer as data. A lead of another reader is told as
+      soon as recall or F1 shows it.
+    - **Answers.** Accuracy is the share of right answers among all questions that have an answer in their file, as
+      before. Precision is the share of right ones among the answers given: a refusal, an unreadable reply or a question
+      without a passage is no answer. F1 is made of precision and accuracy. For the five formats together, precision is
+      the mean of the five, each format alike, as accuracy is, and F1 is made of the two means.
+    - **Search.** Recall is the share of questions for which at least one passage that the model got comes from the file
+      that holds the answer. Whether the passages hold the evidence itself is not given as a recall: the evidence is a
+      text in the words of the file, and a reader that writes a number or a table in another form would lose without
+      having lost anything.
+    - **When a text of ours says that one reader leads in a measure of the words.** Three things must hold, for every
+      reader alike: the interval of the mean ends a twentieth of its width from zero or farther; the reader is better on
+      at least as many files as it is worse (rule 11); and both hold their direction in each half of the public files.
+      Where the first holds and one of the others does not, the text says "no clear lead". A lead over Tika needs both
+      its outputs (rule 24). Word and PowerPoint files stay without a claim of ours on words, because their reference was
+      repaired after results were known; what is against us there is told.
+    - **Without the rules that help us.** Rules 17, 18 and 19 say what counts as a word, for every reader alike, and they
+      help DocTwill most. Recall, precision and F1 are given without these three as well, with everything else as it is.
+    - **What the numbers are made with:** [recount.py](../words/recount.py) makes all of the text from the public rows,
+      [merged_sums.py](merged_sums.py) those of merged cells.
