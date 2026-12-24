@@ -30,7 +30,8 @@ DOCTWILL = ("doctwill", "doctwill-ingest")
 READERS = (*DOCTWILL, "tika", "xberg", "markitdown", "docling", "pymupdf4llm")
 OFFERS_TABLES = ("doctwill", "docling", "xberg", "pymupdf4llm")  # the last as HTML, when it is asked for that
 SHAPES = ("across", "down", "block")
-MEASURES = ("both", *SHAPES, "false", "lenient", "lenient-false")
+MEASURES = ("both", *SHAPES, "false", "lenient", "lenient-false", "precision", "f1")
+GAPS = (("both", "gap"), ("lenient", "lenient gap"), ("f1", "f1 gap"))  # before the best of the other readers
 DRAWS, SEED = 10_000, 20261222
 
 
@@ -57,6 +58,17 @@ def share(marks, wanted):
     return sum(chosen) / len(chosen) if chosen else np.nan
 
 
+def balance(score):
+    """(precision, F1) of one file (rule 27 of CONDITIONS-040.md). Precision: of the pairs that the output ties together, the right
+    and the false ones, the share that is right; nan where it ties none. F1 of it and of the share of right pairs kept, which is the
+    recall; 0 where no right pair is kept."""
+    right, wrong = score["kept"].count("1"), score["false"].count("1")
+    if not right:
+        return 0.0 if wrong else np.nan, 0.0
+    precision, recall = right / (right + wrong), right / len(score["kept"])
+    return precision, 2 * precision * recall / (precision + recall)
+
+
 def shares(pairs, score):
     """One file: the share for each of MEASURES; nan where the file has nothing of that kind."""
     shape = [p[1] for p in pairs["pairs"]]
@@ -67,6 +79,7 @@ def shares(pairs, score):
         share(score["false"], false),
         share(score["lenient kept"], every),
         share(score["lenient false"], false),
+        *balance(score),
     ]
 
 
@@ -97,7 +110,7 @@ def interval(value, column):
 def table(values, makers, names):
     """measure -> reader -> value and interval, and "gap ...": the reader minus the best of the other readers. For a row of
     DocTwill the other row of DocTwill is no other reader."""
-    out = {m: {} for m in MEASURES} | {"gap": {}, "lenient gap": {}}
+    out = {m: {} for m in MEASURES} | {gap: {} for _, gap in GAPS}
     if not len(values):
         return out
     flat = values.reshape(len(values), -1)
@@ -108,7 +121,7 @@ def table(values, makers, names):
         for j, measure in enumerate(MEASURES):
             if (made := interval(point[i * k + j], means[:, i * k + j])) is not None:
                 out[measure][reader] = made
-        for measure, gap in (("both", "gap"), ("lenient", "lenient gap")):
+        for measure, gap in GAPS:
             j = MEASURES.index(measure)
             mine = DOCTWILL if reader in DOCTWILL else (reader,)
             other = max(

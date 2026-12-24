@@ -1,4 +1,4 @@
-"""The shares of words on the results page, counted again from the rows in this folder.
+"""Recall, precision and F1 of the text on the results page, counted again from the rows in this folder.
 
   python -I benchmarks/words/recount.py [--check NUMBERS.json]
 
@@ -6,9 +6,10 @@ One row is one public file: how many words, groups of three words and numbers it
 many words it wrote that count, how many of them the pages show, and how many of the words of the pages it has. The
 rows name no file. What counts as a word of the page, and what counts neither way, is said in README.md.
 
-Printed for every format: words found and words really there, as the mean over the files and over all words together;
-then each call of DocTwill against each other reader, file by file, with the interval of 2,000 draws of the makers.
-With --check every value is compared with a file of published numbers ({"numbers": {name: {"value": ...}}}).
+Printed for every format: recall, precision and F1 (rule 27 of claims/CONDITIONS-040.md), as the mean over the files and
+over all words together; then each call of DocTwill against each other reader, file by file, with the interval of 2,000
+draws of the makers. With --check every value is compared with a file of published numbers ({"numbers": {name:
+{"value": ...}}}).
 """
 
 from __future__ import annotations
@@ -37,8 +38,7 @@ NAMES = {
     "pymupdf4llm": "PyMuPDF4LLM",
 }
 DRAWS, SEED = 2000, 20261218
-# a measure -> (the words that count for it, out of): found, of the words of the page; there, of the words written
-MEASURES = {"recall": ("found", "expected"), "precision": ("there", "written")}
+MEASURES = ("recall", "precision", "f1")
 
 
 def rows(fmt):
@@ -51,31 +51,40 @@ def readers(found):
     return [k.removesuffix("_written") for k in found[0] if k.endswith("_written")]
 
 
-def pair(row, reader, measure):
-    """(part, whole) of one measure of a reader on a file; None where there is nothing to divide by."""
-    part, whole = MEASURES[measure]
-    n = row[f"{reader}_{part}"]
-    of = row["expected"] if whole == "expected" else row[f"{reader}_{whole}"]
-    return None if n is None or not of else (n, of)
+def harmonic(precision, recall):
+    return 2 * precision * recall / (precision + recall) if precision and recall else 0.0
+
+
+def value(row, reader, measure):
+    """One measure of a reader on one file. Recall: of the words of the pages, the share that the reader has. Precision: of
+    the words that it wrote and that count, the share that the pages show; None where it wrote none. F1 is their harmonic
+    mean, 0 where the reader has or wrote nothing."""
+    written = row[f"{reader}_written"]
+    if written is None:
+        return None
+    recall = row[f"{reader}_found"] / row["expected"]
+    if measure == "recall":
+        return recall
+    precision = row[f"{reader}_there"] / written if written else None
+    return precision if measure == "precision" else harmonic(precision, recall)
 
 
 def shares(found, reader, measure):
     """(mean over the files, over all words together, files)."""
-    got = [x for r in found if (x := pair(r, reader, measure))]
-    return (
-        sum(n / of for n, of in got) / len(got),
-        sum(n for n, _ in got) / sum(of for _, of in got),
-        len(got),
-    )
+    got = [x for r in found if (x := value(r, reader, measure)) is not None]
+    total = {k: sum(r[f"{reader}_{k}"] or 0 for r in found) for k in ("written", "there", "found")}
+    recall, precision = total["found"] / sum(r["expected"] for r in found), total["there"] / total["written"]
+    together = {"recall": recall, "precision": precision, "f1": harmonic(precision, recall)}[measure]
+    return sum(got) / len(got), together, len(got)
 
 
 def lead(found, ours, other, measure):
     """The mean difference over the files that both readers have, its interval, and what may be said of it."""
     groups = defaultdict(list)
     for r in found:
-        a, b = pair(r, ours, measure), pair(r, other, measure)
-        if a and b:
-            groups[r["half"], r["maker"]].append(a[0] / a[1] - b[0] / b[1])
+        a, b = value(r, ours, measure), value(r, other, measure)
+        if a is not None and b is not None:
+            groups[r["half"], r["maker"]].append(a - b)
     makers = np.array([(sum(x), len(x)) for x in groups.values()], dtype=float)
     mean = makers[:, 0].sum() / makers[:, 1].sum()
     drawn = np.random.default_rng(SEED).integers(0, len(makers), size=(DRAWS, len(makers)))
@@ -100,7 +109,7 @@ def main(argv=None):
                 mean, together, _ = shares(found, e, measure)
                 made[f"new/{measure}-per-file/{fmt}/{e}"], made[f"new/{measure}/{fmt}/{e}"] = mean, together
                 told.append(f"{100 * mean:6.2f} ({100 * together:6.2f})")
-            print(f"  {NAMES[e]:18} found {told[0]}   really there {told[1]}")
+            print(f"  {NAMES[e]:18} recall {told[0]}   precision {told[1]}   F1 {told[2]}")
         for ours in OURS:
             for other in (e for e in readers(found) if e not in OURS):
                 told = []
@@ -110,7 +119,9 @@ def main(argv=None):
                     made |= {f"{at}/difference": mean, f"{at}/low": low, f"{at}/high": high}
                     made[f"claims/new/{measure}-per-file/{fmt}/{ours}/{other}"] = word
                     told.append(f"{100 * mean:+6.2f} ({100 * low:+.2f} to {100 * high:+.2f}) {word:6}")
-                print(f"  {NAMES[ours]:18}minus {NAMES[other]:17} found {told[0]}  really there {told[1]}")
+                print(
+                    f"  {NAMES[ours]:17} minus {NAMES[other]:16} recall {told[0]}  F1 {told[2]}  precision {told[1]}"
+                )
     if not a.check:
         return 0
     published = json.loads(a.check.read_text(encoding="utf-8"))["numbers"]

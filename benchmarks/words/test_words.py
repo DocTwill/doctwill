@@ -153,6 +153,11 @@ def test_shares_and_leads_from_rows():
     )  # a file without words has no share
     mean, low, high, word = recount.lead(found, "doctwill", "tika", "precision")
     assert mean == pytest.approx((0.5 + 0.2) / 2) and low <= mean <= high and word == "ahead"
+    # F1 is made on each file; a file without words counts with 0 there, and has recall 0
+    mean, together, files = recount.shares(found, "tika", "f1")
+    one, two = 2 * 0.5 * 1.0 / 1.5, 2 * 0.6 * 1.2 / 1.8
+    assert files == 3 and mean == pytest.approx((one + two + 0) / 3)
+    assert together == pytest.approx(recount.harmonic(22 / 40, 22 / 30))
 
 
 def test_the_rows_are_whole():
