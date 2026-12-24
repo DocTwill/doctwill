@@ -20,25 +20,26 @@ pub(crate) struct Embedded(std::collections::BTreeMap<&'static str, usize>);
 
 impl Embedded {
     pub fn member(&mut self, format: Format, path: &[u8]) {
+        if format == Format::Ods {
+            if path.ends_with(b"/content.xml") && path != b"./content.xml" {
+                self.add("OpenDocument object");
+            }
+        } else if let Some(name) = Self::name(format, path) {
+            self.file(name);
+        }
+    }
+
+    /// The name of a file that the package of an Office document embeds.
+    fn name(format: Format, path: &[u8]) -> Option<&[u8]> {
         let prefix = match format {
             Format::Docx => b"word/embeddings/".as_slice(),
             Format::Pptx => b"ppt/embeddings/",
             Format::Xlsx | Format::Xlsm => b"xl/embeddings/",
-            Format::Ods => {
-                if path.ends_with(b"/content.xml") && path != b"./content.xml" {
-                    self.add("OpenDocument object");
-                }
-                return;
-            }
-            _ => return,
+            _ => return None,
         };
-        let Some(head) = path.get(..prefix.len()) else {
-            return;
-        };
-        let name = &path[prefix.len()..];
-        if head.eq_ignore_ascii_case(prefix) && !name.is_empty() && !name.contains(&b'/') {
-            self.file(name);
-        }
+        let (head, name) = path.split_at_checked(prefix.len())?;
+        let inside = !name.is_empty() && !name.contains(&b'/');
+        (head.eq_ignore_ascii_case(prefix) && inside).then_some(name)
     }
 
     fn file(&mut self, name: &[u8]) {
@@ -74,17 +75,38 @@ impl Embedded {
     }
 }
 
+/// Where the types of the workbooks of charts wait for the notice. Never published.
+const OF_CHARTS: &str = "embedded_workbooks_of_charts";
+
+/// These workbooks hold the values of charts, and the values stand in the text. They count
+/// as embedded files like all others, but a notice would say that something is missing.
+pub(crate) fn charted<'a>(out: &mut Builder, parts: impl IntoIterator<Item = &'a str>) {
+    let mut read = Embedded::default();
+    for part in parts {
+        if let Some(name) = Embedded::name(out.doc.metadata.format, part.as_bytes()) {
+            read.file(name);
+        }
+    }
+    out.field(OF_CHARTS, serde_json::json!(read.0));
+}
+
 /// Report once, after package repair and after warnings about the outer document.
 pub(crate) fn embedded_notice(out: &mut Builder) {
-    let fields = &out.doc.metadata.fields;
-    if let Some(kinds) = fields
+    let fields = &mut out.doc.metadata.fields;
+    let charts = fields.remove(OF_CHARTS).unwrap_or_default();
+    let kinds = fields
         .get("embedded_package_types")
-        .and_then(|v| v.as_object())
-    {
-        let kinds: Vec<_> = kinds.iter().map(|(k, v)| format!("{v} {k}")).collect();
+        .and_then(|v| v.as_object());
+    let unread = kinds.into_iter().flatten().filter_map(|(kind, all)| {
+        let read = charts[kind].as_u64().unwrap_or(0);
+        let left = all.as_u64()?.saturating_sub(read);
+        (left > 0).then(|| format!("{left} {kind}"))
+    });
+    let unread: Vec<_> = unread.collect();
+    if !unread.is_empty() {
         out.warn(format!(
             "Embedded files were not read separately ({}).",
-            kinds.join(", ")
+            unread.join(", ")
         ));
     }
 }
