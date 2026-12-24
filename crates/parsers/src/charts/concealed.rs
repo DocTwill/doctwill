@@ -307,6 +307,14 @@ impl<R: Read + Seek> Embedded<R> {
         Ok(None)
     }
 
+    /// The part with the workbook of the chart that was read last.
+    pub fn workbook(&mut self) -> Option<String> {
+        if self.source.is_none() {
+            self.source = Some(self.find().ok()?);
+        }
+        self.source.clone().flatten()
+    }
+
     /// Nothing when the part is an object without any content.
     fn open(&mut self, name: &str) -> Result<Option<Book>> {
         let file = self.package.by_name(name).map_err(invalid)?;

@@ -19,6 +19,7 @@ use crate::{
         joined::Zip,
         xml::Tags,
     },
+    properties::charted,
     sheet_media::{attribute, links},
     visibility::{flagged, hides},
     xls_book::plots::Alone,
@@ -175,6 +176,7 @@ impl StandIns {
             Ok(copy) => copy,
             Err(error) => {
                 self.charts.clear();
+                charted(out, []);
                 out.warn(format!("Chart tables skipped: {error}"));
                 None
             }
@@ -200,6 +202,9 @@ impl StandIns {
         // Embedded workbooks, each read once for all the charts that refer to it.
         let budget = out.limits.max_archive_bytes as u64;
         let mut books = Embedded::new(zip.clone(), budget, out.limits.max_entries, old);
+        // Whether every chart that uses a workbook gives its values.
+        let mut told = BTreeMap::new();
+        let embeds = (out.doc.metadata.fields).contains_key("embedded_package_types");
         for node in types.descendants() {
             let kind = node.attribute("ContentType").unwrap_or("");
             let Some(name) = node.attribute("PartName") else {
@@ -216,7 +221,13 @@ impl StandIns {
             extended |= kind == EXTENDED;
             books.chart(name);
             let chart = load(&mut zip, name, DateSystem::Date1900, &mut books);
-            skipped.extend(books.skipped());
+            let lost = books.skipped();
+            if let Some(book) = embeds.then(|| books.workbook()).flatten() {
+                let whole = |chart: &Chart| chart.tells() && chart.skipped.is_empty();
+                *told.entry(book).or_insert(true) &=
+                    lost.is_empty() && chart.as_ref().is_ok_and(whole);
+            }
+            skipped.extend(lost);
             let chart = chart
                 .inspect_err(|error| out.warn(format!("{name} skipped: {error}")))
                 .ok()
@@ -234,6 +245,8 @@ impl StandIns {
         for warning in skipped {
             out.warn(warning);
         }
+        told.retain(|_, whole| *whole);
+        charted(out, told.keys().map(String::as_str));
         if self.charts.is_empty() {
             return Ok(None);
         }
