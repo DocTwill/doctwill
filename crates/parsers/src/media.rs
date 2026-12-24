@@ -91,7 +91,7 @@ fn process(
         page.stored = (width, height);
         return present(out, session, page, place);
     }
-    let pages = match pictures::decode(bytes, &out.limits) {
+    let mut pages = match pictures::decode(bytes, &out.limits) {
         Err(error) if !standalone => return refused(out, session, &source, error),
         pages => pages?,
     };
@@ -100,7 +100,8 @@ fn process(
     if multiple && standalone {
         out.field("page_count", n);
     }
-    for (i, result) in pages.take(if multiple { n } else { 1 }).enumerate() {
+    let frames = std::iter::from_fn(|| pages.frame());
+    for (i, (result, native)) in frames.take(if multiple { n } else { 1 }).enumerate() {
         let page = i + 1;
         let mut place = Place::picture(if multiple && standalone {
             Source::Page { page }
@@ -133,6 +134,12 @@ fn process(
             }
             Err(err) if multiple => {
                 session.skipped_image(out, &place.source, format!("page {page}: {err}"))
+            }
+            Err(err) if !standalone && native && session.ocr() => {
+                // Preserve the failed OCR reading. Native text has its own
+                // provenance, placement, visibility and output limits.
+                refused(out, session, &place.source, err)?;
+                return native_text(out, session, source, bytes);
             }
             Err(err) if !standalone => return refused(out, session, &place.source, err),
             Err(err) => return Err(err),
@@ -436,15 +443,23 @@ pub(crate) fn drawn(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
-    if std::mem::take(&mut session.handed.told) {
+    if std::mem::take(&mut session.handed.told) || session.ocr() {
         return Ok(());
     }
+    native_text(out, session, source, bytes)
+}
+
+fn native_text(
+    out: &mut Builder,
+    session: &mut Session,
+    source: Source,
+    bytes: &[u8],
+) -> Result<()> {
     // Threads have read the words of most metafiles already. Only a few of their bytes are left.
     let drawings = session.drawings.clone();
     let ahead = drawings.as_ref().and_then(|drawings| drawings.find(bytes));
     // Photos and screenshots hold no text of their own. They are not hashed either.
-    if session.ocr()
-        || out.doc.readings.len() >= out.limits.max_entries
+    if out.doc.readings.len() >= out.limits.max_entries
         || (ahead.is_none() && !pictures::may_say(bytes))
     {
         return Ok(());

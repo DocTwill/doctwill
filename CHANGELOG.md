@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When an embedded EMF or WMF reaches the drawing work limit during OCR, the reader keeps the warning and recovers the visible text records without sending an image. [#53](https://github.com/DocTwill/doctwill/issues/53)
 - PDF tables can take column names from just above the frame, including centered group headings supported by repeated labels or extended dividers. [#14](https://github.com/DocTwill/doctwill/issues/14)
 - Hand-formatted subheadings stay under their numbered sections even when they use larger type or capitals. Numbered provisions retain their division, and Roman numeral sequences can continue past XLIX. [#173](https://github.com/DocTwill/doctwill/issues/173)
 - PDF page titles that count up alongside the pages stay with their text when their type or the end of the page shows an independent section. [#99](https://github.com/DocTwill/doctwill/issues/99)
