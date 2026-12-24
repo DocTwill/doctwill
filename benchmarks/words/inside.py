@@ -386,7 +386,9 @@ def read(raw, depth, ends):
                                         " ",
                                         " ".join(
                                             re.findall(
-                                                r"<Text\b.*?</Text>", part.decode("utf-8", "replace"), re.DOTALL
+                                                r"<Text\b.*?</Text>",
+                                                part.decode("utf-8", "replace"),
+                                                re.DOTALL,
                                             )
                                         ),
                                     )

@@ -48,7 +48,9 @@ LINK = re.compile(
     re.IGNORECASE,
 )
 START = re.compile(r"^[ \t]{0,8}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)+", re.MULTILINE)
-LABEL = re.compile(r"^[ \t]*(?:notes:?|(?:\[unsupported )?(?:[a-z]+ ){0,3}chart\]?:?)[ \t]*$", re.MULTILINE | re.IGNORECASE)
+LABEL = re.compile(
+    r"^[ \t]*(?:notes:?|(?:\[unsupported )?(?:[a-z]+ ){0,3}chart\]?:?)[ \t]*$", re.MULTILINE | re.IGNORECASE
+)
 STATE = {}
 
 
