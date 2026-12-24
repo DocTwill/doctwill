@@ -105,7 +105,15 @@ class Embedding(_Span):
 
 def _references(meta: dict) -> dict:
     """Document-level evidence that does not have to be repeated in search text."""
-    names = ("links", "bookmarks", "form_fields", "pictures", "links_truncated", "references_truncated")
+    names = (
+        "links",
+        "packet_link_refs",
+        "bookmarks",
+        "form_fields",
+        "pictures",
+        "links_truncated",
+        "references_truncated",
+    )
     return {name: meta[name] for name in names if name in meta}
 
 
@@ -122,10 +130,16 @@ class Chunks(list):
         self.links: list[dict[str, Any]] = self.metadata.get("links", [])
 
 
-class Chunk(TypedDict):
+class _ModelText(TypedDict, total=False):
+    model_text: str
+
+
+class Chunk(_ModelText):
     """One passage, ready for a model and an encoder.
 
-    Give ``text`` to the model and each ``embed[i]["text"]`` to the encoder. Without ``layers``,
+    Give ``chunk.get("model_text", chunk["text"])`` to the model and each
+    ``embed[i]["text"]`` to the encoder. On worksheets, ``model_text`` adds
+    external destinations to the cited text if space permits. Without ``layers``,
     ``embed`` holds the passage's search units, the ones that ``packet.units`` of ``ingest()``
     gives, each with the ``span`` of ``text`` that it stands for. ``packet`` is the
     ``doctwill.chunk.v1`` packet that ``ingest()`` gives for the same passage, unchanged and
@@ -539,7 +553,7 @@ def _chunk(packet: dict, name: str, layers: tuple[str, ...] | None) -> Chunk:
     data = packet.get("data") if packet.get("kind") in {"table", "grid"} else None
     source, cite = _place(name, packet.get("evidence") or [], data)
     sha = (packet.get("document") or {}).get("sha256") or ""
-    return {
+    chunk: Chunk = {
         "id": f"{sha[:12]}.{packet['id']}" if sha else str(packet["id"]),
         "text": packet["text"],
         "embed": embed,
@@ -548,6 +562,11 @@ def _chunk(packet: dict, name: str, layers: tuple[str, ...] | None) -> Chunk:
         "cite": cite,
         "packet": dict(packet),
     }
+    if packet.get("links") and isinstance(packet, ChunkPacket):
+        shown = packet.model_text
+        if shown != packet["text"]:
+            chunk["model_text"] = shown
+    return chunk
 
 
 # ------------------------------------------------------------------ reading

@@ -81,6 +81,18 @@ class ChunkPacket(dict):
         self._left = None
 
     @property
+    def model_text(self) -> str:
+        """The cited text followed by external worksheet destinations that fit.
+
+        Search units and their offsets always refer to the unchanged text.
+        Every linked cell remains in the structured evidence even if no
+        destination fits in the remaining token budget.
+        """
+        from ._sheet_links import model_text
+
+        return model_text(self, self._limit)
+
+    @property
     def layers(self) -> list[EmbeddingLayer]:
         """Return the available content, scope, detail and relation views."""
         return embedding_layers(self)

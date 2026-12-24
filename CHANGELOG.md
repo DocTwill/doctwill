@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Worksheet passages now offer `packet.model_text` and optional `model_text` in converted chunks. Short external destinations follow the cited values within the token budget. Search text and offsets stay unchanged. [#294](https://github.com/DocTwill/doctwill/issues/294)
 - PDF timetables painted by column keep each line of times in its own row and give a centered label the full set of rows it covers. [#119](https://github.com/DocTwill/doctwill/issues/119)
 - Short PDF replacement text gives way to the printed letters when a longer replacement on the page proves the same encoding error. [#21](https://github.com/DocTwill/doctwill/issues/21)
 - A PDF chapter and its first subsection keep their own headings when the number changes font mid-line or the second title uses slightly smaller bold letters. [#91](https://github.com/DocTwill/doctwill/issues/91)
