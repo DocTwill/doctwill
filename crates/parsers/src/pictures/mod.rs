@@ -15,7 +15,19 @@ pub(crate) use modern::avif_size;
 mod opaque;
 mod patches;
 pub(crate) mod png;
+#[cfg(not(target_family = "wasm"))]
 mod svg;
+/// SVG is painted with the fonts of the machine, and a browser gives none.
+#[cfg(target_family = "wasm")]
+mod svg {
+    use super::Page;
+    use doctwill_core::{Error, Limits, Result};
+
+    pub(super) fn render(_: &[u8], _: &Limits, _: Option<u32>) -> Result<Page> {
+        let reason = "SVG not rendered: this build paints no drawings";
+        Err(Error::Unsupported(reason.into()))
+    }
+}
 mod texture;
 mod tiff;
 mod vector;

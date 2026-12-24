@@ -25,9 +25,14 @@ export class DocTwillError extends Error {
 /**
  * Opens the module from its address, a response, its bytes, or a `WebAssembly.Module`. It can also lie
  * there packed, as `{ brotli: ADDRESS, gzip: ADDRESS }`: the browser takes the first that it can unpack.
- * `progress(loaded, size)` is told how many bytes have come.
+ * Of a list, the next one is tried where one does not come. `progress(loaded, size)` is told how many
+ * bytes have come and, unless the server packs them on the way, how many there are.
  */
 export async function open(source, progress) {
+  if (Array.isArray(source)) {
+    const [first, ...others] = source;
+    return others.length ? open(first, progress).catch(() => open(others, progress)) : open(first, progress);
+  }
   if (source instanceof WebAssembly.Module) return new Reader(source);
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return new Reader(await WebAssembly.compile(source));
   let unpack;
@@ -38,7 +43,7 @@ export async function open(source, progress) {
   }
   const response = source instanceof Response ? source : await fetch(source);
   if (!response.ok) throw new DocTwillError(`The reader could not be loaded (${response.status}).`, "load");
-  const size = Number(response.headers.get("Content-Length")) || undefined;
+  const size = response.headers.has("Content-Encoding") ? undefined : Number(response.headers.get("Content-Length")) || undefined;
   let loaded = 0;
   const count = new TransformStream({
     transform(piece, next) {

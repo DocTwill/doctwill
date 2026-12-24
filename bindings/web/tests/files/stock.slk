@@ -1,0 +1,14 @@
+ID;PCALCOOO32
+C;X1;Y1;K"Bolt"
+C;X2;Y1;K"In the box"
+C;X3;Y1;K"On the shelf"
+C;X4;Y1;K"Together"
+C;X1;Y2;K"M8"
+C;X2;Y2;K40
+C;X3;Y2;K25
+C;X4;Y2;K65;EB2+C2
+C;X1;Y3;K"M10"
+C;X2;Y3;K12
+C;X3;Y3;K9
+C;X4;Y3;K21;EB3+C3
+E

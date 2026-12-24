@@ -4,6 +4,7 @@
 //! `doctwill.js` calls the functions of [`door`]. [`read`] is the same for Rust.
 mod cite;
 mod door;
+mod macros;
 
 pub use cite::cite;
 use doctwill::{Document, Error, Format, Loader, Output, Result, is_workbook};
@@ -108,18 +109,16 @@ pub fn read(name: &str, data: Vec<u8>, settings: &Settings) -> Result<Answer> {
         // No text has more characters than bytes.
         let measure = |text: &str| text.chars().count();
         let book = reader.workbook(name, data, settings.max_chars, &measure)?;
-        answer.passages = text(
-            &(book.packets.into_iter())
-                .map(|packet| Shown {
-                    cite: cite(name, &packet.evidence),
-                    kind: Some(packet.category),
-                    headings: packet.context,
-                    index_text: packet.index.unwrap_or_else(|| packet.text.clone()),
-                    text: packet.text,
-                    evidence: packet.evidence,
-                })
-                .collect::<Vec<_>>(),
-        )?;
+        let packets = book.packets.into_iter().map(|packet| Shown {
+            cite: cite(name, &packet.evidence),
+            kind: Some(packet.category),
+            headings: packet.context,
+            index_text: packet.index.unwrap_or_else(|| packet.text.clone()),
+            text: packet.text,
+            evidence: packet.evidence,
+        });
+        let macros = macros::passages(name, &book.document, settings.max_chars);
+        answer.passages = text(&packets.chain(macros).collect::<Vec<_>>())?;
         warnings = book.lost;
         if alone {
             answer.facts = facts(&book.document, warnings)?;
@@ -142,7 +141,8 @@ fn whole(
     let options = &mut loader.options;
     options.include_table_cells = settings.json;
     options.include_formulas = settings.json;
-    options.include_workflows = settings.json;
+    // The macros of an XLS file have passages, too.
+    options.include_workflows = settings.json || settings.passages && answer.passages.is_empty();
     let most = options.limits.max_output_bytes;
     let doc = loader.load_bytes(name, data)?;
     if settings.passages && answer.passages.is_empty() {
@@ -164,7 +164,8 @@ fn whole(
                     evidence,
                 }
             });
-            text(&shown.collect::<Vec<_>>())
+            let macros = macros::passages(name, &doc, size);
+            text(&shown.chain(macros).collect::<Vec<_>>())
         })?;
     }
     if settings.json {
@@ -230,6 +231,32 @@ mod tests {
             (&all.markdown, "")
         );
         assert_eq!(words.json, "");
+    }
+
+    #[test]
+    fn a_workbook_says_what_its_formulas_and_macros_do() {
+        let file = include_bytes!("../tests/files/plant.xlsm");
+        let answer = read("plant.xlsm", file.to_vec(), &Settings::default()).unwrap();
+        let passages: Vec<serde_json::Value> = serde_json::from_str(&answer.passages).unwrap();
+        let places: Vec<_> = passages
+            .iter()
+            .map(|p| p["cite"].as_str().unwrap())
+            .collect();
+        let wanted = [
+            "plant.xlsm, sheets Stock, Order",
+            "plant.xlsm, Stock, A4:F7",
+            "plant.xlsm, Order, A3:B4",
+            "plant.xlsm, Stock, F4:F7",
+            "plant.xlsm, macro Purchasing.CreateOrder, lines 1-9",
+            "plant.xlsm, macro Purchasing.AddLine, lines 11-16",
+        ];
+        assert_eq!(places, wanted);
+        let button = passages[4]["text"].as_str().unwrap();
+        assert!(
+            button.contains("Starts when you click the button “Create order” at H3"),
+            "{button}"
+        );
+        assert!(answer.markdown.contains("| P-100 | Shaft seal 40 mm |"));
     }
 
     #[test]

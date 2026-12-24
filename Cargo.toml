@@ -54,3 +54,11 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
+
+# For bindings/web: what a page has to load counts more than the last bit of speed.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,31 @@
+From: First Reader <first@example.org>
+To: Second Reader <second@example.org>
+Subject: Bolts for the valve room
+Date: Fri, 14 Mar 2008 09:30:00 +0000
+Message-ID: <bolts-2008@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="made-up-boundary"
+
+--made-up-boundary
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+The count from March is attached. Please order the M10 bolts.
+
+--made-up-boundary
+Content-Type: text/csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="bolts.csv"
+MIME-Version: 1.0
+
+Qm9sdCxQaWVjZXMKTTgsNjUKTTEwLDIxCg==
+
+--made-up-boundary
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="valve-room.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjQKJSBtYWRlIHVwCg==
+
+--made-up-boundary--

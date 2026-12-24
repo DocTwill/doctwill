@@ -22,9 +22,10 @@ use doctwill_pdf::{
     extractors::images::PdfImageHandle,
     geometry::Rect,
     layout::TextSpan,
-    rendering::{PageRenderer, RenderOptions},
     structure::TableShape,
 };
+#[cfg(not(target_family = "wasm"))]
+use doctwill_pdf::rendering::{PageRenderer, RenderOptions};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -156,6 +157,18 @@ fn render(pdf: &PdfDocument, page: usize, pixels: u64) -> Result<Vec<u8>> {
     crate::pictures::png::encode(&image)
 }
 
+/// Only OCR and the export of pictures paint a page, and a browser has neither.
+#[cfg(target_family = "wasm")]
+fn render_at(
+    _: &PdfDocument,
+    _: usize,
+    _: u32,
+    _: u64,
+) -> Result<(image::RgbImage, usize, usize)> {
+    Err(Error::Unsupported("this build paints no pages".into()))
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn render_at(
     pdf: &PdfDocument,
     page: usize,
