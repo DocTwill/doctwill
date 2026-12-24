@@ -76,3 +76,55 @@ def test_large_groups_repeat_the_parent_only_when_the_line_breaks():
     assert all(count_tokens(line) <= UNIT and line.count(name) == 1 for line in data)
     for n, child in enumerate(periods):
         assert sum(f"{child} R3C{n + 2}={n}" in line for line in data) == 1
+
+
+def emphasized(path, offset, *, detached=False, ruled=False):
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for middle, name in [(190, "Division"), (350, "Offices")]:
+        page.drawCentredString(middle + offset, 720, name)
+        if ruled:
+            page.line(middle - 39, 716, middle + 28, 716)
+    ends = [165, 205, 234, 325, 365, 394]
+    if detached:
+        ends[2] += 25
+        ends[5] += 25
+    headers = ["Type", "Cost", "Rate", "Code", "Time", "Tax"]
+    for row, label in enumerate(["Area", "Orange", "Green", "Blue", "Yellow", "Purple", "Black"]):
+        y = 704 - row * 15
+        page.drawString(72, y, label)
+        for i, x in enumerate(ends):
+            value = headers[i] if row == 0 else str(row * 31 + i + 1)
+            page.drawCentredString(x, y, value)
+    page.save()
+    return doctwill.load(path, include_table_cells=True)
+
+
+@pytest.mark.parametrize("offset", [0, 3, 6])
+def test_a_group_names_its_closer_last_child(tmp_path, offset):
+    doc = emphasized(tmp_path / "heads.pdf", offset)
+    (table,) = doc.tables
+    assert table["headers"] == [
+        "Area",
+        "Division / Type",
+        "Division / Cost",
+        "Division / Rate",
+        "Offices / Code",
+        "Offices / Time",
+        "Offices / Tax",
+    ], doc.content
+    assert doc.content.count('colspan="3"') == 2
+    (item,) = doctwill.ingest(tmp_path / "heads.pdf")
+    assert any(
+        "Division / Rate" in unit["text"] and "Offices / Tax" in unit["text"]
+        for chunk in item.chunks
+        for unit in chunk.units
+    )
+
+
+@pytest.mark.parametrize("detached,ruled", [(True, False), (False, True)])
+def test_a_separate_or_excluded_column_keeps_its_own_heading(tmp_path, detached, ruled):
+    doc = emphasized(tmp_path / "heads.pdf", 0, detached=detached, ruled=ruled)
+    (table,) = doc.tables
+    assert table["headers"][3::3] == ["Rate", "Tax"], doc.content
+    assert doc.content.count('colspan="2"') == 2
