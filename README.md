@@ -79,7 +79,7 @@ per file, use `doctwill.ingest("inbox")`.
 
 ## Excel workbooks, with what they do
 
-The passages of an XLSX or XLSM file hold its cells, and also its formulas and its macros in words, without running
+The passages of an XLSX, XLSM or XLS file hold its cells, and also its formulas and its macros in words, without running
 anything. They are in the passages, from `ingest()` or `convert(path, to="chunks")`, and not in the default Markdown of
 `convert()`, which shows the cells. Of the [example workbook](examples/make_examples.py),
 `for chunk in doctwill.convert("plant.xlsm", to="chunks"): print(chunk["text"])` prints, among its passages:
@@ -363,7 +363,7 @@ XLS, PPT and PPS too, without LibreOffice or Microsoft Office.
 | PDF | Text in reading order, headings, lists, tables with and without lines, forms with their boxes and values, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request; formulas as LaTeX on request ([Formulas](docs/formulas.md)) |
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
 | PPTX, PPT, PPS, ODP | Slides in the order in which one reads them, with the headings of their parts, tables, grouped shapes; charts of PPTX, PPT and PPS as tables of the values that the file stores for them, while one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
-| XLSX, XLSM, XLS, ODS, Gnumeric, SLK, DIF | Visible sheets, table regions, shown number formats, text boxes, diagrams; charts of XLSX, XLSM and XLS as tables of the values that the file stores for them, of ODS not at all ([Charts](docs/tables.md#charts)); formulas, conditional formatting, Power Query and macros of XLSX and XLSM, and VBA macros of XLS |
+| XLSX, XLSM, XLS, ODS, Gnumeric, SLK, DIF | Visible sheets, table regions, shown number formats, text boxes, diagrams; charts of XLSX, XLSM and XLS as tables of the values that the file stores for them, of ODS not at all ([Charts](docs/tables.md#charts)); formulas and macros of XLSX, XLSM and XLS; conditional formatting and Power Query of XLSX and XLSM |
 | PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
