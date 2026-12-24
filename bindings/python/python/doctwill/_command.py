@@ -389,8 +389,9 @@ def _help_all():
                 lines.append(f"{head:<30}{text.pop(0)}")
             lines += [" " * 30 + row for row in text]
     lines.append(
-        "\nIt ends with 0 on success, with 1 if a file of many could not be read or a service read none of its\n"
-        "pictures, and with 2 for a wrong line, one file that cannot be read or a service that takes no request.\n"
+        "\nIt ends with 0 on success, with 1 if a file of many could not be read or a service read none of\n"
+        "its pictures, and with 2 for a wrong line, one file that cannot be read or a service that takes\n"
+        "no request.\n"
         "Guide: https://github.com/DocTwill/doctwill/blob/main/docs/convert.md#command-line"
     )
     return "\n".join(lines) + "\n"
@@ -640,7 +641,8 @@ class Service:
                 "--ocr-key-env."
             )
         settings = dict(chosen.get("ocr-set", ()))
-        for name, option in {"model": "ocr-model", "base_url": "ocr-url", "language": "languages"}.items():
+        own = {"model": "ocr-model", "base_url": "ocr-url", "language": "languages", "scope": "ocr-scope"}
+        for name, option in {**own, "context_pages": "context-pages", "provider": "ocr"}.items():
             if name in settings:
                 raise Stop(f"--ocr-set does not take {name}: use --{option}.")
         config = {name: settings.pop(name) for name in ("structured", "max_concurrency") if name in settings}

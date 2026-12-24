@@ -641,11 +641,12 @@ def test_a_terminal_sees_how_far_a_folder_is_and_nothing_of_it_stays(command, fi
     def seen(*arguments):
         ours, theirs = pty.openpty()
         line = [*command.command, str(folder), "-t", "chunks", "-o", str(tmp_path / "n.jsonl"), *arguments]
-        done = subprocess.run(
-            line, stdin=subprocess.DEVNULL, stderr=theirs, env=command.environment(), check=False
+        running = subprocess.Popen(
+            line, stdin=subprocess.DEVNULL, stderr=theirs, env=command.environment(), close_fds=True
         )
         os.close(theirs)
         data = b""
+        # Read while it runs: macOS drops what is left when the program closes its end.
         while True:
             try:
                 part = os.read(ours, 65536)
@@ -655,11 +656,11 @@ def test_a_terminal_sees_how_far_a_folder_is_and_nothing_of_it_stays(command, fi
                 break
             data += part
         os.close(ours)
-        assert done.returncode == 1
+        assert running.wait(30) == 1
         return data.decode()
 
     told = seen()
-    assert "\r41 files" in told or "41 files" in told
+    assert "41 files" in told
     # What a terminal shows in the end: each line after its last return.
     left = [row.rsplit("\r", 1)[-1].strip() for row in told.replace("\r\n", "\n").split("\n")]
     assert [row for row in left if row] == [
