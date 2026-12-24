@@ -65,13 +65,13 @@ impl SheetReader {
         temporal: HashSet<String>,
     ) -> PyResult<(Vec<doctwill::typed::ScanRow>, Vec<Note>, bool)> {
         let (rows, notes, done) = self.batch(py)?;
-        let codes = py.detach(|| {
+        let codes = crate::stream::detach(py, || {
             read_part("worksheet types", || {
                 rows.into_iter()
                     .map(|row| doctwill::typed::classify(row, shared, &temporal))
                     .collect()
             })
-        })?;
+        })??;
         Ok((codes, notes, done))
     }
     fn values(
@@ -82,13 +82,13 @@ impl SheetReader {
     ) -> PyResult<(Py<PyAny>, Vec<Note>, bool)> {
         use doctwill::typed::Scalar;
         let (rows, notes, done) = self.batch(py)?;
-        let results = py.detach(|| {
+        let results = crate::stream::detach(py, || {
             read_part("worksheet values", || {
                 rows.into_iter()
                     .map(|r| doctwill::typed::values(r, shared, &temporal))
                     .collect::<Vec<_>>()
             })
-        })?;
+        })??;
         let mut output = Vec::with_capacity(results.len());
         for (n, hidden, columns, fields, refs, special) in results {
             let mut row = Vec::with_capacity(fields.len());
@@ -106,7 +106,7 @@ impl SheetReader {
         Ok((output.into_py_any(py)?, notes, done))
     }
     fn batch(&mut self, py: Python<'_>) -> PyResult<(Vec<RawRow>, Vec<Note>, bool)> {
-        py.detach(|| {
+        crate::stream::detach(py, || {
             read_part("worksheet rows", || {
                 let mut rows = Vec::new();
                 let mut count = 0;
@@ -135,7 +135,7 @@ impl SheetReader {
                 }
                 Ok((rows, std::mem::take(&mut self.0.notes), eof))
             })
-        })?
+        })??
     }
 }
 
@@ -146,8 +146,10 @@ pub(crate) fn unseen(
     py: Python<'_>,
     data: &[u8],
 ) -> PyResult<std::collections::BTreeMap<String, [Vec<String>; 2]>> {
-    py.detach(|| doctwill::reading("workbook visibility", || doctwill::unseen(data)))
-        .map_err(super::exception)
+    crate::stream::detach(py, || {
+        doctwill::reading("workbook visibility", || doctwill::unseen(data))
+    })?
+    .map_err(super::exception)
 }
 
 /// A name for each sheet of a list that no other has, and a warning about the new ones. `sheets` are
@@ -217,11 +219,11 @@ pub(crate) fn read_biff(
     value: usize,
     merges: usize,
 ) -> PyResult<Option<BiffBook>> {
-    let result = py.detach(|| {
+    let result = crate::stream::detach(py, || {
         doctwill::reading("xls workbook", || {
             biff::read(data, sheets, cells, value, merges)
         })
-    });
+    })?;
     match result {
         Ok(book) => Ok(book.map(|v| {
             (
@@ -253,7 +255,7 @@ fn package(
     py: Python<'_>,
     read: impl FnOnce() -> Result<doctwill::xls_book::Book, Error> + Send,
 ) -> PyResult<XlsPackage> {
-    match py.detach(|| doctwill::reading("workbook", read)) {
+    match crate::stream::detach(py, || doctwill::reading("workbook", read))? {
         Ok(book) => Ok((PyBytes::new(py, &book.package).unbind(), book.warnings)),
         Err(Error::Limit(name, max)) => Err(super::LimitError::new_err((name, max))),
         Err(e) => Err(super::exception(e)),
@@ -321,14 +323,15 @@ impl DelimitedReader {
         ))
     }
     fn feed(&mut self, py: Python<'_>, data: &str, eof: bool, scan: bool) -> PyResult<Py<PyAny>> {
-        let rows = py
-            .detach(|| doctwill::reading("delimited rows", || self.0.push(data, eof)))
-            .map_err(|e| match e {
-                Error::Limit(name, value) => super::LimitError::new_err((name, value)),
-                other => super::exception(other),
-            })?;
+        let rows = crate::stream::detach(py, || {
+            doctwill::reading("delimited rows", || self.0.push(data, eof))
+        })?
+        .map_err(|e| match e {
+            Error::Limit(name, value) => super::LimitError::new_err((name, value)),
+            other => super::exception(other),
+        })?;
         if scan {
-            let codes = py.detach(|| {
+            let codes = crate::stream::detach(py, || {
                 rows.into_iter()
                     .map(|(r, values)| {
                         (
@@ -340,7 +343,7 @@ impl DelimitedReader {
                         )
                     })
                     .collect::<Vec<_>>()
-            });
+            })?;
             return codes.into_py_any(py);
         }
         let output = rows

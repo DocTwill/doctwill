@@ -1,7 +1,7 @@
 //! Packets of a workbook as Python dictionaries. Cells are most of them, so their keys and column
 //! names are shared objects.
 use super::{DocumentError, token_count::Counter, view};
-use doctwill::{Error, workbook::Workbook};
+use doctwill::workbook::Workbook;
 use pyo3::{
     intern,
     prelude::*,
@@ -56,8 +56,11 @@ pub(super) fn read(
     name: &std::path::Path,
     data: &[u8],
     size: usize,
-) -> Result<Workbook, Error> {
-    py.detach(|| loader.workbook(name, data.to_vec(), size, &measure()))
+) -> PyResult<Workbook> {
+    crate::stream::detach(py, || {
+        loader.workbook(name, data.to_vec(), size, &measure())
+    })?
+    .map_err(super::exception)
 }
 
 /// Each packet with the units to search it by. The book gives its packets away one by one, so that

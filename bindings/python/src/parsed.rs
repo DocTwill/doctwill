@@ -207,13 +207,13 @@ impl ParsedFiles {
                 let Some(item) = stream.next(py)? else {
                     return Ok(None);
                 };
-                let result = py.detach(|| {
+                let result = crate::stream::detach(py, || {
                     reading("batch item", || {
                         item.result.and_then(|data| {
                             Parsed::read(loader, &item.path, data, *chunks, *convert)
                         })
                     })
-                });
+                })?;
                 Some(BatchItem {
                     result,
                     path: item.path,
@@ -322,14 +322,13 @@ pub(super) fn open(
     let options = options(workers, max_batch_bytes);
     options.validate().map_err(exception)?;
     let paths = if let Ok(path) = source.extract::<PathBuf>(py) {
-        py.detach(|| Inputs::open(loader, path))
-            .map_err(exception)?
+        crate::stream::detach(py, || Inputs::open(loader, path))?.map_err(exception)?
     } else if let Ok((name, data)) = source.extract::<(String, PyBackedBytes)>(py) {
         let limit = loader.options.limits.max_input_bytes;
         let data = if data.len() > limit {
             Err(Error::Limit("max_input_bytes", limit))
         } else {
-            Ok(py.detach(move || data.to_vec()))
+            Ok(crate::stream::detach(py, move || data.to_vec())?)
         };
         Inputs::Single(doctwill::InputFile { path: name, data })
     } else {
@@ -337,12 +336,12 @@ pub(super) fn open(
     };
     if let Inputs::Single(file) = paths {
         let started = std::time::Instant::now();
-        let result = py.detach(|| {
+        let result = crate::stream::detach(py, || {
             reading("input file", || {
                 file.data
                     .and_then(|data| Parsed::read(loader, &file.path, data, chunks, convert))
             })
-        });
+        })?;
         let item = BatchItem {
             path: file.path,
             result,

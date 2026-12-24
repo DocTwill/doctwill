@@ -352,7 +352,8 @@ impl Hosted {
             chat: chat.map(|ask| Arc::new(self::chat(ask)) as _),
             // Python runs the handlers of signals only when its main thread looks.
             watch: Some(Arc::new(|| {
-                Python::attach(|py| py.check_signals().map_err(stop))
+                Python::try_attach(|py| py.check_signals().map_err(stop))
+                    .unwrap_or_else(|| Err(Error::Io(std::io::ErrorKind::Interrupted.into())))
             })),
             before_send: before_send.map(|tell| Arc::new(before(tell)) as _),
             proxy,
@@ -413,7 +414,7 @@ impl Hosted {
             picture: &picture,
             neighbors: &beside,
         };
-        let answer = py.detach(|| match self.chat {
+        let answer = crate::stream::detach(py, || match self.chat {
             true => Ok(self.agent.read_here(&shown)),
             false => {
                 let mut answers = self.agent.read(&[shown])?;
@@ -422,7 +423,7 @@ impl Hosted {
                     .flatten()
                     .expect("an answer for the only picture"))
             }
-        });
+        })?;
         match answer.map_err(exception)? {
             Ok(answer) => told(py, answer),
             Err(failure) => Err(raised(py, failure)),
@@ -445,7 +446,7 @@ impl Hosted {
                 neighbors: beside.get(n).map_or(&[], Vec::as_slice),
             })
             .collect();
-        let answers = py.detach(|| self.agent.read(&shown)).map_err(exception)?;
+        let answers = crate::stream::detach(py, || self.agent.read(&shown))?.map_err(exception)?;
         let entry = |answer: Option<Result<Answer, Failure>>| match answer {
             None => Ok(py.None()),
             Some(Ok(answer)) => Ok(told(py, answer)?.into_any().unbind()),

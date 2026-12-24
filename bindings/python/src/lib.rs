@@ -241,7 +241,8 @@ impl doctwill::VideoReader for Agent {
         self.client_video
     }
     fn check(&self) -> doctwill::Result<()> {
-        Python::attach(|py| py.check_signals().map_err(interrupt))
+        Python::try_attach(|py| py.check_signals().map_err(interrupt))
+            .unwrap_or_else(|| Err(Error::Io(std::io::ErrorKind::Interrupted.into())))
     }
     fn identity(&self) -> Option<String> {
         self.identity.clone()
@@ -290,7 +291,7 @@ impl doctwill::VideoReader for Agent {
 /// inside one recognize() call. Check again at that boundary.
 #[pyfunction]
 fn _before_ocr(py: Python<'_>) -> PyResult<()> {
-    py.detach(doctwill::before_ocr).map_err(exception)?;
+    crate::stream::detach(py, doctwill::before_ocr)?.map_err(exception)?;
     doctwill::start_ocr().map_err(exception)?;
     py.check_signals()
 }
@@ -559,8 +560,8 @@ impl PyDocument {
             .collect()
     }
     /// The block of each picture on a PDF page that has a title, with the block of the title.
-    fn _picture_titles(&self, py: Python<'_>) -> Vec<(usize, usize)> {
-        py.detach(|| doctwill::picture_titles(&self.0))
+    fn _picture_titles(&self, py: Python<'_>) -> PyResult<Vec<(usize, usize)>> {
+        crate::stream::detach(py, || doctwill::picture_titles(&self.0))
     }
     /// The cells of one table, as `tables` gives them. A packet cites each of them, and there are many: the names
     /// of their fields are made once for all.
@@ -643,8 +644,7 @@ impl PyDocument {
     ) -> PyResult<String> {
         let to: doctwill::Output = to.parse().map_err(exception)?;
         let limit = max_output_bytes.unwrap_or(doctwill::Limits::default().max_output_bytes);
-        py.detach(|| doctwill::render(&self.0, to, limit))
-            .map_err(exception)
+        crate::stream::detach(py, || doctwill::render(&self.0, to, limit))?.map_err(exception)
     }
     /// Return passage dictionaries with source IDs, index text and optional neighboring context.
     /// Budgets count characters and require 0 < max_chars <= context_chars.
@@ -656,9 +656,10 @@ impl PyDocument {
         context_chars: usize,
         window: usize,
     ) -> PyResult<Py<PyAny>> {
-        let parts = py
-            .detach(|| doctwill::passages(&self.0, max_chars, context_chars, window))
-            .map_err(exception)?;
+        let parts = crate::stream::detach(py, || {
+            doctwill::passages(&self.0, max_chars, context_chars, window)
+        })?
+        .map_err(exception)?;
         view(py, &parts)
     }
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
@@ -696,7 +697,7 @@ impl PyDocument {
         let sheet = (doc.tables.get(table))
             .is_some_and(|table| matches!(table.source, doctwill::Source::Sheet { .. }));
         let sheet = (sheet).then(|| self.titles().sheet(table));
-        let pieces = py.detach(|| {
+        let pieces = crate::stream::detach(py, || {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);
             let count = |text: &str| match &measure {
@@ -726,7 +727,7 @@ impl PyDocument {
             };
             let pieces = doctwill::titled_pieces(doc, table, &room, style);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)
-        })?;
+        })??;
         let grid = &doc.tables[table];
         let (start, own) = (grid.start_block, grid.start_block..grid.end_block);
         // The names from the page before stand in a block of their own, which is no row.
@@ -754,8 +755,7 @@ impl PyDocument {
     /// Return per-block text spans up to max_chars characters, with UTF-8 byte offsets.
     #[pyo3(signature=(max_chars=1200))]
     fn chunks(&self, py: Python<'_>, max_chars: usize) -> PyResult<Py<PyAny>> {
-        let chunks = py
-            .detach(|| doctwill::chunks(&self.0, max_chars))
+        let chunks = crate::stream::detach(py, || doctwill::chunks(&self.0, max_chars))?
             .map_err(exception)?;
         view(py, &chunks)
     }
@@ -918,7 +918,7 @@ impl PyLoader {
     }
     /// Read one local file. Inspect Document.warnings for omissions.
     fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
-        py.detach(move || self.0.begin(path))
+        crate::stream::detach(py, move || self.0.begin(path))?
             .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
     }
@@ -944,7 +944,7 @@ impl PyLoader {
     /// Read bytes with a name hint. A recognized signature takes precedence over the extension.
     fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
         self._admit(data.len())?;
-        py.detach(move || self.0.begin_bytes(name, data.to_vec()))
+        crate::stream::detach(py, move || self.0.begin_bytes(name, data.to_vec()))?
             .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
     }
@@ -962,11 +962,11 @@ impl PyLoader {
         notes: bool,
     ) -> PyResult<(PyDocument, Vec<(parsed::Place, String)>)> {
         self._admit(data.len())?;
-        py.detach(move || {
+        crate::stream::detach(py, move || {
             self.0
                 .services
                 .noted(&name, data.to_vec().into(), self.0.options, notes)
-        })
+        })?
         .map(|(doc, _, notes)| (PyDocument::new(doc), parsed::places(notes)))
         .map_err(exception)
     }
@@ -980,7 +980,7 @@ impl PyLoader {
         data: &[u8],
         size: usize,
     ) -> PyResult<(PyDocument, Bound<'py, PyList>, Vec<String>)> {
-        let mut book = workbook::read(py, &self.0, &name, data, size).map_err(exception)?;
+        let mut book = workbook::read(py, &self.0, &name, data, size)?;
         let packets = read_part("workbook passages", || workbook::packets(py, &mut book))??;
         let lost = std::mem::take(&mut book.lost);
         Ok((PyDocument::new(book.document), packets, lost))
@@ -1006,15 +1006,14 @@ impl PyLoader {
         )
     }
     fn _inputs(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyInputs> {
-        let files = py
-            .detach(|| doctwill::InputFiles::open(self.0.clone(), path))
+        let files = crate::stream::detach(py, || doctwill::InputFiles::open(self.0.clone(), path))?
             .map_err(exception)?;
         Ok(PyInputs(Mutex::new(Some(files))))
     }
     /// Stream UTF-8 CSV/TSV rows or a visible Power BI table by name.
     #[pyo3(signature=(path, *, table=None))]
     fn rows(&self, py: Python<'_>, path: PathBuf, table: Option<String>) -> PyResult<PyRows> {
-        let reader = py.detach(move || {
+        let reader = crate::stream::detach(py, move || {
             if table.is_some()
                 || matches!(doctwill::Format::detect(&path), Ok(doctwill::Format::Pbix))
             {
@@ -1027,7 +1026,7 @@ impl PyLoader {
             } else {
                 self.0.rows(path).map(RowSource::Text).map_err(exception)
             }
-        })?;
+        })??;
         let warnings = match &reader {
             RowSource::Model(model) => model.warnings.clone(),
             RowSource::Text(_) => Vec::new(),
@@ -1036,7 +1035,7 @@ impl PyLoader {
     }
     /// Stream UTF-8 JSON Lines. A malformed line raises an error. Iteration can continue.
     fn records(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyRecords> {
-        let reader = py.detach(move || self.0.records(path)).map_err(exception)?;
+        let reader = crate::stream::detach(py, move || self.0.records(path))?.map_err(exception)?;
         Ok(PyRecords(Some(reader)))
     }
     /// Read a list of paths in order. Use 1 to 64 workers and a positive read-ahead budget
@@ -1093,12 +1092,12 @@ impl PyRows {
         self.1.clone()
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Vec<Option<String>>>> {
-        let next = py.detach(|| match self.0.as_mut()? {
+        let next = crate::stream::detach(py, || match self.0.as_mut()? {
             RowSource::Text(r) => r
                 .next()
                 .map(|v| v.map(|fields| fields.into_iter().map(Some).collect())),
             RowSource::Model(r) => r.next(),
-        });
+        })?;
         if !matches!(next, Some(Ok(_))) {
             self.close();
         }
@@ -1119,7 +1118,8 @@ impl PyRecords {
         slf
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<(usize, Py<PyAny>)>> {
-        let Some(next) = py.detach(|| self.0.as_mut().and_then(Iterator::next)) else {
+        let Some(next) = crate::stream::detach(py, || self.0.as_mut().and_then(Iterator::next))?
+        else {
             self.close();
             return Ok(None);
         };
@@ -1185,10 +1185,10 @@ impl PyBatch {
                     return Ok(None);
                 };
                 let now = std::time::Instant::now();
-                let result = py.detach(|| {
+                let result = crate::stream::detach(py, || {
                     item.result
                         .and_then(|bytes| loader.load_bytes(&item.path, bytes))
-                });
+                })?;
                 if matches!(&result,Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::Interrupted)
                 {
                     reader.close(py);
@@ -1238,7 +1238,8 @@ impl PyInputs {
             .0
             .get_mut()
             .map_err(|_| PyOSError::new_err("closed inputs"))?;
-        let Some(item) = py.detach(|| stream.as_mut().and_then(Iterator::next)) else {
+        let Some(item) = crate::stream::detach(py, || stream.as_mut().and_then(Iterator::next))?
+        else {
             return Ok(None);
         };
         let item = item.map_err(exception)?;
@@ -1256,9 +1257,7 @@ impl PyInputs {
 /// name points elsewhere. Archives and unknown content raise.
 #[pyfunction]
 fn route(py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<(&'static str, Option<String>)> {
-    let routed = py
-        .detach(|| doctwill::route(&name, data))
-        .map_err(exception)?;
+    let routed = crate::stream::detach(py, || doctwill::route(&name, data))?.map_err(exception)?;
     Ok((doctwill::label(routed.format), routed.notice))
 }
 
@@ -1276,15 +1275,15 @@ fn archive(data: &[u8]) -> Option<&'static str> {
 
 /// Ordinary text only. The vocabulary is compiled in, with no tokenizer download.
 #[pyfunction]
-fn count_tokens(py: Python<'_>, text: &str) -> usize {
-    py.detach(|| token_count::ordinary(text))
+fn count_tokens(py: Python<'_>, text: &str) -> PyResult<usize> {
+    crate::stream::text(py, text, || token_count::ordinary(text))
 }
 
 /// Where each token of `count_tokens` ends in the text, counted in characters. A token that ends inside
 /// a character ends after it, so every offset can cut the text.
 #[pyfunction]
-fn token_ends(py: Python<'_>, text: &str) -> Vec<usize> {
-    py.detach(|| {
+fn token_ends(py: Python<'_>, text: &str) -> PyResult<Vec<usize>> {
+    crate::stream::text(py, text, || {
         let mut ends = Vec::new();
         let mut chars = 0;
         let mut starts = text.char_indices().map(|(at, _)| at).peekable();
@@ -1304,7 +1303,7 @@ fn project<'py>(
 ) -> PyResult<Bound<'py, PyString>> {
     let py = text.py();
     let raw = text.to_str()?;
-    Ok(match py.detach(|| read(raw)) {
+    Ok(match crate::stream::text(py, raw, || read(raw))? {
         Cow::Borrowed(_) => text.clone(),
         Cow::Owned(value) => PyString::new(py, &value),
     })
@@ -1400,9 +1399,10 @@ fn _recover_package<'py>(
     let mut limits = doctwill::Limits::default();
     limits.max_archive_bytes = limits.max_archive_bytes.min(limit);
     let format = doctwill::Format::detect(&name).map_err(exception)?;
-    let result = py
-        .detach(|| doctwill::Services::recover_package(data, format, limits))
-        .map_err(exception)?;
+    let result = crate::stream::detach(py, || {
+        doctwill::Services::recover_package(data, format, limits)
+    })?
+    .map_err(exception)?;
     Ok(result.map(|(bytes, message)| (PyBytes::new(py, &bytes), message)))
 }
 
@@ -1415,9 +1415,10 @@ fn _excel_package<'py>(
 ) -> PyResult<Option<(&'static str, Bound<'py, PyBytes>)>> {
     let mut limits = doctwill::Limits::default();
     limits.max_archive_bytes = limits.max_archive_bytes.min(limit);
-    let (route, package) = py
-        .detach(|| doctwill::route_input(std::path::Path::new(""), data, limits))
-        .map_err(exception)?;
+    let (route, package) = crate::stream::detach(py, || {
+        doctwill::route_input(std::path::Path::new(""), data, limits)
+    })?
+    .map_err(exception)?;
     Ok(package.map(|v| (doctwill::label(route.format), PyBytes::new(py, &v))))
 }
 
@@ -1449,13 +1450,17 @@ fn _plain_index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, Py
 /// Column names that take at most `room` tokens as a row of a Markdown table, shortened where they
 /// need more, or None without room for all of them.
 #[pyfunction]
-fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec<String>> {
+fn _shorter_names(
+    py: Python<'_>,
+    names: Vec<String>,
+    room: usize,
+) -> PyResult<Option<Vec<String>>> {
     let names: Vec<_> = names.iter().map(|name| &**name).collect();
     let fits = |names: &[String]| {
         let row = format!("| {} |", names.join(" | "));
         token_count::ordinary(&row) <= room
     };
-    py.detach(|| doctwill::shorter_names(&names, fits))
+    crate::stream::detach(py, || doctwill::shorter_names(&names, fits))
 }
 
 /// A document with nothing but a table that a page shows only in its Markdown, below its caption.
@@ -1498,7 +1503,7 @@ fn cad_lettering(text: &str, entity: &str) -> Vec<(usize, usize)> {
 fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let spec = pythonize::depythonize(query)
         .map_err(|_| PyValueError::new_err("Invalid video request."))?;
-    let result = py.detach(|| doctwill::video_client::sample(data, spec));
+    let result = crate::stream::detach(py, || doctwill::video_client::sample(data, spec))?;
     py.check_signals()?;
     let sample = result.map_err(|reason| {
         if doctwill::video_client::interrupted(&reason) {
