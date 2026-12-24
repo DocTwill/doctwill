@@ -104,6 +104,51 @@ def test_a_title_and_the_first_title_below_it_are_two_headings(tmp_path):
     assert headings(path) == [f"{first} Boats Were Used There", "4.1 Subjects"]
 
 
+@pytest.mark.parametrize("pieces", [["3.1. Samples"], ["3.", "1. ", "Samples"], ["3", ".1. ", "Samples"]])
+def test_a_subsection_number_can_change_font_in_the_middle(tmp_path, pieces):
+    path = tmp_path / "parts.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 15)
+    page.drawString(72, 740, "3. Findings")
+    x = 72
+    for i, piece in enumerate(pieces):
+        font = "Times-Bold" if i == 1 else "Helvetica-Bold"
+        page.setFont(font, 14.5)
+        page.drawString(x, 722, piece)
+        x += page.stringWidth(piece, font, 14.5)
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate(BODY * 3):
+        page.drawString(72, 700 - 14 * i, line)
+    page.save()
+    lines = doctwill.load(path).content.splitlines()
+    assert [line for line in lines if line.startswith("#")] == ["# 3. Findings", "## 3.1. Samples"]
+
+
+@pytest.mark.parametrize(
+    "first, second, size, expected",
+    [
+        ("Findings", "Study area", 14.5, ["Findings", "Study area"]),
+        ("Findings", "Study area", 15, ["Findings Study area"]),
+        ("Overview of", "Study area", 14.5, ["Overview of Study area"]),
+        ("Findings", "from all sites", 14.5, ["Findings from all sites"]),
+    ],
+)
+def test_adjacent_titles_in_slightly_different_sizes(tmp_path, first, second, size, expected):
+    path = tmp_path / "stacked.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 15)
+    page.drawString(72, 740, first)
+    page.setFont("Helvetica-Bold", size)
+    page.drawString(72, 722, second)
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate(BODY * 3):
+        page.drawString(72, 700 - 14 * i, line)
+    page.save()
+    assert headings(path) == expected
+    if len(expected) == 2:
+        assert f"# {first}\n\n## {second}" in doctwill.load(path).content
+
+
 def test_a_count_goes_on_with_the_title_above_it(tmp_path):
     path = tmp_path / "count.pdf"
     page = canvas(path)

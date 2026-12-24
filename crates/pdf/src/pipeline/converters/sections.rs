@@ -290,12 +290,56 @@ pub(super) fn is_number(text: &str) -> bool {
     number(text.trim()).is_some_and(|number| number.title.is_empty())
 }
 
+/// A change of font can cut a number just before or after a stop. The pieces
+/// touch, unlike a list marker and a value or the fields of a table.
+fn split_number(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, String)> {
+    let mut last = &spans[at].span;
+    let prefix = last.text.trim_start();
+    if prefix.len() > 16 || !prefix.starts_with(|c: char| c.is_ascii_digit()) || !is_number(prefix)
+    {
+        return None;
+    }
+    let mut text = Cow::Borrowed(prefix);
+    let em = last.font_size.max(1.);
+    for (i, span) in spans.iter().enumerate().skip(at + 1).take(5) {
+        let next = &span.span;
+        let gap = next.bbox.x - last.bbox.x - last.bbox.width;
+        if next.text.len() > 256
+            || baseline_distance(last, next) >= 0.2 * em
+            || (next.font_size - em).abs() >= 0.1 * em
+        {
+            break;
+        }
+        let joins = text.ends_with('.') && next.text.starts_with(|c: char| c.is_ascii_digit())
+            || next.text.starts_with('.') && text.ends_with(|c: char| c.is_ascii_digit());
+        if joins && gap.abs() < 0.15 * em {
+            text.to_mut().push_str(&next.text);
+        } else if i > at + 1 && gap.abs() < 2. * em {
+            text.to_mut().push(' ');
+            text.to_mut().push_str(&next.text);
+        } else {
+            break;
+        }
+        if depth(&text).is_some_and(|parts| parts > 1) {
+            return Some((i, text.into_owned()));
+        }
+        if !is_number(&text) {
+            break;
+        }
+        last = next;
+    }
+    None
+}
+
 /// Where the title stands beside a run that holds only its number, in type of the same size, and
 /// the words of both.
 pub(super) fn beside(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, String)> {
     let number = &spans[at].span;
     if !is_number(&number.text) {
         return None;
+    }
+    if let Some(title) = split_number(spans, at) {
+        return Some(title);
     }
     let mut after = (at + 1..spans.len()).take(4);
     let next = after.find(|&next| !spans[next].span.text.trim().is_empty())?;
@@ -470,7 +514,9 @@ impl Items {
                     x: span.bbox.x,
                     plain: span.font_size < 1.05 * body,
                 };
-                out.line(at, look, &span.text);
+                let joined = split_number(spans, at);
+                let text = joined.as_ref().map_or(&span.text, |(_, text)| text);
+                out.line(at, look, text);
                 first = at;
             } else if last.is_some_and(|last| {
                 span.bbox.x - last.bbox.x - last.bbox.width < 4. * span.font_size.max(1.)
@@ -733,6 +779,31 @@ pub(super) fn own_lines(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         if title[0].code && text.code || spans[text.from].span.text.trim_start().starts_with(small)
         {
             continue;
+        }
+        if let [chapter, section] = title {
+            // The two short lines have room to continue, but the second starts in
+            // smaller type and each can stand alone as a title.
+            let aligned = (chapter.left - section.left).abs() < 0.5 * section.em;
+            if aligned
+                && chapter.em - section.em >= 0.4
+                && section.em >= 1.1 * text.em
+                && !text.bold
+                && ended(chapter, &lines[at..], spans)
+                && ended(section, &lines[at..], spans)
+            {
+                let first = words_of(chapter, spans);
+                let next = words_of(section, spans);
+                let title = |text: &str| {
+                    let text = text.trim();
+                    text.starts_with(char::is_uppercase)
+                        && !text.ends_with(STOPS)
+                        && !text.ends_with(PAUSES)
+                };
+                let wraps = super::paragraphs::unfinished(first.trim_end(), false);
+                if title(&first) && title(&next) && !wraps {
+                    out.insert(section.from);
+                }
+            }
         }
         if ended(&title[title.len() - 1], &lines[at..], spans)
             && !caption(&words_of(&title[0], spans))
