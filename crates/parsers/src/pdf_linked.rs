@@ -193,7 +193,7 @@ impl Page {
 }
 
 /// The address of a link in a text that begins with the `](` behind its words.
-fn address(text: &str) -> Option<&str> {
+pub(crate) fn address(text: &str) -> Option<&str> {
     let text = text.strip_prefix("](")?;
     let end = text
         .bytes()

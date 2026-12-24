@@ -526,6 +526,18 @@ fn latent(styles: &[u8]) -> Option<Range<usize>> {
 const START: usize = 16;
 const LEFT: usize = START + 4 + 8;
 
+/// Only recognize the short representations written by this pass. An
+/// arbitrary 28-byte file does not identify another member of the package.
+#[derive(Default)]
+pub(crate) struct ShortPictures(HashMap<[u8; LEFT], crate::picture_signs::File>);
+
+impl ShortPictures {
+    pub fn original(&self, data: &[u8]) -> Option<crate::picture_signs::File> {
+        let short: &[u8; LEFT] = data.try_into().ok()?;
+        self.0.get(short).copied()
+    }
+}
+
 fn left(photo: &[u8], crc: u32, size: usize) -> Option<[u8; LEFT]> {
     let mut left = [0; LEFT];
     left[..START].copy_from_slice(photo.get(..START)?);
@@ -915,6 +927,7 @@ impl Drop for Photos {
 
 /// Photos that gave way before anybody had looked at all of their bytes.
 pub(super) struct Guesses {
+    pub short: ShortPictures,
     looked: Photos,
     /// The number of each and what is left of it.
     guessed: Vec<(usize, [u8; LEFT])>,
@@ -960,6 +973,7 @@ pub(super) fn thin(
     let mut to = Growing::new(&file, more.into(), directory, room, 0);
     let (mut inflate, mut room) = (Decompressor::new(), Vec::new());
     let (mut start, mut guessed) = (Decompress::new(false), Vec::new());
+    let mut short = ShortPictures::default();
     for photo in &photos {
         let data = photo.data(View::new(to.file, &to.more));
         let place = looked.find(photo);
@@ -979,6 +993,7 @@ pub(super) fn thin(
             },
         };
         if let Some(left) = left {
+            short.0.insert(left, (photo.crc, photo.size as u64));
             let at = to.header(&photo.header);
             to.more.extend_from_slice(&left);
             to.stored(photo.record, at, crc32fast::hash(&left), LEFT);
@@ -986,7 +1001,14 @@ pub(super) fn thin(
     }
     let more = to.finish();
     let package = Joined::new(file, more.into());
-    (package, Some(Guesses { looked, guessed }))
+    (
+        package,
+        Some(Guesses {
+            looked,
+            guessed,
+            short,
+        }),
+    )
 }
 
 /// The size of all pictures that the tree of a document holds, each as often as it is drawn.

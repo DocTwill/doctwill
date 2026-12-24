@@ -175,6 +175,7 @@ def test_the_reading_that_a_passage_names_is_in_the_document(tmp_path):
     assert document.readings == loaded.readings
     assert document.metadata == {
         "ocr": loaded.metadata["ocr"],
+        "pictures": [{"name": f"{n}.png", "element": 3 * (n + 1)} for n in range(3)],
         "token_usage": {"input_tokens": 3 * 824, "output_tokens": 3 * 91, "total_tokens": 3 * 915},
     }
     assert json.loads(json.dumps(document.readings)) == document.readings
@@ -193,10 +194,14 @@ def test_a_workbook_and_a_picture_file_hold_their_readings_too(tmp_path):
     assert [r["status"] for r in refused.readings] == ["refused"] and refused.metadata["ocr"]["refused"] == 1
 
 
-def test_without_ocr_there_is_nothing_to_say(tmp_path):
-    for name, data in (("letter.docx", letter(scan("BOATS"))), ("costs.xlsx", workbook(scan("BOATS")))):
+def test_without_ocr_the_picture_has_a_name_but_no_reading(tmp_path):
+    for name, data, place in (
+        ("letter.docx", letter(scan("BOATS")), {"element": 3}),
+        ("costs.xlsx", workbook(scan("BOATS")), {"sheet": "Costs", "cell": "B3"}),
+    ):
         document = ingested(tmp_path, name, data)
-        assert document.chunks and document.readings == [] and document.metadata == {}
+        assert document.chunks and document.readings == []
+        assert document.metadata == {"pictures": [{"name": "0.png", **place}]}
 
 
 def metafile(text):
@@ -223,5 +228,6 @@ def test_text_that_a_drawing_gives_itself_names_its_reading_without_ocr(tmp_path
     data = letter(metafile("Boats in the harbour"))
     loaded = doctwill.load_bytes("letter.docx", data)
     document = ingested(tmp_path, "letter.docx", data)
-    assert document.readings == loaded.readings and document.metadata == {}
+    assert document.readings == loaded.readings
+    assert document.metadata == {"pictures": [{"name": "0.png", "element": 3}]}
     assert named(document) == {0} and document.readings[0]["model"] == "WMF text records"

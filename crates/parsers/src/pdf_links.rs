@@ -41,10 +41,14 @@ impl Annotations {
         Self(pages)
     }
 
+    pub fn page(&self, page: usize) -> Option<&Object> {
+        self.0.get(page).and_then(Option::as_ref)
+    }
+
     /// Web addresses of the link annotations, with the area they cover.
     pub fn links(&self, pdf: &PdfDocument, page: usize) -> Links {
         let mut links = Links::default();
-        let list = self.0.get(page).and_then(Option::as_ref);
+        let list = self.page(page);
         for (area, address) in list.map_or_else(Vec::new, |list| pdf.web_links(list)) {
             links.add(area, marks::address(&address).into_owned());
         }

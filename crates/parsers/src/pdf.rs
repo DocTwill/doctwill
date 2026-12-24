@@ -42,6 +42,8 @@ mod row_order;
 mod apart;
 #[path = "pdf_arrange.rs"]
 mod arrange;
+#[path = "pdf_catalog.rs"]
+mod catalog;
 #[path = "pdf_columns.rs"]
 pub(super) mod columns;
 #[path = "pdf_compose.rs"]
@@ -1981,7 +1983,9 @@ fn write<'p>(
     let mut signs = super::pdf_marks::Signs::default();
     let mut formulas = super::pdf_formulas::Formulas::default();
     let mut titles = super::pdf_titles::Titles::default();
-    titles.look_for(&pdf.bookmarks(super::pdf_titles::MAX_TITLES));
+    let bookmarks = pdf.bookmarks(super::pdf_titles::MAX_TITLES);
+    titles.look_for(&bookmarks);
+    let mut catalog = catalog::Catalog::new(&out.limits, bookmarks, pages);
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
@@ -2072,6 +2076,7 @@ fn write<'p>(
         let drawn = spans.iter().chain(drawings.iter().flatten());
         let runs = drawn.map(|span| span.text.as_str());
         signs.read(page, runs.chain(slanting).chain(turned));
+        catalog.fields(pdf, i, notes);
         let hidden = pdf.hidden_fields(i) + pdf.declined_texts(i);
         super::visibility::left_out(out, "text", hidden);
         let omitted = super::pdf_budget::OMITTED;
@@ -2671,14 +2676,23 @@ fn write<'p>(
                 out.block(&side.text, Kind::Text, Source::Page { page }, None)?;
             }
         }
+        // A button over a picture can lead somewhere even when there is
+        // no text block. Its address must not depend on image_references.
         // On a page that was turned the areas of the links are not.
-        let first = out.doc.blocks.get(first_block).map(|block| block.start);
-        if let Some(first) = first.filter(|_| !read && !upright.contains_key(&i)) {
+        if notes.page(i).is_some() && !upright.contains_key(&i) {
             let links = notes.links(pdf, i);
-            let text = &out.doc.content[first..];
-            linked.read(page, links.addresses(), text, &spans, |runs| {
-                pdf.linked_spans(i, runs)
-            });
+            let first = out.doc.blocks.get(first_block).filter(|_| !read);
+            let text = first.map_or("", |block| &out.doc.content[block.start..]);
+            if !links.addresses().is_empty()
+                && let Ok(bounds) = pdf.get_page_visible_box(i)
+            {
+                catalog.links(page, &links, text, bounds);
+            }
+            if first.is_some() {
+                linked.read(page, links.addresses(), text, &spans, |runs| {
+                    pdf.linked_spans(i, runs)
+                });
+            }
         }
         let at = match upright.get(&i) {
             Some(turn) if !turn.shown => corners.get(i).copied().unwrap_or_default(),
@@ -2763,6 +2777,7 @@ fn write<'p>(
     }
     silent.report(out, "layer on", "page", true);
     out.field("page_routes", routes);
+    catalog.finish(out);
     let furniture = desk.into_values();
     if !furniture.is_empty() {
         out.field("page_furniture", furniture);

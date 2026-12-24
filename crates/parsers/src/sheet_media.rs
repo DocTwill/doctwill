@@ -101,7 +101,7 @@ fn index(node: Node<'_, '_>, key: &str) -> Option<usize> {
     node.attribute(key)?.parse().ok()
 }
 
-fn in_cell<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<HashMap<usize, String>> {
+pub(super) fn in_cell<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<HashMap<usize, String>> {
     let parts: HashMap<_, _> = zip
         .file_names()
         .filter_map(|n| {

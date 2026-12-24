@@ -30,6 +30,8 @@ pub(crate) use grid::drop_frames;
 pub(crate) use paint::Space;
 
 type Dict = HashMap<String, Object>;
+pub(crate) type NamedFields = Vec<(String, Option<String>)>;
+type Observe<'a> = &'a mut dyn FnMut(String, Option<&str>) -> bool;
 
 /// Field flag constants from PDF Table 221.
 pub mod field_flags {
@@ -380,7 +382,7 @@ impl PdfDocument {
         side: &mut Vec<TextSpan>,
     ) -> Vec<usize> {
         self.tell_free_boxes(page, spans);
-        let mut fields = self.fields_at(page, |_| true);
+        let mut fields = self.page_fields(page);
         let typed = fields.iter().filter_map(|field| field.note).collect();
         self.add_drawn_boxes(page, spans, &mut fields);
         if fields.is_empty() {
@@ -724,12 +726,117 @@ impl PdfDocument {
                 ..TextSpan::default()
             })
         };
-        let fields = self.fields_at(page, in_margin);
+        let fields = self.fields_at(page, in_margin, None);
         fields.into_iter().filter_map(run).collect()
     }
 
+    fn widget_place(&self, widget: &Dict) -> Option<Rect> {
+        let place = self.numbers(widget.get("Rect")?)?;
+        let &[x0, y0, x1, y1] = &place[..] else {
+            return None;
+        };
+        let area = Rect::from_points(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        let seen = area.width >= 0.1 && area.height >= 0.1;
+        (seen && place.iter().all(|v| v.is_finite())).then_some(area)
+    }
+
+    /// Modified by DocTwill: ancestors contribute partial names in outermost-first order.
+    /// A broken or cyclic ancestry cannot provide a reliable qualified name.
+    fn field_name(&self, widget: &Dict) -> Option<String> {
+        let mut parent = None;
+        let mut parts = Vec::new();
+        let mut bytes = 1024usize;
+        for _ in 0..=10 {
+            let field = match parent.as_deref() {
+                Some(object) => Object::as_dict(object)?,
+                None => widget,
+            };
+            if let Some(name) = field.get("T") {
+                let name = self.held(name).ok()?;
+                bytes = bytes.checked_sub(name.as_string()?.len())?;
+                let text = Self::name_or_text(&name)?;
+                if !text.trim().is_empty() {
+                    parts.push(text);
+                }
+            }
+            let Some(next) = field.get("Parent") else {
+                parts.reverse();
+                return (!parts.is_empty()).then(|| parts.join("."));
+            };
+            parent = Some(self.shared_object(next.as_reference()?).ok()?);
+        }
+        None
+    }
+
+    /// Keep the answers while reading their appearances. Drawing them a
+    /// second time is expensive, especially for forms with many text boxes.
+    fn page_fields(&self, page: usize) -> Vec<Field> {
+        let mut named = NamedFields::new();
+        let mut room = Some(256_usize << 10);
+        let mut keep = |name: String, value: Option<&str>| {
+            let size =
+                size_of::<(String, Option<String>)>() + name.len() + value.map_or(0, str::len);
+            room = room.and_then(|bytes| bytes.checked_sub(size));
+            if room.is_some() {
+                named.push((name, value.map(str::to_owned)));
+            }
+            room.is_some()
+        };
+        let fields = self.fields_at(page, |_| true, Some(&mut keep));
+        if room.is_some() && !named.is_empty() {
+            self.named_fields
+                .lock_or_recover()
+                .insert(page, std::sync::Arc::new(named));
+        }
+        fields
+    }
+
+    /// Visit the names and displayed answers of visible widgets. A large or
+    /// evicted page goes through the same visibility and appearance checks.
+    pub fn visible_fields(&self, page: usize, mut visit: impl FnMut(&str, Option<&str>) -> bool) {
+        if self.without_fields.lock_or_recover().contains(&page) {
+            return;
+        }
+        let cached = self.named_fields.lock_or_recover().get(&page).cloned();
+        if let Some(named) = cached {
+            for (name, value) in named.iter() {
+                if !visit(name, value.as_deref()) {
+                    break;
+                }
+            }
+        } else {
+            self.fields_at(page, |_| true, Some(&mut |name, value| visit(&name, value)));
+        }
+    }
+
+    /// Publish only the projection that the reader uses for the page, never
+    /// a raw stored answer, a choice's export code or a password.
+    fn visible_answer<'a>(&self, widget: &Dict, shows: Option<&'a Shows>) -> Option<&'a str> {
+        let kind = self.resolve_inherited_field_object(widget, "FT");
+        let kind = kind.as_ref().and_then(Object::as_name);
+        if !matches!(kind, Some("Tx" | "Ch" | "Btn")) {
+            return None;
+        }
+        if kind == Some("Tx") {
+            let flags = self.at_field_entry(widget, "Ff", Object::as_integer);
+            if flags.flatten().unwrap_or(0) as u32 & field_flags::PASSWORD != 0 {
+                return None;
+            }
+        }
+        match shows? {
+            Shows::Button(true) => Some("☒"),
+            Shows::Button(false) => Some("☐"),
+            Shows::Words(words) | Shows::Caption(words) => Some(words.text.as_str()),
+        }
+    }
+
     /// The fields that a viewer shows on a page at the places asked for, with what they show.
-    fn fields_at(&self, page: usize, wanted: impl Fn(&Rect) -> bool) -> Vec<Field> {
+    fn fields_at(
+        &self,
+        page: usize,
+        wanted: impl Fn(&Rect) -> bool,
+        mut record: Option<Observe<'_>>,
+    ) -> Vec<Field> {
         if self.without_fields.lock_or_recover().contains(&page) {
             return Vec::new();
         }
@@ -739,6 +846,7 @@ impl PdfDocument {
             .and_then(|page| self.resolve_object(page.as_dict()?.get("Annots")?).ok());
         let notes = notes.as_ref().and_then(Object::as_array);
         let (mut stale, mut any, mut looks, mut hidden) = (None, false, MAX_LOOKS, 0);
+        let bounds = std::cell::LazyCell::new(|| self.get_page_visible_box(page).ok());
         let read = |(number, note): (usize, &Object)| -> Option<Vec<Field>> {
             let id = note.as_reference();
             let note = self.resolve_object(note).ok()?;
@@ -753,14 +861,8 @@ impl PdfDocument {
                 hidden += usize::from(!typed && hidden < MAX_FIELDS && self.is_filled(widget));
                 return None;
             }
-            let place = self.numbers(widget.get("Rect")?)?;
-            let &[x0, y0, x1, y1] = &place[..] else {
-                return None;
-            };
-            let place = Rect::from_points(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
-            // Nothing can be seen of a field without an area.
-            let area = place.width >= 0.1 && place.height >= 0.1;
-            if !area || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || !wanted(&place) {
+            let place = self.widget_place(widget)?;
+            if !wanted(&place) {
                 return None;
             }
             if typed {
@@ -775,8 +877,24 @@ impl PdfDocument {
                 return Some(words.map(field).collect());
             }
             let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
+            let shows = self.shows(page, widget, &place, stale, &mut looks, &mut hidden);
+            if record.is_some() && number < MAX_FIELDS {
+                let on_page = bounds.is_some_and(|(x0, y0, x1, y1)| {
+                    place.x < x0.max(x1)
+                        && place.right() > x0.min(x1)
+                        && place.y < y0.max(y1)
+                        && place.y + place.height > y0.min(y1)
+                });
+                if on_page {
+                    if let (Some(visit), Some(name)) = (record.as_mut(), self.field_name(widget)) {
+                        if !visit(name, self.visible_answer(widget, shows.as_ref())) {
+                            record = None;
+                        }
+                    }
+                }
+            }
             Some(vec![Field {
-                shows: self.shows(page, widget, &place, stale, &mut looks, &mut hidden)?,
+                shows: shows?,
                 content: id.and_then(field_content),
                 place,
                 note: None,

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from ._contents import listed, stretches
-from ._convert import Source, _least, _limits, _parsed, _workers
+from ._convert import Source, _least, _limits, _parsed, _references, _workers
 from ._index import passage
 from ._native import (
     DocumentError,
@@ -48,6 +48,8 @@ Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "failed",
 class IngestedDocument:
     """One input’s status, packets, warnings and hidden counts.
 
+    PDF navigation and form fields, visible Office picture names and external links are
+    reported in `metadata` where their sources can be identified.
     Workbook links are in `metadata["links"]`, with the visible text, sheet, cell and address.
     A packet carries the matching `links` or, where space is short, zero-based `link_refs` into that list.
 
@@ -93,9 +95,7 @@ def _told(meta):
     if "video" in meta:
         return meta
     result = {key: meta[key] for key in _OCR if key in meta} if "ocr" in meta else {}
-    for key in ("links", "links_truncated"):
-        if key in meta:
-            result[key] = meta[key]
+    result.update(_references(meta))
     if meta.get("embedded_packages_omitted"):
         for key in ("embedded_packages_omitted", "embedded_package_count", "embedded_package_types"):
             if key in meta:

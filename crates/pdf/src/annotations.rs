@@ -242,7 +242,9 @@ impl PdfDocument {
             let value = object.as_dict()?.get(key)?;
             self.resolve_object(value).ok()
         };
-        if of(&note, "Subtype")?.as_name() != Some("Link") {
+        if of(&note, "Subtype")?.as_name() != Some("Link")
+            || self.annotation_is_hidden(note.as_dict()?)
+        {
             return None;
         }
         let action = of(&note, "A")?;
