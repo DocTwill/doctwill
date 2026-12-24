@@ -141,7 +141,7 @@ def _graph(doc, data, name, ocr, notes=(), meta=None):
     graph = DocumentGraph(name.name, meta["sha256"])
     if fmt == "pptx" and ocr is None:
         deck = data if isinstance(data, _DeckArchive) else io.BytesIO(data)
-        _slides(graph, deck, None, True, native=doc, notes=notes)
+        _slides(graph, deck, None, True, native=doc, notes=notes, meta=meta)
     elif fmt in ("docx", "pdf"):
         _pages(graph, name, ocr, doc, meta)
     else:
@@ -346,9 +346,8 @@ def _renamed(value, key=None):
     return value
 
 
-def _linked(doc, name, size, count):
+def _linked(doc, name, size, count, meta):
     """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
-    meta = doc.metadata
     flows = meta.get("workflows")
     if not flows or not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
         return []
@@ -395,7 +394,10 @@ def _linked(doc, name, size, count):
         linked = packet.get("context_nodes", [])
         if not linked:
             continue
-        # A text has at most as many tokens as bytes. Only a large packet needs the exact count.
+        # Each comma or colon in compact JSON adds at most one space in the
+        # standard form. If even twice the compact bytes fit, skip encoding.
+        if _json_left(packet, budget // 2) is not None:
+            continue
         text = json.dumps(packet, ensure_ascii=False)
         fits = len(text.encode()) <= budget
         if not fits:
@@ -420,7 +422,7 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
     meta = doc.metadata
     chunks = [ChunkPacket(packet, size, units) for packet, units in packets]
     try:
-        chunks += _linked(doc, reader_name, size, len(chunks))
+        chunks += _linked(doc, reader_name, size, len(chunks), meta)
     except Exception as exc:  # noqa: BLE001 - a damaged part costs its own passages, not the file
         lost.append("Macros are missing from the passages: " + _named(exc))
     title = _Name(name).name
@@ -526,7 +528,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size, meta=meta)
         if meta.get("format") == "xls" and "workflows" in meta:
-            linked = _linked(doc, reader_name, size, len(result.chunks))
+            linked = _linked(doc, reader_name, size, len(result.chunks), meta)
             for chunk in linked:
                 chunk["document"]["name"] = path.name
         result.warnings.extend(graph.warnings)

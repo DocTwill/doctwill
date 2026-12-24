@@ -987,3 +987,11 @@ End Sub"""
     assert len(filters) == 2 and filters[1].endswith(" by field 3 for chosen")
     # A person asks how to see all rows again, not for the number of the column.
     assert filters[0].endswith(" for all values") and " by " not in filters[0]
+
+
+def test_search_names_keep_first_mentions_outside_quotes():
+    from doctwill._workflows import _told_names
+
+    step = "Copy orderTotal to tax_due, then orderTotal again"
+    lines = [step, "Read “outerLimit” from itemCode", step, "Copy tax_due to OrderTotal"]
+    assert _told_names(lines) == "order total, tax due, item code"
