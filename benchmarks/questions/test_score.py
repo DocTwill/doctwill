@@ -1,16 +1,21 @@
 """score.py on a made-up panel of three questions; no model and no real reply."""
 
 import csv
+import importlib.util
 import json
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "answers"))
-import score
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "answers"))
 import three_graders
+
+# By its path: another benchmark has a score.py, too, and its tests can run in the same process.
+spec = importlib.util.spec_from_file_location("questions_score", HERE / "score.py")
+score = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(score)
 
 QUESTIONS = [
     {"id": "q1", "question": "Which town?", "answer": "Oslo", "accept": ["the town of Oslo"]},
