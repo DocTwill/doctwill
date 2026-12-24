@@ -43,6 +43,8 @@ pub(super) struct Unseen {
     pub pages: Vec<usize>,
     /// Pages too large to tell which of their text shows.
     unclear: Vec<usize>,
+    /// Pages whose font outlines could only be checked in part.
+    unchecked_glyphs: Vec<usize>,
     /// Pages that still hold their hidden text, because the file does not let
     /// them be written again.
     closed: Vec<usize>,
@@ -60,6 +62,13 @@ impl Unseen {
         skipped: &mut Vec<(usize, &'static str)>,
     ) {
         super::visibility::left_out(out, "text", self.withheld);
+        for index in self.unchecked_glyphs {
+            session.incomplete = true;
+            out.warn(format!(
+                "Page {}: too many distinct glyphs. Some text was read without checking its glyph outlines for hidden text.",
+                index + 1
+            ));
+        }
         for index in self.unclear {
             session.incomplete = true;
             out.warn(format!(
@@ -112,6 +121,9 @@ pub(super) fn shown(
             let Some(shown) = shown else {
                 continue;
             };
+            if shown.unchecked_glyphs {
+                unseen.unchecked_glyphs.push(page);
+            }
             if !shown.is_new() {
                 unseen.untold.extend(shown.untold.then_some(page));
                 continue;
