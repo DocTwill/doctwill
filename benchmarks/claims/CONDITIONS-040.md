@@ -561,3 +561,30 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       text says that Tika keeps no merged cells in PDF.
     - **The rows of 3.3.1** stay in the repository under their old names. No table names 3.3.1 any more, but the one that
       sets the first and the second search side by side.
+25. **The marks of tables stay in the text that is searched.** *Written on 24 December 2026, 13:38, after every result
+    of rule 24 was known, and before a request of this rule was built.* The question test took all marks of HTML off a
+    reader's Markdown before it cut the passages, in both searches. `load()` writes a table with merged cells as HTML,
+    with `rowspan` and `colspan`, because Markdown has no merged cells. So the search and the answering model got the
+    words of such a table without a mark between the cells, and nothing said which cells were merged. None of the 11,986
+    requests of `load()` in the second search held a mark of a table. A user who hands the text of `load()` to a model
+    does not take them off. So the questions are asked again wherever a request changes.
+    - **What changes:** `table`, `thead`, `tbody`, `tr`, `th` and `td`, opening and closing, with all that stands in them,
+      stay in every reader's text as the reader wrote them, in what is searched and in what the model gets. Every other
+      mark of HTML leaves as before, and so do the addresses of links.
+    - **What stays:** the texts, the questions, the cutter, the search, the 8,000 characters, the models, the graders, and
+      the conditions for a lead (rules 22 to 24). The cutter and BM25 take the letters and digits in a mark for words, as
+      in any text. So a table in HTML fills more passages and more of the room than before, and nothing makes up for it.
+    - **Who gains, and what we knew.** We found this when we looked for the reason why `load()` fell behind Tika's Markdown
+      on merged cells. So the makers of DocTwill wrote this rule with all results known, because the old one hurt
+      DocTwill. It can help `load()`, which writes such tables in 3,653 of its 8,950 texts of the index, and Tika 4.3.0's
+      Markdown, which does so in 245 of 8,712, nearly all of them PDF. It can also hurt them: for the median table of set
+      F's questions on merged cells `load()` needs 4,000 characters with the marks and 1,800 without; Tika's Markdown
+      needs 2,900. We do not know which way it goes. No set is blind for this rule, not even set F.
+    - **Who is asked again:** every reader whose text holds such marks, on all six sets and in both ways: `load()`, Tika's
+      Markdown, also with macros on, and for ten texts Xberg, Docling and MarkItDown (one, one and eight; those of
+      MarkItDown are XML files that it hands out as they are). A request that stays the same letter for letter keeps its
+      reply and its verdicts. `ingest()` was never cleaned and shows its tables with bars, so nothing changes for it, nor
+      for PyMuPDF4LLM and Tika's plain text, which have no such marks.
+    - **The new numbers take the place of the old ones, whatever they say.** The results page gives both and says that
+      this rule came after the results. No second form is tried beside it.
+    - **For the questions alone.** The words found and really there and the merged cells are counted as before.
