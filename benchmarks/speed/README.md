@@ -207,8 +207,9 @@ Seconds of 0.5.0 over those of 0.4.0, on the files from which both got text. Ove
 
 - **`ingest()` on XLS** is slower through the formulas that it now reads and explains: the 1,849 files whose text got
   longer bring 99 % of the difference, the other 3,144 take 1.004 times as long.
-- **`load()` on XLSM** is slower on nearly every file, 6.7 milliseconds where it was 5.7 for the middle one. We have
-  not found out which change it is.
+- **`load()` on XLSM** is slower because 0.5.0 counts the macros that its text leaves out, on every read, to say so in
+  a note. The middle file takes 6.7 milliseconds where it was 5.7. The 827 files without a macro project take as long
+  as before; on the others the difference grows by 3 milliseconds for each MB of the project.
 - **Memory** is about the same. For the middle XLSX file `ingest()` needs 398 MiB, where it was 447.
 
 **Rows.** [results/0.5.0-beside-0.4.0](results/0.5.0-beside-0.4.0) (7 MB) has the form of the other folders, and a

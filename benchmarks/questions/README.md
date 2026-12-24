@@ -1,7 +1,7 @@
 # The questions of the benchmark
 
 DocTwill and five other readers were asked these questions about real files ([results](../../docs/results.md);
-[right or wrong, question by question](graded-0.4.0-tika430/README.md)). Here are the questions, their answers and the
+[right or wrong, question by question](graded-0.5.0/README.md)). Here are the questions, their answers and the
 list of the files, so that anybody can repeat the test or take it with another reader.
 
 | Set | Its files | Questions | The file answers | On files | Asked | Files searched | While 0.4.0 was made |

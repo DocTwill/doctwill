@@ -4,7 +4,7 @@
 
 [questions/](questions/README.md) holds the questions, answers and file lists of the six question sets, with scripts to fetch the files, ask and score. The search behind it is in [hybrid/](hybrid/README.md), the graders are in [answers/](answers/README.md).
 
-The numbers of the [results page](../docs/results.md) can be counted again from public rows: recall, precision and F1 of the text in [words/](words/README.md), accuracy in [questions/graded-0.4.0-tika430/](questions/graded-0.4.0-tika430/README.md), what stands in a file beside its pages in [metadata/](metadata/README.md), time and memory in [speed/](speed/README.md). The rules are in [claims/CONDITIONS-040.md](claims/CONDITIONS-040.md).
+The numbers of the [results page](../docs/results.md) can be counted again from public rows: recall, precision and F1 of the text in [words/](words/README.md), accuracy in [questions/graded-0.5.0/](questions/graded-0.5.0/README.md), what stands in a file beside its pages in [metadata/](metadata/README.md), time and memory in [speed/](speed/README.md). The rules are in [claims/CONDITIONS-040.md](claims/CONDITIONS-040.md), and for DocTwill 0.5.0 in [claims/CONDITIONS-050.md](claims/CONDITIONS-050.md).
 
 Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
 
