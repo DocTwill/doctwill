@@ -222,6 +222,19 @@ Where a call of DocTwill stood beyond the measuring error, before and after, whe
 Counted since the first version: set A 11 times, set B 11 times, set C 9 times, set D 7 times, set E 4 times and set F 3
 times.
 
+### Tika with macros on
+
+[Rule 28](CONDITIONS-040.md): before it, Tika with macros on was asked 323 of the 454 questions on formulas and macros
+given the right file, and all files were searched only for sets F, E and D, in a smaller index without their other new
+files. Now it is asked every question both ways, and the search looks in every file as Tika reads it with macros on.
+Before and now, with the difference to each call of DocTwill in points and its 95 % interval; above 0 is better for
+DocTwill:
+
+| Reader | Questions | Right file | All files | All files, set F | All files, set E | All files, set D | `ingest()` minus it, right file | `load()` minus it, right file |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tika, macros on | 323 → 454 | 63.6 → 61.9 | none → 53.3 | 45.7 → 43.6 | 56.6 → 54.4 | 59.9 → 61.0 | −1.8 (−8.5 to +4.8) → +0.1 (−5.4 to +5.6) | −53.5 (−59.9 to −47.0) → −43.9 (−49.9 to −38.1) |
+| Tika, plain text, macros on | 323 → 454 | 63.7 → 60.6 | none → 50.6 | 41.1 → 40.5 | 56.6 → 57.0 | 55.9 → 58.0 | −1.9 (−8.5 to +4.6) → +1.5 (−4.0 to +6.8) | −53.6 (−60.4 to −46.1) → −42.6 (−48.7 to −36.4) |
+
 ### The first search
 
 Until the evening of 23 December the questions were asked with another search, which gave the model three short passages
@@ -262,4 +275,4 @@ there are any, how many answers came into the first three hits and how many fell
 
 The files of the numbers, by their SHA-256: before `bfb20e5959fccff26fe7042919e0337459d0ec52c27cb4c159041205be1bbf75`;
 rule 24 `4fc735500c1d727e1ce2e7c9f8f6cf942ded215f222bee9e0b1166b07844209e`; now
-`504ef639b85ba8adf7bd735d8d0d69ec5cc2d0c8fea29b793b4a83f12e571d69`.
+`3a944b90e6a6be934c77b5af9e47442ccfe288c1d0088b4872f8470daa61fa61`.
