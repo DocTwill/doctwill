@@ -153,21 +153,50 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 
 ## How does it compare?
 
-- Six readers, the same files. `load()` gives a file's text, `ingest()` passages for search. PyMuPDF4LLM is made for PDF.
+Six readers, the same files. `load()` gives a file's text, `ingest()` passages for search. PyMuPDF4LLM is made for PDF. † reads the layout
+of PDF pages with a trained model.
+
+### Application benchmark
+
+File → reader → its text as it comes, in chunks → [search](docs/results.md#answers-to-questions) → the first chunks, up to 8,000 characters
+→ Qwen3.8 Flash Next answers → three models grade, two of three decide. [A program](benchmarks/questions/untouched.py) proves that every
+chunk is the reader's own text, letter for letter.
+
+**Accuracy:** the share of the questions that the model answers right, with its 95 % interval. 3,625 questions, 627 to 824 for each format,
+and the mean of the five formats. The search runs in *all files*, or only in the *right file*. *Clear* is a lead beyond the measuring error
+with [each of the three graders](docs/results.md#each-grader-on-its-own); a lead of ours must show on the one set that was not known, too,
+and one over Tika against its plain text as well.
+
+| Reader | Accuracy, all files | Accuracy, right file |
+| --- | ---: | ---: |
+| DocTwill `load()` | 84.2 % (82.7 % to 85.6 %) | 86.3 % (85.0 % to 87.6 %) |
+| DocTwill `ingest()` | 87.2 % (85.8 % to 88.5 %) | 88.4 % (87.2 % to 89.6 %) |
+| Tika | 85.7 % (84.3 % to 87.0 %) | 87.5 % (86.2 % to 88.7 %) |
+| Tika, plain text | 85.9 % (84.6 % to 87.3 %) | 86.7 % (85.5 % to 88.0 %) |
+| Xberg | 81.9 % (80.4 % to 83.4 %) | 83.5 % (82.0 % to 84.9 %) |
+| MarkItDown | 80.7 % (79.2 % to 82.3 %) | 82.9 % (81.3 % to 84.4 %) |
+| Docling † | 76.0 % (74.2 % to 77.5 %) | 77.3 % (75.7 % to 78.8 %) |
+
+On accuracy `load()` is clearly behind Tika, 84.2 % against 85.7 % over all files. The accuracy of `ingest()` is the highest over all
+files: 1.5 points above Tika's Markdown, which is clear, and 1.3 above its plain text, which is not clear by our rule; so we claim no lead
+over Tika. In the right file it is the highest as well: 0.9 points above the Markdown, which may be chance, and 1.7 above the plain text,
+which is clear; no lead there either. The model gets 8,000 characters as the reader wrote them: of `load()`'s 12.9 % are marks of HTML,
+nearly all of tables, of Docling's 40.7 % are blanks and dashes that draw its tables. So their numbers may say less about how well they
+read than about the room that their tables take. That is likely, and not proved.
+
+### Component metrics
+
 - **Recall:** the share of the words on the page that the reader gives. **Precision:** the share of its words that stand on the page.
   **F1:** one number for both; it is low when either is low. **[Merged cells](docs/results.md#merged-cells):** whether the output still
   ties a value to the heading merged across columns above it, or to the label merged down rows beside it, as F1. A heading followed by
   empty cells does not count; an arrow (← ↑) that `ingest()` writes in such a cell counts as the text it points to. This test is not blind.
   All are averages over files; OCR was off. What counts as a word follows our own rules, which are the same for every reader; three of the
   five help DocTwill most, and the [results page](docs/results.md) gives the numbers without these three.
-- **Accuracy:** the share of the questions that a language model answers right from the reader's text. 3,625 questions, 627 to 824 for each
-  format; a [search](docs/results.md#answers-to-questions) finds the passages in *all files*, or only in the *right file*. *Recall of the
-  right file* is the share of the questions for which the search over all files hands the model text of the right file. *Clear* is a lead
-  beyond the measuring error with [each of the three graders](docs/results.md#each-grader-on-its-own); a lead of ours must show on the one
-  set that was not known, too, and one over Tika against its plain text as well.
+- **Accuracy** is that of the application benchmark, for the questions on one format; leads there are a first look. *Recall of the right
+  file* is the share of the questions for which the search over all files hands the model text of the right file.
 - **Time:** added up over the 75,336 of 81,655 files that gave every reader text within 300 s, read one after the other, without a GPU;
   `load()` = 1. **Failed:** error, time-out or crash. A file of which a reader gave only a part counts as read, for every reader.
-- Bold is the best value of a column, not a proven lead; accuracy has none. † reads the layout of PDF pages with a trained model.
+- Bold is the best value of a column, not a proven lead; accuracy has none.
 
 ### PDF
 
@@ -259,14 +288,14 @@ in the right file. Neither lead is clear.
 
 ### The five formats together
 
-| Reader | Recall of the right file | Accuracy, all files | Accuracy, right file | Time | [Memory on 75,336 files, MiB: median / highest](docs/results.md#the-five-formats-together) | Failed, per 10,000 files | No visible word, per 10,000 files |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 96.6 % | 84.2 % | 86.3 % | **1.0×** | **148** / **947** | **5** | **11** |
-| DocTwill `ingest()` | 97.2 % | 87.2 % | 88.4 % | 1.9× | 200 / 1,985 | **5** | **11** |
-| Tika | 97.2 % | 85.7 % | 87.5 % | 3.1× | 692 / 8,010 | 7 | **11** |
-| Xberg | 95.9 % | 81.9 % | 83.5 % | 3.2× | 224 / 4,000 | 23 | 25 |
-| MarkItDown | 94.5 % | 80.7 % | 82.9 % | 49× | 263 / 2,665 | 132 | 132 |
-| Docling † | 93.8 % | 76.0 % | 77.3 % | 373× | 1,180 / 5,915 | 88 | 120 |
+| Reader | Recall of the right file | Time | [Memory on 75,336 files, MiB: median / highest](docs/results.md#the-five-formats-together) | Failed, per 10,000 files | No visible word, per 10,000 files |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 96.6 % | **1.0×** | **148** / **947** | **5** | **11** |
+| DocTwill `ingest()` | 97.2 % | 1.9× | 200 / 1,985 | **5** | **11** |
+| Tika | 97.2 % | 3.1× | 692 / 8,010 | 7 | **11** |
+| Xberg | 95.9 % | 3.2× | 224 / 4,000 | 23 | 25 |
+| MarkItDown | 94.5 % | 49× | 263 / 2,665 | 132 | 132 |
+| Docling † | 93.8 % | 373× | 1,180 / 5,915 | 88 | 120 |
 
 - On the F1 of the text `load()` is ahead of every other reader beyond the measuring error on Excel and Excel with macros; on PDF `load()`
   has the highest mean, but Tika, Tika's plain text and MarkItDown are better on more files. On Word and PowerPoint we claim no lead of
@@ -274,13 +303,8 @@ in the right file. Neither lead is clear.
 - On the files that both read, `load()` takes a third of Tika's time and `ingest()` is quicker than Tika too, but not clearly on Excel with
   macros; Xberg is quicker than `ingest()` on Word and PowerPoint. Against Tika, `load()` needs 21 % of the memory (median) and has fewer
   failures.
-- Tika gives Markdown by default, and the tables count that. Its plain text has an accuracy of 85.9 % over all files and 86.7 % in the
-  right file, and takes 2.8 times as long as `load()`. It has the highest recall in Word (99.97 %) and PowerPoint (99.86 %).
-- On accuracy `load()` is clearly behind Tika, 84.2 % against 85.7 % over all files. The accuracy of `ingest()` is 1.5 points higher than
-  that of the best other reader, Tika, over all files, but not clearly more than its plain text, so we claim no lead, and 0.9 higher in the
-  right file, which may be chance. The model gets 8,000 characters as the reader wrote them: of `load()`'s 12.9 % are marks of HTML, nearly
-  all of tables, of Docling's 40.7 % are blanks and dashes that draw its tables. So their numbers may say less about how well they read
-  than about the room that their tables take. That is likely, and not proved. Leads in single formats are a first look.
+- Tika gives Markdown by default, and the tables count that. Its plain text takes 2.8 times as long as `load()`. It has the highest recall
+  in Word (99.97 %) and PowerPoint (99.86 %).
 
 ### Drawings (DWG and DXF)
 
