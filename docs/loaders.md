@@ -11,7 +11,7 @@ All Python `Loader` arguments are keyword-only. Use the same keywords on `load` 
 | `encoding` | `None` | Override the encoding of text input. Use UTF-8 for streaming. |
 | `delimiter` | `None` | Detect the CSV separator or supply an ASCII character other than NUL, CR, LF or double quote. TSV always uses a tab. |
 | `strict_jsonl` | `False` | Set to `True` to fail on an invalid JSON Lines record. By default the document reader keeps the line as text, warns and marks the document incomplete. |
-| `table_style` | `"minimal_html"` | Choose `"minimal_html"`, `"styled_html"` or `"markdown_grid"` for rendered tables. |
+| `table_style` | `"minimal_html"` | Choose `"minimal_html"`, `"compact_html"`, `"styled_html"` or `"markdown_grid"` for rendered tables. `"compact_html"` leaves out the end tags of the cells of merged tables, which shortens them; the spans stay. |
 | `include_table_cells` | `False` | Keep sparse [table cell records](tables.md) and merge anchors. |
 | `include_formulas`, `include_workflows` | `False` | Request workbook formulas or static workflow information. No macro runs. |
 | `include_macro_source` | `False` | Add the source code of macros to the workflow information. It can hold [passwords, names and paths](industry.md#the-source-code-of-macros). |

@@ -206,7 +206,7 @@ For XLSX and XLSM, review `partial` results for missing cached values, unavailab
 
 ### Formulas of a worksheet
 
-**A cached result can be out of date.** DocTwill reads what the workbook stored. It never recalculates formulas or runs macros. In XLSX and XLSM files, look for packets with category `program` and kind `formula`.
+**A cached result can be out of date.** DocTwill reads what the workbook stored. It never recalculates formulas or runs macros. In XLSX, XLSM and XLS files, look for packets with category `program` and kind `formula`.
 
 ~~~python
 from doctwill import ingest
@@ -311,14 +311,25 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 
 `metadata["attachments"]` lists the names of the files embedded in a PDF, such as the data of an electronic invoice. Their content is not read.
 
-`metadata["embedded_packages_omitted"]` is `true` when a DOCX, DOC, ODT, ODP or ODS file holds other packages, such as a workbook or an OpenDocument chart. Their content is not read. A warning names their number and types. It leaves out the workbook of a chart whose values stand in the text.
+`metadata["embedded_packages_omitted"]` is `true` when a PDF, an Office or an OpenDocument file holds other files, such as a workbook or an OpenDocument chart. Their content is not read. `embedded_package_count` and `embedded_package_types` tell how many there are of which type, and a warning names them. The warning leaves out the workbook of a chart whose values stand in the text.
+
+Four more entries of `metadata` list what a file refers to, each item with its place:
+
+| Entry | Files | Fields of an item |
+| --- | --- | --- |
+| `links` | PDF, DOCX, PPTX, XLSX, XLSM, XLS, ODS | `address`, `text`, and `page`, `element`, `slide`, or `sheet` and `cell` |
+| `bookmarks` | PDF | `title`, `level`, `page` |
+| `form_fields` | PDF | `page`, `name`, and `value`: the answer that the page shows, or `null` |
+| `pictures` | DOCX, PPTX, XLSX, XLSM | `name` of the picture file, and `element`, `slide`, or `sheet` and `cell` |
+
+Pages, slides and levels count from one. `load()`, `ingest()` and JSON have the same lists. A passage of a workbook also has the `links` of its own cells, or `link_refs`, their places in the list counted from zero. Addresses of local files, jumps within the file, hidden parts and the answers of password fields stay out. An empty list is left out. Where a reading limit cuts a list, `references_truncated` is `true`, for the links of a workbook `links_truncated`.
 
 `metadata["hidden_content"]` counts what an Office, OpenDocument or PDF file or a web page hides and the text therefore leaves out, such as `{"sheets": 1, "rows": 12, "columns": 2, "cells": 3}`, and in a file of any format the signs that no viewer shows. It holds counts only and is absent when nothing is hidden. In Office, OpenDocument and PDF files the count itself adds no warning. An HTML or XHTML page, an HTML mail body or an HTML value in XML can report `Left out 3 hidden parts of the page that nothing on it shows.` In `convert()` this is a `DocumentWarning`. For a file with visible text and only that note, `convert_all()` gives `ok` on text outputs and `ingest()` can give `partial`. Hidden content counts include:
 
 - `sheets`: hidden worksheets, also those that only a program can show again (XLSX, XLSM, XLS, ODS).
 - `rows` and `columns`: hidden or filtered rows and hidden columns of a shown worksheet, or of a table in an OpenDocument text, that hold a value. A column without a width counts as hidden in a workbook of Excel, also where the usual width of the sheet is zero and the file says nothing else about the column, and in XLSX and XLSM also a row without a height. A hidden row or column that is empty hides nothing and is not counted.
 - `cells`: values that their number format hides, such as `;;;` or a format whose section for zero is empty, values that a merged cell covers (XLSX, XLSM, XLS, ODS), and what the cells of a protected sheet hide in whole (ODS).
-- `formulas`: formulas that a protected sheet keeps out of the formula bar. Their results are read. They are counted where formulas are asked for, as `ingest()` does (XLSX, XLSM).
+- `formulas`: formulas that a protected sheet keeps out of the formula bar. Their results are read. They are counted where formulas are asked for, as `ingest()` does (XLSX, XLSM, XLS).
 - `slides` counts hidden slides in PPTX, PPT, PPS and ODP files.
 - `notes` counts slides with nonblank speaker notes in these formats, including hidden slides. The count appears in `load().metadata["hidden_content"]`, in the metadata of `convert(..., to="json")`, in the document fields of converted and ingested chunks, and in `IngestedDocument.hidden_content` even when there are no chunks. Speaker notes stay out of the text, and the count stays where the passages of a deck give them. In XLS, XLSX and XLSM files, `load()` counts the cells of shown sheets that hold a note or a comment under `notes`, also in hidden rows and columns, and its text leaves them out. The passages of `ingest()` and the chunks of `convert()` hold the notes of shown cells, so they count only those of hidden rows and columns. A hidden sheet counts as a whole under `sheets`. In DOCX and DOC files `notes` counts the footnotes and endnotes that Word does not show, because nothing in the document refers to them any more or only hidden text does.
 - `comments` counts the comments of slides in PPTX and ODP files, replies included, also on hidden slides. They stay out of the text and the index, and their count appears in the same places. A comment without words is not counted, and a comments part that several slides name counts once. The comments of PPT slides are not read and not counted. In DOCX and DOC files `comments` counts those that nothing refers to and those on hidden text; the others are part of the text.
