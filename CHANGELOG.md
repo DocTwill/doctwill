@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (25 December 2026)
 
 - Legacy Excel (`.xls`) workbooks give their visible formulas in JSON and XML and explain calculations in cited passages and `--explain`. Warnings name missing results and count formulas that could not be decoded. [#323](https://github.com/DocTwill/doctwill/issues/323)
 - A macro summary tells how many additional cells it writes or how many further instructions it contains. The count follows the macro into callers and the workbook overview. [#322](https://github.com/DocTwill/doctwill/issues/322)
