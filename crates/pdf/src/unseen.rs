@@ -39,7 +39,7 @@ use crate::optional_content::{
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
-use crate::replacement::Glyphs;
+use crate::replacement::{Choice, Codes, Glyphs};
 use fine::Strip;
 use light::{Blend, Mark, Shade};
 use masks::{Mask, Soft};
@@ -3429,30 +3429,30 @@ impl<'d> Walk<'d> {
         }
     }
 
-    /// Whether the replacement text of a marked sequence says more than its glyphs
-    /// show. One without glyphs is not read.
-    fn says_more(
+    /// Judge the replacement against the glyphs of this marked sequence.
+    fn replacement(
         &self,
         mark: &Replaced,
         missing: &[Option<Vec<bool>>],
         borne: &mut ((usize, usize), usize),
-    ) -> bool {
+        codes: &mut Codes,
+    ) -> Choice {
         if mark.shows.is_empty() {
-            return false;
+            return Choice::Keep;
         }
         // Many marks can have one text, and stand within each other.
         if !self.may(mark.text.len()) {
-            return true;
+            return Choice::Omit;
         }
         let said = letters(&mark.text);
         if said == 0 {
-            return false;
+            return Choice::Keep;
         }
         if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing, borne) {
-            return false;
+            return Choice::Keep;
         }
         let glyphs = self.glyphs(&self.runs[mark.runs.clone()]);
-        glyphs.is_none_or(|glyphs| glyphs.say_less_than(&mark.text))
+        glyphs.map_or(Choice::Omit, |glyphs| codes.judge(&glyphs, &mark.text))
     }
 
     /// What some runs show, if that can be told.
@@ -3554,11 +3554,23 @@ impl<'d> Walk<'d> {
         let (told, written) = self.written(&mut missing).unzip();
         // A replacement text would still say what its glyphs did.
         let mut borne = ((0, 0), 0);
-        let marks = self.replaced.iter().filter_map(|mark| {
+        let mut codes = Codes::default();
+        let mut marks = Vec::new();
+        for mark in &self.replaced {
             let gone = missing[mark.runs.clone()].iter().any(Option::is_some);
-            (gone || self.says_more(mark, &missing, &mut borne)).then_some((mark, gone))
-        });
-        let marks: Vec<_> = marks.collect();
+            let choice = if gone {
+                Choice::Omit
+            } else {
+                self.replacement(mark, &missing, &mut borne, &mut codes)
+            };
+            if !matches!(choice, Choice::Keep) {
+                marks.push((mark, gone, choice));
+            }
+        }
+        let marks: Vec<_> = marks
+            .into_iter()
+            .filter_map(|(mark, gone, choice)| codes.omit(choice).then_some((mark, gone)))
+            .collect();
         let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);
         let apart = self.notes.iter().filter(|note| note.apart && !gone(note));
         let apart = apart.count();
