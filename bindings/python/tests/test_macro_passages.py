@@ -995,3 +995,102 @@ def test_search_names_keep_first_mentions_outside_quotes():
     step = "Copy orderTotal to tax_due, then orderTotal again"
     lines = [step, "Read “outerLimit” from itemCode", step, "Copy tax_due to OrderTotal"]
     assert _told_names(lines) == "order total, tax due, item code"
+
+
+def test_macro_summary_counts_distinct_cells_below_a_call_and_in_the_overview(tmp_path):
+    cells = ["A3", "C4", "D5", "G6", "E8", "H10"]
+    commands = "".join(f'Worksheets("Plan").Range("{cell}").Value = ""\r\n' for cell in cells)
+    data = project(f"Sub Update()\r\nResetForm\r\nEnd Sub\r\nSub ResetForm()\r\n{commands}End Sub")
+    buttons = control("Button", "Post", macro="[0]!Update") + control(
+        "Button", "Reset", macro="[0]!ResetForm"
+    )
+    path = tmp_path / "form.xlsm"
+    path.write_bytes(macro_book(data, controls=vml(buttons)))
+    caller, helper = doctwill.load(path, include_workflows=True).metadata["workflows"]["procedures"]
+    assert "5 more cells" in helper["summary"]
+    assert "5 more cells" in caller["description"]
+    (doc,) = doctwill.ingest(path)
+    (overview,) = [c["text"] for c in doc.chunks if c["kind"] == "workbook"]
+    assert "5 more cells" in overview and "6 cells" in overview
+    detail = [c["text"] for c in doc.chunks if c["kind"] == "procedure"]
+    assert any("Macro Actions.Update" in text and "5 more cells" in text for text in detail)
+    assert any(all(f"Plan!{cell}" in text for cell in cells) for text in detail)
+    chunks = doctwill.convert(path, to="chunks")
+    assert any("Macro Actions.Update" in c["text"] and "5 more cells" in c["text"] for c in chunks)
+
+
+@pytest.mark.parametrize("target", ['Range("A1")', 'Range("A2:B5")', "Cells(i, 3)"])
+def test_writes_to_the_same_cell_a_range_or_a_variable_are_counted_as_steps(tmp_path, target):
+    code = f'Sub Post()\r\nRange("A1").Value = 4\r\n{target}.Value = 6\r\nEnd Sub'
+    path = tmp_path / "post.xlsm"
+    path.write_bytes(macro_book(project(code)))
+    (proc,) = doctwill.load(path, include_workflows=True).metadata["workflows"]["procedures"]
+    assert "1 more write step" in proc["summary"]
+    assert "more cell" not in proc["summary"]
+
+
+def test_single_write_summary_is_unchanged_and_further_steps_are_counted(tmp_path):
+    code = 'Sub One()\r\nRange("A1").Value = 4\r\nEnd Sub\r\n'
+    code += 'Sub Several()\r\nMsgBox "A"\r\nMsgBox "B"\r\nMsgBox "C"\r\nEnd Sub'
+    path = tmp_path / "post.xlsm"
+    path.write_bytes(macro_book(project(code)))
+    one, several = doctwill.load(path, include_workflows=True).metadata["workflows"]["procedures"]
+    assert one["summary"] == "This procedure writes 4 to A1."
+    assert "2 more steps" in several["summary"]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("If cancelled Then Exit Sub", ""),
+        ("#If Windows Then", "#End If"),
+        ("If cancelled Then GoTo Done", "Done:"),
+    ],
+)
+def test_a_branch_outside_the_write_does_not_promise_a_cell_count(tmp_path, start, end):
+    code = f'Sub Reset()\r\n{start}\r\nRange("A1").Value = 3\r\nRange("B4").Value = 8\r\n{end}\r\nEnd Sub'
+    path = tmp_path / "start.xlsm"
+    path.write_bytes(macro_book(project(code)))
+    (proc,) = doctwill.load(path, include_workflows=True).metadata["workflows"]["procedures"]
+    assert "1 more write step" in proc["summary"]
+    assert "more cell" not in proc["summary"] and "if this branch is taken" in proc["summary"]
+
+
+@pytest.mark.parametrize("target", ["A+2", "A01", "$B$4"])
+def test_only_a_certain_distinct_address_is_a_second_cell(tmp_path, target):
+    code = f'Sub Post()\r\nRange("B4").Value = 1\r\nRange("{target}").Value = 2\r\nEnd Sub'
+    p = tmp_path / "addresses.xlsm"
+    p.write_bytes(macro_book(project(code)))
+    (proc,) = doctwill.load(p, include_workflows=True).metadata["workflows"]["procedures"]
+    assert "1 more write step" in proc["summary"] and "more cell" not in proc["summary"]
+
+
+def test_an_overview_keeps_omitted_counts_after_a_long_action(tmp_path):
+    detail = "Reminder to review the report before confirming the transfer " * 6
+    code = "\r\n".join(
+        [
+            "Sub Start()",
+            "Prepare",
+            "End Sub",
+            "Sub Prepare()",
+            f'MsgBox "{detail}"',
+            f'MsgBox "{detail}"',
+            'Range("B1").Value = 1',
+            'Range("D4").Value = 2',
+            'Range("B2").Value = 9',
+            'MsgBox "Finished"',
+            "End Sub",
+        ]
+    )
+    file = tmp_path / "button.xlsm"
+    buttons = control("Button", "Start", macro="[0]!Start") + control(
+        "Button", "Prepare", macro="[0]!Prepare"
+    )
+    file.write_bytes(macro_book(project(code), controls=vml(buttons)))
+    a, b = doctwill.load(file, include_workflows=True).metadata["workflows"]["procedures"]
+    assert "2 more cells" in b["summary"] and "2 more steps" in b["summary"]
+    assert "3 cells" in a["summary"] and "3 other steps" in a["summary"]
+    (result,) = doctwill.ingest(file)
+    summary = "\n".join(c["text"] for c in result.chunks if c["kind"] == "workbook")
+    for words in ("2 more cells", "2 more steps", "3 cells", "3 other steps"):
+        assert words in summary

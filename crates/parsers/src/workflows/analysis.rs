@@ -156,6 +156,12 @@ pub(super) struct Step {
 }
 
 impl Step {
+    /// A jump, a previous early return or conditional compilation can
+    /// guard a statement even at top level with no inline condition.
+    pub fn guarded(&self) -> bool {
+        self.depth != 0 || !self.lead.is_empty() || !self.condition.is_empty()
+    }
+
     /// A condition or a loop with steps inside of it.
     pub fn opens(&self) -> bool {
         matches!(self.action, "if" | "loop")
@@ -163,6 +169,48 @@ impl Step {
 }
 
 impl Procedure {
+    /// A write step can name a range, a variable address or a cell already written.
+    /// Count cells only when every write is unconditional and has a distinct single
+    /// address. Otherwise the short description counts instructions instead.
+    pub fn written_cells(&self) -> Option<usize> {
+        if self.incomplete || self.stopped_at.is_some() {
+            return None;
+        }
+        let mut count = 0;
+        for step in self.steps.iter().filter(|s| s.action == "write") {
+            if step.guarded() || self.dynamic_lines.contains(&step.line) {
+                return None;
+            }
+            count += 1;
+        }
+        if count < 2 {
+            return None;
+        }
+        let mut cells = HashSet::new();
+        let mut positions = HashSet::new();
+        let mut active = HashSet::new();
+        for place in self.references.iter().filter(|r| r["access"] == "write") {
+            let address = place["address"].as_str()?;
+            if !super::ADDRESS.is_match(address) || address.contains(':') {
+                return None;
+            }
+            let at = crate::spreadsheet::position(address)?;
+            // A write to the active sheet can be the same as a qualified one.
+            let sheet = place["sheet"].as_str().map(str::to_lowercase);
+            if active.contains(&at) || sheet.is_none() && positions.contains(&at) {
+                return None;
+            }
+            if sheet.is_none() {
+                active.insert(at);
+            }
+            positions.insert(at);
+            if !cells.insert((sheet, at)) {
+                return None;
+            }
+        }
+        (cells.len() == count).then_some(count)
+    }
+
     /// Its first and its last line in the module, counted from one.
     pub fn lines(&self) -> (usize, usize) {
         (self.start_line, self.end_line)
