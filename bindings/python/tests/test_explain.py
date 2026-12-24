@@ -282,6 +282,21 @@ def test_the_header_or_footer_of_a_page_does_not_name_the_place_of_its_text(tmp_
         assert lines.count(f"The {kind} of the plant") == 1
 
 
+def test_the_note_of_a_drawing_has_no_codes_of_its_format(tmp_path):
+    """Its record holds the words with their codes and as the drawing shows them."""
+    ezdxf = pytest.importorskip("ezdxf")
+    drawing, path = ezdxf.new(), tmp_path / "plant.dxf"
+    model = drawing.modelspace()
+    model.add_mtext("{\\LNOTES:}\\P1. Test every line at full pressure", dxfattribs={"layer": "NOTE"})
+    model.add_text("Pump room", dxfattribs={"layer": "NOTE"})
+    drawing.saveas(path)
+    text = doctwill.convert(path, to="explain")
+    assert "shown=NOTES:\n1. Test every line at full pressure" in text
+    assert "\\P" not in text and "\\L" not in text
+    # A record with one form of its text keeps it.
+    assert "text=Pump room" in text
+
+
 def test_the_same_text_at_two_source_positions_is_not_a_duplicate():
     from test_table_titles import CAPTION, docx
 

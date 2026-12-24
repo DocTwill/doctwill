@@ -169,6 +169,8 @@ fn drawing(text: &str, layout: &str, layer: &str, handle: Option<&str>) -> Optio
     for (key, v) in fields {
         match key.as_str() {
             "type" => continue,
+            // The same words again, with the codes of their format.
+            "text" if fields.contains_key("shown") => continue,
             "layout" if v == layout => continue,
             "layer" if v == layer => continue,
             "handle" if handle.is_some() && v.as_str() == handle => continue,
