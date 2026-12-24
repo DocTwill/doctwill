@@ -9,7 +9,7 @@
 //! it.
 use super::{
     cells, entry, name, near, on, Area, Blend, Colour, Drawn, Frame, Grid, Ink, Paint, Picture,
-    Pixels, Scope, Sequence, Source, State, Walk, ROOM as MEMORY,
+    Pixels, Run, Scope, Sequence, Source, State, Walk, ROOM as MEMORY,
 };
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
@@ -376,6 +376,7 @@ impl Walk<'_> {
     /// the soft mask, not the colour samples, draws the letters. Only accept
     /// a whole line whose position, extent and number of letters agree with
     /// the ink. The ordinary checks for clipping and hidden layers still apply.
+    /// A page with such a line tells of the masks beside it that it does not read.
     pub(super) fn masked_letters(&mut self, scanned: &mut [Option<Vec<bool>>]) {
         if !self.pictured {
             return;
@@ -417,7 +418,8 @@ impl Walk<'_> {
                 lines.entry(turn / 2).or_default().push(index);
             }
         }
-        for (index, runs) in lines {
+        let mut reads = false;
+        'lines: for (index, runs) in lines {
             let Some(Picture {
                 source: Source::Object(id),
                 place: m,
@@ -436,7 +438,7 @@ impl Walk<'_> {
             let mut text = String::new();
             for &i in &runs {
                 let Some(letters) = self.glyphs(&self.runs[i..=i]) else {
-                    return;
+                    break 'lines;
                 };
                 text += &letters.text;
                 extent = extent.join(&self.runs[i].core);
@@ -471,6 +473,7 @@ impl Walk<'_> {
                 }
             };
             if !near(stencil.colour, background) && self.may(0) {
+                reads = true;
                 for i in runs {
                     if let Some(read) = &mut scanned[i] {
                         read.fill(true);
@@ -478,6 +481,27 @@ impl Walk<'_> {
                 }
             }
         }
+        let unread = |(run, found): (&Run, &Option<Vec<bool>>)| {
+            found.as_ref().is_some_and(|read| !read.contains(&true))
+                && self.is_below_a_mask(run)
+                && self.says(run)
+        };
+        if reads && self.runs.iter().zip(scanned.iter()).any(unread) {
+            self.untold.set(true);
+        }
+    }
+
+    /// Whether the last thing painted over a run is a picture with a soft mask.
+    fn is_below_a_mask(&self, run: &Run) -> bool {
+        let ground = self.ground(&run.core);
+        let top = ground
+            .0
+            .first()
+            .and_then(|(_, top)| top.paint().picture.as_ref());
+        top.is_some_and(|picture| match picture.source {
+            Source::Object(id) => self.doc.is_small_masked_picture(id),
+            Source::Inline(..) | Source::Mask => false,
+        })
     }
 
     /// Judge the text that the tags tell for a picture of the page.

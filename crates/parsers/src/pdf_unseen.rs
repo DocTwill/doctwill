@@ -83,17 +83,19 @@ impl Unseen {
 
 /// The document with the text that its pages show. With `steady`, other threads
 /// may read its pages in any order. They look for turned text at once then,
-/// which serves as long as the document stays as it is.
+/// which serves as long as the document stays as it is. With `masked`, words that
+/// only the masks of pictures draw are read from the text layer below them.
 pub(super) fn shown(
     pdf: PdfDocument,
     pages: usize,
     steady: bool,
+    masked: bool,
 ) -> (PdfDocument, Unseen, Vec<Look>) {
     let mut seen = Vec::new();
     let update = steady.then(|| Update::new(&pdf)).flatten();
     let (looks, changed) = (update.as_ref().map(Looks::of), AtomicBool::new(false));
     let read = |page| {
-        let shown = quietly(|| pdf.shown_page(page)).ok().flatten();
+        let shown = quietly(|| pdf.shown_page(page, masked)).ok().flatten();
         changed.fetch_or(shown.as_ref().is_some_and(ShownPage::is_new), Relaxed);
         let looks = looks.as_ref().filter(|_| !changed.load(Relaxed));
         (shown, looks.map(|looks| looks.page(page)))
@@ -349,7 +351,7 @@ mod tests {
         let written = |pages: usize| {
             let pdf = sample::pages(&vec![page("1 0 0 1 0 -50 cm /X Do"); pages], &objects);
             let before = pdf.source_bytes.len();
-            let (copy, unseen, _) = shown(pdf, pages, true);
+            let (copy, unseen, _) = shown(pdf, pages, true, true);
             assert_eq!((unseen.withheld, unseen.closed.len()), (2 * pages, 0));
             for page in 0..pages {
                 let spans = copy.extract_spans(page).unwrap();
