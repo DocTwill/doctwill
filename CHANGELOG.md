@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hand-formatted subheadings stay under their numbered sections even when they use larger type or capitals. Numbered provisions retain their division, and Roman numeral sequences can continue past XLIX. [#173](https://github.com/DocTwill/doctwill/issues/173)
 - PDF page titles that count up alongside the pages stay with their text when their type or the end of the page shows an independent section. [#99](https://github.com/DocTwill/doctwill/issues/99)
 - The PDF reader joins complete grids of matching image tiles before OCR and image extraction. It keeps the original pixel order, clips and page rotation. [#51](https://github.com/DocTwill/doctwill/issues/51)
 - PDF tables keep a tightly wrapped label or column name together and separate aligned records whose numeric columns use dashes for different missing values. [#137](https://github.com/DocTwill/doctwill/issues/137)

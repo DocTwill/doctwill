@@ -809,3 +809,65 @@ def test_signature_and_contents_styles_in_doc_rtf_and_odt(tmp_path):
     assert [s for s in old(tmp_path, *rows) if s.startswith("#")] == ["# " + annex]
     assert odt.headings(odt.h(name), job, odt.h(entry), odt.h(annex), MORE) == ["# " + annex]
     assert rtf.headings(*[(rf"\s{n}", val) for val, n in rows], head=rtf.STYLES) == ["# " + annex]
+
+
+def test_a_large_unstyled_subheading_stays_inside_its_numbered_section(tmp_path):
+    styles = style("Chapter", 0, BOLD + '<w:sz w:val="22"/>')
+    styled = '<w:pStyle w:val="Chapter"/>'
+    rows = [
+        ("1 Survey", "", styled),
+        TEXT,
+        ("2 Methods", "", styled),
+        ("Samples", BOLD + '<w:sz w:val="26"/>'),
+        MORE,
+        ("ANALYSIS", BOLD),
+        TEXT,
+        ("3 Findings", "", styled),
+        TEXT,
+    ]
+    found = depths(*rows, styles=styles)
+    assert found["Samples"] == 2 and found["ANALYSIS"] >= 2
+    assert found["1 Survey"] == found["2 Methods"] == found["3 Findings"] == 1
+    path = tmp_path / "chapters.docx"
+    path.write_bytes(word(body(rows), styles=styles))
+    (result,) = doctwill.ingest(path, chunk_size=64)
+    (passage,) = [part for part in result.chunks if MORE in part["text"]]
+    # Neighboring sections may share a short packet. Only the local path belongs to Samples.
+    assert "## 2 Methods › Samples" in passage["text"].splitlines()
+
+
+@pytest.mark.parametrize("look", [BOLD + '<w:sz w:val="26"/>', BOLD + CAPITALS])
+def test_hand_set_heading_immediately_follows_a_numbered_heading(look):
+    styles = style("Chapter", 1, BOLD + '<w:sz w:val="22"/>')
+    rows = [MORE, ("4 Collection", "", '<w:pStyle w:val="Chapter"/>'), ("Site selection", look), TEXT]
+    assert depths(*rows, styles=styles) == {"4 Collection": 2, "Site selection": 3}
+
+
+def test_named_provisions_belong_to_the_roman_division_above_them():
+    styles = style("Lead", 0, "")
+    rows = [
+        ("Bylaws", "", '<w:pStyle w:val="Lead"/>'),
+        MORE,
+        ("I. GENERAL RULES", BOLD),
+        "Article 1",
+        TEXT,
+        "Article 2",
+        MORE,
+        ("II. INSPECTIONS", BOLD),
+        "Article 3",
+        TEXT,
+    ]
+    found = depths(*rows, styles=styles)
+    assert found["Article 1"] == found["Article 2"] == found["Article 3"]
+    assert found["I. GENERAL RULES"] == found["II. INSPECTIONS"] < found["Article 1"]
+
+
+def test_a_run_of_roman_numbers_can_cross_fifty_or_one_hundred():
+    for sequence in (("XLIX", "L", "LI"), ("XCIX", "C", "CI"), ("CDXCIX", "D", "DI")):
+        entries = [f"{roman}. Provision" for roman in sequence]
+        rows = [
+            part for i, text in enumerate(entries) for part in ((text, BOLD if i else BOLD + LARGE), TEXT)
+        ]
+        levels = depths(MORE, *rows)
+        assert set(levels) == set(entries)
+        assert len(set(levels.values())) == 1
