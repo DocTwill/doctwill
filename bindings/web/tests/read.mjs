@@ -91,13 +91,12 @@ test("a fault is told in words, and the next file is read all the same", async (
   assert.match((await reader.read(files.get("pump.txt"), "pump.txt")).markdown, /shaft seal/);
 });
 
-test("the packed module opens, and tells how much of it has come", async () => {
+test("of a list the first source that comes is taken, packed or not", async () => {
   const packed = readFileSync(join(dist, "doctwill.wasm.gz"));
-  const response = new Response(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.length));
+  const gzip = `data:application/octet-stream;base64,${packed.toString("base64")}`;
   const told = [];
-  const address = `data:application/octet-stream;base64,${packed.toString("base64")}`;
-  const again = await open([new Response("no", { status: 404 }), { gzip: address }], (loaded) => told.push(loaded));
+  const again = await open([new Response("no", { status: 404 }), { gzip }], (loaded) => told.push(loaded));
   assert.equal(told.at(-1), packed.length);
   assert.equal((await again.read(files.get("pump.md"), "pump.md")).format, "md");
-  assert.ok(response.ok);
+  await assert.rejects(open(new Response("no", { status: 404 })), { kind: "load" });
 });
