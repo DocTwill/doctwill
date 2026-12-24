@@ -89,7 +89,10 @@ impl Loader {
             }
             for (place, text) in notes {
                 let at = match place {
-                    Beside::Slide(n) => Place::new(format!("slide {n}"), format!("s{n}")),
+                    // The slide does not show these words. Say so, as the passages do.
+                    Beside::Slide(n) => {
+                        Place::new(format!("slide {n}, notes"), format!("s{n} notes"))
+                    }
                     Beside::Cell(sheet, cell) => {
                         Place::new(format!("{sheet}, {cell}"), format!("{sheet}!{cell}"))
                     }
