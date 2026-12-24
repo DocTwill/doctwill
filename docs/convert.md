@@ -80,7 +80,8 @@ Each chunk is a plain dictionary that `json.dumps` takes.
 
 | Key | What it is |
 | --- | --- |
-| `text` | The passage. **Give this to the model** and cite it. |
+| `text` | The passage. Cite this text. |
+| `model_text` | Optional on worksheets. The same passage followed by cell addresses and external destinations that fit the token budget. Use `chunk.get("model_text", chunk["text"])` for the model. |
 | `embed` | A list of dictionaries. Encode each `text` and keep its `layer` with the vector. Default units also supply `span`, `source_ids`, `excerpt`, `lead`, `excerpt_span` and `excerpt_source_ids`. Explicit `layers` return just `layer` and `text`. |
 | `id` | The first 12 hex digits of the file's SHA-256 and the passage's number in it, such as `3fa4b2c1d0e9.c4`. |
 | `kind` | `data`, `program`, `drawing`, `prose` or `media`. |
