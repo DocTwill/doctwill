@@ -246,3 +246,38 @@ def test_the_frames_of_an_opendocument_foot_follow_the_text(tmp_path):
         (2, "footer", "June 2024"),
     ]
     assert said(path) == ["Words", "Annual meeting", "June 2024", "Pumps"]
+
+
+@pytest.mark.parametrize("size", [96, 4096])
+def test_passages_keep_visible_words_of_every_shape_beside_repeated_feet(tmp_path, size):
+    from test_slide_sight import table
+
+    # The same amount occurs in a table on each slide. Its repetitions are
+    # evidence, even when the same words in a footer need only one copy.
+    slides = []
+    for title, depot, month in [("West", "Lake", "June"), ("East", "Hill", "June"), ("South", "Bay", "July")]:
+        slides.append(
+            shape(title, kind="title")
+            + group(shape(depot), shape("Review &lt;reference&gt; before shipment"))
+            + table((100, 1500, 3000, 500), ["Quantity", "7529"])
+            + shape("Private", hidden=True)
+            + shape("Inspection bulletin", kind="ftr")
+            + shape(month, kind="dt")
+            + number("Page ")
+        )
+    path = tmp_path / "inspection.pptx"
+    path.write_bytes(deck(*slides))
+    loaded = doctwill.load(path)
+    assert loaded.content.count("Inspection bulletin") == 3
+    assert loaded.content.count("June") == 2
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    passages = "\n".join(packet["text"] for packet in item.chunks)
+    for word in ("West", "East", "South", "Lake", "Hill", "Bay", "July"):
+        assert word in loaded.content and word in passages
+    for word in ("reference", "shipment", "7529"):
+        assert loaded.content.count(word) == passages.count(word) == 3
+    assert passages.count("Inspection bulletin") == passages.count("June") == 1
+    assert "Page " not in passages and "Private" not in repr(item)
+    indexed = "\n".join(text for text, _ in item.records())
+    assert "Inspection bulletin" in indexed and "June" in indexed and "July" in indexed
+    assert "Private" not in indexed
