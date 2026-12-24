@@ -278,7 +278,10 @@ fn workbook_place(evidence: &[Value]) -> Place {
 }
 
 fn location(sources: &[&Source]) -> Place {
-    let Some(&src) = sources.first() else {
+    // The header and footer of a page are read with the text of their section. They
+    // do not tell where that text stands.
+    let text = |s: &&&Source| !matches!(s, Source::Header { .. } | Source::Footer { .. });
+    let Some(&src) = sources.iter().find(text).or(sources.first()) else {
         return Place::default();
     };
     // The caption below a table opens its passage, so the first source can stand

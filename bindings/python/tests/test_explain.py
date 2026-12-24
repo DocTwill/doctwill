@@ -267,6 +267,21 @@ def test_the_place_of_a_table_reaches_from_its_first_line_to_its_last(tmp_path, 
     assert text.count("Table 1. Flow of the pumps") == 1
 
 
+@pytest.mark.parametrize("margins", [("header",), ("footer",), ("header", "footer")])
+def test_the_header_or_footer_of_a_page_does_not_name_the_place_of_its_text(tmp_path, margins):
+    """They are read with the paragraphs of their section, before the first or behind the last."""
+    from test_word_margins import docx, p, sect
+
+    words = "The pumps of the north hall were measured in spring and again in autumn. " * 3
+    refs = [(kind, "default", kind[0] + "1") for kind in margins]
+    parts = {kind[0] + "1": (kind, p(f"The {kind} of the plant")) for kind in margins}
+    path = docx(tmp_path / "pumps.docx", p(words) * 4 + sect(*refs, last=True), parts)
+    lines = doctwill.convert(path, to="explain").splitlines()
+    assert [line for line in lines if line.startswith("pumps.docx")] == ["pumps.docx, items 1-4"]
+    for kind in margins:
+        assert lines.count(f"The {kind} of the plant") == 1
+
+
 def test_the_same_text_at_two_source_positions_is_not_a_duplicate():
     from test_table_titles import CAPTION, docx
 
