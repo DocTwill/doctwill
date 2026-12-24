@@ -93,6 +93,8 @@ pub struct Unit {
     pub(super) area: Option<[(u32, u32); 2]>,
     /// Whether the stretch shows its titles and names itself.
     pub(super) top: bool,
+    /// A merged row label starts a new group here, even if two groups fit together.
+    pub(super) group: bool,
     /// The title of the sheet as the text has it behind the name, if the table stands further down.
     pub(super) over: String,
 }
@@ -395,6 +397,7 @@ impl Open {
             names: self.names,
             area: None,
             top: self.top,
+            group: false,
             over: String::new(),
         })
     }
@@ -1006,7 +1009,9 @@ impl<'m> Maker<'m> {
             let near =
                 |text: &str| text.len() <= self.stretch || self.tally.fits(text, self.stretch);
             // Few words can stand for many rows of amounts, which are too much for one hit.
-            if (index.len() <= self.unit || self.tally.fits(index, self.unit)) && near(&packet.text)
+            if (index.len() <= self.unit || self.tally.fits(index, self.unit))
+                && near(&packet.text)
+                && !packet.units.iter().any(|unit| unit.group)
             {
                 packet.units.clear();
                 continue;
@@ -1029,7 +1034,8 @@ impl<'m> Maker<'m> {
                 }
                 match joined.last_mut() {
                     Some((last, used, keeps))
-                        if *used + cost < self.unit
+                        if !unit.group
+                            && *used + cost < self.unit
                             && near(
                                 &packet.text[last.span.start..unit.span.end.max(last.span.end)],
                             ) =>

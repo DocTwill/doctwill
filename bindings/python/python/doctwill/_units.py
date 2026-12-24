@@ -307,6 +307,22 @@ def units(packet, primary=None, size=UNIT, measure=None):
         written[-1] = names
     titled, tall = (getattr(packet, name, False) for name in ("_titled", "_tall"))
     groups, held, ends = _groups(text, lines, table_of, written, titled, tall, size // _SHARE, tokens)
+    # A label merged down the first column starts a group. The passage can repeat it
+    # on each row, so use the source cell to recognize labels and the change of word
+    # to recognize their boundaries. Ordinary repeated values are not groups.
+    row_labels = set()
+    if tall and not merged and len(spots) <= 1:
+        for data in tables_of(packet):
+            heading_rows = set(data.get("header_rows") or ())
+            row_labels.update(
+                f"| {cell['text']} |"
+                for cell in data.get("cells") or ()
+                if cell.get("column") == 1
+                and cell.get("rowspan", 1) > 1
+                and cell.get("row") not in heading_rows
+                and cell.get("text")
+                and len(cell["text"]) <= _LABEL
+            )
     # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
     # later search units so every split stretch keeps the macro name, what starts it, and any active
     # enclosing condition or loop header.
@@ -618,6 +634,18 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if current and i in ends and (2 * used >= size or i in pictures) and fits_whole(i):
             # A question and its answers start a unit, rather than being cut, and so does a figure.
             carry_heading()
+        if (
+            row_labels
+            and current
+            and used >= size // _SHARE
+            and table_of[i] in headers
+            and table_of[i] == table_of[i - 1]
+            and is_row(i)
+            and (label := _label(text, a, b))
+            and label in row_labels
+            and label != _label(text, *lines[i - 1])
+        ):
+            flush()
         stood[i] = above
         if (
             current
