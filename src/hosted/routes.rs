@@ -161,7 +161,8 @@ impl Route {
         });
         let location = take_text(&mut settings, "location").or_else(|| match provider {
             Provider::VertexAnthropic => first(env, &["CLOUD_ML_REGION"]),
-            _ => first(env, &["GOOGLE_CLOUD_LOCATION"]),
+            Provider::VertexGemini => first(env, &["GOOGLE_CLOUD_LOCATION"]),
+            _ => None,
         });
         let location = location.unwrap_or_else(|| "global".into());
         // It becomes a part of the address that gets the token of Google.
@@ -263,9 +264,16 @@ impl Route {
             query.push(if query.is_empty() { '?' } else { '&' });
             let _ = write!(query, "{}={}", escaped(&name, b""), escaped(&value, b""));
         }
-        let version = take_text(&mut settings, "api_version").filter(|_| provider.is_gemini());
-        let version = version.or_else(|| first(env, &["GOOGLE_GENAI_API_VERSION"]));
-        let version = version.filter(|version| version != "beta");
+        let version = take_text(&mut settings, "api_version");
+        if version.is_some() && !provider.is_gemini() {
+            return Err(
+                "api_version is for Gemini. A server that wants one in its address gets it with \
+                 default_query={\"api-version\": ...}"
+                    .into(),
+            );
+        }
+        let of_env = || first(env, &["GOOGLE_GENAI_API_VERSION"]).filter(|_| provider.is_gemini());
+        let version = version.or_else(of_env).filter(|version| version != "beta");
         if version
             .as_ref()
             .is_some_and(|v| !v.bytes().all(|b| b.is_ascii_alphanumeric()))

@@ -221,7 +221,7 @@ class OCR:
             for k, v in self._settings.items()
         }
         if isinstance(url := shown.get("base_url"), str) and "@" in url:
-            shown["base_url"] = re.sub(r"//[^/]*@", "//***@", url)
+            shown["base_url"] = re.sub(r"//.*@", "//***@", url)
         extra = "".join(f", {k}={v!r}" for k, v in sorted(shown.items()))
         model = f", model={self.model!r}" if self.provider != "tesseract" else ""
         language = f", language={self.language!r}" if self.language else ""

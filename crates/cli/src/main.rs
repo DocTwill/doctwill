@@ -374,14 +374,11 @@ fn args() -> std::result::Result<Args, ocr::Wrong> {
             if let Some(wrong) = ocr::doubted(doubt) {
                 return Err(wrong);
             }
-            let told = error.render().to_string();
-            let shown: Vec<_> = told.lines().map(still).collect();
-            if shown.iter().all(|line| matches!(line, Cow::Borrowed(_))) {
-                // Nothing in it moves the cursor, so it keeps its colors.
-                error.exit();
-            }
-            eprintln!("{}", shown.join("\n"));
-            std::process::exit(2);
+            // The same line once more, with what moves the cursor written as numbers: the error repeats its words.
+            let shown = words
+                .iter()
+                .map(|word| still(&word.to_string_lossy()).into_owned());
+            Args::try_parse_from(shown).err().unwrap_or(error).exit();
         }
     };
     args.pictures.check().map(|()| args)

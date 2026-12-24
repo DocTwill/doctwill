@@ -363,6 +363,9 @@ pub struct Services {
     pub cache_ttl: Option<Duration>,
     /// Override the encoding of text input. Row and record streams require UTF-8.
     pub encoding: Option<String>,
+    /// What the file is called before its pictures are sent, if not by the path that it is read under.
+    #[doc(hidden)]
+    pub shown: Option<Arc<str>>,
 }
 pub(crate) use doctwill_core::sha256 as digest;
 
@@ -853,7 +856,9 @@ pub(crate) struct Session<'a> {
     pub(crate) file: Option<bytes::Bytes>,
     pub services: &'a Services,
     /// The path of the file, for a recognizer that wants to tell what it sends. Empty without one.
-    path: PathBuf,
+    path: String,
+    /// Why the picture that was read last is not sent.
+    skipped: Option<&'static str>,
     /// Which pictures OCR reads just now: those of the services, but for a picture that says what the
     /// file has told already.
     pub scope: Scope,
@@ -924,7 +929,8 @@ impl<'a> Session<'a> {
             recovered: None,
             file: None,
             services,
-            path: PathBuf::new(),
+            path: String::new(),
+            skipped: None,
             scope: services.scope,
             options,
             stats: Stats::default(),

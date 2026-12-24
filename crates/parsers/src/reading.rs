@@ -91,7 +91,7 @@ pub(super) enum Verdict {
     Unsure(f64),
 }
 
-/// A picture, or what is known of a page whose answer is there.
+/// A picture, or what is known of one whose answer is there.
 #[derive(Clone, Copy)]
 pub(crate) enum Look<'a> {
     Pixels(&'a RgbImage),
@@ -195,7 +195,8 @@ impl Session<'_> {
             Look::Pixels(image) => picture::no_text(image),
             Look::Drawn(_) => None,
         };
-        if let Some(reason) = place.skip.or_else(no_text) {
+        self.skipped = place.skip.or_else(no_text);
+        if let Some(reason) = self.skipped {
             reading.status = ReadStatus::NoText;
             reading.reason = Some(format!("Not sent: {reason}."));
             self.stats.no_text += 1;
@@ -502,8 +503,8 @@ impl Session<'_> {
         neighbors: &[Vec<u8>],
     ) -> Result<()> {
         let shown = [PictureRequest { picture, neighbors }];
-        let (path, again) = (self.path.to_string_lossy(), self.stats.calls > 0);
-        callback(|| provider.before_sending(&path, &shown, again))
+        let again = self.stats.calls > 0;
+        callback(|| provider.before_sending(&self.path, &shown, again))
     }
 
     /// An answer that is not sure of every word, with the words that a second reading of the same

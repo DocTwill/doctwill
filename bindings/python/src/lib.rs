@@ -848,8 +848,8 @@ impl PyLoader {
                     languages,
                     timeout: Duration::from_secs(timeout),
                 }));
-            } else if let Some(agent) = hosted::direct(py, &reader) {
-                loader.services.ocr = Some(agent);
+            } else if let Some(agent) = hosted::Direct::of(py, &reader) {
+                loader.services.ocr = Some(Arc::new(agent));
             } else if !reader.is_none(py) {
                 loader.services.ocr = Some(Arc::new(Agent::new(py, reader)));
             }
