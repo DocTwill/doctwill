@@ -17,7 +17,7 @@ use super::{
     sheet_links::Links,
     unseen::Unseen,
     visibility::left_out,
-    xls_book::plots::Plots,
+    xls_book::{inventory::Inventory, plots::Plots},
     xls_pages::Page,
     xls_records::{Codes, Records, Shown, style},
 };
@@ -87,10 +87,17 @@ impl Looks {
 
     /// The style of a cell and whether its text is bold, or nothing when the file does not say it.
     fn of(&self, sheet: &Sheet, row: usize, column: usize) -> Option<(&Style, bool)> {
+        if self.xf.is_none() {
+            return Some((&Style::General, false));
+        }
+        let id = *sheet.xf.get(row)?.get(column)?;
+        self.by_id(id)
+    }
+
+    fn by_id(&self, id: u16) -> Option<(&Style, bool)> {
         let Some(xf) = &self.xf else {
             return Some((&Style::General, false));
         };
-        let id = *sheet.xf.get(row)?.get(column)?;
         let (slot, bold) = (*xf.get(usize::from(id))?)?;
         let (format, look) = &self.styles[slot];
         let look = look.get_or_init(|| style(*format, &self.codes));
@@ -215,7 +222,7 @@ fn table(
     name: &str,
     shown: &Shown,
     behind: &dyn Fn() -> usize,
-) -> Result<()> {
+) -> Result<(Unseen, Option<u32>)> {
     let mut spans = bands::apart(out, name, merges(sheet));
     let moved = uncover(&mut spans, shown);
     let mut links = Links::default();
@@ -328,7 +335,7 @@ fn table(
     left_out(out, "rows", rows);
     left_out(out, "columns", columns);
     unseen.report(out, name, true);
-    Ok(())
+    Ok((unseen, end.map(|end| end.row)))
 }
 
 /// Writes the tables of a sheet. Returns what they keep to themselves and how many cells they hold
@@ -443,6 +450,8 @@ pub(super) struct Sheets<'a> {
     book: &'a XlsDocument,
     names: Vec<String>,
     records: Records,
+    formulas: Option<Inventory>,
+    projection: Option<(Unseen, Option<u32>)>,
     looks: Looks,
     budget: Budget,
     /// For each sheet the notes and other texts that did not fit
@@ -462,6 +471,7 @@ impl<'a> Sheets<'a> {
         mut records: Records,
         book: &'a XlsDocument,
         file: Option<bytes::Bytes>,
+        formulas: Option<Inventory>,
         sections: &mut Vec<Section>,
     ) -> Self {
         // A last section holds the texts of all charts, each below a heading. They come with their
@@ -499,6 +509,8 @@ impl<'a> Sheets<'a> {
         Self {
             book,
             names: names.collect(),
+            formulas,
+            projection: None,
             looks: Looks::new(&mut records),
             budget: Budget::new(&out.limits),
             notes: BTreeMap::new(),
@@ -603,6 +615,9 @@ impl<'a> Sheets<'a> {
         }
         std::mem::take(&mut self.budget.lost).report(out);
         self.budget.links.finish(out);
+        if let Some(formulas) = self.formulas.take() {
+            formulas.finish(out);
+        }
     }
 
     /// Writes the tables of a sheet in place of the one that office_oxide made.
@@ -624,7 +639,7 @@ impl<'a> Sheets<'a> {
                     // As many bytes as one of them takes in a file at least.
                     26 * (cells + more.sum::<usize>() - 1)
                 };
-                table(
+                let (unseen, end) = table(
                     out,
                     &self.looks,
                     &mut self.budget,
@@ -632,10 +647,55 @@ impl<'a> Sheets<'a> {
                     name,
                     shown,
                     &behind,
-                )
+                )?;
+                if self.formulas.is_some() && shown.formulas > 0 {
+                    self.projection = Some((unseen, end));
+                }
+                Ok(())
             }
             None => Ok(()),
         }
+    }
+
+    /// A sheet with only uncalculated formulas need not have a table of stored
+    /// values. In that case the formulas' own records tell how the cells look.
+    pub fn expressions(&mut self, direct: Option<&mut crate::workbook::XlsFormulas>, index: usize) {
+        let (Some(reader), Some(shown), Some(sheet)) = (
+            &mut self.formulas,
+            self.records.sheets.get(index),
+            self.book.sheets.get(index),
+        ) else {
+            return;
+        };
+        if shown.formulas == 0 {
+            return;
+        }
+        let (unseen, end) = self
+            .projection
+            .take()
+            .unwrap_or_else(|| (Unseen::new(Vec::new(), Vec::new()), None));
+        let mut empty = Unseen::new(merges(sheet), Vec::new());
+        reader.sheet(
+            direct,
+            index,
+            &self.names[index],
+            shown,
+            &unseen,
+            |at, id, uncached| {
+                if end.is_some_and(|end| at.0 >= end) {
+                    return false;
+                }
+                if uncached {
+                    let Some((style, _)) = self.looks.by_id(id) else {
+                        return false;
+                    };
+                    return empty
+                        .text(at, None, 0, Some(style), &self.looks.options)
+                        .is_some();
+                }
+                self.looks.of(sheet, at.0 as usize, at.1 as usize).is_some()
+            },
+        );
     }
 
     /// Text boxes can be the only content of a worksheet.

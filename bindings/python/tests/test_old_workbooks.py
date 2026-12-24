@@ -3,6 +3,7 @@
 The records are made here from their published description (MS-XLS), since no program at hand writes them all."""
 
 import datetime as dt
+import json
 import struct
 import subprocess
 
@@ -856,3 +857,338 @@ def test_a_damaged_workbook_gives_what_is_left():
         read(workbook(wages())[:700])
     with pytest.raises(doctwill.InvalidWorkbookError):
         read(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(3000))
+
+
+def calculations():
+    measures = [
+        *rows([[5, 7], [12, 15]]),
+        *formula(0, 2, 12, ref(0, 0), ref(0, 1), ADD),
+        *formula(1, 2, 17, area(0, 1, 0, 0), SUM),
+        *formula(2, 2, 135, elsewhere(0, 0, 0)),
+    ]
+    return book(("Loads", 0, measures), ("Rates", 0, rows([[135]])), more=places(1))
+
+
+def test_visible_xls_formulas_are_the_same_in_the_document_and_typed_reader(tmp_path):
+    path = tmp_path / "measure.xls"
+    path.write_bytes(calculations())
+    with read(path.read_bytes()) as wb:
+        expected = dict(wb.sheets[0].formulas)
+    assert expected == {"C1": "=A1+B1", "C2": "=SUM(A1:A2)", "C3": "=Rates!A1"}
+    plain = doctwill.load(path)
+    assert "formulas" not in plain.metadata
+    doc = doctwill.load(path, include_formulas=True)
+    assert doc.content == plain.content
+    formulas = doc.metadata["formulas"]
+    assert [(r["sheet"], r["cell"], r["formula"], r["cached"]) for r in formulas] == [
+        ("Loads", "C1", expected["C1"], "12"),
+        ("Loads", "C2", expected["C2"], "17"),
+        ("Loads", "C3", expected["C3"], "135"),
+    ]
+    assert json.loads(doctwill.convert(path, to="json"))["metadata"]["formulas"] == formulas
+    xml = doctwill.convert(path, to="xml")
+    for addr, expr in expected.items():
+        assert f'address="{addr}" formula="{expr}"' in xml
+
+
+def test_xls_formula_passages_name_the_cell_expression_and_stored_result(tmp_path):
+    path = tmp_path / "measure.xls"
+    path.write_bytes(calculations())
+    (item,) = doctwill.ingest(path)
+    packets = [p for p in item.chunks if p["kind"] == "formula"]
+    assert packets
+    assert all(p["program"]["executed"] is False for p in packets)
+    text = "\n".join(p["text"] for p in packets)
+    for address, expression in [("C1", "A1+B1"), ("C2", "SUM(A1:A2)"), ("C3", "Rates!A1")]:
+        assert address in text and expression in text
+    assert "sum" in text.lower() and "A1 + B1" in text
+    ids = {e["id"] for c in item.chunks if c["kind"] == "table" for e in c["evidence"]}
+    assert ids.isdisjoint(e["id"] for c in packets for e in c["evidence"])
+    assert {f["cell"]: f["cached"] for c in packets for f in c["program"]["formulas"]} == {
+        "C1": "12",
+        "C2": "17",
+        "C3": "135",
+    }
+    converted = doctwill.convert(path, to="chunks")
+    assert [c["text"] for c in converted] == [p["text"] for p in item.chunks]
+    assert any("SUM(A1:A2)" in c["text"] for c in converted)
+
+
+def test_xls_hidden_cells_do_not_give_formulas_to_the_inventory_or_passages(tmp_path):
+    hidden_row = (0x0208, struct.pack("<8H", 2, 0, 4, 255, 0, 0, 0x20, 15))
+    hidden_column = (0x007D, struct.pack("<6H", 3, 3, 2304, 0, 1, 0))
+    visible = [
+        *rows([["Name", "Rate"], ["Cable", 30]]),
+        *formula(1, 2, 45, whole(45)),
+        *formula(1, 3, 7061, whole(7061)),
+        *formula(2, 2, 7062, whole(7062)),
+        *formula(3, 2, 7063, whole(7063), look=SILENT),
+        hidden_row,
+        hidden_column,
+    ]
+    data = book(("Open", 0, visible), ("Closed", 1, formula(0, 0, 7064, whole(7064))))
+    path = tmp_path / "visible.xls"
+    path.write_bytes(data)
+    doc = doctwill.load(path, include_formulas=True)
+    assert [cell["formula"] for cell in doc.metadata["formulas"]] == ["=45"]
+    with pytest.warns(doctwill.DocumentWarning, match="formula in 1 cell"):
+        doctwill.load(path)
+    assert not any(str(n) in doctwill.convert(path, to="explain") for n in range(7061, 7065))
+    (item,) = doctwill.ingest(path)
+    assert not any(f"={n}" in repr(item.chunks) for n in range(7061, 7065))
+
+
+def test_a_hidden_xls_formula_keeps_only_its_result_on_a_protected_sheet(tmp_path):
+    secret = (XF, struct.pack("<HHHB", 0, 164, 2, 0) + bytes(13))
+    protect = (0x0012, struct.pack("<H", 1))
+    rows1 = [
+        *rows([["Item", "Total"], ["Cable", None]]),
+        *formula(1, 1, 83, whole(81), whole(2), ADD, look=len(CODES)),
+    ]
+    path = tmp_path / "secret.xls"
+    path.write_bytes(book(("Data", 0, [protect, *rows1]), tail=[secret]))
+    doc = doctwill.load(path, include_formulas=True)
+    assert "83" in doc.content and doc.metadata.get("formulas") == []
+    assert doc.metadata["hidden_content"]["formulas"] == 1
+    (item,) = doctwill.ingest(path)
+    assert not any(c["kind"] == "formula" for c in item.chunks)
+    assert "=81+2" not in repr(item.chunks)
+    assert not doctwill.Loader().load(path)._program_notice("markdown")
+    assert "=81+2" not in doctwill.convert(path, to="explain")
+    # The same style without sheet protection leaves the expression visible.
+    path.write_bytes(book(("Data", 0, rows1), tail=[secret]))
+    assert doctwill.load(path, include_formulas=True).metadata["formulas"][0]["formula"] == "=81+2"
+
+
+def test_xls_reports_a_formula_it_cannot_decode_and_keeps_the_others(tmp_path):
+    entries = [
+        *rows([["Value", "Price"], [9, None]]),
+        *formula(1, 1, 18, ref(1, 0), whole(2), TIMES),
+        *formula(2, 1, 87, b"\xff"),
+    ]
+    path = tmp_path / "odd.xls"
+    path.write_bytes(book(("Info", 0, entries)))
+    doc = doctwill.load(path, include_formulas=True)
+    assert [x["formula"] for x in doc.metadata["formulas"]] == ["=A2*2"]
+    assert any("1 XLS formula" in w for w in doc.warnings)
+    (item,) = doctwill.ingest(path)
+    assert item.status == "partial" and any("1 XLS formula" in w for w in item.warnings)
+    assert any("=A2*2" in c["text"] for c in item.chunks)
+    assert not any("XLS formula" in w for w in doctwill.load(path).warnings)
+
+
+def test_shared_xls_formulas_keep_their_own_addresses_and_calculation_group(tmp_path):
+    token = near(0, -2) + near(0, -1) + TIMES
+    ref = b"\x01" + struct.pack("<HH", 1, 2)
+    body = [*rows([["Rate", "Hours", "Total"], [10, 4], [20, 3], [30, 1]]), *formula(1, 2, 40, ref)]
+    body.append((0x04BC, struct.pack("<HHBBBBH", 1, 3, 2, 2, 0, 3, len(token)) + token))
+    body += formula(2, 2, 60, ref) + formula(3, 2, 30, ref)
+    path = tmp_path / "shared.xls"
+    path.write_bytes(book(("Orders", 0, body)))
+    doc = doctwill.load(path, include_formulas=True)
+    assert [e["formula"] for e in doc.metadata["formulas"]] == ["=A2*B2", "=A3*B3", "=A4*B4"]
+    (item,) = doctwill.ingest(path)
+    groups = [f for c in item.chunks if c["kind"] == "formula" for f in c["program"]["formulas"]]
+    assert len(groups) == 1 and groups[0]["range"] == "C2:C4"
+
+
+@pytest.mark.parametrize("values", [True, False])
+def test_legacy_formulas_without_a_stored_result_are_not_silent(tmp_path, values):
+    writer = pytest.importorskip("xlwt")
+    path = tmp_path / "lazy.xls"
+    workbook = writer.Workbook()
+    sheet = workbook.add_sheet("Measure")
+    rates = workbook.add_sheet("Rates")
+    if values:
+        sheet.write(0, 0, 17)
+        sheet.write(0, 1, 11)
+        rates.write(0, 0, 84)
+    for n, expression in enumerate(["A1+B1", "SUM(A1:B1)", "Rates!A1"]):
+        sheet.write(n, 2, writer.Formula(expression))
+    workbook.save(str(path))
+    doc = doctwill.load(path, include_formulas=True)
+    formulas = doc.metadata["formulas"]
+    assert [(d["cell"], d["formula"], d["cached"]) for d in formulas] == [
+        ("C1", "=A1+B1", None),
+        ("C2", "=SUM(A1:B1)", None),
+        ("C3", "=Rates!A1", None),
+    ]
+    assert any("3 formulas have no stored result" in message for message in doc.warnings)
+    (item,) = doctwill.ingest(path)
+    assert item.status == "partial"
+    text = "\n".join(c["text"] for c in item.chunks if c["kind"] == "formula")
+    assert all(d["formula"] in text for d in formulas)
+    assert "→ 28" not in text
+    with pytest.warns(doctwill.IncompleteWarning):
+        xml = doctwill.convert(path, to="xml")
+    for entry in formulas:
+        assert xml.count(f'address="{entry["cell"]}" formula="{entry["formula"]}"') == 1
+    native, _ = doctwill.Loader(include_formulas=True)._noted(path.name, path.read_bytes(), passages=True)
+    assert native.metadata == {k: v for k, v in doc.metadata.items() if k != "formulas"}
+
+
+def test_xls_formula_citations_keep_tab_order_and_respect_small_budgets(tmp_path):
+    from doctwill._native import count_tokens
+
+    path = tmp_path / "parts.xls"
+    body = [*rows([[5, 7]]), *formula(0, 2, 12, ref(0, 0), ref(0, 1), ADD)]
+    path.write_bytes(book(("West", 0, body), ("East", 0, body)))
+    for budget in (16, 96, 4096):
+        (item,) = doctwill.ingest(path, chunk_size=budget)
+        packets = [p for p in item.chunks if p["kind"] == "formula"]
+        assert list(dict.fromkeys(e["sheet"] for p in packets for e in p["evidence"])) == ["West", "East"]
+        assert all(count_tokens(p["text"]) <= budget for p in packets)
+        assert all(count_tokens(u["text"]) <= min(384, budget) for p in packets for u in p.units)
+    (from_bytes,) = doctwill.ingest(path.read_bytes())
+    assert [c["text"] for c in from_bytes.chunks] == [c["text"] for c in item.chunks]
+
+
+def test_a_broken_formula_cannot_become_the_preceding_cells_formula(tmp_path):
+    path = tmp_path / "truncated.xls"
+    lines = [*rows([["First", 14]]), *formula(1, 2, 1, whole(1))]
+    # A formula with an impossible column number follows an ordinary visible cell.
+    lines += formula(2, 999, 72, whole(75), whole(3), b"\x04")
+    path.write_bytes(book(("Visible", 0, lines)))
+    formulas = doctwill.load(path, include_formulas=True).metadata.get("formulas", [])
+    assert [(f["cell"], f["formula"]) for f in formulas] == [("C2", "=1")]
+
+
+def test_a_short_formula_preview_keeps_its_own_limit_when_the_table_has_the_full_value(tmp_path):
+    name = ("Account " + "description " * 15).strip()
+    entries = [*rows([["Account", "Label"], [name, None]]), *formula(1, 1, name, ref(1, 0))]
+    path = tmp_path / "report.xls"
+    path.write_bytes(book(("Ledger", 0, entries)))
+    (item,) = doctwill.ingest(path)
+    assert item.status == "ok" and not item.warnings
+    assert any(name in c["text"] for c in item.chunks if c["kind"] == "table")
+    (entry,) = [c for c in item.chunks if c["kind"] == "formula"]
+    assert entry["program"]["partial"]
+    assert any("abbreviated" in message for message in entry["limitations"])
+
+
+def test_xls_says_how_many_expressions_did_not_fit_the_inventory(tmp_path):
+    path = tmp_path / "limited.xls"
+    records = rows([["Item", "First"], ["Parts", 1]])
+    for n in range(2, 22):
+        records.extend(formula(1, n, n, whole(n)))
+    path.write_bytes(book(("Visible", 0, records)))
+    doc = doctwill.load(path, include_formulas=True, max_blocks=8)
+    assert len(doc.metadata["formulas"]) == 8
+    assert doc.metadata["incomplete"] and any("12 XLS formulas" in w for w in doc.warnings)
+    (item,) = doctwill.ingest(path, limits={"max_blocks": 8})
+    assert item.status == "partial" and any("12 XLS formulas" in w for w in item.warnings)
+
+
+@pytest.mark.parametrize("stored", ["123456789012345678901", "17.250", "1.0E10", "00125"])
+def test_a_numeric_looking_string_stays_exact_in_xls_formula_evidence(tmp_path, stored):
+    path = tmp_path / "identifiers.xls"
+    cells = [*rows([["Identifier", "Copy"], [stored, None]]), *formula(1, 1, stored, ref(1, 0))]
+    path.write_bytes(book(("Codes", 0, cells)))
+    (item,) = doctwill.ingest(path)
+    (entry,) = [f for c in item.chunks if c["kind"] == "formula" for f in c["program"]["formulas"]]
+    assert entry["cached"] == stored and entry["inputs"][0]["value"] == stored
+
+
+def test_the_xls_formula_descriptions_use_the_callers_byte_limit(tmp_path):
+    path = tmp_path / "limits.xls"
+    cells = rows([["Part", "Value"], ["Batch", 1]])
+    for n in range(2, 34):
+        cells.extend(formula(1, n, n, whole(n)))
+    path.write_bytes(book(("Schedule", 0, cells)))
+    limits = {"max_output_bytes": 1024}
+    # The expressions and their results fit. The descriptions and their evidence do not.
+    assert len(doctwill.load(path, include_formulas=True, **limits).metadata["formulas"]) == 32
+
+    def count(packets):
+        return sum(len(packet["program"]["formulas"]) for packet in packets if packet["kind"] == "formula")
+
+    (full,) = doctwill.ingest(path)
+    assert count(full.chunks) == 32 and full.status == "ok"
+    (small,) = doctwill.ingest(path, limits=limits)
+    kept = count(small.chunks)
+    assert 0 < kept < 32 and small.status == "partial"
+    message = f"{32 - kept} XLS formula groups"
+    assert any(message in warning and "max_output_bytes" in warning for warning in small.warnings)
+    with pytest.warns(doctwill.DocumentWarning, match=message):
+        converted = doctwill.convert(path, to="chunks", limits=limits)
+    assert count([part["packet"] for part in converted]) == kept
+    pair = list(doctwill.ingest([path, path.read_bytes()], limits=limits, workers=2))
+    assert len(pair) == 2
+    for item in pair:
+        assert (
+            item.status == "partial"
+            and any(message in w for w in item.warnings)
+            and count(item.chunks) == kept
+        )
+    both = list(doctwill.convert_all([path, path.read_bytes()], to="chunks", limits=limits, workers=2))
+    assert len(both) == 2
+    assert all(item.status == "partial" and any(message in w for w in item.warnings) for item in both)
+
+
+@pytest.mark.parametrize("ending", ["xls", "XLS", "xlt", "xla", "bin"])
+def test_formula_passages_follow_the_workbook_format_with_another_extension(tmp_path, ending):
+    path = tmp_path / ("original." + ending)
+    path.write_bytes(calculations())
+    (item,) = doctwill.ingest(path)
+    assert item.format == "xls"
+    assert {
+        f["expression"] for c in item.chunks if c["kind"] == "formula" for f in c["program"]["formulas"]
+    } == {"=A1+B1", "=SUM(A1:A2)", "=Rates!A1"}
+
+
+def test_the_direct_inventory_and_the_listed_inventory_describe_the_same_cells():
+    # An invisible mark in a sheet name occurs once in each entry of the list.
+    name = "Distri\u206abution"
+    rows_ = rows([["Item", "Copies"], ["Notices", 3]])
+    for r in range(1, 10):
+        rows_.extend(formula(r, 2, "Ord\u206aer", b"\x17" + text("Ord\u206aer", "<B")))
+    data = book((name, 0, rows_))
+    loader = doctwill.Loader(include_formulas=True, include_table_cells=True, include_workflows=True)
+    direct, _ = loader._noted("forms.xls", data, passages=True)
+    listed, _ = loader._noted("forms.xls", data)
+    assert len(listed.metadata["formulas"]) == 9
+    assert direct.metadata["hidden_content"]["characters"] >= 27
+    assert direct.metadata == {k: v for k, v in listed.metadata.items() if k != "formulas"}
+    assert direct._xls_formulas(512, 3) == listed._xls_formulas(512, 3)
+    assert direct.warnings == listed.warnings
+    assert "\u206a" not in json.dumps(direct._xls_formulas(512, 3), ensure_ascii=False)
+
+
+def test_the_default_xls_note_counts_only_visible_expressions(tmp_path):
+    path = tmp_path / "sums.xls"
+    path.write_bytes(calculations())
+    with pytest.warns(doctwill.DocumentWarning, match="3 cells.*--explain") as notices:
+        plain = doctwill.load(path)
+    assert len(notices) == 1
+    assert not plain.warnings and "formulas" not in plain.metadata
+    with pytest.warns(doctwill.DocumentWarning, match="3 cells"):
+        assert doctwill.convert(path) == plain.content
+    text = doctwill.convert(path, to="explain")
+    assert all(s in text for s in ("C1: =A1+B1", "C2: =SUM(A1:A2)", "C3: =Rates!A1"))
+    packed = doctwill.convert(path, to="chunks")
+    assert all(c["text"] in text for c in packed if c["packet"]["kind"] == "formula")
+    assert len(text.encode()) <= 1.3 * sum(len(c["text"].encode()) for c in packed)
+    (item,) = doctwill.convert_all([path])
+    assert item.status == "ok" and len(item.warnings) == 1 and "3 cells" in item.warnings[0]
+
+
+def test_the_xls_notice_counts_an_array_once_and_shared_writes_separately(tmp_path):
+    # Three cells share a relative expression. Three more hold results of one array.
+    path = tmp_path / "array.xls"
+    entries = rows([["Unit", "Count", "Price", "Total", "Twice"], ["A", 1, 4], ["B", 2, 5], ["C", 3, 2]])
+    shared = near(0, -2) + near(0, -1) + TIMES
+    anchor = b"\x01" + struct.pack("<HH", 1, 3)
+    entries += formula(1, 3, 4, anchor)
+    entries.append((0x04BC, struct.pack("<HHBBBBH", 1, 3, 3, 3, 0, 3, len(shared)) + shared))
+    entries += formula(2, 3, 10, anchor) + formula(3, 3, 6, anchor)
+    twice = area(1, 3, 3, 3) + whole(2) + TIMES
+    for row, value in enumerate([8, 20, 12], 1):
+        entries += formula(row, 4, value, b"\x01" + struct.pack("<HH", 1, 4))
+        if row == 1:
+            entries.append((0x0221, struct.pack("<HHBBHIH", 1, 3, 4, 4, 0, 0, len(twice)) + twice))
+    path.write_bytes(book(("Items", 0, entries)))
+    full = doctwill.load(path, include_formulas=True)
+    assert {f["cell"] for f in full.metadata["formulas"]} == {"D2", "D3", "D4", "E2"}
+    with pytest.warns(doctwill.DocumentWarning, match="formulas in 4 cells"):
+        default = doctwill.load(path)
+    assert full.content == default.content

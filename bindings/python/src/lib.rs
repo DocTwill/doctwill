@@ -407,13 +407,37 @@ type TablePassage = (
     Option<Vec<(usize, usize)>>,
 );
 
+/// Work the consumer does after it knows the number of graph blocks.
+struct Calculations {
+    max_output_bytes: usize,
+    xls: Option<Box<doctwill::workbook::XlsFormulas>>,
+}
+
+impl Calculations {
+    fn new(max_output_bytes: usize) -> Self {
+        Self {
+            max_output_bytes,
+            xls: None,
+        }
+    }
+}
+
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
 /// Use to_dict() to serialize the model and to_agent() for a structured evidence inventory.
 #[pyclass(name = "Document", module = "doctwill", frozen)]
-struct PyDocument(Loaded, OnceLock<doctwill::Titles>);
+struct PyDocument(Loaded, OnceLock<doctwill::Titles>, Calculations);
 impl PyDocument {
     fn new(doc: impl Into<Loaded>) -> Self {
-        Self(doc.into(), OnceLock::new())
+        Self::with_limit(doc, doctwill::Limits::default().max_output_bytes)
+    }
+    /// XLS descriptions are made after the document leaves its reader. Keep
+    /// the same byte limit for that second pass as for the visible rows.
+    fn with_limit(doc: impl Into<Loaded>, max_output_bytes: usize) -> Self {
+        Self(
+            doc.into(),
+            OnceLock::new(),
+            Calculations::new(max_output_bytes),
+        )
     }
     /// Which title belongs to which table, for the whole document at once.
     fn titles(&self) -> &doctwill::Titles {
@@ -565,6 +589,31 @@ impl PyDocument {
     /// The block of each picture on a PDF page that has a title, with the block of the title.
     fn _picture_titles(&self, py: Python<'_>) -> PyResult<Vec<(usize, usize)>> {
         crate::stream::detach(py, || doctwill::picture_titles(&self.0))
+    }
+    /// Formula passages beside the visible tables of a legacy workbook.
+    fn _xls_formulas<'py>(
+        &self,
+        py: Python<'py>,
+        size: usize,
+        offset: usize,
+    ) -> PyResult<(Bound<'py, PyList>, Vec<String>)> {
+        if self.2.xls.as_deref().is_some_and(|xls| xls.is_empty()) {
+            return Ok((PyList::empty(py), Vec::new()));
+        }
+        let (packets, lost) = crate::stream::detach(py, || {
+            doctwill::workbook::legacy_formulas(
+                &self.0,
+                size,
+                offset,
+                self.2.max_output_bytes,
+                self.2.xls.as_deref(),
+                &workbook::measure(),
+            )
+        })?;
+        Ok((
+            workbook::from_packets(py, &self.0.metadata, packets, None)?,
+            lost,
+        ))
     }
     /// The cells of one table, as `tables` gives them. A packet cites each of them, and there are many: the names
     /// of their fields are made once for all.
@@ -937,7 +986,12 @@ impl PyLoader {
     /// Read one local file. Inspect Document.warnings for omissions.
     fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
         crate::stream::detach(py, move || self.0.begin(path))?
-            .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
+            .map(|(doc, digest)| {
+                PyDocument::with_limit(
+                    Loaded::new(doc, digest),
+                    self.0.options.limits.max_output_bytes,
+                )
+            })
             .map_err(exception)
     }
     /// Return one PNG byte string per picture or PDF page, using this loader's limits.
@@ -963,7 +1017,12 @@ impl PyLoader {
     fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
         self._admit(data.len())?;
         crate::stream::detach(py, move || self.0.begin_bytes(name, data.to_vec()))?
-            .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
+            .map(|(doc, digest)| {
+                PyDocument::with_limit(
+                    Loaded::new(doc, digest),
+                    self.0.options.limits.max_output_bytes,
+                )
+            })
             .map_err(exception)
     }
     /// Read a single file, without building the Python packet graph or an index.
@@ -990,7 +1049,7 @@ impl PyLoader {
     /// out: those of each shown slide by its number from one, or those of each cell that shows by
     /// the names of its sheet and of itself. Read so, the links on the cells of an XLS or ODS sheet
     /// give their words alone, as passages have them, also without `notes`.
-    #[pyo3(signature=(name, data, notes=true))]
+    #[pyo3(signature=(name, data, notes=true, *, passages=false))]
     #[allow(clippy::type_complexity)]
     fn _noted(
         &self,
@@ -998,14 +1057,19 @@ impl PyLoader {
         name: PathBuf,
         data: &[u8],
         notes: bool,
+        passages: bool,
     ) -> PyResult<(PyDocument, Vec<(parsed::Place, String)>)> {
         self._admit(data.len())?;
         crate::stream::detach(py, move || {
             self.0
                 .services
-                .noted(&name, data.to_vec().into(), self.0.options, notes)
+                .indexed(&name, data.to_vec().into(), self.0.options, notes, passages)
         })?
-        .map(|(doc, _, notes)| (PyDocument::new(doc), parsed::places(notes)))
+        .map(|(doc, _, notes, xls)| {
+            let mut parsed = PyDocument::with_limit(doc, self.0.options.limits.max_output_bytes);
+            parsed.2.xls = xls;
+            (parsed, parsed::places(notes))
+        })
         .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is

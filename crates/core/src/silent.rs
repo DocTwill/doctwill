@@ -260,11 +260,18 @@ impl Document {
     /// Leaves out the signs that no viewer shows, in all that the file says, and says how many there
     /// were. The name of the file stays, for its reader has to find it.
     pub fn clear(&mut self) -> usize {
+        self.clear_after(0)
+    }
+
+    /// Include removals from metadata kept separately by the reader. Its
+    /// repetitions in warnings and source names still count only once.
+    #[doc(hidden)]
+    pub fn clear_after(&mut self, removed: usize) -> usize {
         let blocks = self.blocks.iter_mut();
         let places = blocks.flat_map(|block| [&mut block.start, &mut block.end]);
-        let mut count = clear_around(&mut self.content, places);
+        let mut count = removed.saturating_add(clear_around(&mut self.content, places));
         for value in self.metadata.fields.values_mut() {
-            count += clear_json(value);
+            count = count.saturating_add(clear_json(value));
         }
         // All that follows repeats a text or a name from above.
         let mut again = 0;
@@ -428,6 +435,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_warning_can_repeat_a_name_held_outside_the_document() {
+        let mut out =
+            Builder::new(Path::new("a.xls"), Format::Xls, b"", Limits::default()).unwrap();
+        out.warn(format!("Sheet{} missing", tags("one")));
+        assert_eq!(out.doc.clear_after(3), 3);
+        assert_eq!(out.doc.warnings, ["Sheet missing"]);
     }
 
     #[test]

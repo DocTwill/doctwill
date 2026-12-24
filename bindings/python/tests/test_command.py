@@ -945,3 +945,29 @@ def test_omitted_macro_writes_on_the_installed_commands(command, program, tmp_pa
         for p in packets
         if p["kind"] == "procedure"
     )
+
+
+def test_the_formula_inventory_and_passages_of_an_old_workbook(command, program, tmp_path):
+    from test_old_workbooks import calculations
+
+    file = tmp_path / "counts.xls"
+    file.write_bytes(calculations())
+    expected = {"C1": "=A1+B1", "C2": "=SUM(A1:A2)", "C3": "=Rates!A1"}
+    for reader in (command, program):
+        plain = reader(file)
+        assert plain.code == 0 and "3 cells" in plain.err and "--explain" in plain.err
+        quiet = reader(file, "-q")
+        assert not quiet.err and quiet.out == plain.out
+        shown = reader(file, "--explain")
+        assert shown.code == 0 and not shown.err
+        assert all(f"{cell}: {expr}" in shown.text for cell, expr in expected.items())
+        assert shown.text == doctwill.convert(file, to="explain")
+        result = reader(file, "--format", "json", "--include-formulas")
+        assert not result.err
+        assert result.code == 0, result.err
+        assert {f["cell"]: f["formula"] for f in json.loads(result.text)["metadata"]["formulas"]} == expected
+    for target in ("chunks", "passages"):
+        result = command(file, "-t", target)
+        assert result.code == 0, result.err
+        text = "\n".join(json.loads(line)["text"] for line in result.text.splitlines())
+        assert all(f"{cell}: {expr}" in text for cell, expr in expected.items())

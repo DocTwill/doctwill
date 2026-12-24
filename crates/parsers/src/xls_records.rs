@@ -577,6 +577,8 @@ pub(super) struct Shown {
     pub lost: bool,
     /// One or more records of cells end before their values do.
     pub short_cells: bool,
+    /// Formula records outside charts. Their text is read only when requested.
+    pub formulas: usize,
     /// The rows that their own records hide, in ascending order.
     rows: Vec<u16>,
     /// Rows without a record of their own are hidden. Then these are the ones that show.
@@ -732,6 +734,7 @@ impl Shown {
                     _ => None,
                 };
                 if let Some(short) = short {
+                    sheet.formulas += usize::from(matches!(tag, 0x0006 | 0x0206 | 0x0406));
                     sheet.short_cells |= short;
                     if !short && biff != Biff::Single {
                         sheet.note_cells(tag, data);
@@ -1067,13 +1070,17 @@ impl Records {
     /// A standalone workbook can supply the clear input to the value
     /// reader too. Leave embedded chart sources on their original path.
     /// The same input has the number of its texts, which some programs do not write.
-    pub fn workbook(bytes: &[u8], pictures: bool, standalone: bool) -> (Self, Option<Vec<u8>>) {
+    pub fn workbook(
+        bytes: &[u8],
+        pictures: bool,
+        standalone: bool,
+    ) -> (Self, Option<Vec<u8>>, Option<Vec<u8>>) {
         let mut records = Self::default();
         // Before Excel 5 a file is one sheet and nothing else.
         if let (Some(0x0009 | 0x0209 | 0x0409), Some(..=16)) = (word(bytes, 0), word(bytes, 2)) {
             records.single(bytes);
             records.collect(pictures);
-            return (records, None);
+            return (records, None, None);
         }
         let stream = CfbReader::new(Cursor::new(bytes))
             .ok()
@@ -1083,7 +1090,7 @@ impl Records {
                 Some((name, file.open_stream(name).ok()?))
             });
         let Some((name, mut stream)) = stream else {
-            return (records, None);
+            return (records, None, None);
         };
         let mut clear = if standalone {
             super::xls_filepass::open(bytes, &mut stream, name)
@@ -1096,7 +1103,10 @@ impl Records {
             let file = clear.as_deref().unwrap_or(bytes).to_vec();
             clear = changed(file, name, at, &texts.to_le_bytes()).or(clear);
         }
-        (records, clear)
+        // The typed reader and the formula inventory both need this exact
+        // stream. If the container changed they must read the new one.
+        let original = (standalone && clear.is_none()).then_some(stream);
+        (records, clear, original)
     }
 
     /// How many texts the cells share, and where the stream says it, when they name more of them.

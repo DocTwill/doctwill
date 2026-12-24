@@ -33,6 +33,7 @@ pub(super) fn places(notes: Vec<(Beside, String)>) -> Vec<(Place, String)> {
 
 struct Parsed {
     read: Read,
+    calculations: super::Calculations,
     name: String,
     notice: Option<String>,
     package: Option<Package>,
@@ -47,6 +48,11 @@ impl Parsed {
             Read::Workbook(book) => size_of::<Workbook>() + book.buffered_bytes(),
         };
         result
+            + self
+                .calculations
+                .xls
+                .as_ref()
+                .map_or(0, |xls| xls.buffered_bytes())
             + self.name.capacity()
             + self.notice.as_ref().map_or(0, String::capacity)
             + self.package.as_ref().map_or(0, Package::bytes)
@@ -71,6 +77,7 @@ impl Parsed {
         convert: bool,
     ) -> Result<Self> {
         let mut loader = loader.clone();
+        let mut calculations = super::Calculations::new(loader.options.limits.max_output_bytes);
         // A caller who hears what goes out hears the whole path, not the name that chooses the reader.
         loader.services.shown = loader.services.ocr.is_some().then(|| path.into());
         let path = Path::new(path);
@@ -80,6 +87,7 @@ impl Parsed {
             let doc = loader.load_bytes(filename, bytes)?;
             return Ok(Self {
                 read: Read::Document(Box::new(doc)),
+                calculations,
                 name,
                 notice: None,
                 package: None,
@@ -135,13 +143,14 @@ impl Parsed {
             // links on these cells give their words alone.
             let file = Bytes::from(bytes);
             let (path, slides) = (Path::new(&name), routed.format == Format::Pptx);
-            let read = || (loader.services).noted(path, file.clone(), loader.options, true);
+            let read = || (loader.services).indexed(path, file.clone(), loader.options, true, true);
             // Where OCR reads the pictures, nobody asks for the shapes.
             let (read, ahead) = match slides && loader.services.ocr.is_none() {
                 true => doctwill::beside(read, || Package::ahead(file.clone())),
                 false => (read(), None),
             };
-            let (doc, recovered, spoken) = read?;
+            let (doc, recovered, spoken, xls) = read?;
+            calculations.xls = xls;
             notes = spoken;
             let package = match recovered {
                 Some(file) => Some(Package::open(file.into())),
@@ -163,6 +172,7 @@ impl Parsed {
         };
         Ok(Self {
             read,
+            calculations,
             name,
             notice: routed.notice,
             package,
@@ -265,7 +275,7 @@ impl Parsed {
         Ok((
             self.name,
             self.notice,
-            PyDocument::new(document),
+            PyDocument(document.into(), Default::default(), self.calculations),
             package.transpose()?,
             packets,
             places(self.notes),

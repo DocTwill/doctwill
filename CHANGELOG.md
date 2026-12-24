@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Legacy Excel (`.xls`) workbooks give their visible formulas in JSON and XML and explain calculations in cited passages and `--explain`. Warnings name missing results and count formulas that could not be decoded. [#323](https://github.com/DocTwill/doctwill/issues/323)
 - A macro summary tells how many additional cells it writes or how many further instructions it contains. The count follows the macro into callers and the workbook overview. [#322](https://github.com/DocTwill/doctwill/issues/322)
 - `doctwill FILE --explain` and `convert(FILE, to="explain")` give a short reading with citations. Counts on standard error or in a Python warning tell you when an output omits formulas, macros, queries or measures. [#311](https://github.com/DocTwill/doctwill/issues/311)
 
