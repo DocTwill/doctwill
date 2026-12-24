@@ -1054,7 +1054,20 @@ impl<'a> Reader<'a, '_> {
             let above = lines[first..at].iter().rfind(|line| line.cells.len() > 1);
             above.is_some_and(|above| {
                 let names = heads(self.sheet, &lines[at], lines[at].row + 1);
-                form_above(&heads(self.sheet, above, lines[at].row), &names, left)
+                let line = heads(self.sheet, above, lines[at].row);
+                // Even perfectly aligned fields can be frozen with the names. An explicit label
+                // and its adjacent amount or date are evidence, if no cell reaches into the names.
+                // The names found by the sheet reader must still distinguish all the groups below.
+                let answered = |pair: &[doctwill_renderers::Head<'_>]| {
+                    pair[0].right + 1 == pair[1].column
+                        && pair[0].text.ends_with([':', '：'])
+                        && matches!(
+                            Shown::of(pair[1].text),
+                            Shown::Number | Shown::Year | Shown::Date
+                        )
+                };
+                form_above(&line, &names, left)
+                    || line.iter().all(|cell| !cell.tall) && line.windows(2).any(answered)
             })
         };
         let forms = || (end..lines.len().min(first + NAMES)).any(form);
