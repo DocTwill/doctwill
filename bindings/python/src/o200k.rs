@@ -34,26 +34,49 @@ pub(super) fn place(text: &[u8]) -> u32 {
 
 /// How many tokens a piece is that the pattern of the tokenizer matches.
 pub(super) fn count(piece: &[u8]) -> usize {
-    if place(piece) != NONE {
-        return 1;
-    }
     let mut count = 0;
-    merge(piece, |_| count += 1);
+    ends(piece, |_| count += 1);
     count
 }
 
 /// The ends of the tokens of a piece, in order.
 pub(super) fn ends(piece: &[u8], mut end: impl FnMut(usize)) {
-    if place(piece) != NONE {
+    // In the vocabulary each length fits in one byte.
+    if piece.len() <= u8::MAX as usize && place(piece) != NONE {
         return end(piece.len());
     }
     merge(piece, end);
+}
+
+/// In a uniform run o200k joins equal pairs from the left, doubling up to this many
+/// characters per token. A short final group can instead join its neighbour.
+fn padding(piece: &[u8]) -> Option<usize> {
+    let (size, width) = match piece {
+        [b' ', ..] => (1, 128),
+        [b'\t', ..] => (1, 16),
+        _ if piece.starts_with("\u{a0}".as_bytes()) => (2, 8),
+        _ if piece.starts_with("\u{3000}".as_bytes()) => (3, 16),
+        _ => return None,
+    };
+    (piece.len().is_multiple_of(size) && piece[size..] == piece[..piece.len() - size])
+        .then_some(size * width)
 }
 
 /// Join the pair of neighbours that is the first in the vocabulary, the leftmost of equal ones,
 /// until no pair is a token. Every byte is a token.
 fn merge(piece: &[u8], mut end: impl FnMut(usize)) {
     const SHORT: usize = 64;
+    // Avoid one queue entry per byte of padding. Leave the last full group with
+    // the remainder so the vocabulary decides their exact boundaries.
+    if piece.len() >= 256
+        && let Some(width) = padding(piece)
+    {
+        let stop = (piece.len() / width - 1) * width;
+        for at in (width..=stop).step_by(width) {
+            end(at);
+        }
+        return long(&piece[stop..], |at| end(stop + at));
+    }
     if piece.len() > SHORT {
         return long(piece, end);
     }
