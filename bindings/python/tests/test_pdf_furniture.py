@@ -55,6 +55,49 @@ def test_running_heads_and_page_numbers_leave_the_text(tmp_path):
     assert first - last in (0, 1)
 
 
+@pytest.mark.parametrize("bold", [True, False])
+@pytest.mark.parametrize("label", ["Depot", "Outpost"])
+def test_a_numbered_title_opens_an_independent_text_on_each_page(tmp_path, bold, label):
+    path = tmp_path / "sites.pdf"
+    page = canvas(path)
+    titles = [f"{label} {n}" for n in range(1, 7)]
+    for n, title in enumerate(titles, 1):
+        page.setFont("Helvetica-Bold" if bold else "Helvetica", 10)
+        page.drawString(72, 745, title)
+        text(page, n, top=720, count=30)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == []
+    for n, title in enumerate(titles, 1):
+        assert doc.content.count(title) == 1
+        assert doc.content.index(title) < doc.content.index(f"Item {n}.0")
+        if n > 1:
+            assert doc.content.index(f"Item {n - 1}.29") < doc.content.index(title)
+
+
+@pytest.mark.parametrize("kind", ["small", "folio", "continuing", "separate"])
+def test_running_counters_still_leave_the_text(tmp_path, kind):
+    path = tmp_path / "running.pdf"
+    page = canvas(path)
+    label = "Page" if kind == "folio" else "Review"
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 8 if kind == "small" else 10)
+        if kind == "separate":
+            page.drawString(72, 745, label)
+            page.drawString(510, 745, str(n))
+        else:
+            page.drawString(72, 745, f"{label} {n}")
+        text(page, n, top=720, count=30)
+        if kind == "continuing":
+            page.drawString(72, 360, f"The last report of meeting {n} continued at")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count(label) <= 1
+    assert all(any(p == n and where == "header" for p, where, _ in furniture(doc)) for n in range(2, 7))
+
+
 def test_a_document_of_running_lines_alone_keeps_them(tmp_path):
     # Pages that hold nothing but their page number, as a print of an empty
     # form or web page does: the lines interrupt no body.
