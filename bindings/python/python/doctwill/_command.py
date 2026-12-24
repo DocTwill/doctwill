@@ -183,11 +183,10 @@ class Stop(Exception):
     """An error with a sentence of its own that ends the run."""
 
 
-def _named(name, value=True):
+def _named(name):
     """An option as an error calls it."""
-    return (
-        f"--{name} <{name.replace('-', '_').upper()}>" if value and _KNOWN[name][2] != "flag" else f"--{name}"
-    )
+    plain = _KNOWN[name][2] in ("flag", "service")
+    return f"--{name}" if plain else f"--{name} <{name.replace('-', '_').upper()}>"
 
 
 def _count(text):
@@ -265,12 +264,15 @@ _READERS = {
 
 def _value(name, text):
     kind = _KNOWN[name][2]
+    # The Rust program takes an empty text for these three.
+    if not text and (
+        isinstance(kind, tuple) or (kind == "text" and name not in ("encoding", "languages", "table"))
+    ):
+        raise Wrong(f"a value is required for '{_named(name)}' but none was supplied")
     if isinstance(kind, tuple):
         if text not in kind:
             raise Wrong(f"invalid value '{text}' for '{_named(name)}' [possible values: {', '.join(kind)}]")
         return text
-    if not text and kind == "text":
-        raise Wrong(f"a value is required for '{_named(name)}' but none was supplied")
     try:
         return _READERS[kind](text)
     except ValueError as error:
@@ -293,6 +295,10 @@ def parse(words):
     """The options and the path of a command line, by their names."""
     chosen, paths, left, doubt = {}, [], list(reversed(words)), None
 
+    def again(name):
+        if name in chosen and _KNOWN[name][2] != "pair":
+            raise Wrong(f"the argument '{_named(name)}' cannot be used multiple times")
+
     def take(name, given):
         """Keep an option with the value that stands at it, or with the next word."""
         nonlocal doubt
@@ -300,8 +306,10 @@ def parse(words):
         if kind == "flag":
             if given is not None:
                 raise Wrong(f"unexpected value '{given}' for '--{name}' found; no more were expected")
+            again(name)
             value = True
         elif kind == "service":
+            again(name)
             value = ("tesseract", "")
             if given is not None:
                 value = _value(name, given)
@@ -319,11 +327,10 @@ def parse(words):
                         raise Wrong(f"unexpected argument '{left[-1]}' found")
                     raise Wrong(f"a value is required for '{_named(name)}' but none was supplied")
                 given = left.pop()
+            again(name)
             value = _value(name, given)
         if kind == "pair":
             chosen.setdefault(name, {})[value[0]] = value[1]
-        elif name in chosen:
-            raise Wrong(f"the argument '{_named(name)}' cannot be used multiple times")
         else:
             chosen[name] = value
 
