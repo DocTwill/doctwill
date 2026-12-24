@@ -94,8 +94,9 @@ export class Reader {
   }
 
   /**
-   * Reads one file, given as bytes or as a `Blob`. `outputs` names what is wanted: "markdown", "passages",
-   * "json". The JSON is text, as `doctwill FILE --to json` writes it.
+   * Reads one file, given as bytes or as a `Blob`. `outputs` names what is wanted: "explain", "markdown",
+   * "passages", "json". `explain` is the text of `doctwill FILE --explain`, and the JSON is text, as
+   * `doctwill FILE --to json` writes it.
    */
   async read(bytes, name = "document", { outputs = ["markdown", "passages"], ...options } = {}) {
     if (bytes instanceof Blob) bytes = await bytes.arrayBuffer();
@@ -103,7 +104,7 @@ export class Reader {
     const said = [];
     const system = {};
     const settings = { ...options };
-    for (const output of ["markdown", "passages", "json"]) settings[output] = outputs.includes(output);
+    for (const output of ["markdown", "passages", "json", "explain"]) settings[output] = outputs.includes(output);
     try {
       const instance = await WebAssembly.instantiate(this.module, surroundings(this.module, system, said));
       const door = (system.exports = instance.exports);
@@ -126,6 +127,7 @@ export class Reader {
       if (settings.markdown) answer.markdown = part(0);
       if (settings.passages) answer.passages = JSON.parse(part(1));
       if (settings.json) answer.json = part(2);
+      if (settings.explain) answer.explain = part(4);
       return answer;
     } catch (error) {
       throw named(error, said.join(""));

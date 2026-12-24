@@ -31,7 +31,7 @@ content has no mark of its own.
 
 | Option | |
 | --- | --- |
-| `outputs` | `["markdown", "passages"]` by default; `"json"` is the text that `doctwill FILE --to json` writes |
+| `outputs` | `["markdown", "passages"]` by default; `"explain"` is the text of `doctwill FILE --explain`, `"json"` that of `doctwill FILE --to json` |
 | `maxChars` | the most characters of a passage, 1200 by default |
 | `encoding` | the encoding of a text file, where its own signs mislead |
 | `maxInputBytes`, `maxArchiveBytes`, `maxOutputBytes` | limits in bytes; without them those of the library hold |

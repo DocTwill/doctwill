@@ -1,5 +1,5 @@
 //! DocTwill for a web page. The page gives the bytes of a file and gets its Markdown, its passages with
-//! their places in the file, and its JSON. Nothing here opens a file or a connection.
+//! their places in the file, its JSON, and the short reading of `--explain`. Nothing here opens a file or a connection.
 //!
 //! `doctwill.js` calls the functions of [`door`]. [`read`] is the same for Rust.
 mod cite;
@@ -21,7 +21,10 @@ pub struct Settings {
     /// The whole document as `doctwill FILE --to json` writes it, with the cells of its tables, its
     /// formulas and its workflows. These are read for this alone.
     pub json: bool,
-    /// The most characters of a passage.
+    /// The text of `doctwill FILE --explain`: each passage once, with its place on the line above it, and
+    /// what the formulas and macros of a workbook do.
+    pub explain: bool,
+    /// The most characters of a passage. `explain` has a size of its own.
     pub max_chars: usize,
     /// The encoding of a text file, where its own signs mislead.
     pub encoding: Option<String>,
@@ -36,6 +39,7 @@ impl Default for Settings {
             markdown: true,
             passages: true,
             json: false,
+            explain: false,
             max_chars: 1200,
             encoding: None,
             max_input_bytes: None,
@@ -51,6 +55,7 @@ pub struct Answer {
     pub markdown: String,
     pub passages: String,
     pub json: String,
+    pub explain: String,
     /// The format, the hash of the file and the warnings of its reader, as JSON.
     pub facts: String,
 }
@@ -80,7 +85,7 @@ struct Facts<'a> {
 }
 
 /// Read one file. Its content decides how, and its name where the content has no mark of its own.
-pub fn read(name: &str, data: Vec<u8>, settings: &Settings) -> Result<Answer> {
+pub fn read(name: &str, mut data: Vec<u8>, settings: &Settings) -> Result<Answer> {
     let mut loader = Loader::default();
     loader.services.encoding = settings.encoding.clone();
     let limits = &mut loader.options.limits;
@@ -98,11 +103,23 @@ pub fn read(name: &str, data: Vec<u8>, settings: &Settings) -> Result<Answer> {
     if settings.passages && settings.max_chars == 0 {
         return Err(Error::Option("maxChars must be positive".into()));
     }
+    let mut answer = Answer::default();
+    let mut warnings = Vec::new();
+    if settings.explain {
+        let more = settings.markdown || settings.passages || settings.json;
+        let copy = if more { data.clone() } else { Vec::new() };
+        let told = loader.explain_bytes(name, data)?;
+        answer.explain = told.text;
+        if !more {
+            answer.facts = facts(&told.document, warnings)?;
+            return Ok(answer);
+        }
+        warnings = told.document.warnings;
+        data = copy;
+    }
     // The passages of a workbook have a reader of their own, which explains formulas and macros.
     let own = settings.passages
         && doctwill::route(Path::new(name), &data).is_ok_and(|route| is_workbook(route.format));
-    let mut answer = Answer::default();
-    let mut warnings = Vec::new();
     if own {
         let alone = !settings.markdown && !settings.json;
         let copy = if alone { Vec::new() } else { data.clone() };
@@ -122,7 +139,11 @@ pub fn read(name: &str, data: Vec<u8>, settings: &Settings) -> Result<Answer> {
         });
         let macros = macros::passages(name, &book.document, settings.max_chars);
         answer.passages = text(&packets.chain(macros).collect::<Vec<_>>())?;
-        warnings = book.lost;
+        for warning in book.lost {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
         if alone {
             answer.facts = facts(&book.document, warnings)?;
             return Ok(answer);
@@ -233,7 +254,51 @@ mod tests {
             (&words.markdown, words.passages.as_str()),
             (&all.markdown, "")
         );
-        assert_eq!(words.json, "");
+        assert_eq!((words.json.as_str(), words.explain.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn the_short_reading_is_that_of_the_command() {
+        let file = include_bytes!("../tests/files/plant.xlsm").to_vec();
+        let only = Settings {
+            markdown: false,
+            passages: false,
+            explain: true,
+            ..Settings::default()
+        };
+        let short = read("plant.xlsm", file.clone(), &only).unwrap();
+        let command = Loader::default().explain_bytes("plant.xlsm", file.clone());
+        assert_eq!(short.explain, command.unwrap().text);
+        let line = "plant.xlsm, macro Purchasing.CreateOrder, lines 1-9";
+        assert!(short.explain.contains(line), "{}", short.explain);
+        assert_eq!((short.markdown, short.passages), Default::default());
+        assert!(
+            short.facts.contains("\"format\":\"xlsm\""),
+            "{}",
+            short.facts
+        );
+
+        let all = Settings {
+            json: true,
+            explain: true,
+            ..Settings::default()
+        };
+        let beside = read("plant.xlsm", file.clone(), &all).unwrap();
+        let without = Settings {
+            explain: false,
+            ..all
+        };
+        let without = read("plant.xlsm", file, &without).unwrap();
+        assert_eq!(beside.explain, short.explain);
+        assert_eq!(
+            (beside.markdown, beside.passages, beside.json, beside.facts),
+            (
+                without.markdown,
+                without.passages,
+                without.json,
+                without.facts
+            )
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::{env, fs, path::Path};
 fn main() -> std::io::Result<()> {
     let settings = doctwill_web::Settings {
         json: true,
+        explain: true,
         ..Default::default()
     };
     for path in env::args().skip(1) {
@@ -19,6 +20,7 @@ fn main() -> std::io::Result<()> {
                 "markdown": answer.markdown,
                 "passages": parsed(&answer.passages),
                 "json": answer.json,
+                "explain": answer.explain,
                 "facts": parsed(&answer.facts),
             }),
             Err(error) => json!({"name": name, "error": error.to_string()}),
