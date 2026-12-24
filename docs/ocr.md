@@ -382,7 +382,7 @@ def tell(sending):
 careful = doctwill.OCR("openai", api_key="your key", before_send=tell)
 ~~~
 
-The other fields are `provider`, `model`, `beside` (whether pages beside a page go along) and `again` (whether pictures of the same file have gone out before, as with second readings). With `max_concurrency=1` it is called for each picture.
+The requests go to the provider and to nobody else, also where a variable such as `LANGSMITH_TRACING` is set. The other fields are `provider`, `model`, `beside` (whether pages beside a page go along) and `again` (whether pictures of the same file have gone out before, as with second readings). With `max_concurrency=1` it is called for each picture.
 
 ### Connections
 
@@ -405,7 +405,7 @@ The other fields are `provider`, `model`, `beside` (whether pages beside a page 
 
 The `reason` of a failed reading is a sentence such as `api.openai.com answered 500 (internal server error)`. `OCRAgent.recognize()` raises the classes of `doctwill.ocr.errors`: `NoConnection`, `NoAnswerInTime`, `RequestRejected`, `TooManyRequests`, `ServerError` and `UnreadableAnswer`, all of them `OCRRequestError` with `sentence` and `status_code`. No error holds the key or the words of the server, which can repeat a part of it.
 
-#### Model settings
+### Model settings
 
 - For [OpenAI reasoning models](https://developers.openai.com/api/docs/guides/reasoning), pass `reasoning_effort` directly. Responses requests use `reasoning.effort`. Omit sampling controls for reasoning configurations that reject them. Settings that the agent does not know go into the request as they are, so a compatible server can take its own, such as `top_k`. `extra_body` does the same.
 - For [Gemini](https://aistudio.google.com/docs/thinking), the GenerateContent adapter uses a level for Gemini 3 and later and a budget for 2.5. Choose one setting. DocTwill offers optional 2.5 presets for `reasoning_effort`. The values for `none`, `minimal`, `low`, `medium`, and `high` are 0, 512, 1024, 4096, and 8192 tokens. These are DocTwill choices. Use `thinking_budget` for an exact limit. Gemini 2.5 Pro rejects zero. Gemini 3 Pro accepts low and high. The Vertex alias uses the same settings.
@@ -415,6 +415,13 @@ The `reason` of a failed reading is a sentence such as `api.openai.com answered 
 `default_headers`, `default_query` and `organization` add to every request. Settings that only LangChain and its clients had, such as `http_client` or `callbacks`, raise an error that says what to use instead.
 
 You can also pass a chat model that you have made yourself with LangChain: `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with [the fields of a reading](#what-a-model-says-beside-the-text) and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
+
+### Tried with real services
+
+- **All six routes,** 15 December 2026: each read two made-up pages at the real service, through LangChain, which DocTwill used up to version 0.4.0. [What came out](../benchmarks/realworld/providers.md)
+- **The agent of today against that one:** 901 cases with the same settings, pictures and answers on a server on the same machine. The requests are the same field by field, except where a fault was repaired; the changelog of 0.4.1 names these places.
+- **`openai`, `anthropic` and `gemini`,** 24 December 2026: the agent of today at their real addresses with a made-up key, from Linux, Windows and macOS. The connection, the certificate and the sentence for a refused key are right.
+- Everything else of Anthropic, Gemini and Vertex AI was tried with servers on the same machine that answer like theirs.
 
 ### What gets sent
 
