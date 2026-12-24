@@ -223,10 +223,63 @@ def test_a_logo_on_a_scan_with_its_text_is_given_where_it_stands_again():
         page.showPage()
     page.save()
     doc = given("a.pdf", out.getvalue())
-    # OCR does not get the pictures of the first page, whose text the file has.
-    shown = [image for image in doc.images if "skip" not in image]
-    assert [image["places"][0]["source"]["page"] for image in shown] == [2]
+    # The scan is covered by the native lines. The logo above them is
+    # independent, so it is read once and cited at both of its placements.
+    (shown,) = [image for image in doc.images if "skip" not in image]
+    assert [p["source"]["page"] for p in shown["places"]] == [1, 2]
     assert [image["skip"] for image in doc.images if "skip" in image] == ["the text has what it shows"]
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("overlap", [False, True])
+def test_a_pdf_background_only_skips_pictures_with_a_text_layer(full, overlap):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.lib.utils import ImageReader
+
+    sheet = ImageReader(io.BytesIO(scan("PAPER", (400, 320))))
+    chart = ImageReader(io.BytesIO(scan("DEPTH 52", (250, 100))))
+    page = canvas.Canvas(out := io.BytesIO(), pagesize=(420, 400))
+    if full:
+        page.drawImage(sheet, 0, 0, 420, 400)
+    page.drawImage(chart, 35, 280, 150, 60)
+    for line in range(9):
+        page.drawString(20, 225 - 18 * line, f"Line {line} gives the depth of the water near the dock.")
+    if overlap:
+        page.setFont("Helvetica", 8)
+        page.drawString(40, 310, "Depth in metres at low tide")
+    page.save()
+    data = out.getvalue()
+    reader = Reader()
+    doc = doctwill.load_bytes("plot.pdf", data, ocr=reader)
+    # The special case only applies when there is a page-sized background.
+    count = int(not (full and overlap))
+    assert len(reader.seen) == count and doc.content.count("PICTURE 1") == count
+    if count:
+        assert Image.open(io.BytesIO(reader.seen[0])).size == (250, 100)
+    assert "near the dock" in doc.content
+    estimate = doctwill.load_bytes("plot.pdf", data, estimate_ocr=True)
+    assert estimate.metadata["ocr_candidates"] == count
+    (item,) = doctwill.ingest([io.BytesIO(data)], ocr=Reader(), extract_images=True)
+    assert sum("PICTURE 1" in c["text"] for c in item.chunks) == count
+
+
+def test_a_scan_in_multiple_strips_keeps_its_single_text_layer():
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.lib.utils import ImageReader
+
+    page = canvas.Canvas(out := io.BytesIO(), pagesize=(420, 400))
+    for i in range(4):
+        band = ImageReader(io.BytesIO(scan(f"SCAN {i}", (420, 100))))
+        page.drawImage(band, 0, 100 * i, 420, 100)
+    for i in range(9):
+        page.drawString(12, 370 - 18 * i, f"Line {i} is the readable text of the original image.")
+    page.save()
+    reader = Reader()
+    doc = doctwill.load_bytes("strips.pdf", out.getvalue(), ocr=reader)
+    assert not reader.seen and "Line 8" in doc.content
+    assert (
+        doctwill.load_bytes("strips.pdf", out.getvalue(), estimate_ocr=True).metadata["ocr_candidates"] == 0
+    )
 
 
 def test_a_file_that_is_a_picture_gives_itself():

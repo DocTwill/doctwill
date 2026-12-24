@@ -2163,15 +2163,27 @@ fn write<'p>(
         let page_ocr = scope == Scope::All
             || (scope != Scope::Pictures
                 && (session.options.force_ocr || (empty && !blank) || poor || dominant));
+        let covered =
+            if coverage < 0.8 || scope == Scope::Pictures || !(session.media() || estimate) {
+                HashSet::new()
+            } else if scope == Scope::Auto && !page_ocr {
+                pictures::scans(&mut pictures, &spans, Rect::from_points(vx, vy, vx2, vy2))
+            } else {
+                pictures.iter().map(|p| p.paint_order).collect()
+            };
         if estimate {
             if page_ocr {
                 page_inputs += 1;
             } else {
                 let grids = tiles::grids(&pictures, out.limits.max_pixels.min(32_000_000));
-                page_inputs += grids.len();
+                page_inputs += grids
+                    .iter()
+                    .filter(|grid| !covered.contains(&pictures[grid.cells[0]].paint_order))
+                    .count();
                 let tiles: HashSet<_> = grids.into_iter().flat_map(|g| g.cells).collect();
                 for (index, pic) in pictures.iter().enumerate() {
                     if tiles.contains(&index)
+                        || covered.contains(&pic.paint_order)
                         || pic.width < 48
                         || (pic.height >= 12
                             && (pic.height < 20
@@ -2657,7 +2669,7 @@ fn write<'p>(
                     session,
                     source,
                     pictures,
-                    (coverage, height, &mut boxes),
+                    (&covered, height, &mut boxes),
                     (pdf, i, upright.get(&i)),
                     &mut mask_work,
                 )?;
@@ -2862,28 +2874,25 @@ fn extract_pictures(
     out: &mut Builder,
     session: &mut Session,
     source: Source,
-    pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
-    (coverage, height, boxes): (f32, f32, &mut Map<String, Value>),
+    mut pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
+    (covered, height, boxes): (&HashSet<usize>, f32, &mut Map<String, Value>),
     sheet: (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
     mask_work: &mut pictures::Work,
 ) -> Result<()> {
-    // A scan filling a page with its own text was already considered with
-    // the page. The same rule applies however the scanner divided it.
-    let said = session.services.scope != Scope::Pictures && coverage >= 0.8;
     if pictures.is_empty() {
         return Ok(());
     }
     // Small ones among them never come to be read.
     session.passed();
-    if said && !session.hands() {
-        return Ok(());
+    if !session.hands() {
+        pictures.retain(|p| !covered.contains(&p.paint_order));
+        if pictures.is_empty() {
+            return Ok(());
+        }
     }
-    // A caller who gets the pictures gets this one too, but its text is read already.
+    // Exported scans still have a place, with a reason for skipping OCR.
     let scope = session.scope;
-    if said {
-        session.scope = Scope::Pages;
-    }
-    let place = (height, boxes);
+    let place = (covered, height, boxes);
     let result = place_pictures(out, session, &source, pictures, sheet, mask_work, place);
     session.scope = scope;
     result
@@ -2896,8 +2905,9 @@ fn place_pictures(
     mut pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
     (pdf, page, turn): (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
     mask_work: &mut pictures::Work,
-    (height, boxes): (f32, &mut Map<String, Value>),
+    (covered, height, boxes): (&HashSet<usize>, f32, &mut Map<String, Value>),
 ) -> Result<()> {
+    let scope = session.scope;
     let small = session.hands();
     // What a caller gets counts by its file. The room for the work on it is another one.
     let room_for_work = match small {
@@ -2930,6 +2940,11 @@ fn place_pictures(
         let group = &pictures[range.clone()];
         stand(out, group.iter().map(|h| h.bbox).reduce(|a, b| a.union(&b)));
         let pic = &group[0];
+        session.scope = if covered.contains(&pic.paint_order) {
+            Scope::Pages
+        } else {
+            scope
+        };
         let window = paint.window(pic);
         if window == pictures::Window::Hidden
             && group
