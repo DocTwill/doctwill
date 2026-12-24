@@ -178,7 +178,7 @@ impl Said {
             ..Answer::default()
         };
         let text = self.text.trim();
-        let form = formed.then(|| serde_json::from_str(unfenced(text)).ok());
+        let form = formed.then(|| json_of(unfenced(text).as_bytes()));
         match form {
             Some(Some(Value::Object(form))) => filled(&form, &mut answer),
             // A list or a broken form is not a text of the picture.
@@ -202,6 +202,23 @@ impl Said {
         }
         answer
     }
+}
+
+/// JSON of a server or a model, unless it would fill the memory: a value takes many times the room of its one sign.
+pub(super) fn json_of(text: &[u8]) -> Option<Value> {
+    // The longest answer of a model has some ten thousand values.
+    const MOST: usize = 400_000;
+    let (mut inside, mut escaped, mut count) = (false, false, 0);
+    for byte in text {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = inside,
+            b'"' => inside = !inside,
+            b',' | b'[' | b'{' if !inside => count += 1,
+            _ => {}
+        }
+    }
+    (count <= MOST).then(|| serde_json::from_slice(text).ok())?
 }
 
 /// An answer without the fence that some models put around their JSON, with its name or without.
@@ -306,6 +323,16 @@ mod tests {
         ] {
             assert_eq!(unfenced(text), text);
         }
+    }
+
+    #[test]
+    fn json_that_would_fill_the_memory_is_none() {
+        let list = |n: usize| format!("[{}0]", "0,".repeat(n));
+        assert!(json_of(list(300_000).as_bytes()).is_some());
+        assert_eq!(json_of(list(500_000).as_bytes()), None);
+        // Signs inside of a text are no values.
+        let text = format!("[\"\\\"{}\", 1]", "[,{".repeat(500_000));
+        assert!(json_of(text.as_bytes()).is_some());
     }
 
     #[test]

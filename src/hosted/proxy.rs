@@ -105,15 +105,23 @@ impl Proxy {
         stop.check()?;
         drop(watched);
         let to = target.shown();
-        let why = match answer {
+        let shown = self.address.shown();
+        Err(Trouble::Unreached(match answer {
             Ok(200..300) => return Ok(wire),
-            Ok(407) if self.word.is_some() => "refuses its name and password (407)".into(),
-            Ok(407) => "wants a name and a password: http://name:password@host:port".into(),
-            Ok(status) => format!("does not lead to {to} (it answered {status})"),
-            Err(Fault::Late) => format!("gave no answer about {to} in time"),
-            Err(_) => format!("does not lead to {to}"),
+            Ok(status) => self.refusal(status, &to),
+            Err(Fault::Late) => format!("The proxy {shown} gave no answer about {to} in time"),
+            Err(_) => format!("The proxy {shown} does not lead to {to}"),
+        }))
+    }
+
+    /// What it says instead of leading to a server.
+    pub fn refusal(&self, status: u16, to: &str) -> String {
+        let why = match status {
+            407 if self.word.is_some() => "refuses its name and password (407)".into(),
+            407 => "wants a name and a password: http://name:password@host:port".into(),
+            status => format!("does not lead to {to} (it answered {status})"),
         };
-        Err(Trouble::Unreached(format!("The proxy {shown} {why}")))
+        format!("The proxy {} {why}", self.address.shown())
     }
 }
 

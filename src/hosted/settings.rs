@@ -145,6 +145,7 @@ pub fn instead(name: &str) -> Option<&'static str> {
     const CHAIN: &str = "it belongs to LangChain, which is not used any more. To keep it, make the chat model yourself and \
         pass it: OCRAgent(chat_model, model_id=...)";
     Some(match name {
+        "user_profile_id" => "write the field of the request yourself, with default_headers",
         "client"
         | "async_client"
         | "root_client"
@@ -171,7 +172,14 @@ pub fn instead(name: &str) -> Option<&'static str> {
         | "profile"
         | "output_version"
         | "disabled_params"
-        | "tiktoken_model_name" => CHAIN,
+        | "tiktoken_model_name"
+        | "require_finish_signal"
+        | "use_previous_response_id"
+        | "reuse_last_container"
+        | "convert_system_message_to_human"
+        | "default_metadata"
+        | "use_interactions_api"
+        | "vertexai" => CHAIN,
         "streaming"
         | "stream"
         | "stream_usage"

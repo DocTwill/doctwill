@@ -19,8 +19,8 @@ use std::{
 const CONNECT: Duration = Duration::from_secs(10);
 /// The head of an answer. Real ones have two or three thousand bytes.
 const HEAD: usize = 64 << 10;
-/// No answer of a model is near this. It bounds what a wrong address can fill the memory with.
-const ANSWER: usize = 32 << 20;
+/// Ten times the longest answer of a model. It bounds what a wrong address can fill the memory with.
+const ANSWER: usize = 8 << 20;
 /// An idle connection older than this is not used again: many servers have closed it by then.
 const IDLE: Duration = Duration::from_secs(55);
 /// Pictures are encoded piece by piece into this much room. A multiple of three gives no padding inside.
@@ -336,6 +336,7 @@ impl Client {
             read: &mut connection.read,
             taken: 0,
             heard: false,
+            only: sent.is_err(),
         };
         let answer = reader.reply();
         let clean = reader.taken == reader.read.len();
@@ -343,6 +344,10 @@ impl Client {
         stop.check()?;
         match answer {
             Ok((mut reply, again)) => {
+                let between = self.proxy.as_ref().filter(|_| !self.address.tls);
+                if let Some(proxy) = between.filter(|_| reply.status == 407) {
+                    return Err(Trouble::Unreached(proxy.refusal(407, "")).into());
+                }
                 self.unpack(&mut reply)?;
                 connection.read.clear();
                 if again && clean && sent.is_ok() {
@@ -369,12 +374,15 @@ impl Client {
         }
         head.push_str(request.path);
         head.push_str(" HTTP/1.1\r\nHost: ");
-        head.push_str(&address.shown());
+        // A caller can name another one, for a gateway that serves several.
+        let is_host = |field: &&(String, String)| field.0.eq_ignore_ascii_case("host");
+        let own = request.headers.iter().find(is_host);
+        head.push_str(&own.map_or_else(|| address.shown(), |(_, value)| value.clone()));
         head.push_str("\r\n");
         if let Some(word) = whole.and_then(Proxy::word) {
             head.push_str(&format!("Proxy-Authorization: {word}\r\n"));
         }
-        for (name, value) in request.headers {
+        for (name, value) in request.headers.iter().filter(|field| !is_host(field)) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
         head.push_str(&format!("Content-Length: {}\r\n\r\n", request.body.length));
@@ -388,7 +396,8 @@ impl Client {
             false => format!("{seconds:.0}"),
         };
         let shown = self.address.shown();
-        Trouble::Late(format!("{shown} gave no answer within {seconds} seconds"))
+        let s = if seconds == "1" { "" } else { "s" };
+        Trouble::Late(format!("{shown} gave no answer within {seconds} second{s}"))
     }
 
     fn told(&self, fault: Fault, request: &Request) -> Trouble {
@@ -436,9 +445,12 @@ impl Client {
                     let told = format!("{shown} sent a compressed answer of more than {most}");
                     return Err(Trouble::Broken(told).into());
                 }
+                // A refusal says enough with its status.
+                Err(_) if reply.status >= 300 => Vec::new(),
                 Err(_) => {
-                    // The name is the server's own word: only one that looks like a name is repeated.
-                    let known = name.len() < 20 && name.bytes().all(|b| b.is_ascii_alphanumeric());
+                    // The name is the server's own word: only one that is known is repeated.
+                    let names = ["br", "zstd", "compress", "deflate", "gzip"];
+                    let known = names.contains(&name.as_str());
                     let name = if known {
                         format!(" ({name})")
                     } else {
@@ -507,6 +519,8 @@ pub(super) struct Reader<'a> {
     pub taken: usize,
     /// Whether any byte has come.
     pub heard: bool,
+    /// The server takes nothing more. What it has said can still be read.
+    pub only: bool,
 }
 
 /// A head: the version (0 or 1), the status and the fields.
@@ -517,7 +531,11 @@ impl Reader<'_> {
     fn more(&mut self) -> Result<bool, Fault> {
         let filled = self.read.len();
         self.read.resize(filled + (16 << 10), 0);
-        let read = self.wire.read(&mut self.read[filled..]);
+        let room = &mut self.read[filled..];
+        let read = match self.only {
+            true => self.wire.read_only(room),
+            false => self.wire.read(room),
+        };
         self.read.truncate(filled + *read.as_ref().unwrap_or(&0));
         match read {
             Ok(count) => {
@@ -759,6 +777,7 @@ pub(super) fn tunnel(wire: &mut Wire, address: &Address, word: Option<&str>) -> 
         read: &mut read,
         taken: 0,
         heard: false,
+        only: false,
     };
     loop {
         let (_, status, _) = reader.head()?;

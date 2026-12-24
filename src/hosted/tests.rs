@@ -259,7 +259,7 @@ fn a_broken_answer_is_one_sentence() {
 
 #[test]
 fn an_answer_has_a_largest_size() {
-    let long = "HOST sent an answer of more than 32 MiB";
+    let long = "HOST sent an answer of more than 8 MiB";
     assert_eq!(
         why("HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n"),
         long
@@ -274,12 +274,12 @@ fn an_answer_has_a_largest_size() {
     assert_eq!(
         why(format!(
             "{pieces}{}",
-            format!("100000\r\n{}\r\n", "a".repeat(1 << 20)).repeat(33)
+            format!("100000\r\n{}\r\n", "a".repeat(1 << 20)).repeat(9)
         )),
         long
     );
     assert_eq!(
-        why(format!("HTTP/1.1 200 OK\r\n\r\n{}", "a".repeat(33 << 20))),
+        why(format!("HTTP/1.1 200 OK\r\n\r\n{}", "a".repeat(9 << 20))),
         long
     );
     let head = "HOST sent a head of more than 64 KiB";
@@ -351,7 +351,7 @@ fn a_compressed_answer_that_nobody_asked_for() {
     let bomb = packed("gzip", field, &bomb.finish().unwrap());
     assert_eq!(
         why(bomb),
-        "HOST sent a compressed answer of more than 32 MiB"
+        "HOST sent a compressed answer of more than 8 MiB"
     );
 }
 
@@ -1327,7 +1327,7 @@ fn a_key_that_runs_out_is_fetched_again() {
     let count = fetched.clone();
     let own = Own {
         google: true,
-        tokens: Some(Arc::new(move || {
+        tokens: Some(Arc::new(move |_| {
             let number = count.fetch_add(1, Ordering::SeqCst);
             // The third one runs out at once.
             let good = if number == 1 { 60 } else { 3600 };
@@ -1415,7 +1415,7 @@ fn settings_that_cannot_be_used_are_told_before_anything_is_sent() {
             .contains("OCRAgent(chat_model, model_id=...)")
     );
     let field = json!({"api_key": "k", "default_headers": {"X": "a\r\nY: b"}});
-    assert!(wrong("openai", None, field).starts_with("default_headers has a field"));
+    assert!(wrong("openai", None, field).contains("has a sign that HTTP does not allow"));
     // A server near by needs no key, and one far away only the word that there is none.
     for (url, key) in [
         ("http://localhost:11434/v1", None),

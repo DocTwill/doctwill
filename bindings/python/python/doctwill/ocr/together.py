@@ -7,6 +7,27 @@ import threading
 from .._native import _before_ocr
 
 
+def beside(call):
+    """A function that begins call() in a thread of its own and gives the queue for its result.
+
+    Fetching a key can take long, and nothing can end it from outside. Whoever waits for it can go when the read ends.
+    """
+
+    def begin():
+        back = queue.SimpleQueue()
+
+        def run():
+            try:
+                back.put((call(), None))
+            except BaseException as error:  # noqa: BLE001 - handed to the one who waits
+                back.put((None, error))
+
+        threading.Thread(target=run, name="doctwill-key", daemon=True).start()
+        return back
+
+    return begin
+
+
 def each(recognize, pictures, neighbors, at_once):
     """What recognize() returned for each picture, or the exception that it raised, in the order of the pictures.
 
