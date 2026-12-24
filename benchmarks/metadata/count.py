@@ -42,13 +42,15 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 FORMATS = ("pdf", "docx", "pptx", "xlsx", "xlsm")
 LOT, WITH_TOKENS, MOST, LONGEST, LONGEST_TOKENS, PACKED = 27, 1000, 200, 3_000_000, 300_000, 1_500_000
-SCHEME = re.compile(r"^(?:mailto:|https?://|ftp://|file:/*|tel:)(?:www\.)?", re.I)
+SCHEME = re.compile(r"^(?:mailto:|https?://|ftp://|file:/*|tel:)(?:www\.)?", re.IGNORECASE)
 LINK = re.compile(
     r"(?<=\])\((?:[a-z][a-z0-9+.\-]{0,30}:|#|/|\.{1,2}/)[^()\n]{0,4096}(?:\([^()\n]{0,1024}\)[^()\n]{0,1024}){0,4}\)",
-    re.I,
+    re.IGNORECASE,
 )
-START = re.compile(r"^[ \t]{0,8}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)+", re.M)
-LABEL = re.compile(r"^[ \t]*(?:notes:?|(?:\[unsupported )?(?:[a-z]+ ){0,3}chart\]?:?)[ \t]*$", re.M | re.I)
+START = re.compile(r"^[ \t]{0,8}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)+", re.MULTILINE)
+LABEL = re.compile(
+    r"^[ \t]*(?:notes:?|(?:\[unsupported )?(?:[a-z]+ ){0,3}chart\]?:?)[ \t]*$", re.MULTILINE | re.IGNORECASE
+)
 STATE = {}
 
 

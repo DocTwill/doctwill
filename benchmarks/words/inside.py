@@ -69,8 +69,8 @@ PICTURE = (
 TEXT_NODE = re.compile(
     rb"<(?:\w+:)?(?:t|v|f|instrText|delText|author|oddHeader|oddFooter|evenHeader|evenFooter|firstHeader|firstFooter)(?:\s[^>]*)?>([^<]*)</"
 )
-CELL = re.compile(rb"<(?:\w+:)?c\b((?:[^>/]|/(?!>))*)(?:/>|>(.*?)</(?:\w+:)?c>)", re.S)
-ITEM = re.compile(rb"<(?:\w+:)?si\b(?:[^>/]|/(?!>))*(?:/>|>(.*?)</(?:\w+:)?si>)", re.S)
+CELL = re.compile(rb"<(?:\w+:)?c\b((?:[^>/]|/(?!>))*)(?:/>|>(.*?)</(?:\w+:)?c>)", re.DOTALL)
+ITEM = re.compile(rb"<(?:\w+:)?si\b(?:[^>/]|/(?!>))*(?:/>|>(.*?)</(?:\w+:)?si>)", re.DOTALL)
 OFFICE = {
     "xlsx": (),
     "xlsb": ("xlsx",),
@@ -315,7 +315,7 @@ def read(raw, depth, ends):
         if kind == "ole":
             with olefile.OleFileIO(io.BytesIO(raw)) as ole:
                 streams = {"/".join(x).lower(): x for x in ole.listdir()}
-                take = lambda name: ole.openstream(streams[name]).read()  # noqa: E731
+                take = lambda name: ole.openstream(streams[name]).read()
                 if "package" in streams:
                     return read(take("package"), depth, ends)
                 if "\x01ole10native" in streams:
@@ -386,7 +386,9 @@ def read(raw, depth, ends):
                                         " ",
                                         " ".join(
                                             re.findall(
-                                                r"<Text\b.*?</Text>", part.decode("utf-8", "replace"), re.S
+                                                r"<Text\b.*?</Text>",
+                                                part.decode("utf-8", "replace"),
+                                                re.DOTALL,
                                             )
                                         ),
                                     )

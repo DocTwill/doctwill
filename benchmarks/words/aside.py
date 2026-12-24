@@ -152,7 +152,7 @@ def office(path, fmt):
                                 out += [f"{i} {i} {label.decode()} {label.decode()} ref"]
                 elif low.startswith("ppt/"):
                     for field in re.findall(
-                        rb"""<a:fld\b[^>]*\btype=["']slidenum["'][^>]*>(.*?)</a:fld>""", raw, re.S
+                        rb"""<a:fld\b[^>]*\btype=["']slidenum["'][^>]*>(.*?)</a:fld>""", raw, re.DOTALL
                     ):
                         out += [text(t) for t in re.findall(rb"<a:t>([^<]*)<", field)]
                     if re.match(r"ppt/notesslides/[^/]+\.xml", low):
@@ -195,11 +195,11 @@ def pdf(path):
             return out
         try:
             out += [str(x[1]) for x in doc.get_toc(simple=True)]
-        except Exception:  # noqa: BLE001 - broken bookmarks
+        except Exception:  # noqa: BLE001, S110 - broken bookmarks
             pass
         try:
             out += list(doc.embfile_names())
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
         for page in doc:
             try:
@@ -208,7 +208,7 @@ def pdf(path):
                     out += [a.info.get("content", ""), a.info.get("title", ""), a.info.get("subject", "")]
                 for w in page.widgets() or ():
                     out += [w.field_name or "", w.field_label or "", str(w.field_value or "")]
-            except Exception:  # noqa: BLE001 - a broken page
+            except Exception:  # noqa: BLE001, S112 - a broken page
                 continue
     return out
 
