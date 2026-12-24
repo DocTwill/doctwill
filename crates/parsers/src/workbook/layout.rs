@@ -20,7 +20,7 @@ use doctwill_renderers::{
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
@@ -396,6 +396,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
     found.extend(waiting);
     pass_names(&mut found);
     reader.pass_title(&mut found);
+    reader.pass_labels(&mut found);
     found
 }
 
@@ -516,6 +517,43 @@ impl<'a> Reader<'a, '_> {
             let half = left + (right - left).div_ceil(2);
             let over = title.iter().copied().filter(|cell| cell.column <= half);
             table.over = over.collect();
+        }
+    }
+
+    /// A label in the leftmost column can reach past the end of its table. The next table
+    /// starts to its right and has no cell of its own in the merged column.
+    fn pass_labels(&self, tables: &mut [Table<'a>]) {
+        if tables.len() < 2 {
+            return;
+        }
+        let mut labels = BTreeMap::new();
+        for table in tables.iter() {
+            let last = table.lines.last().unwrap().row;
+            for area in &table.merges {
+                if area.start.1 == table.columns[0]
+                    && area.end.0 > last
+                    && let Some(cell) = self.sheet.at(area.start.0, area.start.1)
+                    && cell.kind == Kind::Text
+                    && self.sheet.plain(cell).len() <= TITLE_BYTES
+                {
+                    labels.insert((area.end.1 + 1, cell.row), (area.end.0, cell));
+                }
+            }
+        }
+        if labels.is_empty() {
+            return;
+        }
+        for table in tables {
+            let (left, top) = (table.columns[0], table.lines[0].row);
+            if let Some((_, &(end, cell))) = labels.range((left, 0)..(left, top)).next_back()
+                && table.lines.last().unwrap().row <= end
+                && !table
+                    .titles
+                    .iter()
+                    .any(|own| (own.row, own.column) == (cell.row, cell.column))
+            {
+                table.titles.insert(0, cell);
+            }
         }
     }
 
@@ -1071,13 +1109,21 @@ impl<'a> Reader<'a, '_> {
             })
         };
         let forms = || (end..lines.len().min(first + NAMES)).any(form);
-        if end < first + 2 && (table.merges.is_empty() || !forms()) {
+        // A full-width form has a single row of answers, then a title and new names. Only
+        // the sheet reader can confirm the change in what the columns hold.
+        let titled = lines.len() >= first + 6
+            && lines[first + 2].cells.len() == 1
+            && lines[first].cells.len() >= 3
+            && lines[first + 3].cells.len() == lines[first].cells.len();
+        if !titled && end < first + 2 && (table.merges.is_empty() || !forms()) {
             return None;
         }
         let (header, merges) = self.as_loaded(table, first);
         let (texts, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
-        let found = names.start > first && names.end >= end && form(names.start);
+        let found = names.start > first
+            && names.end >= end
+            && (form(names.start) || titled && names.start == first + 3);
         (found && !divides(table, first..names.start, names.end, &texts)).then_some(names)
     }
 

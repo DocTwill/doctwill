@@ -1001,9 +1001,57 @@ impl<'a> Lines<'a> {
         top..end
     }
 
+    /// A form can be as wide as the table below it. Its single row of answers and the table's
+    /// values differ in kind in a column. A title and a new set of names stand between them.
+    fn after_form(&self, first: usize) -> bool {
+        let [labels, answers, title, names, one, two, ..] = &self.cells[first..] else {
+            return false;
+        };
+        let [title] = &title[..] else {
+            return false;
+        };
+        let words =
+            |cell: &Cell| cell.kind == Shown::Text && self.text(cell).contains(char::is_alphabetic);
+        if !words(title)
+            || title.top != first + 2
+            || title.bottom != title.top
+            || names.len() < 3
+            || names.len() != labels.len()
+            || answers.len() != labels.len()
+            || one.len() < 2
+            || two.len() < 2
+        {
+            return false;
+        }
+        let single = |cell: &Cell| !cell.spans() && cell.bottom == cell.top;
+        let mut changed = false;
+        for ((label, answer), name) in labels.iter().zip(answers).zip(names) {
+            if label.column != name.column
+                || answer.column != name.column
+                || !single(label)
+                || !single(answer)
+                || !single(name)
+                || !words(label)
+                || !words(name)
+            {
+                return false;
+            }
+            let number = |line: &[Cell]| {
+                over(line, name.column)
+                    .is_some_and(|cell| cell.kind == Shown::Number && single(cell))
+            };
+            changed |=
+                words(answer) && number(one) && number(two) && self.text(label) != self.text(name);
+        }
+        changed && !self.holds_values(first + 3, false)
+    }
+
     /// The rows of the header as the texts and the merged cells tell them. `first` is the first one
     /// with several cells.
     fn found(&self, first: usize, merges: &[Merge]) -> Range<usize> {
+        if self.after_form(first) {
+            return first + 3..first + 4;
+        }
         let rows = self.header(first);
         // The fields of a form can stand above a table, as `Date | 31.12.2025` does. Below the names of
         // another table stand its rows.
