@@ -6,12 +6,13 @@ third needs a language model: its prompts and its formula are the makers', the m
 [rules](PUBLIC-BENCHMARKS-RULES.md) and the adapters were committed before the first run, and each reader read each file
 once. DocTwill's makers did the runs. The makers of the benchmarks had no part in them.
 
-**This is DocTwill's second run.** The first one, with version 0.3.2, was on 22 December 2026 ([its
-page](https://github.com/DocTwill/doctwill/blob/6b5682e30eb03e11215e8f822524d395e52f6183/benchmarks/independent/PUBLIC-BENCHMARKS.md)).
-The scores of that run were known while 0.4.0 was made. DocTwill's developers were not allowed to use a file of the
-benchmarks.
+**What was known.** The scores of an earlier version on these benchmarks were known while 0.4.0 was made. DocTwill's
+developers were not allowed to use a file of the benchmarks.
 
 **OCR was off in every reader.** Docling and PyMuPDF4LLM use a layout model for PDFs. The other four use no model.
+
+**Apache Tika has two outputs.** Markdown is its default, and "Tika" means that here. On the PDF benchmarks its plain
+text stands beside it.
 
 ## Where DocTwill falls behind
 
@@ -56,7 +57,8 @@ the parts that a document has: reading order in 200, tables in 42, headings in 1
 | PyMuPDF4LLM 2.2 | layout model | 0.866 | 0.845 to 0.886 | +0.018 (-0.001 to +0.036) | 0.906 | 0.773 | 0.782 |
 | Xberg 1.5.5 | none | 0.750 | 0.717 to 0.781 | +0.134 (+0.104 to +0.166) | 0.897 | 0.396 | 0.465 |
 | MarkItDown 0.1.10 | none | 0.589 | 0.552 to 0.625 | +0.296 (+0.259 to +0.333) | 0.844 | 0.273 | 0.000 |
-| Apache Tika 3.3.1 | none | 0.577 | 0.541 to 0.612 | +0.308 (+0.272 to +0.344) | 0.868 | 0.000 | 0.000 |
+| Apache Tika 4.3.0, plain text | none | 0.577 | 0.541 to 0.612 | +0.308 (+0.272 to +0.344) | 0.868 | 0.000 | 0.000 |
+| Apache Tika 4.3.0 | none | 0.573 | 0.537 to 0.608 | +0.312 (+0.275 to +0.348) | 0.861 | 0.000 | 0.000 |
 
 Bold marks the best value of a column. No reader failed on a file.
 
@@ -67,8 +69,8 @@ Bold marks the best value of a column. No reader failed on a file.
   Docling (0.879) and PyMuPDF4LLM (0.773) may be chance.
 - **Headings.** Of the 193 DocTwill finds 158, Docling 172, PyMuPDF4LLM 168 and Xberg 91. Of the 35 that DocTwill
   misses, 15 are bold lines in the size of the text, 8 are neither larger nor bold, and 6 stand only in pictures.
-- **Tika writes plain text**, without marks for tables and headings, and MarkItDown marks no headings in PDFs. Both get
-  0 there by design.
+- **Tika marks no table and no heading** in these 200 PDFs, not in its Markdown either. MarkItDown marks no headings in
+  PDFs. Both get 0 there.
 - **A table or heading where the reference has none costs nothing** in this benchmark. Of the 158 documents without a
   table, MarkItDown writes one in 20, Docling in 10, PyMuPDF4LLM in 9, Xberg in 6, DocTwill in 3 and Tika in none.
 
@@ -116,7 +118,8 @@ language model. Values go from 0 to 100. The overall value is the package's own:
 | DocTwill 0.4.0 | none | 52.8 | 51.5 to 54.1 |  | **60.0** | 63.6 | 58.6 | 1.1 | 55.7 | **77.7** |
 | Xberg 1.5.5 | none | 44.0 | 42.6 to 45.2 | +8.8 (+8.0 to +9.8) | 55.4 | 61.8 | 27.1 | 0.6 | 45.6 | 73.3 |
 | MarkItDown 0.1.10 | none | 32.6 | 31.5 to 33.6 | +20.2 (+19.4 to +21.1) | 54.0 | 56.9 | 11.7 | 0.4 | 0.0 | 72.5 |
-| Apache Tika 3.3.1 | none | 29.7 | 28.8 to 30.7 | +23.0 (+22.2 to +23.8) | 53.7 | 57.1 | 0.1 | 0.0 | 0.0 | 67.5 |
+| Apache Tika 4.3.0, plain text | none | 29.7 | 28.8 to 30.7 | +23.1 (+22.2 to +23.8) | 53.6 | 57.1 | 0.1 | 0.0 | 0.0 | 67.5 |
+| Apache Tika 4.3.0 | none | 29.6 | 28.6 to 30.6 | +23.2 (+22.4 to +24.0) | 53.0 | 56.4 | 1.4 | 0.0 | 0.0 | 66.7 |
 
 Bold marks the best value of a column.
 
@@ -131,7 +134,7 @@ Bold marks the best value of a column.
   these are table pages, and every reader gets 0 on each of them.
 - **Text and forms.** DocTwill has the best value of the six in both, by more than chance: 3.5 points more than
   PyMuPDF4LLM in text and 4.4 more than Xberg in forms. The other five lie within 4 points of each other in text and
-  within 6 in forms.
+  within 7 in forms.
 - **DocTwill's lead over Xberg (8.8) comes mostly from tables.** They alone give 5.2 of it.
 - **Tables differ by kind.** On dense tables DocTwill (66.9) is level with PyMuPDF4LLM and far ahead of Docling (38.2).
   On financial tables it is behind both by more than chance, and on insurance filings behind PyMuPDF4LLM. The 6 points
@@ -139,22 +142,22 @@ Bold marks the best value of a column.
 
 Scores of all 13 subsets, the best value of each row in bold:
 
-| Dimension | Subset | Weight | Cases | PyMuPDF4LLM | Docling | DocTwill | Xberg | MarkItDown | Tika |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| text | text | 1 | 508 | 56.4 | 52.6 | **60.0** | 55.4 | 54.0 | 53.7 |
-| formatting | text | 0.75 | 508 | 65.8 | 63.1 | **66.4** | 64.4 | 59.3 | 59.6 |
-| formatting | headings | 0.125 | 100 | **94.8** | 94.2 | 93.5 | 91.6 | 82.5 | 82.5 |
-| formatting | strikeout | 0.0625 | 128 | **79.9** | 11.9 | 13.8 | 13.3 | 14.1 | 14.1 |
-| formatting | underline | 0.0625 | 125 | **71.7** | 20.0 | 20.0 | 20.0 | 20.0 | 20.0 |
-| tables | tables | 0.5 | 500 | **69.1** | 61.9 | 68.0 | 34.9 | 13.2 | 0.2 |
-| tables | complex table headers | 0.125 | 149 | **15.2** | 15.1 | 14.8 | 3.8 | 2.2 | 0.0 |
-| tables | financial tables | 0.125 | 319 | 58.2 | **63.4** | 54.2 | 15.7 | 11.4 | 0.0 |
-| tables | insurance filing tables | 0.125 | 412 | **68.0** | 66.7 | 60.8 | 33.0 | 16.9 | 0.0 |
-| tables | dense tables | 0.125 | 373 | 64.1 | 38.2 | **66.9** | 24.7 | 9.8 | 0.0 |
-| charts | charts | 1 | 568 | **1.3** | 0.8 | 1.1 | 0.6 | 0.4 | 0.0 |
-| layout | layout | 1 | 535 | 77.3 | **80.7** | 55.7 | 45.6 | 0.0 | 0.0 |
-| forms | forms | 0.875 | 500 | 70.9 | 69.2 | **75.5** | 71.2 | 70.4 | 64.3 |
-| forms | fillable forms | 0.125 | 100 | 87.8 | 90.4 | **93.6** | 88.2 | 87.2 | 89.9 |
+| Dimension | Subset | Weight | Cases | PyMuPDF4LLM | Docling | DocTwill | Xberg | MarkItDown | Tika, plain text | Tika |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | text | 1 | 508 | 56.4 | 52.6 | **60.0** | 55.4 | 54.0 | 53.6 | 53.0 |
+| formatting | text | 0.75 | 508 | 65.8 | 63.1 | **66.4** | 64.4 | 59.3 | 59.6 | 58.6 |
+| formatting | headings | 0.125 | 100 | **94.8** | 94.2 | 93.5 | 91.6 | 82.5 | 82.5 | 82.5 |
+| formatting | strikeout | 0.0625 | 128 | **79.9** | 11.9 | 13.8 | 13.3 | 14.1 | 14.1 | 14.1 |
+| formatting | underline | 0.0625 | 125 | **71.7** | 20.0 | 20.0 | 20.0 | 20.0 | 20.0 | 20.0 |
+| tables | tables | 0.5 | 500 | **69.1** | 61.9 | 68.0 | 34.9 | 13.2 | 0.2 | 0.2 |
+| tables | complex table headers | 0.125 | 149 | **15.2** | 15.1 | 14.8 | 3.8 | 2.2 | 0.0 | 0.0 |
+| tables | financial tables | 0.125 | 319 | 58.2 | **63.4** | 54.2 | 15.7 | 11.4 | 0.0 | 0.0 |
+| tables | insurance filing tables | 0.125 | 412 | **68.0** | 66.7 | 60.8 | 33.0 | 16.9 | 0.0 | 0.0 |
+| tables | dense tables | 0.125 | 373 | 64.1 | 38.2 | **66.9** | 24.7 | 9.8 | 0.0 | 10.2 |
+| charts | charts | 1 | 568 | **1.3** | 0.8 | 1.1 | 0.6 | 0.4 | 0.0 | 0.0 |
+| layout | layout | 1 | 535 | 77.3 | **80.7** | 55.7 | 45.6 | 0.0 | 0.0 | 0.0 |
+| forms | forms | 0.875 | 500 | 70.9 | 69.2 | **75.5** | 71.2 | 70.4 | 64.3 | 63.4 |
+| forms | fillable forms | 0.125 | 100 | 87.8 | 90.4 | **93.6** | 88.2 | 87.2 | 89.9 | 89.8 |
 
 ### Where the points go
 
@@ -191,7 +194,8 @@ ParseBench 2 wants them in the text. On the 36 pages where DocTwill left some ou
 On the other 378 pages with a text layer it scores 73.0 and PyMuPDF4LLM 68.1. Faults that remain:
 
 - *Columns read across:* an index in two columns that run into each other (`text_simple__caldera`: 0, Tika 95), and a
-  contents page with eight columns at different heights (`text_multicolumns__tableOfContent8col`: 5, Tika 60).
+  contents page with eight columns at different heights (`text_multicolumns__tableOfContent8col`: 5, Tika 45, its plain
+  text 60).
 - *Nothing at all:* a damaged file from which DocTwill and PyMuPDF4LLM get no text (`text_multicolumns__2col`). Docling
   fails on it. Xberg, Tika and MarkItDown read it.
 
@@ -393,44 +397,44 @@ A good part, so small gaps say little about the readers.
 
 ### Can the judge be trusted?
 
-The judge is the open model that also answers, so it was tested three times.
+The judge is the open model that also answers, so it was tested four times.
 
-1. **Before the run**, on 100 claims drawn by lot. It accepted all 100 right answers, none of the 100 in which the fact
-   that decides was changed, and none of the 100 answers to another question. We wrote these answers ourselves
-   ([office_judge_test.jsonl](office_judge_test.jsonl)), and they are clear cases.
-2. **After the first run**, on 150 real verdicts drawn by lot over readers and formats. Claude Opus 5.6, the model that
-   also wrote the adapter, read question, claim and answer without the reader's name and without the verdict, and
-   decided. It differs from the judge on 2 of the 150, or 1.3 in 100. The judge had accepted both answers, one from
-   Tika's text and one from `ingest()`'s.
-3. **After the second run**, on 100 more: 50 on DocTwill's new answers and 50 on the other readers', mixed and read in
-   the same way. Claude Opus 5.6 differs from the judge on 4 of the 100. The judge had refused three answers that Claude
-   accepts, two of them from `load()`'s text and one from Docling's, and accepted one from Xberg's that Claude refuses.
+1. **Before the first question**, on 100 claims drawn by lot. It accepted all 100 right answers, none of the 100 in
+   which the fact that decides was changed, and none of the 100 answers to another question. We wrote these answers
+   ourselves ([office_judge_test.jsonl](office_judge_test.jsonl)), and they are clear cases.
+2. **On 150 real verdicts**, drawn by lot over readers and formats on 23 December, before DocTwill 0.4.0 and Tika 4.3.0
+   were asked. Claude Opus 5.6, the model that also wrote the adapter, read question, claim and answer without the
+   reader's name and without the verdict, and decided. It differs from the judge on 2 of the 150, or 1.3 in 100. The
+   judge had accepted both answers.
+3. **On 100 more**, after DocTwill 0.4.0 was asked: 50 on DocTwill's answers and 50 on the other readers', mixed and
+   read in the same way. Claude Opus 5.6 differs from the judge on 4 of the 100. The judge had refused three answers
+   that Claude accepts, two of them from `load()`'s text and one from Docling's, and accepted one from Xberg's that
+   Claude refuses.
 
 8 of the 6,554 verdicts could not be read and count as not met: two each for `load()` and MarkItDown, and one each for
 the others. One of them says "true", for Docling. It would add 0.2 to Docling's score in Excel.
 
 ## How the runs were made
 
-- **One reading, one scoring.** Each reader read each file once with its default limits: the five others on 22 December
-  2026, and DocTwill 0.4.0 on 23 December, after its release. Neither a setting nor the way a reader's output is handed
-  over was changed after a score.
-- **What the second run changed.** Only DocTwill's version. The outputs, answers and scores of the other readers are
-  those of the first run. In Microsoft's benchmark 276 of DocTwill's 1,484 requests were the same to the letter as in
-  the first run and kept their answers. 1,063 were asked ahead, with the texts of two earlier builds that read the
-  Office files for this, and no PDF: about 780 of them before the release and the others in the half hour after it.
-  Nobody looked at an answer before the wheel of the release had given the same request. The last 145 were asked later
-  in the evening.
-- **The server was the same.** 40 requests of the first run were sent again before the first new one. All 40 got the
-  same answer to the letter.
-- **The first run can be repeated.** Before the release, the wheel of 0.3.2 went through the whole chain once more. All
-  its texts and all its scores came out as on the day before.
+- **One reading, one scoring.** Each reader read each file once with its default limits: Xberg, MarkItDown, Docling and
+  PyMuPDF4LLM on 22 December 2026, DocTwill 0.4.0 on 23 December, after its release, and Tika 4.3.0 on 24 December, when
+  the scores of the others were known. Neither a setting nor the way a reader's output is handed over was changed after
+  a score.
+- **A request that was sent before keeps its answer**, in Microsoft's benchmark, if its words are the same to the
+  letter: 276 of DocTwill's 1,484 requests. Another 1,063 were asked ahead, with the texts of two builds before the
+  release. They read the Office files for this, and no PDF. Nobody looked at an answer before the wheel of the release
+  had given the same request.
+- **The server stayed the same.** 40 requests, drawn by lot, were sent again before the first request of DocTwill 0.4.0
+  and again before the first one of Tika 4.3.0. All 40 got the same answer to the letter, both times.
+- **The chain gives the same again.** An earlier version of DocTwill went through all of it twice, on two days. All its
+  texts and all its scores came out the same.
 - **Added after the first rules:** Microsoft's benchmark, before its first question. The second reading after a
   time-out, before the first time-out. Excel in two parts, before the first score of that benchmark.
 - **Added after the first scores**, without effect on any score: the intervals of the two PDF benchmarks, those of
   `ingest()`'s lead in Microsoft's benchmark, the kinds of fault, and a repair of `parsebench2.py`, which looked for the
-  readers' packages when it had only to score. After the scores of the second run: the comparison of the pages' text
+  readers' packages when it had only to score. After the scores of DocTwill 0.4.0: the comparison of the pages' text
   with the PDFs of DocTwill's developers.
-- **Machine.** The files were read on a shared machine with 64 ARM cores and much other work, so no times are given.
+- **Machines.** The files were read on shared machines with ARM cores and much other work, so no times are given.
 - **Failures.** On opendataloader-bench no reader failed. On ParseBench 2 MarkItDown stopped on one page
   (`dense_table_168`) and Docling on another (`text_multicolumns__2col`). Docling also ran into the limit of 300 seconds
   on 28 pages while the machine was busy with other work. As the rules say, each was read once more, and all gave a
@@ -438,26 +442,26 @@ the others. One of them says "true", for Docling. It would add 0.2 to Docling's 
   CSV files stopped a reader ([Excel](#excel)).
 - **Control of the scorers.** Of the 14 outputs that opendataloader-bench stores, 11 give exactly the stored scores
   here. The other three are named above. The published row of ParseBench 2 that we scored again comes out the same.
-- **Newer reference texts.** ParseBench 2 released data v2.16 on the day of the first run, with 54 corrected table
-  references. On it, no reader's overall value changes by more than about 0.01.
+- **Newer reference texts.** ParseBench 2 released data v2.16 on 22 December 2026, with 54 corrected table references.
+  On it, the overall value of no reader changes by more than about 0.01. Tika 4.3.0 was not scored on it.
 - **Intervals.** 95% intervals come from drawing the documents again 10,000 times, with the same draw for every reader
   ([public_intervals.py](public_intervals.py)). Pages that come from one document, as far as the file names show it,
   stay together. "May be chance" means that the interval of a difference holds 0.
 
 ## Were the files new to DocTwill?
 
-**As whole files, yes.** Before the first run, the SHA-256 of every file was compared with those of 133,948 files that
-DocTwill was developed and measured with until 21 December 2026, and with the PDF and Office files that its developers
-used on the day after. None was among them. Since then the files stand on a list of files that no developer may use. On
-the afternoon of 23 December the document files on the seven machines on which 0.4.0 was made were compared as well, and
-none has the content of a file of these benchmarks.
+**As whole files, yes.** Before the first file was read, the SHA-256 of every file was compared with those of 133,948
+files that DocTwill was developed and measured with until 21 December 2026, and with the PDF and Office files that its
+developers used on the day after. None was among them. Since then the files stand on a list of files that no developer
+may use. On the afternoon of 23 December the document files on the seven machines on which 0.4.0 was made were compared
+as well, and none has the content of a file of these benchmarks.
 
 **As pages, not quite.** A page that was cut out of a larger document, or a form that was filled in again, has another
 checksum. So we also compared the text of every benchmark PDF with that of 50,000 PDFs, about 330,000 pages, that the
 developers had. 18 of the 600 form pages of ParseBench 2 show the same public form in both, filled in differently. They
 come from 12 forms of the USA, Canada, Australia and France, such as the W-9 and the 1040. Without these pages the
 values for forms are 77.8 for DocTwill, 73.5 for Xberg, 73.0 for PyMuPDF4LLM, 72.5 for MarkItDown, 72.0 for Docling and
-67.6 for Tika. No reader's overall value changes by more than 0.02. No other page was found in both. 269 pages have too
+66.8 for Tika. No reader's overall value changes by more than 0.02. No other page was found in both. 269 pages have too
 little text for this comparison, and the PDFs of machines that were already closed could only be compared by their
 checksums.
 
@@ -472,7 +476,7 @@ T=$PWD/target/public B=benchmarks/independent
 bash $B/setup_public.sh $T
 export PUBLIC_ENVS=$T/bench/envs PUBLIC_HOME=$T/bench/home PUBLIC_LOGS=$T/logs PUBLIC_PROCESSES=8
 
-# opendataloader-bench, all six readers
+# opendataloader-bench, all six readers, Tika with both outputs
 python3 -I $B/opendataloader_bench.py convert $T/opendataloader-bench $T/odl --envs $PUBLIC_ENVS --home $PUBLIC_HOME
 python3 -I $B/opendataloader_bench.py score $T/opendataloader-bench $T/odl --scorer $T/envs/opendataloader/bin/python
 
@@ -493,12 +497,11 @@ python3 -I $B/public_faults.py headings $T/opendataloader-bench $T/odl doctwill 
 $T/envs/parsebench/bin/python $B/public_faults.py tables $T/parsebench-2 $T/pb/parsebench-2 \
   doctwill_0_4_0 xberg_1_5_5 docling_2_159_0 pymupdf4llm_2_2
 
-# Microsoft's benchmark. Tika needs its server: java -jar $T/office/tika-server.jar --port=9998
+# Microsoft's benchmark
 P="$T/envs/office/bin/python -I $B/office_comprehension.py" M=$T/OfficeComprehensionBench O=$T/office
 MODEL="--port 8080 --model NAME --key-file FILE"   # an OpenAI-compatible server on this machine
 $P questions $M $O
 $P read $O --envs $PUBLIC_ENVS --home $PUBLIC_HOME
-$P tika $M $O --server http://127.0.0.1:9998
 $P requests $M $O --tokenizer $O/tokenizer.json
 $P judge-test $M $O $MODEL
 $P run $M $O $MODEL

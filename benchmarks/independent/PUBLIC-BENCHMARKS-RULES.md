@@ -251,6 +251,11 @@ made with the Tika of May, and version 4 was out by then.
 - **Microsoft's questions.** The default Markdown is handed over like the text of every other reader. Beside it stands
   what the makers' own `tika_parser.py`, unchanged, makes of a Tika server 4.3.0. It asks the server for XHTML and keeps
   the tables, so it takes the place of the plain text here. The model, the judge and the prompts stay.
+- **The makers' own parser gets no text from Tika 4.** (Added on 24 December 2026, 15:37 Taipei time; it was found
+  before the first question was asked, at 14:24.) A Tika server 4.3.0 returns the text of a file under the name
+  `tk:content`. The makers' program looks for `X-TIKA:content`, the name in the versions before, and stops on every file
+  because it finds no text. We do not change the makers' program, so this second text falls away and counts against
+  nobody. In Microsoft's benchmark Tika stands with its default Markdown alone.
 - **The other readers are not read, asked or judged again.** Their scores stay. The intervals are drawn again, with the
   same draw for every reader.
 - **The page shows 4.3.0 in the place of 3.3.1**, whether its numbers are better or worse. The runs of 3.3.1 stay in the
