@@ -1202,3 +1202,40 @@ def test_names_some_blank_rows_above_their_values_are_their_header(tmp_path, mak
         [["Celle", "41", "42"], *[[]] * blank, *values],
     ):
         assert len(make(path, numbered(apart)).tables) == 2
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm", "ods"])
+def test_a_form_as_wide_as_the_table_below_it_does_not_name_its_columns(tmp_path, kind):
+    path = tmp_path / f"t.{kind}"
+    make = ods if kind == "ods" else book
+    names = ["Member", "Event", "Attempts", "Points"]
+    rows = {
+        1: ["Club", "Season", "Year", "Coach"],
+        2: ["Lind", "Autumn", 2024, "Nora"],
+        3: ["Scores"],
+        4: names,
+        5: ["Luz", "Relay", 6, 17],
+        6: ["Hal", "Sprint", 4, 32],
+    }
+    doc = make(path, rows)
+    assert doc.tables[-1]["headers"] == names
+    (item,) = doctwill.ingest(path)
+    text = "\n".join(c["text"] for c in item.chunks)
+    separator = " |\n| --- | --- | --- | --- |\n| " if kind == "ods" else "\n"
+    assert f"Member | Event | Attempts | Points{separator}Luz | Relay | 6 | 17" in text
+    assert "Club: Scores" not in text
+    assert all(text.count(word) == 1 for word in ("Lind", "Nora", "Scores"))
+
+
+def test_a_section_of_the_same_table_keeps_its_names(tmp_path):
+    names = ["Member", "Event", "Attempts", "Points"]
+    rows = {
+        1: names,
+        2: ["Luz", "Relay", 6, 17],
+        3: ["Finals"],
+        4: names,
+        5: ["Jud", "Relay", 4, 21],
+        6: ["Ian", "Sprint", 3, 52],
+    }
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert doc.tables[0]["header_rows"] == [1] and doc.tables[0]["headers"] == names

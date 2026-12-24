@@ -110,3 +110,22 @@ def test_years_beside_years_go_on_with_the_names(tmp_path):
     assert len(found) == 1
     ((_, rows),) = found.values()
     assert any(row.startswith("Tiles") and "126" in row for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("last", "value", "shared"), [(7, "North dock", True), (6, "North dock", False), (7, 35, False)]
+)
+def test_a_label_at_the_left_reaches_each_table_it_spans(tmp_path, last, value, shared):
+    cells = {
+        "B1": ["Boat", "Tonnage"],
+        "B2": ["Gull", 23],
+        "B3": ["Tern", 25],
+        "B5": ["Crew", "Age"],
+        "B6": ["Emma", 41],
+        "B7": ["Sam", 29],
+    }
+    found = blocks(tmp_path, cells, {f"A1:A{last}": value}, bold={"B1", "B5"})
+    ((titles, rows),) = [entry for entry in found.values() if any("Sam" in line for line in entry[1])]
+    assert titles == ([value] if shared else [])
+    if shared:
+        assert rows == ["Crew | Age", "Emma | 41", "Sam | 29"]
