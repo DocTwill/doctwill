@@ -14,7 +14,13 @@ OFF, ON, GONE = 'style="visibility:hidden"', 'style="visibility: visible"', 'sty
         (f"<td {OFF}><b {ON}>one</b> LEAK <i {ON}>two</i> LEAK</td>", "one two"),
         (f"<td>a <span {OFF}>LEAK <b {ON}>b</b></span> c</td>", "a b c"),
         (f"<td {OFF}>LEAK <p {ON}>a <i {OFF}>LEAK <b {ON}>b</b></i></p></td>", "a b"),
-        (f"<td {OFF}>LEAK <a href='https://example.org/' {ON}>site</a></td>", "[site](https://example.org/)"),
+        (
+            f"<td {OFF}>LEAK <a href='https://example.org/' {ON}>site</a></td>",
+            (
+                "[site](https://example.org/)",
+                '<a href="https://example.org/" rel="noopener noreferrer nofollow">site</a>',
+            ),
+        ),
         (f"<td {OFF}>LEAK <img alt='LEAK' src='a.png'><img alt='plan' src='b.png' {ON}></td>", "plan"),
         (f"<td {OFF}><ul><li>LEAK</li><li {ON}>b</li></ul></td>", "b"),
         (f"<td {OFF}>LEAK</td>", ""),
@@ -32,6 +38,9 @@ def test_the_cell_of_a_table(cell, text, merged):
         rows += "<tr><td colspan='2'>end</td></tr>"
     page = f"<style>.off{{display:none}}</style><table>{rows}</table>"
     content = doctwill.load_bytes("page.html", page.encode()).content
+    if isinstance(text, tuple):
+        markdown, html = text
+        text = html if merged else markdown
     row = f"<tr><td>{text}</td><td>x</td></tr>" if merged else f"| {text} | x |"
     assert row in content.split("\n")
     assert "LEAK" not in content + doctwill.convert(page.encode(), to="html")
