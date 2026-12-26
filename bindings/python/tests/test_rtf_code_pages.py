@@ -40,6 +40,6 @@ def test_icelandic_has_a_page_but_no_set_of_its_own():
 
 
 def test_a_page_that_is_not_known_keeps_its_warning():
-    doc = doctwill.load_bytes("words.rtf", rb"{\rtf1\mac\ansicpg10021 Bolt \'a1\'a2\par}")
+    doc = doctwill.load_bytes("words.rtf", rb"{\rtf1\mac\ansicpg10099 Bolt \'a1\'a2\par}")
     assert doc.content == "Bolt \ufffd\ufffd"
-    assert any("Code page 10021 is not supported" in warning for warning in doc.warnings)
+    assert any("Code page 10099 is not supported" in warning for warning in doc.warnings)

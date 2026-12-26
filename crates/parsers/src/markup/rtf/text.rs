@@ -93,8 +93,11 @@ pub(super) fn charset(value: i32) -> Option<u16> {
         79 => 10003,
         80 => 10008,
         81 => 10002,
+        83 => 10005,
+        84 => 10004,
         85 => 10006,
         86 => 10081,
+        87 => 10021,
         88 => 10029,
         89 => 10007,
         128 => 932,
@@ -117,9 +120,92 @@ pub(super) fn charset(value: i32) -> Option<u16> {
     })
 }
 
+/// Johab (Windows 1361) stores the three components of a Korean
+/// syllable in five bits each. Empty components denote the compatibility
+/// letters. Symbols and Hanja share the KS X 1001 rows with EUC-KR.
+fn johab_pair(a: u8, b: u8) -> Option<char> {
+    if (0x84..=0xd3).contains(&a) {
+        let unit = u32::from(u16::from_be_bytes([a, b]));
+        let first = (unit >> 10) & 31;
+        let middle = (unit >> 5) & 31;
+        let last = match unit & 31 {
+            n @ 1..=17 => n - 1,
+            n @ 19..=29 => n - 2,
+            _ => return None,
+        };
+        if middle == 2 {
+            return match (first, last) {
+                (1, 0) => Some('\u{3000}'),
+                (1, n) => "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
+                    .chars()
+                    .nth(n as usize - 1),
+                (n, 0) => "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+                    .chars()
+                    .nth(n as usize - 2),
+                _ => None,
+            };
+        }
+        let vowel = match middle {
+            3..=7 => middle - 3,
+            10..=15 => middle - 5,
+            18..=23 => middle - 7,
+            26..=29 => middle - 9,
+            _ => return None,
+        };
+        return if first == 1 {
+            (last == 0)
+                .then(|| char::from_u32(0x314f + vowel))
+                .flatten()
+        } else {
+            char::from_u32(0xac00 + ((first - 2) * 21 + vowel) * 28 + last)
+        };
+    }
+    let row = match a {
+        0xd9..=0xde => 0xa1 + 2 * (a - 0xd9),
+        0xe0..=0xf9 => 0xca + 2 * (a - 0xe0),
+        _ => return None,
+    };
+    let pair = match b {
+        0x31..=0x7e => [row, b + 0x70],
+        0x91..=0xa0 => [row, b + 0x5e],
+        0xa1..=0xd3 if a == 0xda => return None,
+        0xa1..=0xfe => [row + 1, b],
+        _ => return None,
+    };
+    let text = encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(&pair)?;
+    text.chars().next()
+}
+
+fn johab(mut bytes: &[u8]) -> (String, bool) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut bad = false;
+    while let Some((&first, rest)) = bytes.split_first() {
+        bytes = rest;
+        if first.is_ascii() {
+            text.push(char::from(first));
+        } else if let Some((&second, rest)) = rest.split_first()
+            && let Some(ch) = johab_pair(first, second)
+        {
+            text.push(ch);
+            bytes = rest;
+        } else {
+            text.push(char::REPLACEMENT_CHARACTER);
+            bad = true;
+        }
+    }
+    (text, bad)
+}
+
 /// Bytes of a code page as text. A page that is not known keeps ASCII and
 /// marks every other byte; the second value says what went wrong.
 pub(super) fn decode(page: u16, raw: &[u8]) -> (String, Option<String>) {
+    if page == 1361 {
+        let (text, bad) = johab(raw);
+        return (
+            text,
+            bad.then(|| format!("Some bytes are not valid in code page {page}")),
+        );
+    }
     if let Some(encoding) = codepage::to_encoding_no_replacement(page) {
         let (text, bad) = encoding.decode_without_bom_handling(raw);
         let problem = bad.then(|| format!("Some bytes are not valid in code page {page}"));

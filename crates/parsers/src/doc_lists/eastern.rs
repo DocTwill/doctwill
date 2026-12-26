@@ -26,13 +26,40 @@ fn page(doc: &[u8]) -> Option<&'static Encoding> {
             _ => None,
         })
     };
-    named.or_else(fonts).or_else(|| match word(doc, 6)? {
+    named.or_else(fonts).or_else(|| language(doc))
+}
+
+fn language(doc: &[u8]) -> Option<&'static Encoding> {
+    match word(doc, 6)? {
         0x0411 => Some(SHIFT_JIS),
         0x0412 => Some(EUC_KR),
         0x0804 | 0x1004 => Some(GBK),
         0x0404 | 0x0c04 | 0x1404 => Some(BIG5),
         _ => None,
-    })
+    }
+}
+
+/// Word 2 mixes single- and double-byte letters. Recover only bytes
+/// that the shared reader retained after hidden text and field codes
+/// were removed. Its Windows single-byte mapping is reversible.
+pub(super) fn old_page(doc: &[u8]) -> Option<&'static Encoding> {
+    if !flat(doc) || word(doc, 0x14)? == 0x0100 {
+        return None;
+    }
+    language(doc)
+}
+
+pub(super) fn old_text(text: &mut String, page: &'static Encoding) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    let (bytes, _, bad) = WINDOWS_1252.encode(text);
+    if bad {
+        return true;
+    }
+    let (decoded, bad) = page.decode_without_bom_handling(&bytes);
+    *text = decoded.into_owned();
+    bad
 }
 
 /// The letter of a code in Unicode, if it is one there.

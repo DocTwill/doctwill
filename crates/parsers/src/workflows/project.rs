@@ -418,7 +418,10 @@ mod tests {
     #[test]
     fn unknown_system_codepage_preserves_only_ascii() {
         assert_eq!(decode(0, b"'\x81"), "'�");
-        assert_eq!(decode(10021, b"Sub A\x8e"), "Sub A�");
+        assert_eq!(decode(u16::MAX, b"Sub A\x8e"), "Sub A�");
+        // Apple's Thai page uses 0x8E for the right double quotation mark.
+        assert_eq!(decode(10021, b"Sub A\x8e"), "Sub A”");
+        assert_eq!(decode(10021, b"\xe4\xb7\xc2"), "ไทย");
         assert_eq!(decode(10029, b"Sub A\x8e"), "Sub Aé");
         assert_eq!(decode(932, &[0x93, 0xfa, 0x96, 0x7b]), "日本");
     }
