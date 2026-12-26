@@ -3545,7 +3545,7 @@ fn chosen(
     }
 }
 
-/// The first view puts a bold title over each of two columns of prose. A
+/// The first view puts a title or name over each of two columns of prose. A
 /// second reading can join both titles on their common baseline, then count
 /// that join as a repair of a broken line. Check both title and body before
 /// trusting the column boundaries of the first view.
@@ -3554,15 +3554,34 @@ fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
         let words = text.trim().strip_prefix("**")?.strip_suffix("**")?;
         (words.len() <= 240 && !words.contains("**")).then_some(words)
     }
-    if !view.contains("**") {
-        return false;
+    // The name of a portrait can have the same type as the prose under
+    // it. The name can recur there, or the story can consist of several
+    // complete sentences in its own column.
+    fn portrait(name: &str, story: &str) -> bool {
+        if name.len() > 120 || !ends_sentence(story.trim_end()) {
+            return false;
+        }
+        let mut parts = name.split_whitespace();
+        let first = parts.clone().next();
+        let capital = |word: &str| {
+            word.starts_with(char::is_uppercase) && word.chars().all(char::is_alphabetic)
+        };
+        let own = story.split_whitespace().next() == first
+            || story.starts_with(char::is_uppercase) && crate::looks::sentence_inside(story);
+        own && (2..=4).contains(&parts.clone().count()) && parts.all(capital)
     }
     let mut following: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut names = HashSet::new();
     let mut blocks = view.split("\n\n").peekable();
     while let Some(block) = blocks.next() {
-        if let Some(title) = bold(block)
-            && let Some(words) = blocks.peek().filter(|line| line.len() >= 40)
-        {
+        if let Some(words) = blocks.peek().filter(|line| line.len() >= 40) {
+            let styled = bold(block);
+            let title = styled.unwrap_or(block);
+            if portrait(title, words) {
+                names.insert(clean_key(title));
+            } else if styled.is_none() {
+                continue;
+            }
             following
                 .entry(clean_key(title))
                 .or_default()
@@ -3578,13 +3597,15 @@ fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
         else {
             return false;
         };
-        let Some(title) = bold(title) else {
+        let styled = bold(title);
+        if title.len() > 240 || styled.is_none() && names.len() < 2 {
             return false;
-        };
+        }
         let (head, a, b) = (row[0].rect, row[1].rect, row[2].rect);
         let below = |r: Rect| {
             let drop = head.y - (r.y + r.height);
-            r.height > 2. * em && (-em..4. * em).contains(&drop)
+            let reach = (4. * em).max(2. * r.height);
+            r.height > 2. * em && (-em..reach).contains(&drop)
         };
         if !below(a)
             || !below(b)
@@ -3595,8 +3616,12 @@ fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
             return false;
         }
         let (left, right) = (clean_key(left), clean_key(right));
-        let owns = |title: &str, text: &str| following.get(title).is_some_and(|s| s.contains(text));
-        let name = clean_key(title);
+        let near = head.y - (a.y + a.height).min(b.y + b.height) < 4. * em;
+        let owns = |title: &str, text: &str| {
+            (styled.is_some() && near || names.contains(title))
+                && following.get(title).is_some_and(|s| s.contains(text))
+        };
+        let name = clean_key(styled.unwrap_or(title));
         name.char_indices()
             .skip(1)
             .any(|(at, _)| owns(&name[..at], &left) && owns(&name[at..], &right))

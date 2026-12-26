@@ -181,6 +181,38 @@ def test_a_row_of_values_under_column_headers_stays_a_row(tmp_path):
     assert key(doc.content) == key(" ".join(words))
 
 
+@pytest.mark.parametrize("gap", [28, 51, 109])
+@pytest.mark.parametrize("paired", [True, False], ids=["names-first", "portraits"])
+@pytest.mark.parametrize("repeated", [False, True], ids=["vignettes", "repeated-name"])
+def test_each_portrait_keeps_its_name(tmp_path, gap, paired, repeated):
+    names = ["Morgan Avery", "Warren Reed"]
+    stories = [
+        [
+            "Morgan is an independent artist",
+            "who works in the north and uses",
+            "materials found locally to make",
+            "ceramics for private collectors.",
+        ],
+        [
+            "Warren started his career as an",
+            "architect and stayed on to lead",
+            "the construction project of the",
+            "city railway station last year.",
+        ],
+    ]
+    if not repeated:
+        stories[0][0] = "She is an artist. She is a potter"
+        stories[1][0] = "He is a designer. He began as an"
+    labels = [t(72 + col * 260, 110, name, 11) for col, name in enumerate(names)]
+    texts = [
+        b"".join(t(72 + col * 260, 110 + gap + 13 * i, line, 11) for i, line in enumerate(story))
+        for col, story in enumerate(stories)
+    ]
+    panels = labels + texts if paired else [labels[0], texts[0], labels[1], texts[1]]
+    doc = doctwill.load(page(tmp_path / "portraits.pdf", b"".join(panels)))
+    assert key(doc.content) == order([names[0]], stories[0], [names[1]], stories[1])
+
+
 def test_the_article_above_comes_before_the_one_below(tmp_path):
     texts = prose(3, 18, 48)
     above, below = [text[:24] for text in texts], [text[24:] for text in texts]
