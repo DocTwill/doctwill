@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Workbook formulas, Power Query and macro summaries now trace folder names through choices, text functions, record fields, list entries and fixed cell references. Sheet names used in folder paths remain visible as sheet names. [#36](https://github.com/DocTwill/doctwill/issues/36)
 - PDF contents entries can use a short row of dots, an underline or a separate-sheet label. The reader inserts a tab when neighboring entries confirm the pattern. [#70](https://github.com/DocTwill/doctwill/issues/70)
 - Side-by-side PDF tables with separate row spacing keep their own dates or repeated measure names even when the headings share one line. [#117](https://github.com/DocTwill/doctwill/issues/117)
 - Word and PowerPoint skip fully transparent pictures, and PowerPoint skips pictures behind an opaque image. OpenDocument text and slides honor image opacity, and slides also check later solid rectangles. [#52](https://github.com/DocTwill/doctwill/issues/52)

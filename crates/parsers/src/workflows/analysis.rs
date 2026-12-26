@@ -2732,6 +2732,17 @@ impl Line<'_> {
                     .places
                     .values
                     .shown(rhs)
+                    // A later use can make this value a folder. The expression
+                    // reader below knows the mask for the exact cell write.
+                    .filter(|_| {
+                        !rhs.iter().any(|token| {
+                            self.state
+                                .places
+                                .masks
+                                .get(&paths::at(token.raw))
+                                .is_some_and(|shown| shown.contains(crate::folders::FOLDER))
+                        })
+                    })
                     .map(|text| (text, vec![]));
                 let same = &t[..t.len() - assign.len()];
                 let told = match grows(same, rhs) {

@@ -74,6 +74,94 @@ fn word(key: &str) -> bool {
     )
 }
 
+/// An exact subscript can be followed without treating the contents
+/// of every other entry as a folder. A cell without a named worksheet
+/// stays distinct from a qualified cell on another sheet.
+fn indexed(t: &Words) -> Option<String> {
+    let n = t.len();
+    if n < 4 || !identifier(t.raw(0)) {
+        return None;
+    }
+    let t = if t.key(n - 2) == "." && matches!(t.key(n - 1), "value" | "value2" | "text") {
+        &t[..n - 2]
+    } else {
+        t
+    };
+    let mut owner = t.key(0);
+    let mut sheet = "";
+    let mut at = 1;
+    if matches!(owner, "sheets" | "worksheets")
+        && t.key(1) == "("
+        && t.key(2) == "string literal"
+        && t.key(3) == ")"
+        && t.key(4) == "."
+    {
+        sheet = t.raw(2);
+        owner = t.key(5);
+        at = 6;
+    }
+    if t.key(at) == "." && t.key(at + 1) == "item" {
+        at += 2;
+    }
+    if t.key(at) != "(" || t.after(at) != t.len() {
+        return None;
+    }
+    let args = t[at..].arguments().0;
+    let index = if owner == "cells" && args.len() == 3 && args.key(1) == "," {
+        format!(
+            "{},{}",
+            args.raw(0).parse::<u32>().ok()?,
+            args.raw(2).parse::<u32>().ok()?
+        )
+    } else if args.len() == 1 {
+        match args.key(0) {
+            "string literal" if owner == "range" => {
+                args.raw(0).replace('$', "").to_ascii_lowercase()
+            }
+            "string literal" => args.raw(0).to_owned(),
+            _ => args.raw(0).parse::<u32>().ok()?.to_string(),
+        }
+    } else {
+        return None;
+    };
+    Some(format!("\u{1}{sheet}/{owner}/{index}"))
+}
+
+/// A direct assignment to a constant subscript, or a dictionary Add
+/// with a literal key. The key itself is not a value being stored.
+fn binding<'t, 'a>(t: &'t Words<'a>) -> Option<(String, &'t Words<'a>)> {
+    if t.key(1) == "." && t.key(2) == "add" {
+        let (inner, rest) = t[3..].arguments();
+        let args = if rest.is_empty() { inner } else { rest };
+        if args.key(0) != "string literal" || args.key(1) != "," {
+            return None;
+        }
+        return Some((
+            format!("\u{1}/{}/{}", t.key(0), args.raw(0)),
+            args[2..].first_arg(),
+        ));
+    }
+    let at = t.position("=").filter(|&at| at >= 4)?;
+    Some((indexed(&t[..at])?, &t[at + 1..]))
+}
+
+/// A list of literal sheet names may also supply folder components.
+/// Only names legal on a sheet can be shown in this role.
+fn sheet_names(t: &Words) -> bool {
+    let valid = |name: &str| {
+        !name.trim().is_empty()
+            && name.chars().count() <= 31
+            && !name.contains(['/', '\\', '?', '*', '[', ']', ':'])
+            && !name.contains(char::is_control)
+    };
+    if t.key(0) != "array" || t.key(1) != "(" || t.after(1) != t.len() {
+        return false;
+    }
+    list(t[1..].arguments().0)
+        .iter()
+        .all(|arg| arg.len() == 1 && arg.key(0) == "string literal" && valid(&unquoted(arg.raw(0))))
+}
+
 /// Something besides a variable that the code can fill.
 struct Slot<'t> {
     owner: &'t str,
@@ -352,9 +440,12 @@ fn look<'t>(values: &'t Values, t: &'t Words<'_>) -> Seen<'t> {
             Some(text) => Seen::Known(key, text),
             None => Seen::Name(key.into()),
         },
-        _ => match Slot::of(t) {
-            Some(slot) => Seen::Name(slot.known()),
-            None => Seen::Gap,
+        _ => match indexed(t) {
+            Some(name) => Seen::Name(name.into()),
+            None => match Slot::of(t) {
+                Some(slot) => Seen::Name(slot.known()),
+                None => Seen::Gap,
+            },
         },
     }
 }
@@ -441,7 +532,16 @@ fn may(values: &Values, t: &Words) -> bool {
 /// The masks for all texts of a statement.
 pub(super) fn masks(values: &Values, t: &Words) -> Masks {
     let mut masks = Masks::new();
-    if !may(values, t) || deep(t) {
+    if deep(t) {
+        return masks;
+    }
+    if let Some((name, value)) = binding(t) {
+        let facts = values.facts(&name);
+        if !facts.is_empty() {
+            masks.extend(given(values, value, facts));
+        }
+    }
+    if !may(values, t) {
         return masks;
     }
     let tells = |word: &Token| {
@@ -472,7 +572,10 @@ pub(super) fn masks(values: &Values, t: &Words) -> Masks {
     });
     // The names in the list of a loop stand where its variable does.
     if let Some((name, list)) = through(t) {
-        masks.extend(given(values, list, values.facts(name)));
+        let facts = values.facts(name);
+        if !(facts.has(Sheet) && sheet_names(list)) {
+            masks.extend(given(values, list, facts));
+        }
     }
     masks
 }
@@ -537,6 +640,29 @@ pub(super) fn collect(values: &Values, t: &Words, routes: &mut Routes) {
     let joins = t.iter().any(joins);
     if deep(t) {
         return;
+    }
+    if let Some((name, value)) = binding(t) {
+        learn(values, value, Who::Name(name), routes);
+    }
+    for call in t.windows(4) {
+        if let Some(index) = indexed(call)
+            && let Some(slot) = Slot::of(call)
+            && slot.entry
+        {
+            // A single expression can assign all entries of a list.
+            // Keep its relationship to the list for that case.
+            routes.keep(Chain {
+                bits: vec![Bit::Names(vec![slot.known().into_owned()])],
+                to: To::Who(Who::Name(index)),
+            });
+        }
+        if matches!(call.key(0), "sheets" | "worksheets")
+            && call.key(1) == "("
+            && identifier(call.raw(2))
+            && call.key(3) == ")"
+        {
+            routes.add(Sheet.into(), call.key(2));
+        }
     }
     let mut each = |pieces: &[&Words]| {
         // `"Hello " & name` is no path. One begins with a variable or has a separator.
