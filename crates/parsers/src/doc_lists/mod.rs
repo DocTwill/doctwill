@@ -72,6 +72,7 @@ pub(super) struct Labels {
     /// the file at all.
     calmed: turns::Calmed,
     letters: eastern::Turned,
+    old_page: Option<&'static encoding_rs::Encoding>,
     limit: Option<Error>,
 }
 
@@ -305,6 +306,7 @@ impl Labels {
     /// The text of a file before Word 97, in the right language and without what Word hides, and the
     /// marks of its lists.
     fn before_97(&mut self, mut doc: Vec<u8>, available: &mut usize) {
+        self.old_page = eastern::old_page(&doc);
         let turned = eastern::turn(&mut doc);
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
@@ -489,6 +491,13 @@ impl Labels {
         bytes: &[u8],
         floating: &mut Vec<bool>,
     ) -> Marks {
+        if let Some(page) = self.old_page {
+            let mut damaged = false;
+            texts(ir, &mut |text| damaged |= eastern::old_text(text, page));
+            if damaged {
+                out.warn("Some Word 2 letters are not valid in the declared code page.".into());
+            }
+        }
         rows::level(ir, bytes, self.unread, floating);
         self.boxes.apply(ir, out);
         self.raised.mark(ir, self.available);

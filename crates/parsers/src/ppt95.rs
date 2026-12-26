@@ -32,6 +32,8 @@ struct SlideData {
     runs: Vec<(Option<u32>, String)>,
     notes: Vec<String>,
     hidden: bool,
+    damaged: bool,
+    uncertain: bool,
 }
 
 struct WalkFrame<'a> {
@@ -40,6 +42,71 @@ struct WalkFrame<'a> {
     in_notes: bool,
     text_type: Option<u32>,
     depth: usize,
+}
+
+/// The code page of the SummaryInformation property set (MS-OLEPS,
+/// PID_CODEPAGE). It is a hint for the deck. The text atoms still
+/// have to corroborate it.
+fn summary_page(data: &[u8]) -> Option<u16> {
+    use crate::xls_records::{long, word};
+    const SUMMARY: [u8; 16] = [
+        0xe0, 0x85, 0x9f, 0xf2, 0xf9, 0x4f, 0x68, 0x10, 0xab, 0x91, 0x08, 0x00, 0x2b, 0x27, 0xb3,
+        0xd9,
+    ];
+    if word(data, 0)? != 0xfffe
+        || word(data, 2)? > 1
+        || long(data, 24)? != 1
+        || data.get(28..44)? != SUMMARY
+    {
+        return None;
+    }
+    let offset = long(data, 44)? as usize;
+    if offset < 48 || !offset.is_multiple_of(4) {
+        return None;
+    }
+    let set = data.get(offset..)?;
+    let set = set.get(..long(set, 0)? as usize)?;
+    let count = long(set, 4)? as usize;
+    let end = count.checked_mul(8)?.checked_add(8)?;
+    let mut pages = set
+        .get(8..end)?
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .filter(|&pair| long(pair, 0) == Some(1));
+    let at = long(pages.next()?, 4)? as usize;
+    if pages.next().is_some() || at < end || !at.is_multiple_of(4) {
+        return None;
+    }
+    let value = set.get(at..)?;
+    if long(value, 0)? != 2 || word(value, 6)? != 0 {
+        return None;
+    }
+    word(value, 4)
+}
+
+fn east(ch: char) -> bool {
+    matches!(ch, '\u{3040}'..='\u{30ff}'|'\u{3400}'..='\u{9fff}'|'\u{ac00}'..='\u{d7a3}'|'\u{ff66}'..='\u{ff9f}')
+}
+
+/// A caller should hear when several adjacent high bytes can represent
+/// East Asian letters and no code page identifies them. Never choose a
+/// language by guessing at a short label.
+fn uncertain(raw: &[u8]) -> bool {
+    if !raw.windows(2).any(|pair| pair.iter().all(|b| *b >= 0x80)) {
+        return false;
+    }
+    [
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::BIG5,
+        encoding_rs::GBK,
+        encoding_rs::EUC_KR,
+    ]
+    .iter()
+    .any(|page| {
+        page.decode_without_bom_handling_and_without_replacement(raw)
+            .is_some_and(|text| text.contains(east))
+    })
 }
 
 /// If `bytes` is a PowerPoint 95 CFB presentation, parse its slides and notes
@@ -76,13 +143,23 @@ pub(crate) fn try_parse(
         return Ok(false);
     }
 
+    let declared = file
+        .open_stream("\u{5}SummaryInformation")
+        .ok()
+        .and_then(|data| summary_page(&data));
     let encoding = if header
         .as_deref()
         .is_some_and(|h| memchr::memmem::find(h, b"Macintosh").is_some())
     {
         encoding_rs::MACINTOSH
     } else {
-        encoding_rs::WINDOWS_1252
+        match declared {
+            Some(932) => encoding_rs::SHIFT_JIS,
+            Some(936) => encoding_rs::GBK,
+            Some(949) => encoding_rs::EUC_KR,
+            Some(950) => encoding_rs::BIG5,
+            _ => encoding_rs::WINDOWS_1252,
+        }
     };
 
     let slides = collect_slides(&stream, encoding);
@@ -90,11 +167,14 @@ pub(crate) fn try_parse(
 
     let mut notes_count = 0usize;
     let mut hidden_slides = 0usize;
+    let (mut damaged, mut possible) = (false, false);
     for (index, slide) in slides.into_iter().enumerate() {
         if slide.hidden {
             hidden_slides += 1;
             continue;
         }
+        damaged |= slide.damaged;
+        possible |= slide.uncertain;
         let note_text = join_notes(&slide.notes);
         if !note_text.is_empty() {
             notes_count += 1;
@@ -124,6 +204,11 @@ pub(crate) fn try_parse(
                 }
             }
         }
+    }
+    if damaged {
+        out.warn("Some PowerPoint 95 letters are not valid in the indicated code page.".into());
+    } else if possible && declared != Some(1252) {
+        out.warn("The PowerPoint 95 code page could not be confirmed for some text. Those bytes were read as Windows-1252.".into());
     }
     crate::visibility::left_out(out, "slides", hidden_slides);
     crate::visibility::left_out(out, "notes", notes_count);
@@ -175,6 +260,7 @@ fn extract_slide(slide_body: &[u8], encoding: &'static encoding_rs::Encoding) ->
     let mut runs = Vec::new();
     let mut notes = Vec::new();
     let mut hidden = false;
+    let (mut damaged, mut possible) = (false, false);
     let mut stack = vec![WalkFrame {
         buf: slide_body,
         at: 0,
@@ -230,7 +316,21 @@ fn extract_slide(slide_body: &[u8], encoding: &'static encoding_rs::Encoding) ->
                 }
             }
             TEXT_ATOM if ver == 0 && inst == TEXT_ATOM_INST && !body.is_empty() => {
-                let (decoded, _, _) = encoding.decode(body);
+                let (mut decoded, used, bad) = encoding.decode(body);
+                if used == encoding_rs::WINDOWS_1252 {
+                    possible = possible || uncertain(body);
+                } else if used == encoding
+                    && encoding != encoding_rs::MACINTOSH
+                    && !body.is_ascii()
+                    && !decoded.contains(east)
+                {
+                    // A different program may have updated the property set.
+                    // A Western word alone is no reason to switch alphabets.
+                    decoded = encoding_rs::WINDOWS_1252.decode(body).0;
+                    possible = true;
+                } else {
+                    damaged |= bad;
+                }
                 let text = decoded.into_owned();
                 if frame.in_notes {
                     notes.push(text);
@@ -254,6 +354,8 @@ fn extract_slide(slide_body: &[u8], encoding: &'static encoding_rs::Encoding) ->
         runs,
         notes,
         hidden,
+        damaged,
+        uncertain: possible,
     }
 }
 

@@ -27,6 +27,53 @@ const TURKISH: [(u8, char); 6] = [
     (0xdf, 'ş'),
 ];
 
+/// Macintosh code pages 10004, 10005 and 10021, from the Apple
+/// character assignments at unicode.org/Public/MAPPINGS/VENDORS/APPLE/.
+/// Keep the base characters of position-specific glyph variants and
+/// leave the reading order to the renderer.
+const ARABIC: &str = "Ä\u{a0}ÇÉÑÖÜáàâäں«çéèêëí…îïñó»ôö÷úùûü\
+    \x20!\u{22}#$٪&'()*+،-./٠١٢٣٤٥٦٧٨٩:؛<=>؟\
+    ❊ءآأؤإئابةتثجحخدذرزسشصضطظعغ[\u{5c}]^_\
+    ـفقكلمنهوىيًٌٍَُِّْپٹچەڤگڈڑ{|}ژے";
+const HEBREW: &str = "ÄײÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü\
+    \x20!\u{22}#$%₪')(*+,-./0123456789:;<=>?\
+    ל„\u{f89b}\u{f89c}\u{f89d}\u{f89e}ּ\u{fb4b}\u{fb35}…\u{a0}ִֵֶַָ–—“”‘’\u{fb2a}\u{fb2b}ְֱֲֳָֹֻֿ\
+    אבגדהוזחטיךכלםמןנסעףפץצקרשת}]{[|";
+const THAI: &str = "«»…่้๊๋์่้๊๋์“”ํ\u{fffd}•ั็ิีึื่้๊๋์‘’\u{fffd}\
+    \u{a0}กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟ\
+    ภมยรฤลฦวศษสหฬอฮฯะัาำิีึืฺุู\u{2060}\u{200b}–—฿\
+    เแโใไๅๆ็่้๊๋์ํ™๏๐๑๒๓๔๕๖๗๘๙®©\u{fffd}\u{fffd}\u{fffd}\u{fffd}";
+
+fn other_mac(page: u16, raw: &[u8]) -> Option<(String, bool)> {
+    let map = match page {
+        10004 => ARABIC,
+        10005 => HEBREW,
+        10021 => THAI,
+        _ => return None,
+    };
+    let mut values = [char::REPLACEMENT_CHARACTER; 128];
+    for (place, symbol) in values.iter_mut().zip(map.chars()) {
+        *place = symbol;
+    }
+    let mut text = String::with_capacity(raw.len());
+    let mut bad = false;
+    for &byte in raw {
+        let symbol = match byte.checked_sub(0x80) {
+            Some(i) => values[usize::from(i)],
+            None => char::from(byte),
+        };
+        text.push(symbol);
+        bad |= symbol == char::REPLACEMENT_CHARACTER;
+        // Both Hebrew ligatures stand for a letter with a vowel mark.
+        match (page, byte) {
+            (10005, 0x81) => text.push('\u{05b7}'),
+            (10005, 0xc0) => text.push('\u{05b9}'),
+            _ => {}
+        }
+    }
+    Some((text, bad))
+}
+
 /// The encoding of a page of East Asia, whose letters have two bytes.
 pub(super) fn wide(page: u16) -> Option<&'static Encoding> {
     Some(match page {
@@ -78,7 +125,7 @@ pub(super) fn decode(page: u16, bytes: &[u8]) -> Option<(String, bool)> {
         let (text, bad) = encoding.decode_without_bom_handling(bytes);
         return Some((text.into_owned(), bad));
     }
-    letters(page, bytes).map(|text| (text, false))
+    other_mac(page, bytes).or_else(|| letters(page, bytes).map(|text| (text, false)))
 }
 
 #[cfg(test)]
@@ -101,8 +148,8 @@ mod tests {
             assert_eq!(read, Some((text.to_owned(), false)), "{page}");
         }
         assert_eq!(decode(10001, b"\x82"), Some(("\u{fffd}".to_owned(), true)));
-        assert_eq!(decode(10021, b"a"), None);
-        for all in [GREEK, CENTRAL] {
+        assert_eq!(decode(10099, b"a"), None);
+        for all in [GREEK, CENTRAL, ARABIC, HEBREW, THAI] {
             assert_eq!(all.chars().count(), 128);
         }
     }
