@@ -1624,16 +1624,28 @@ impl Finish {
         // painted is better. The columns are read again only now, so
         // that they change no choice between the other readings.
         let plain = painted.as_deref().map(side_by_side::plain);
-        let first = first
+        // A single marked-content sequence gives no order between
+        // the columns. It can still prove that the words belong together.
+        let follows = pdf.follows_tags(i);
+        let one = || {
+            spans.first().is_some_and(|s| {
+                s.mcid.is_some()
+                    && spans
+                        .iter()
+                        .all(|t| t.mcid == s.mcid && t.mcid_scope == s.mcid_scope)
+            })
+        };
+        let first = first && !follows;
+        let can_order = !tagged
             && plain != Some(None)
             && led.is_none()
             && accented.is_none()
             && !ordered
             && !steps
-            && !pdf.follows_tags(i);
+            && (!follows || !pdf.tags_tables(i) && one());
         let plain = plain.flatten();
-        let columns = first
-            .then(|| side_by_side::recover(pdf, i, spans, view, plain.as_deref()))
+        let columns = can_order
+            .then(|| side_by_side::recover(pdf, i, spans, view, plain.as_deref(), first))
             .flatten();
         let painted = painted.filter(|_| columns.is_none());
         let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);

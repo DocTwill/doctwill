@@ -226,3 +226,56 @@ def test_one_tag_around_a_page_can_name_its_heading(tmp_path):
     path = tagged_page(tmp_path / "title.pdf", data, [0])
     path.write_bytes(path.read_bytes().replace(b"/StructElem/S/P", b"/StructElem/S/H", 1))
     assert doctwill.load(path).content.strip() == "# Annual report"
+
+
+@pytest.mark.parametrize("painted", ["first", "last", "rows"])
+@pytest.mark.parametrize("size", [11, 14, 17])
+@pytest.mark.parametrize("gap", [20, 68])
+def test_two_lists_inside_one_tag_keep_their_own_titles(tmp_path, painted, size, gap):
+    left = ["Sheltered waiting room", "Warm drinks available", "Reserved seating", "Assistance by request"]
+    right = ["Pedestrian access", "Covered cycle racks", "Ticket machines", "Parking for visitors"]
+    titles = ["On the vessel", "Near the terminal"]
+    text = t(50, 70, "Local travel information", 18, b"F2")
+    names = [t(50 + 260 * i, 135, title, size, b"F2") for i, title in enumerate(titles)]
+    a = [t(50, 135 + gap + 15 * i, "• " + item, 11) for i, item in enumerate(left)]
+    b = [t(310, 135 + gap + 15 * i, "• " + item, 11) for i, item in enumerate(right)]
+    if painted == "rows":
+        runs = names + [part for row in zip(a, b, strict=True) for part in row]
+    else:
+        runs = names + a + b if painted == "first" else a + b + names
+    data = b"/P <</MCID 0>> BDC " + text + b"".join(runs) + b" EMC"
+    doc = doctwill.load(tagged_page(tmp_path / "lists.pdf", data, [0]))
+    expected = " ".join([titles[0], *left, titles[1], *right])
+    assert key(doc.content).count(key(expected)) == 1
+    assert not doc.tables
+
+
+@pytest.mark.parametrize("painted", ["rows", "labels", "totals"])
+@pytest.mark.parametrize(("size", "pitch"), [(11, 21), (11, 29), (15, 21)])
+def test_the_labels_of_totals_inside_one_tag_belong_to_their_rows(tmp_path, painted, size, pitch):
+    rows = [
+        ["Item", "Cost", "Hours"],
+        ["Component one", "95", "3"],
+        ["Component two", "18", "2"],
+        ["Shipping fee", "18", "1"],
+        ["Laboratory work", "24", "6"],
+        ["Before taxes", "155", "12"],
+        ["Including taxes", "183", "12"],
+    ]
+    cells = []
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            strong = i == 0 or j == 0 and i >= len(rows) - 2
+            face = b"F2" if strong else b"F1"
+            run = t((54, 284, 402)[j], 132 + pitch * i, text, size if strong else 11, face)
+            cells.append((i, j, run))
+    if painted == "labels":
+        cells.sort(key=lambda cell: cell[1] > 0)
+    if painted == "totals":
+        cells.sort(key=lambda cell: cell[1] == 0 and cell[0] >= len(rows) - 2)
+    text = t(50, 72, "Schedule of costs", 18, b"F2") + b"".join(run for _, _, run in cells)
+    text += t(50, 382, "This estimate remains valid for one month.", 11)
+    data = b"/P <</MCID 0>> BDC " + text + b" EMC"
+    doc = doctwill.load(tagged_page(tmp_path / "totals.pdf", data, [0]))
+    for row in rows:
+        assert key(doc.content).count(key(" ".join(row))) == 1
