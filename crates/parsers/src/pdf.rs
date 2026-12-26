@@ -1603,6 +1603,7 @@ impl Finish {
         i: usize,
         spans: &[TextSpan],
         md: &str,
+        sheet: Option<&Sheet>,
         (tagged, first): (bool, bool),
     ) -> Reading {
         let Self {
@@ -1663,6 +1664,9 @@ impl Finish {
         });
         let painted = painted.filter(|_| beside.is_none());
         let (beside, others) = beside.unzip();
+        // The last gutter pass can cut through both a display and
+        // the line below it. Check the selected reading now.
+        let selected = beside.as_deref().unwrap_or(view);
         if !tagged
             && !tags
             && !ordered
@@ -1670,8 +1674,8 @@ impl Finish {
             && accented.is_none()
             && shapes.is_none()
             && others.as_ref().is_none_or(Vec::is_empty)
-            && let Some(text) =
-                turned::articles(spans, beside.as_deref().unwrap_or(view), painted.as_deref())
+            && let Some(text) = turned::articles(spans, selected, painted.as_deref())
+                .or_else(|| side_by_side::quotation(spans, selected, painted.as_deref(), sheet))
         {
             return Reading {
                 bare: true,
@@ -1746,7 +1750,7 @@ impl Ahead {
         let (reading, traces) = pdf.read_ahead(i, || {
             let view = (&*text, listed, false);
             let finish = Finish::of(pdf, i, spans, view, &values, (size.1, sheet), notes);
-            finish.read(pdf, i, spans, &text, (false, first))
+            finish.read(pdf, i, spans, &text, sheet, (false, first))
         });
         Some(Self {
             text,
@@ -2699,7 +2703,7 @@ fn write<'p>(
                     bare: again,
                 } = match (finish, ahead) {
                     (Some((from, finish)), _) if !tagged && from == md => {
-                        finish.read(pdf, i, &spans, &md, how)
+                        finish.read(pdf, i, &spans, &md, sheet.as_deref(), how)
                     }
                     (None, Some(ahead)) if !tagged && ahead.first == first && ahead.text == md => {
                         pdf.leave(i, ahead.traces);
@@ -2708,8 +2712,14 @@ fn write<'p>(
                     _ => {
                         let geometry = (height, sheet.as_deref());
                         let view = (&*md, &listed, tagged);
-                        Finish::of(pdf, i, &spans, view, &values, geometry, notes)
-                            .read(pdf, i, &spans, &md, how)
+                        Finish::of(pdf, i, &spans, view, &values, geometry, notes).read(
+                            pdf,
+                            i,
+                            &spans,
+                            &md,
+                            sheet.as_deref(),
+                            how,
+                        )
                     }
                 };
                 if ordered {
@@ -3711,7 +3721,7 @@ mod tests {
         let geometry = (800., sheet.as_deref());
         let view_ = (&*text, &listed, false);
         let later = Finish::of(&pdf, 0, &spans, view_, &values, geometry, &notes);
-        let later = later.read(&pdf, 0, &spans, &text, (false, true));
+        let later = later.read(&pdf, 0, &spans, &text, sheet.as_deref(), (false, true));
         assert_eq!(told(ahead.reading), told(later));
         // The cells of a ruled table are written from the grid, and the text around them as it was painted.
         assert!(view(1, None).around.is_none());

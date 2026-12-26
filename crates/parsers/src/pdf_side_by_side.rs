@@ -38,6 +38,203 @@ pub(super) fn plain(parts: &[Part]) -> Option<String> {
     Some(texts?.join("\n"))
 }
 
+/// A large quotation can appear as two narrow columns if consecutive lines
+/// have wide spaces at one position. Require the two paragraphs of the view
+/// to be exactly the left and right fragments. A capital or a sentence end
+/// inside the run, or a table in either reading, leaves the order alone.
+pub(super) fn quotation(
+    spans: &[TextSpan],
+    view: &str,
+    painted: Option<&[Part]>,
+    sheet: Option<&crate::pdf_sheet::Sheet>,
+) -> Option<String> {
+    if !(4..=512).contains(&spans.len()) || view.contains(['|', '\t']) || view.contains("<table") {
+        return None;
+    }
+    let page;
+    let view = if let Some(parts) = painted {
+        // Consecutive literal blanks inside one run can also be
+        // taken for a gutter only by the later reading.
+        if !spans.iter().any(|s| s.text.trim().contains("  "))
+            || parts.iter().any(|part| part.text().is_none())
+        {
+            return None;
+        }
+        page = super::compose::Better::written(parts);
+        &page
+    } else {
+        view
+    };
+    fn body(s: &str) -> &str {
+        s.trim_start_matches('#').trim()
+    }
+    let paragraphs: Vec<_> = view.split("\n\n").collect();
+    let candidates: Vec<_> = paragraphs
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| {
+            let first = body(pair[0]);
+            if first.len() >= 512
+                || !first.starts_with(char::is_uppercase)
+                || !first.ends_with(char::is_lowercase)
+            {
+                return None;
+            }
+            let j = if pair[1].trim().starts_with(char::is_lowercase) {
+                i + 1
+            } else {
+                i + 2
+            };
+            let second = paragraphs.get(j)?.trim();
+            (second.len() < 512 && second.starts_with(char::is_lowercase)).then_some((i, j))
+        })
+        .take(8)
+        .collect();
+    if candidates.is_empty() || spans.iter().any(|s| s.is_invisible) {
+        return None;
+    }
+    let mut pieces = paint::pieces(spans)?;
+    pieces.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x0.total_cmp(&b.x0)));
+    let level = |a: &paint::Piece, b: &paint::Piece| (a.y - b.y).abs() < 0.2 * a.em;
+    let lines: Vec<_> = pieces.chunk_by(level).collect();
+    let halves = |row: &[paint::Piece]| match row {
+        [x, y] => {
+            let gap = y.x0 - x.x1;
+            let single = x
+                .bits
+                .first()
+                .zip(y.bits.first())
+                .is_some_and(|(a, b)| std::ptr::eq(a.span, b.span));
+            if !x.level()
+                || !y.level()
+                || (x.em - y.em).abs() > 0.1 * x.em
+                || x.x1 - x.x0 > 14. * x.em
+                || y.x1 - y.x0 > 14. * x.em
+                || gap < 0.4 * x.em
+                || gap > (x.x1 - x.x0).max(y.x1 - y.x0)
+            {
+                return None;
+            }
+            Some((
+                x.text().trim().to_owned(),
+                y.text().trim().to_owned(),
+                single,
+            ))
+        }
+        [x] if x.level() && x.x1 - x.x0 < 32. * x.em => {
+            let raw = x.bits.first()?.span.text.trim();
+            let (u, v) = raw.split_once("  ")?;
+            let v = v.trim_start();
+            if v.contains("  ") || u.is_empty() || v.is_empty() {
+                return None;
+            }
+            Some((u.to_owned(), v.to_owned(), true))
+        }
+        _ => None,
+    };
+    for (i, j) in candidates {
+        let first = body(paragraphs[i]);
+        let second = paragraphs[j].trim();
+        for (start, line) in lines.iter().enumerate() {
+            let Some((u, v, _)) = halves(line) else {
+                continue;
+            };
+            if !first.starts_with(&u) || !second.starts_with(&v) {
+                continue;
+            }
+            let a = &line[0];
+            let mut edge = a.x1;
+            let (mut left, mut right, mut words) = (Vec::new(), Vec::new(), Vec::new());
+            let mut last = a.y;
+            let mut previous = None;
+            for row in lines.iter().skip(start).take(12) {
+                let Some((u, v, single)) = halves(row) else {
+                    break;
+                };
+                let x = &row[0];
+                if (a.x0 - x.x0).abs() > a.em
+                    || last - x.y > 1.7 * a.em
+                    || (a.em - x.em).abs() > 0.1 * a.em
+                {
+                    break;
+                }
+                edge = edge.max(row.last()?.x1);
+                if !single {
+                    let first = x.bits.first()?.span.sequence;
+                    let end = row.last()?.bits.last()?.span.sequence;
+                    if end <= first || previous.is_some_and(|n| n >= first) {
+                        break;
+                    }
+                    previous = Some(end);
+                }
+                if !u.ends_with(char::is_lowercase)
+                    || !v.starts_with(char::is_lowercase)
+                    || !left.is_empty() && !u.starts_with(char::is_lowercase)
+                    || right
+                        .last()
+                        .is_some_and(|s: &String| super::compose::ends_sentence(s))
+                {
+                    break;
+                }
+                left.push(u.clone());
+                right.push(v.clone());
+                words.extend([u, v]);
+                last = x.y;
+                if left.len() >= 3 && left.join(" ") == first && right.join(" ") == second {
+                    // A short inset in the body face needs a frame or
+                    // whole lines crossing it both above and below.
+                    if previous.is_some() && !paragraphs[i].starts_with('#') {
+                        let framed = sheet.is_some_and(|s| {
+                            s.boxes()
+                                .iter()
+                                .any(|r| r.x0 <= a.x0 && r.x1 >= edge && r.y0 < last && r.y1 > a.y)
+                        });
+                        let across = |s: &&TextSpan| {
+                            s.bbox.x < a.x0
+                                && s.bbox.right() > edge
+                                && super::compose::ends_sentence(s.text.trim())
+                        };
+                        let above = spans
+                            .iter()
+                            .filter(across)
+                            .any(|s| s.bbox.y > a.y + 2. * a.em);
+                        let below = spans
+                            .iter()
+                            .filter(across)
+                            .any(|s| s.bbox.y < last - 2. * a.em);
+                        if !(framed || above && below) {
+                            break;
+                        }
+                    }
+                    let mut blocks = paragraphs.clone();
+                    let mut joined = words.join(" ");
+                    let mut end = j + 1;
+                    if j > i + 1 {
+                        // The same cut can run through a whole line below
+                        // the display. Require that exact source run.
+                        let Some(right) = paragraphs.get(end) else {
+                            break;
+                        };
+                        let line = format!("{} {}", paragraphs[i + 1].trim(), right.trim());
+                        if !spans
+                            .iter()
+                            .any(|s| s.bbox.y < last && s.text.trim() == line)
+                        {
+                            break;
+                        }
+                        joined.push_str("\n\n");
+                        joined.push_str(&line);
+                        end += 1;
+                    }
+                    blocks.splice(i..end, [joined.as_str()]);
+                    return Some(blocks.join("\n\n"));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// A short panel can hold just a title and one line below it. There is no
 /// wrapping to reveal the column, so require agreement of the left edges,
 /// type change, and a clear gutter between whole pairs. A row of amounts
