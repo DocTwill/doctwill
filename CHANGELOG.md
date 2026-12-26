@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep nearby headings and list items separate from small PDF tables with a border or horizontal rules. [#152](https://github.com/DocTwill/doctwill/issues/152)
 - Older PowerPoint decks open faster when several master IDs point to one stored set of shapes. The reader checks that the references agree before reusing a master. [#28](https://github.com/DocTwill/doctwill/issues/28)
 - Pair names with their amounts or wrapped explanations in side-by-side PDF records and command lists. [#118](https://github.com/DocTwill/doctwill/issues/118)
 - PowerPoint and OpenDocument slides follow explicit arrow chains and keep paired captions with their tables. PowerPoint also hides words under opaque boxes in vector pictures and can use an embedded preview’s own description. [#27](https://github.com/DocTwill/doctwill/issues/27)

@@ -2796,7 +2796,6 @@ fn inside(span: &TextSpan, regions: &[Rect]) -> Option<usize> {
 }
 
 /// Read the whole page, and collect the places where pieces belong together.
-#[cfg(test)]
 pub(super) fn read(spans: &[TextSpan], ctx: &Context) -> Option<(Vec<Part>, Evidence)> {
     compose(spans, ctx, &Plain::default())
 }
@@ -3514,6 +3513,12 @@ fn chosen(
     let mut paired = false;
     let seen = (view, tagged, by_rows);
     let better = weigh(spans, &ctx, seen, values, sheet, &mut paired);
+    if !tagged
+        && links.known.is_empty()
+        && let Some(parts) = super::outside::instructions(spans, &ctx, better.as_ref())
+    {
+        return Some(Better::Page(parts));
+    }
     if !paired {
         return better;
     }
@@ -4183,8 +4188,16 @@ fn laid(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Ruled> {
         }
     }
     let Reading {
-        parts, evidence, ..
+        mut parts,
+        evidence,
+        ..
     } = reading;
+    if let [region] = ctx.regions
+        && ctx.links.known.is_empty()
+        && !spans.iter().any(|s| s.mcid.is_some())
+    {
+        super::outside::order_notes(&mut parts, *region);
+    }
     let paired = evidence.paired;
     let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
     let around: Vec<TextSpan> = spans

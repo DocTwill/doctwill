@@ -1,7 +1,9 @@
 """The text around the ruled tables of a page that cannot be read in the order of its painting, as a page in a
 right-to-left script: its paragraphs, titles and lists are those of any other page."""
 
+import doctwill
 import pytest
+from test_pdf_order import grid, page, t
 from test_pdf_rtl_line import HEBREW, letters, read
 from test_pdf_rtl_shows import right, show
 
@@ -25,6 +27,116 @@ def table(chars, top=120):
 
 def signs(*texts):
     return letters([[("R", text)] for text in (*texts, *(text for row in CELLS for text in row))])
+
+
+@pytest.mark.parametrize("rules", ["rows", "border", "grid"])
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("split", [False, True], ids=["inline", "separate"])
+@pytest.mark.parametrize("count", [2, 5])
+@pytest.mark.parametrize("columns", [2, 3])
+def test_notes_beside_a_small_table_are_not_a_long_cell(tmp_path, rules, late, split, count, columns):
+    data = [
+        ["Part", "A", "B"],
+        ["Door", "12", "17"],
+        ["Brake", "24", "19"],
+        ["Rear", "36", "20"],
+        ["Glass", "8", "10"],
+    ]
+    rows = [row[:columns] for row in data[:count]]
+    left, margin = (48, 268) if columns == 2 else (328, 52)
+    width = 200 // columns
+    right_edge = left + width * columns
+    bottom = 660 - 18 * count
+    if rules == "border":
+        frame = b"%d %d %d %d re S\n" % (left, bottom, width * columns, 18 * count)
+    else:
+        frame = b"".join(
+            b"%d %d m %d %d l S\n" % (left, y, right_edge, y) for y in range(660, bottom - 1, -18)
+        )
+        if rules == "grid":
+            frame += b"".join(
+                b"%d %d m %d 660 l S\n" % (x, bottom, x) for x in range(left, right_edge + 1, width)
+            )
+    fields = b"".join(
+        t(left + 4 + width * j, 145 + 18 * i, text, 10, b"F1" if i else b"F2")
+        for i, row in enumerate(rows)
+        for j, text in enumerate(row)
+    )
+    sections = [
+        ["Lamps", "The lamp lights up:", "when the engine starts.", "when the door opens."],
+        ["Belts", "Fasten the belt:", "before starting the engine.", "after adjusting your seat."],
+    ]
+    headings = []
+    paragraphs = []
+    for i, (title, lead, *items) in enumerate(sections):
+        top = 142 + 68 * i
+        headings.append(t(margin, top, title, 12, b"F2"))
+        body = t(margin, top + 15, lead, 10)
+        for j, item in enumerate(items):
+            y = top + 30 + j * 15
+            body += (
+                t(margin, y, "•", 10) + t(margin + 16, y, item, 10)
+                if split
+                else t(margin, y, "• " + item, 10)
+            )
+        paragraphs.append(body)
+    notes = paragraphs + headings if late else [a + b for a, b in zip(headings, paragraphs, strict=True)]
+    doc = doctwill.load(
+        page(tmp_path / "notes.pdf", frame + fields + b"".join(notes)), include_table_cells=True
+    )
+    lines = doc.content.splitlines()
+    for heading, lead, *items in sections:
+        assert any(line.strip("#* ") == heading for line in lines)
+        assert doc.content.count(lead) == 1
+        assert all("- " + item in lines for item in items)
+        if columns == 2 and count == 5 and rules != "grid":
+            assert "\n".join("- " + item for item in items) in doc.content
+    positions = [doc.content.index(text) for section in sections for text in section]
+    assert positions == sorted(positions)
+    assert len(doc.tables) == 1
+    assert (doc.tables[0]["rows"], doc.tables[0]["columns"]) == (count, columns)
+    assert [cell["text"] for cell in doc.tables[0]["cells"]] == [word for row in rows for word in row]
+
+
+@pytest.mark.parametrize("left", [True, False])
+@pytest.mark.parametrize("draw", ["interleaved", "table", "notes"])
+def test_a_table_beside_the_instructions_keeps_all_its_fields(tmp_path, left, draw):
+    x, text = (45, 288) if left else (335, 58)
+    rows = [["Area", "Width", "Depth"], ["Front", "24", "6"]]
+    top = 130
+    # A table with only horizontal rules, drawn together with the notes or separately.
+    border = b"".join(b"%d %d m %d %d l S\n" % (x, y, x + 213, y) for y in [662, 644, 626])
+    fields = [
+        t(x + 4 + 71 * j, top + 13 + i * 18, word, 10, b"F1" if i else b"F2")
+        for i, row in enumerate(rows)
+        for j, word in enumerate(row)
+    ]
+    lines = [
+        t(text, 142, "Access", 12, b"F2"),
+        t(text, 157, "Open the door:", 10),
+        t(text, 172, "• after the bus stops.", 10),
+        t(text, 187, "• before removing the bags.", 10),
+        t(text, 210, "Exit", 12, b"F2"),
+        t(text, 225, "Use the steps for a safe landing.", 10),
+    ]
+    if draw == "interleaved":
+        runs = b"".join(a + b for a, b in zip(fields, lines, strict=True))
+    else:
+        runs = b"".join(fields + lines if draw == "table" else lines + fields)
+    doc = doctwill.load(page(tmp_path / "access.pdf", border + runs), include_table_cells=True)
+    assert [(table["rows"], table["columns"]) for table in doc.tables] == [(2, 3)]
+    assert [cell["text"] for cell in doc.tables[0]["cells"]] == [word for row in rows for word in row]
+    for item in ["- after the bus stops.", "- before removing the bags."]:
+        assert item in doc.content.splitlines()
+    assert (doc.content.index("Area") < doc.content.index("Access")) == left
+
+
+def test_bullets_inside_an_actual_grid_do_not_make_a_side_column(tmp_path):
+    cells = [["Name", "Limit", "Note"], ["Front", "10", "• wait here"], ["Rear", "12", "• stay seated"]]
+    data = grid(48, 140, [100, 100, 200], cells, 24)
+    doc = doctwill.load(page(tmp_path / "inside.pdf", data))
+    assert [(table["rows"], table["columns"]) for table in doc.tables] == [(3, 3)]
+    assert all(word in doc.content for word in ["wait here", "stay seated"])
 
 
 def test_the_lines_of_a_paragraph_stay_together(tmp_path):
