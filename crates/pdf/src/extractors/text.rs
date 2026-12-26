@@ -1844,6 +1844,80 @@ fn blank_of_ideographs(buffer: &TjBuffer, rest: &[TextElement]) -> Option<bool> 
 /// the run (see `note_word_space`).
 const WORD_MARGIN: f32 = 0.5;
 
+/// Decide only close, computed gaps. Printed blanks, marked boundaries and
+/// adjacent amounts need to survive even on a tightly spaced line.
+fn number_continues(left: &TextSpan, right: &TextSpan, gap: f32, font: Option<&FontInfo>) -> bool {
+    let em = left.font_size;
+    if !(gap > 0. && gap < 0.23 * em)
+        || (right.font_size - em).abs() > 0.02 * em
+        || left.text.len() > 128
+        || right.text.len() > 64
+        || !left.text.ends_with(|c: char| c.is_ascii_digit())
+    {
+        return false;
+    }
+    let first = left
+        .text
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
+    let rest = right
+        .text
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if let Some(end) = rest.strip_prefix(['-', '‐', '‑']) {
+        // Two four-digit endpoints printed very close together. A minus
+        // sign or a gap wide enough for a word is not such a hyphen.
+        return gap < 0.1 * em
+            && first.len() == 4
+            && end.len() == 4
+            && digits(first)
+            && digits(end)
+            && first < end;
+    }
+    if !digits(rest) || rest.len() > 2 {
+        return false;
+    }
+    // A single trailing digit in tracked type can be drawn with a fresh
+    // text matrix. The remaining gap fits within one tracking step.
+    if rest.len() == 1 && first.len() >= 3 && digits(first) {
+        // Some text operators include tracking in the measured advances
+        // and reset Tc on the resulting span. Check each digit against
+        // the actual typeface instead of assuming a standard digit width.
+        if let Some(font) = font.filter(|f| {
+            f.subtype != "Type0"
+                && f.subtype != "Type3"
+                && left.char_widths.len() == left.text.chars().count()
+        }) {
+            let scale = em * font.letter_unit() * left.horizontal_scaling / 100.;
+            let widths = font.get_byte_to_width_table();
+            let advances = left.char_widths.iter().rev().zip(first.bytes().rev());
+            let mut tracking = advances.map(|(step, b)| step - widths[b as usize] * scale);
+            let step = tracking.next().unwrap_or_default();
+            return step > 0.08 * em
+                && gap <= step
+                && tracking.all(|t| (t - step).abs() < 0.02 * em);
+        }
+        return gap <= left.char_spacing && left.char_spacing > 0.08 * em;
+    }
+    // To distinguish a grouping mark from a decimal point we need at
+    // least one complete group, then the same separator a second time.
+    let Some(mark) = first.bytes().find(|b| matches!(b, b',' | b'.')) else {
+        return false;
+    };
+    let mut groups = first.split(char::from(mark));
+    let lead = groups.next().unwrap_or_default();
+    let tail = groups.next_back().unwrap_or_default();
+    lead.len() <= 3
+        && digits(lead)
+        && tail.len() + rest.len() == 3
+        && digits(tail)
+        && groups.clone().next().is_some()
+        && groups.all(|group| group.len() == 3 && digits(group))
+}
+
 fn should_insert_space(
     preceding_text: &str,
     following_text: &str,
@@ -8034,6 +8108,14 @@ impl<'doc> TextExtractor<'doc> {
                     // The gaps of a line tell the blanks of Chinese and Japanese text.
                     if let Some(blank) = span.blank_before {
                         space_decision.insert_space = blank;
+                    } else if space_decision.insert_space
+                        && same_face
+                        && same_baseline
+                        && !has_split_boundary
+                        && reliable_widths
+                        && number_continues(&current, &span, space_gap, font.map(|f| &**f))
+                    {
+                        space_decision.insert_space = false;
                     }
 
                     // ReversedChars Arabic word-shatter guard (ISO 32000-1
