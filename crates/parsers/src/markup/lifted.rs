@@ -22,7 +22,13 @@ use std::{
 /// The most signs of a mark that stands apart from other text.
 const SIGNS: usize = 8;
 
-type Elements = HashMap<Vec<u8>, Script>;
+#[derive(Clone)]
+enum Position {
+    Script(Script),
+    Block(Vec<usize>),
+}
+
+type Elements = HashMap<Vec<u8>, Position>;
 
 thread_local! {
     /// Those of the pages being read on this thread, the innermost page last.
@@ -73,7 +79,7 @@ fn named(text: &str) -> bool {
 /// Whether a page can raise or lower text, by a tag or by a style.
 pub(super) fn may(text: &str) -> bool {
     let tag = |name: &str| memmem::find(text.as_bytes(), name.as_bytes()).is_some();
-    ["<sup", "<sub", "<SUP", "<SUB"].into_iter().any(tag) || named(text)
+    ["<sup", "<sub", "<SUP", "<SUB"].into_iter().any(tag) || named(text) || may_break(text)
 }
 
 /// Whether a text says something raised: digits or letters, the mark of a note or a charge. An icon
@@ -97,6 +103,9 @@ impl Lifted {
     /// `text` is the source of the page.
     pub(super) fn find(root: &Dom, text: &str) -> Self {
         let mut lifted = Self::default();
+        if may_break(text) {
+            lifted.blocks(root);
+        }
         if !named(text) {
             return lifted;
         }
@@ -175,7 +184,9 @@ impl Lifted {
         }
         let mut one = Vec::new();
         for (at, node) in moved.nodes.iter().enumerate() {
-            self.elements.insert(key(node), script);
+            self.elements
+                .entry(key(node))
+                .or_insert(Position::Script(script));
             // The converter gives neighbours as one element, with the text of them all.
             let next = joined(node) && at + 1 < moved.nodes.len();
             if next || !one.is_empty() {
@@ -184,7 +195,9 @@ impl Lifted {
                 }
                 one.extend(words(node).as_bytes());
                 if !next {
-                    self.elements.insert(std::mem::take(&mut one), script);
+                    self.elements
+                        .entry(std::mem::take(&mut one))
+                        .or_insert(Position::Script(script));
                 }
             }
             let tag = PHRASES.iter().find(|&&tag| node.tag_name() == Some(tag));
@@ -210,7 +223,7 @@ fn words(node: &Dom) -> String {
 }
 
 /// How a style moves the text of an element of the page being read.
-pub(super) fn script(node: &Dom) -> Option<Script> {
+fn position(node: &Dom) -> Option<Position> {
     if READING.load(Ordering::Relaxed) == 0 {
         return None;
     }
@@ -221,8 +234,154 @@ pub(super) fn script(node: &Dom) -> Option<Script> {
             true => [shared(node), words(node).into()].concat(),
             false => key(node),
         };
-        elements.get(&name).copied()
+        elements.get(&name).cloned()
     })
+}
+
+/// Style rules are needed only for pages that name a block display.
+fn may_break(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    memchr::memchr2_iter(b'y', b'Y', bytes).any(|i| {
+        if i < 6 || !bytes[i - 6..i].eq_ignore_ascii_case(b"displa") {
+            return false;
+        }
+        let rest = text[i + 1..].trim_start();
+        if rest.starts_with("/*") {
+            return true;
+        }
+        let Some(value) = rest.strip_prefix(':') else {
+            return false;
+        };
+        let value = value.trim_start();
+        let prefix = value
+            .split(|c: char| !(c.is_ascii_alphabetic() || c == '-'))
+            .next()
+            .unwrap_or("");
+        super::sheets::separate(prefix) || value.starts_with("/*")
+    })
+}
+
+impl Lifted {
+    fn blocks(&mut self, root: &Dom) {
+        let rules = super::sheets::Blocks::read(root);
+        let mut parts = Vec::new();
+        let mut shared_name = Vec::new();
+        let mut start = 0;
+        walk(root, |node, visit| {
+            if visit != Visit::Enter {
+                return;
+            }
+            let Some(name) = node.tag_name() else {
+                return;
+            };
+            let Some(&tag) = PHRASES.iter().find(|&&tag| tag == name) else {
+                return;
+            };
+            if !rules.of(node, tag, &node.attrs()) {
+                return;
+            }
+            self.elements.insert(key(node), Position::Block(Vec::new()));
+            if !self.tags.contains(&tag) {
+                self.tags.push(tag);
+            }
+            let next = joined(node);
+            if next || !parts.is_empty() {
+                if parts.is_empty() {
+                    shared_name = shared(node);
+                    start = shared_name.len();
+                }
+                shared_name.extend(words(node).as_bytes());
+                if next {
+                    parts.push(shared_name.len() - start);
+                } else {
+                    self.elements.insert(
+                        std::mem::take(&mut shared_name),
+                        Position::Block(std::mem::take(&mut parts)),
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// Match byte positions in the source text to positions in the
+/// Markdown already produced by the converter. It can collapse white
+/// space and insert escapes. A mismatch must never reinsert a word.
+fn boundaries(raw: &str, parts: &[usize], body: &str) -> Option<Vec<usize>> {
+    if let Some(at) = body.find(raw) {
+        return parts
+            .iter()
+            .map(|&end| raw.get(..end).map(|_| at + end))
+            .collect();
+    }
+    let align = |prefix: &str| {
+        let mut rest = body.strip_prefix(prefix)?;
+        let mut marks = Vec::with_capacity(parts.len());
+        let mut space = false;
+        for (i, c) in raw.char_indices() {
+            if c.is_ascii_whitespace() {
+                if !space && rest.starts_with(char::is_whitespace) {
+                    rest = rest.trim_start_matches(char::is_whitespace);
+                }
+                space = true;
+            } else {
+                if c.is_ascii_punctuation()
+                    && let Some(after) = rest.strip_prefix('\\')
+                    && after.starts_with(c)
+                {
+                    rest = after;
+                }
+                rest = rest.strip_prefix(c)?;
+                space = false;
+            }
+            if parts.get(marks.len()) == Some(&(i + c.len_utf8())) {
+                marks.push(body.len() - rest.len());
+            }
+        }
+        (marks.len() == parts.len()).then_some(marks)
+    };
+    ["", "**", "*", "***", "["].iter().find_map(|s| align(s))
+}
+
+/// Identical neighbouring spans can become one synthetic text element.
+/// Restore boundaries only in the rendered text, never by copying source
+/// words that the visibility checks may have removed.
+pub(super) fn breaks(node: &Dom, body: &mut String) -> bool {
+    let Some(Position::Block(parts)) = position(node) else {
+        return false;
+    };
+    if !parts.is_empty() {
+        let raw = words(node);
+        if let Some(ends) = boundaries(&raw, &parts, body) {
+            let mut lines = String::with_capacity(body.len());
+            let mut from = 0;
+            for until in ends {
+                let Some(part) = body.get(from..until) else {
+                    return false;
+                };
+                lines.push_str(part);
+                lines.push_str("  \n");
+                from = until;
+            }
+            lines.push_str(&body[from..]);
+            *body = lines;
+        }
+    }
+    if !body.trim().is_empty() {
+        *body = format!("\n\n{}\n\n", body.trim());
+    }
+    true
+}
+
+pub(super) fn separated(node: &Dom) -> bool {
+    matches!(position(node), Some(Position::Block(_)))
+}
+
+pub(super) fn script(node: &Dom) -> Option<Script> {
+    match position(node) {
+        Some(Position::Script(script)) => Some(script),
+        _ => None,
+    }
 }
 
 /// While it lives, the page that was entered is the one being read on this thread.

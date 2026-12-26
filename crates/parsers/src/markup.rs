@@ -590,7 +590,7 @@ impl<'a> Node<'a> {
         }
         let line = matches!(tag, "div" | "li" | "br" | "break")
             || paragraph(tag)
-            || matches!(self, Self::Html(_)) && elements::block(tag);
+            || matches!(self, Self::Html(node) if elements::block(tag) || lifted::separated(node));
         if line {
             words.line();
         }

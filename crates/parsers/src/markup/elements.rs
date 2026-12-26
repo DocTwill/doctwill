@@ -115,7 +115,10 @@ fn signed(body: String, (start, end): (&str, &str), el: &Element) -> String {
 
 /// The text of an element that a style raises or lowers ([`lifted`]).
 pub(super) fn lift(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let part = handlers.fallback(el)?;
+    let mut part = handlers.fallback(el)?;
+    if !el.context.literal && lifted::breaks(el.node, &mut part.content) {
+        return Some(part);
+    }
     match lifted::script(el.node) {
         Some(script) => Some(signed(part.content, script.marks().into(), el).into()),
         None => Some(part),

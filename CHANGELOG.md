@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Word’s List Continue paragraphs stay under their item. HTML and email text set as blocks by an inline style or a matching style sheet keeps its line breaks. [#42](https://github.com/DocTwill/doctwill/issues/42)
 - PDF checkboxes keep their option beside a wrapped question or a multiline label, including rotated pages and pairs labeled above or below. [#81](https://github.com/DocTwill/doctwill/issues/81)
 - Word 2 and PowerPoint 95 can recover East Asian text when the file identifies its encoding. RTF now reads Korean Johab and Macintosh Arabic, Hebrew and Thai, with warnings for invalid bytes. [#31](https://github.com/DocTwill/doctwill/issues/31)
 - HTML conversion of Markdown now renders simple tables and safe inline tags. Quoted lines and their lists share one block, and horizontal rules survive conversion from Markdown, web pages and Word. [#40](https://github.com/DocTwill/doctwill/issues/40)

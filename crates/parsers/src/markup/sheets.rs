@@ -766,23 +766,24 @@ impl Sheets {
     }
 }
 
-/// The rules that raise text, lower it or leave it on its line.
+/// Text positioning rules use the same cascade and bounded selector
+/// checks for vertical alignment and display.
 #[derive(Default)]
-pub(super) struct Lifts {
+pub(super) struct Positions<T> {
     rules: Rules,
     /// What each of them says
-    values: Vec<Option<Script>>,
+    values: Vec<T>,
     checks: Cell<usize>,
 }
 
-impl Lifts {
+impl<T: Default + Copy> Positions<T> {
     /// Those of all style sheets in a page. A rule for another screen or for a state of the page
     /// tells nothing of the page as it stands.
-    pub(super) fn read(root: &Dom) -> Self {
+    fn read_rules(root: &Dom, property: &str, read: fn(&str) -> Option<(T, bool)>) -> Self {
         let mut lifts = Self::default();
         each(root, |_, css, small, stands| {
-            rules(css, small, "vertical-align", stands, |list, body, group| {
-                let Some((value, important)) = lift(body).filter(|_| group.stands) else {
+            rules(css, small, property, stands, |list, body, group| {
+                let Some((value, important)) = read(body).filter(|_| group.stands) else {
                     return;
                 };
                 for selector in selectors(list).filter_map(Selector::read) {
@@ -804,8 +805,7 @@ impl Lifts {
 
     /// How the page moves the text of an element: by a style on the element itself, or else by the
     /// strongest rule for it.
-    pub(super) fn of(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> Option<Script> {
-        let own = attrs.get("style").and_then(lift);
+    fn chosen(&self, node: &Dom, tag: &str, attrs: &NodeAttrs, own: Option<(T, bool)>) -> T {
         if let Some((script, true)) = own {
             return script;
         }
@@ -822,7 +822,40 @@ impl Lifts {
         match (own, best) {
             (Some((script, _)), None | Some((false, ..))) => script,
             (_, Some((.., place))) => self.values[place],
-            (None, None) => None,
+            (None, None) => T::default(),
         }
+    }
+}
+
+pub(super) type Lifts = Positions<Option<Script>>;
+pub(super) type Blocks = Positions<bool>;
+
+impl Lifts {
+    pub(super) fn read(root: &Dom) -> Self {
+        Self::read_rules(root, "vertical-align", lift)
+    }
+
+    pub(super) fn of(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> Option<Script> {
+        self.chosen(node, tag, attrs, attrs.get("style").and_then(lift))
+    }
+}
+
+pub(super) fn separate(value: &str) -> bool {
+    ["block", "flex", "grid", "flow-root", "list-item", "table"]
+        .iter()
+        .any(|kind| kind.eq_ignore_ascii_case(value))
+}
+
+impl Blocks {
+    fn stated(style: &str) -> Option<(bool, bool)> {
+        stated(style, "display", separate)
+    }
+
+    pub(super) fn read(root: &Dom) -> Self {
+        Self::read_rules(root, "display", Self::stated)
+    }
+
+    pub(super) fn of(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> bool {
+        self.chosen(node, tag, attrs, attrs.get("style").and_then(Self::stated))
     }
 }

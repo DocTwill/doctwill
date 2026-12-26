@@ -989,6 +989,7 @@ fn read(
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
             text::entitle(&mut section.elements);
+            text::continuations(&mut section.elements);
         }
         let shows = silent.note(&mut section, index + 1, slides);
         if section.hidden {

@@ -455,6 +455,72 @@ pub(super) fn is_comment(note: &Note) -> bool {
         .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
 }
 
+/// Word's List Continue paragraphs share the indentation of the
+/// preceding list item, including its actual number and nesting depth.
+/// Keep each source paragraph separate for citations.
+pub(super) fn continuations(elements: &mut [Element]) {
+    let mut widths = [0; 5];
+    for element in elements {
+        if let Element::Paragraph(p) = element
+            && let Some(style) = &p.style
+            && let Some(level) = continuation_level(style)
+            && widths[level] != 0
+            && !p.page_break_before
+        {
+            let indent = " ".repeat(widths[level]);
+            let marker = TextSpan::plain(format!("{OPEN}{indent}{CLOSE}"));
+            p.content.insert(0, InlineContent::Text(marker));
+            continue;
+        }
+        widths.fill(0);
+        let Element::List(list) = element else {
+            continue;
+        };
+        let mut next = Some(&*list);
+        let mut indent = 0;
+        for width in &mut widths {
+            let Some(list) = next else { break };
+            let Some(item) = list.items.last() else { break };
+            let label = match item.content.first() {
+                Some(Element::Paragraph(p)) => p.content.first().and_then(|span| match span {
+                    InlineContent::Text(text) => text
+                        .text
+                        .strip_prefix(OPEN)?
+                        .split_once(CLOSE)
+                        .map(|(label, _)| label),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            indent += match label {
+                Some(label) if is_marker(label) => label.trim_end().len() + 1,
+                Some(BULLET) => 2,
+                Some(_) => break,
+                None if list.ordered => {
+                    let number = list
+                        .start_number
+                        .unwrap_or(1)
+                        .saturating_add(list.items.len() as u32 - 1);
+                    number.to_string().len() + 2
+                }
+                None => 2,
+            };
+            *width = indent;
+            next = item.nested.as_ref();
+        }
+    }
+}
+
+fn continuation_level(style: &str) -> Option<usize> {
+    let name = style.trim();
+    let (base, depth) = match name.as_bytes().last() {
+        Some(n @ b'2'..=b'5') => (name[..name.len() - 1].trim_end(), usize::from(*n - b'1')),
+        _ => (name, 0),
+    };
+    (base.eq_ignore_ascii_case("List Continue") || base.eq_ignore_ascii_case("ListContinue"))
+        .then_some(depth)
+}
+
 /// Make headings of the paragraphs in the style that Word keeps for the title of a document. The
 /// style states no outline level, as a table of contents leaves the title out, so the shared
 /// reader gives plain text. Word stores its name in English, whatever the language of the user.
