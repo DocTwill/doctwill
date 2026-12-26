@@ -3488,6 +3488,13 @@ fn chosen(
     (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
     pages: &dyn Fn() -> usize,
 ) -> Option<Better> {
+    if !tagged
+        && links.known.is_empty()
+        && sheet.is_none_or(|s| s.boxes().is_empty())
+        && let Some(forms) = labels::forms(spans, view)
+    {
+        return Some(Better::Page(forms));
+    }
     let ctx = Context {
         regions: &[],
         links,
