@@ -1000,7 +1000,16 @@ fn build(
                     || r + 1 == nr && inner::several(&lines)
             };
             joined |= named && joins();
-            values.push(lines.into_iter().map(paint::lines_text).collect());
+            let cell = |(c, lines): (usize, Vec<paint::Piece>)| {
+                let mut end = c + 1;
+                if lines.len() > 1 && wide[r] {
+                    while end < nc && !grid.side(r, end) {
+                        end += 1;
+                    }
+                }
+                ruled_text(lines, xs[end] - xs[c])
+            };
+            values.push(lines.into_iter().enumerate().map(cell).collect());
         }
         boundaries.push(values.len());
     }
@@ -1049,6 +1058,53 @@ fn build(
         adjacent::foot(&mut region, texts, &ys, page, limit);
     }
     Some(region)
+}
+
+/// Equal short lines of ideographs can be separate entries. The widest
+/// line says nothing about a wrap when both have the same width. Use the
+/// drawn cell to check whether the entire next entry would have fit.
+fn ruled_text(lines: Vec<paint::Piece>, width: f32) -> String {
+    let separate = |pair: &[paint::Piece]| {
+        let (a, b) = (&pair[0], &pair[1]);
+        let em = a.em.max(b.em);
+        if !a.level() || !b.level() || a.y - b.y < 0.85 * em || (a.x0 - b.x0).abs() > 0.4 * em {
+            return false;
+        }
+        let (one, two) = (a.text(), b.text());
+        let amount = |text: &str| {
+            text.ends_with(['円', '元', '圓', '圆', '원']) && Shown::of(text) == Shown::Number
+        };
+        if amount(&one) && amount(&two) {
+            return true;
+        }
+        // A date written entirely in ideographs can have equally long
+        // halves too. Its calendar units still belong together.
+        if one.ends_with('年') && two.contains('月') || one.ends_with('月') && two.contains('日')
+        {
+            return false;
+        }
+        let count = one.chars().count();
+        (3..=6).contains(&count)
+            && count == two.chars().count()
+            && one
+                .chars()
+                .chain(two.chars())
+                .all(super::pdf::han_ideograph)
+            && width >= a.x1 - a.x0 + b.x1 - b.x0 + em
+    };
+    if lines.len() >= 2
+        && lines
+            .iter()
+            .all(|line| line.bits.iter().any(|b| !b.text.is_ascii()))
+        && lines.windows(2).all(separate)
+    {
+        return lines
+            .iter()
+            .map(paint::Piece::text)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    paint::lines_text(lines)
 }
 
 /// How many cells of a table are painted to the left of the one before in their row, for each that
