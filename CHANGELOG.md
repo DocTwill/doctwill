@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Word and PowerPoint skip fully transparent pictures, and PowerPoint skips pictures behind an opaque image. OpenDocument text and slides honor image opacity, and slides also check later solid rectangles. [#52](https://github.com/DocTwill/doctwill/issues/52)
 - PDFs keep the last digits of grouped amounts and tracked numbers together. A tightly set hyphen in a four-digit range stays with both endpoints. [#145](https://github.com/DocTwill/doctwill/issues/145)
 - The PDF reader warns about likely words drawn as outlines beside native text. With picture OCR enabled, it sends the cropped regions through the usual image reader. [#48](https://github.com/DocTwill/doctwill/issues/48)
 - PDF list numbers and letters printed separately from the items move beside their text when the sequence and the positions agree. [#94](https://github.com/DocTwill/doctwill/issues/94)

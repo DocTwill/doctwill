@@ -6,6 +6,56 @@
 use office_oxide::ir::Element;
 use std::collections::HashSet;
 
+/// True when the picture's only alpha effect sets every sample to zero.
+/// Inspect the image itself. A transparent outline or a background in its
+/// shape properties says nothing about the picture.
+pub(crate) fn transparent(xml: &str) -> bool {
+    use quick_xml::events::Event;
+    if !xml.contains("alphaModFix") {
+        return false;
+    }
+    let mut tags = super::xml::Tags::new(xml, true);
+    let (mut depth, mut blip, mut seen, mut zero) = (0usize, None, false, false);
+    while let Ok(event) = tags.read_event() {
+        let (tag, open) = match event {
+            Event::Start(tag) => (tag, true),
+            Event::Empty(tag) => (tag, false),
+            Event::End(_) => {
+                if blip == Some(depth) {
+                    blip = None;
+                }
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Event::Eof => return zero && depth == 0,
+            _ => continue,
+        };
+        let name = tag.local_name();
+        if name.as_ref() == "blip" {
+            if seen || !open {
+                return false;
+            }
+            seen = true;
+            blip = Some(depth + 1);
+        } else if blip == Some(depth) {
+            match name.as_ref() {
+                "alphaModFix" if !zero => {
+                    let mut attrs = tag.attributes().flatten();
+                    let value = attrs.find(|a| a.key.local_name().as_ref() == "amt");
+                    zero = value.is_some_and(|v| matches!(v.value.trim(), "0" | "0%"));
+                    if !zero {
+                        return false;
+                    }
+                }
+                "extLst" => {}
+                _ => return false,
+            }
+        }
+        depth += usize::from(open);
+    }
+    false
+}
+
 /// The signatures in the language files of Office 16, one language per line.
 /// Those behind the first two of a line are forms of Office 2016 or of single versions, from public files.
 const SIGNATURES: &str = "\

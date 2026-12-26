@@ -435,7 +435,20 @@ def test_what_stands_beside_the_slide_says_nothing():
 def test_many_shapes_take_bounded_time():
     shapes = "".join(shape(f"Words {i}", BOX) + picture(OVER) for i in range(3000))
     doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
-    assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 3000}
+    # Every opaque placement covers its predecessors. Exactly one
+    # picture remains visible, above all 3,000 hidden text boxes.
+    assert doc.content == "<!-- picture -->\n\nSEEN"
+    assert doc.metadata["hidden_content"] == {"shapes": 3000, "pictures": 2999}
+
+
+@pytest.mark.parametrize("copies", [2, 5])
+def test_coincident_copies_keep_only_the_top_picture(copies):
+    reader = Reader()
+    data = slides("".join(picture(BOX, number=20 + i) for i in range(copies)), image=shown())
+    doc = doctwill.load_bytes("deck.pptx", data, ocr=reader, extract_images=True)
+    assert reader.seen == ["SHOWN"]
+    assert doc.metadata["hidden_content"] == {"pictures": copies - 1}
+    assert len(doc.images) == 1 and len(doc.images[0]["places"]) == 1
 
 
 @pytest.mark.parametrize("where", ["layout", "master"])

@@ -473,6 +473,8 @@ pub(super) struct Styles<'a> {
     data: Map<&'a str, &'a str>,
     /// Layers of drawings that do not show (`draw:display="none"`)
     layers: Set<&'a str>,
+    /// Pictures made transparent by style or fully covered on a slide.
+    covered: Set<Element<'a>>,
     /// The width of the columns of a style, and their share of the table. 0 where it gives none
     widths: Map<&'a str, [f32; 2]>,
     /// Graphic styles whose `fo:clip` crops their picture.
@@ -1029,6 +1031,7 @@ impl<'a> Styles<'a> {
     /// Whether an element does not show: hidden itself, or a drawing on a hidden layer.
     pub fn gone(&self, node: Element<'_>) -> bool {
         vanishes(node)
+            || !self.covered.is_empty() && self.covered.contains(&node)
             || !self.layers.is_empty()
                 && attr(node, "layer").is_some_and(|layer| self.layers.contains(layer))
     }
@@ -1816,6 +1819,7 @@ pub(super) fn parse(
         || want_metafiles
         || format == Format::Odt && has_margins(common)
         || can_hide(common)
+        || common.contains("image-opacity")
         || outline().is_some() && lists::unlisted(common)
         || format == Format::Ods && common.contains("hidden-and-protected")
         || raises(common, content)
@@ -1845,6 +1849,13 @@ pub(super) fn parse(
         tree.root_element(),
         shared_tree.map(|tree| tree.root_element()),
     );
+    if matches!(format, Format::Odp | Format::Odt)
+        && (content.contains("image-opacity")
+            || common.contains("image-opacity")
+            || format == Format::Odp && content.contains(":rect"))
+    {
+        styles.covered = slides::covered(body, &styles, format == Format::Odp);
+    }
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
     styles.hands = !styles.pictures && pictures.as_ref().is_some_and(|p| p.session.hands());
     styles.named =
