@@ -795,6 +795,136 @@ impl<'a> Printed<'a> {
         true
     }
 
+    /// Where two sparse columns are filled in only one record, their
+    /// names may be the sole independent evidence of the edges. Require
+    /// each printed word of that record to align with its own heading.
+    pub fn sparse(&self, rows: &mut [Vec<String>], merges: &mut Vec<Merge>) -> bool {
+        if rows.len() < 5
+            || !(4..=COLUMNS).contains(&rows[0].len())
+            || rows.iter().any(|r| r.len() != rows[0].len())
+            || !rows.iter().skip(1).any(|r| {
+                r.iter()
+                    .skip(1)
+                    .any(|s| s.contains(char::is_numeric) && s.split_whitespace().nth(2).is_some())
+            })
+        {
+            return false;
+        }
+        let value = |s: &str| matches!(Shown::of(s), Shown::Number | Shown::Year);
+        let term = |s: &str| s.chars().all(char::is_alphabetic);
+        let mut requests = Vec::new();
+        for c in 1..rows[0].len() {
+            let mut records = Vec::new();
+            let mut count = 0;
+            let mut singles = 0;
+            for (n, r) in rows.iter().enumerate().skip(1) {
+                let text = &r[c];
+                if text.is_empty() {
+                    continue;
+                }
+                if value(text) {
+                    singles += 1;
+                    continue;
+                }
+                let fields: Vec<_> = text.split_whitespace().take(7).collect();
+                if !(3..=6).contains(&fields.len())
+                    || !value(fields[0])
+                    || !value(fields[fields.len() - 1])
+                    || !fields[1..fields.len() - 1]
+                        .iter()
+                        .all(|s| term(s) && s.chars().count() > 1)
+                    || count > 0 && count != fields.len()
+                {
+                    records.clear();
+                    break;
+                }
+                count = fields.len();
+                records.push(n);
+            }
+            if records.is_empty() || singles < 3 || records.len() >= singles {
+                continue;
+            }
+            let heading = &rows[0][c];
+            let expand = heading.split_whitespace().count() == count;
+            let names = if expand {
+                heading.split_whitespace().all(term) && merges.is_empty()
+            } else {
+                c + count <= rows[0].len()
+                    && rows[0][c..c + count]
+                        .iter()
+                        .all(|s| !s.is_empty() && term(s))
+                    && rows[1..]
+                        .iter()
+                        .all(|r| r[c + 1..c + count].iter().all(String::is_empty))
+                    && merges.iter().all(|m| {
+                        m.column == c + 1
+                            && m.colspan == count
+                            && m.rowspan == 1
+                            && records.binary_search(&(m.row - 1)).is_ok()
+                    })
+            };
+            if names {
+                requests.push((c, count, records, expand));
+            }
+        }
+        // The spans stated by a tagged page take precedence.
+        if requests.is_empty() || self.spans.iter().any(|s| s.mcid.is_some()) {
+            return false;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let placed = lines.rows(&spelled(rows));
+        let mut changed = false;
+        for (c, count, records, expand) in requests.into_iter().rev() {
+            let locate = |n: usize| {
+                let p = placed.get(n)?.as_ref()?;
+                let from = p.cells.iter().position(|(k, _)| *k == c)?;
+                let last = if n == 0 && !expand {
+                    from + count - 1
+                } else {
+                    from
+                };
+                let words = p.cells[from].1.start..p.cells.get(last)?.1.end;
+                (words.len() == count).then_some(&lines.lines[p.line].words[words])
+            };
+            let Some(names) = locate(0) else {
+                continue;
+            };
+            let fits = |&n: &usize| {
+                let Some(words) = locate(n) else {
+                    return false;
+                };
+                let edges = names.iter().zip(words).all(|(a, b)| {
+                    let em = a.em.max(b.em);
+                    (a.x0 - b.x0).abs() <= 0.25 * em || (a.x1 - b.x1).abs() <= 0.25 * em
+                });
+                edges
+                    && names.windows(2).zip(words.windows(2)).all(|(h, w)| {
+                        let head = (h[1].x0 - h[0].x1) / h[1].em;
+                        let body = (w[1].x0 - w[0].x1) / w[1].em;
+                        head.min(body) > 0.15 && head.max(body) > 0.5
+                    })
+            };
+            if !records.iter().all(fits) {
+                continue;
+            }
+            let mut next = records.into_iter().peekable();
+            for (n, row) in rows.iter_mut().enumerate() {
+                let replace = if expand { 1 } else { count };
+                if n == 0 && expand || next.next_if_eq(&n).is_some() {
+                    let fields: Vec<_> = row[c].split_whitespace().map(str::to_owned).collect();
+                    row.splice(c..c + replace, fields);
+                } else if expand {
+                    row.splice(c + 1..c + 1, (1..count).map(|_| String::new()));
+                }
+            }
+            if !expand {
+                merges.clear();
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// Two values under one name, with no wider gap on any row. Require
     /// both edges to repeat down the column and every data row to agree.
     pub fn paired(&self, rows: &mut [Vec<String>], merges: &mut Vec<Merge>) -> bool {
@@ -987,6 +1117,7 @@ impl<'a> Printed<'a> {
         let mut extra = Vec::new();
         for (n, part) in parts.iter_mut().enumerate() {
             if let Body::Table(rows, merges) = &mut part.body {
+                self.sparse(rows, merges);
                 self.part(rows, merges);
                 self.wrapped(rows, merges);
                 if merges.is_empty()

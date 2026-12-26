@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF tables can use individually aligned column names to separate crowded values even when most rows leave those columns empty. [#136](https://github.com/DocTwill/doctwill/issues/136)
 - PDF forms keep aligned names and street addresses on separate lines and associate a centered date with its full two-line label. [#139](https://github.com/DocTwill/doctwill/issues/139)
 - A centered PDF form title above the first fields now appears before them, even if the form printed its title last. [#151](https://github.com/DocTwill/doctwill/issues/151)
 - When a PDF page has columns below a full-width table, the introduction above the table now reads first even if the table was printed earlier. [#87](https://github.com/DocTwill/doctwill/issues/87)
