@@ -3,6 +3,7 @@
 //! makes them headings.
 use super::{
     old_lists::{Looks, Marks},
+    pale,
     records::{Fields, Piece, Props, Runs, State, Withheld, blank, long, styles, take, uses, word},
     turns::{Calmed, Place, calm_places},
 };
@@ -159,6 +160,7 @@ fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs>
             if next.2.hidden() {
                 last.2 = next.2;
             }
+            last.2.lost = true;
         }
         shared
     });
@@ -301,6 +303,42 @@ fn width(doc: &[u8]) -> Option<usize> {
     Some(1 + usize::from(wide))
 }
 
+/// Properties of Word 6 and 95 that can change the background or let
+/// letters stand outside their paragraph. Character colors and effects
+/// use the same one-byte codes as a short property on a text piece.
+fn paper(props: &mut Props, code: u8, value: &[u8]) {
+    match code {
+        20 => props.moved |= pale::tight(value),
+        24 | 25 | 191 | 200 => props.ground |= value.iter().any(|b| *b != 0),
+        26..=29 | 37 | 45 | 46 | 95 | 101 | 102 | 104 => {
+            props.moved |= value.iter().any(|b| *b != 0)
+        }
+        47 => props.ground |= word(value, 0).is_none_or(pale::shaded_80),
+        _ => {}
+    }
+}
+
+/// Look only at a complete, unshared body without drawing anchors.
+/// A style that was not stored cannot prove the color of its paper.
+fn plain_body(doc: &[u8], pieces: &[(usize, usize, Props)], width: usize) -> bool {
+    let mut previous = 0;
+    for &(start, length, _) in pieces {
+        let end = start.saturating_add(length.saturating_mul(width));
+        let Some(bytes) = doc.get(start..end) else {
+            return false;
+        };
+        if start < previous
+            || bytes
+                .chunks_exact(width)
+                .any(|unit| matches!(unit, [1 | 8] | [1 | 8, 0]))
+        {
+            return false;
+        }
+        previous = end;
+    }
+    true
+}
+
 /// Puts optional hyphens, which the shared reader leaves out, in the place of all text that is
 /// hidden or deleted. `None` means that the formatting could not be read.
 pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
@@ -314,8 +352,15 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
             let flags = list.first().copied().unwrap_or_default();
             props.set(0x41, &[flags & 4]);
             props.set(0x5c, &[flags >> 7]);
-        } else if veils(each(list, macintosh, |code, value| props.set(code, value))) {
-            props.set(0x5c, &[1]);
+        } else {
+            let rest = each(list, macintosh, |code, value| {
+                props.set(code, value);
+                paper(&mut props, code, value);
+            });
+            props.lost |= !rest.is_empty();
+            if veils(rest) {
+                props.set(0x5c, &[1]);
+            }
         }
         props
     };
@@ -329,40 +374,68 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
         .iter()
         .map(|run| run.2)
         .chain(styles.iter().copied());
-    if !known.chain(pieces.iter().map(|p| p.2)).any(Props::hidden) {
+    let known = known.chain(pieces.iter().map(|piece| piece.2));
+    let pale = !flat && !styles.is_empty() && known.clone().any(|p| p.pale == Some(true));
+    if !pale && !known.clone().any(Props::hidden) {
         return Some(withheld);
     }
     let mut paragraphs = Runs(Vec::new());
     if !styles.is_empty() {
-        paragraphs = self::paragraphs(doc, macintosh, |_, _, _| ())?;
+        paragraphs = self::paragraphs(doc, macintosh, paper)?;
     }
+    let all = known.chain(paragraphs.0.iter().map(|run| run.2));
+    let paper = pale
+        && plain_body(doc, &pieces, width)
+        && !(all.clone().any(|p| p.moved) && all.clone().any(|p| p.ground || p.table));
+    let body = long(doc, 0x34)? as usize;
     // The characters of a paragraph take the properties of its style, which its end names.
-    let mut settle = |doc: &mut [u8], open: &mut Vec<(usize, Props)>, end: usize, piece: Props| {
-        let style = piece.style.or(paragraphs.at(end as u32).style);
-        let style = styles.get(usize::from(style.unwrap_or_default()));
-        let style = style.copied().unwrap_or_default();
-        let mut stretch = false;
-        for (at, piece) in open.drain(..) {
-            let state = chars.at(at as u32).resolve(piece, style, &styles).state();
-            let hidden = state == State::Hidden;
-            withheld.count += usize::from(hidden && !stretch);
-            stretch = hidden;
-            if state != State::Shown {
-                withheld.any = true;
-                doc[at..at + width].copy_from_slice(&[31, 0][..width]);
+    let mut settle =
+        |doc: &mut [u8], open: &mut Vec<(usize, Props)>, end: usize, piece: Props, main: bool| {
+            let paragraph = paragraphs.at(end as u32);
+            let style = piece.style.or(paragraph.style);
+            let style = styles.get(usize::from(style.unwrap_or_default()));
+            let bare = paper
+                && main
+                && style.is_some()
+                && paragraph.style.is_some()
+                && !paragraph.table
+                && !paragraph.lost
+                && !paragraph.moved
+                && !paragraph.ground
+                && doc.get(end) != Some(&7);
+            let style = style.copied().unwrap_or_default();
+            let mut stretch = false;
+            for (at, piece) in open.drain(..) {
+                let props = chars.at(at as u32).resolve(piece, style, &styles);
+                let state = props.state();
+                let word = match &doc[at..at + width] {
+                    [byte] => *byte > 32,
+                    pair => word(pair, 0).is_some_and(|sign| sign > 32),
+                };
+                let sunk = bare && state == State::Shown && props.sunk() && word;
+                if !word && state == State::Shown && props.sunk() {
+                    continue;
+                }
+                let hidden = state == State::Hidden || sunk;
+                withheld.count += usize::from(hidden && !stretch);
+                if state != State::Shown || sunk {
+                    withheld.any = true;
+                    let sign = if sunk && !stretch { b' ' } else { 31 };
+                    doc[at..at + width].copy_from_slice(&[sign, 0][..width]);
+                }
+                stretch = hidden;
             }
-        }
-    };
+        };
     let mut open = Vec::new();
-    let mut last = (0, Props::default());
+    let mut last = (0, Props::default(), false);
     walk(doc, width, &pieces, |doc, sign| {
-        last = (sign.at, *sign.piece);
+        last = (sign.at, *sign.piece, sign.count < body);
         match sign.unit {
-            END => settle(doc, &mut open, sign.at, last.1),
-            _ => open.push(last),
+            END => settle(doc, &mut open, sign.at, last.1, last.2),
+            _ => open.push((last.0, last.1)),
         }
     })?;
-    settle(doc, &mut open, last.0, last.1);
+    settle(doc, &mut open, last.0, last.1, last.2);
     Some(withheld)
 }
 
@@ -447,7 +520,7 @@ fn paragraphs(doc: &[u8], macintosh: bool, more: impl Fn(&mut Props, u8, &[u8]))
             props.set(2, record);
             record.get(2..)
         };
-        each(
+        let unread = each(
             list.unwrap_or_default(),
             macintosh,
             |code, value| match code {
@@ -459,6 +532,7 @@ fn paragraphs(doc: &[u8], macintosh: bool, more: impl Fn(&mut Props, u8, &[u8]))
                 _ => {}
             },
         );
+        props.lost |= !unread.is_empty();
         props
     })
 }

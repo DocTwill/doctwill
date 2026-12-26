@@ -110,7 +110,10 @@ impl Props {
 
     /// Whether nobody sees its letters on white paper, as far as it tells itself.
     pub fn sunk(self) -> bool {
-        self.pale == Some(true) && !(self.ground || self.moved || self.lost)
+        self.pale == Some(true)
+            && !(self.ground || self.moved || self.lost)
+            && self.special != Some(true)
+            && self.binary != Some(true)
     }
 
     /// Visibility in the shared paragraph reader before style resolution.
@@ -946,6 +949,11 @@ pub(super) fn paragraphs(
         let paragraphs = para.0.iter().map(|r| &r.2);
         pale::bare(doc, table, veiled.clone().chain(paragraphs))
     };
+    let white_cells = if bare && para.0.iter().any(|run| run.2.table) {
+        super::rows::white_cells(doc, table, data).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     // Where text that must leave the stream begins, at the earliest. The shared reader leaves
     // the deleted text of the body out, but not that of the other stories.
     let from = if bare || veiled.copied().any(Props::veiled) {
@@ -1162,7 +1170,9 @@ pub(super) fn paragraphs(
                             let sunk = bare
                                 && run.sunk()
                                 && !special
-                                && !props.table
+                                && (!props.table
+                                    || kind == Part::Body
+                                        && white_cells.binary_search(&fc).is_ok())
                                 && !matches!(kind, Part::Comment | Part::Box | Part::HeaderBox)
                                 && words(&doc[pos..end], size);
                             if sunk && !scanned {

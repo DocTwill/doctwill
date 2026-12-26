@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Word 6 and 95 can omit white text on known white paper. Word 97 uses explicit cell fills, and DOCX keeps first- and last-row styles from masking unrelated white-on-white text. Hidden content counts include these omissions. [#168](https://github.com/DocTwill/doctwill/issues/168)
 - PDFs keep centered titles above dated tables and read alternating speakers with full sentences as dialogue. [#86](https://github.com/DocTwill/doctwill/issues/86)
 - PDF lists in Hebrew, Arabic and Persian keep consecutive right-aligned items on separate lines, with their original letters and digits. [#98](https://github.com/DocTwill/doctwill/issues/98)
 - A two-column table of descriptions stays separate from a wider PDF table below it when the spacing and date headers show the break. [#85](https://github.com/DocTwill/doctwill/issues/85)
