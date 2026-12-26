@@ -11,8 +11,8 @@ use super::{
 };
 use crate::tree::{Node, NodeId};
 use doctwill_core::{
-    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
-    scripts::Script,
+    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, emphasis, invalid,
+    marks, scripts::Script,
 };
 use doctwill_renderers::{Grid, Look, shows};
 use std::borrow::Cow;
@@ -239,6 +239,9 @@ impl Runs {
 #[derive(Default)]
 struct Line {
     text: String,
+    prose: bool,
+    look: emphasis::Look,
+    styled: Vec<(std::ops::Range<usize>, emphasis::Look)>,
     /// Whether a blank in the XML stands for a space here.
     open: bool,
     /// Whether the paragraph does not show
@@ -257,6 +260,42 @@ struct Line {
 }
 
 impl Line {
+    // Keep the original byte positions until heading and caption detection have finished.
+    fn marked(&self) -> Cow<'_, str> {
+        if self.styled.is_empty() {
+            return Cow::Borrowed(&self.text);
+        }
+        let mut parts = Vec::new();
+        let mut at = 0;
+        for (range, look) in &self.styled {
+            if at < range.start {
+                parts.push(emphasis::Part::Words(
+                    self.text[at..range.start].into(),
+                    emphasis::Look::default(),
+                ));
+            }
+            parts.push(emphasis::Part::Words(
+                self.text[range.clone()].into(),
+                *look,
+            ));
+            at = range.end;
+        }
+        parts.push(emphasis::Part::Words(
+            self.text[at..].into(),
+            emphasis::Look::default(),
+        ));
+        Cow::Owned(emphasis::join(parts))
+    }
+
+    fn apply(&mut self, signs: Signs<'_>) {
+        if let Some(weight) = signs[0] {
+            self.look.bold = heavy(weight);
+        }
+        if let Some(slant) = signs[1] {
+            self.look.italic = matches!(slant, "italic" | "oblique");
+        }
+    }
+
     /// Closes the open mark of raised or lowered text and opens the one that the next text needs.
     fn turn(&mut self, script: Option<Script>) {
         let last = std::mem::replace(&mut self.opened, script);
@@ -285,7 +324,19 @@ impl Line {
             let end = data.bytes().position(blank).unwrap_or(data.len());
             if end > 0 {
                 self.turn(self.script);
+                let start = self.text.len();
                 put(&mut self.text, &data[..end]);
+                if self.look != emphasis::Look::default() && self.text.len() > start {
+                    if let Some((range, last)) = self.styled.last_mut()
+                        && *last == self.look
+                        && self.text[range.end..start].trim().is_empty()
+                        && !self.text[range.end..start].contains('\n')
+                    {
+                        range.end = self.text.len();
+                    } else {
+                        self.styled.push((start..self.text.len(), self.look));
+                    }
+                }
                 self.open = true;
                 self.concealing = false;
             }
@@ -1253,6 +1304,8 @@ impl<'a> Styles<'a> {
             return Ok(());
         }
         let mut inner = Line {
+            prose: line.prose,
+            look: line.look,
             open: line.open,
             concealing: line.concealing,
             marks: Some(String::new()),
@@ -1270,7 +1323,7 @@ impl<'a> Styles<'a> {
         line.hidden |= inner.hidden;
         line.concealing = inner.concealing;
         line.open = inner.open;
-        push_link(&mut line.text, &inner.text, &target);
+        push_link(&mut line.text, &inner.marked(), &target);
         line.text.push_str(&inner.marks.unwrap_or_default());
         Ok(())
     }
@@ -1325,11 +1378,14 @@ impl<'a> Styles<'a> {
                 }
                 "span" => {
                     let own = attr(child, "style-name").and_then(|name| self.scripts.get(name));
-                    let around = (line.script, line.face);
+                    let around = (line.script, line.face, line.look);
+                    if line.prose {
+                        line.apply(self.signs("text", child));
+                    }
                     line.script = own.copied().unwrap_or(line.script);
                     line.face = self.face("text", child).unwrap_or(line.face);
                     self.inline(child, line, aside, depth + 1, links)?;
-                    (line.script, line.face) = around;
+                    (line.script, line.face, line.look) = around;
                 }
                 "object" => {
                     if let Some(formula) = object_formula(child, self.formulas) {
@@ -1387,7 +1443,19 @@ impl<'a> Styles<'a> {
         depth: usize,
         links: bool,
     ) -> Result<Line> {
+        self.read_line(node, aside, depth, links, false)
+    }
+
+    fn read_line(
+        &self,
+        node: Element<'a>,
+        aside: &mut Vec<Element<'a>>,
+        depth: usize,
+        links: bool,
+        prose: bool,
+    ) -> Result<Line> {
         let mut line = Line {
+            prose,
             face: self.face("paragraph", node).flatten(),
             ..Line::default()
         };
@@ -1399,6 +1467,9 @@ impl<'a> Styles<'a> {
         }
         let (known, before) = (aside.len(), self.concealed.get());
         let pictures = self.unseen.get();
+        if prose {
+            line.apply(self.signs("paragraph", node));
+        }
         self.inline(node, &mut line, aside, depth, links)?;
         if line.hidden {
             // The paragraph counts once, whatever text it holds, and its pictures with it.
@@ -1818,6 +1889,8 @@ pub(super) fn parse(
     let needed = format == Format::Odp
         || want_metafiles
         || format == Format::Odt && has_margins(common)
+        || format == Format::Odt
+            && (common.contains("font-weight") || common.contains("font-style"))
         || can_hide(common)
         || common.contains("image-opacity")
         || outline().is_some() && lists::unlisted(common)
@@ -2680,30 +2753,34 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return Ok(());
         }
         let mut aside = Vec::new();
-        let mut line = self.styles.paragraph(node, &mut aside, depth, true)?;
-        let label = (!line.hidden)
-            .then(|| self.styles.label(node, place))
-            .flatten();
-        let mut level = (tag(node) == "h" && self.margin.is_none()).then(|| level_of(node));
-        match known {
-            Some(Is::Heading(own, next)) => {
-                level = Some(own);
-                for node in next {
-                    let next = self.styles.paragraph(node, &mut aside, depth, true)?;
-                    line.text.push('\n');
-                    line.text.push_str(&next.text);
-                }
-            }
-            Some(_) => level = None,
-            None => {}
-        }
-        let text = line.text.trim();
+        let mut level = match &known {
+            Some(Is::Heading(own, _)) => Some(*own),
+            None if tag(node) == "h" && self.margin.is_none() => Some(level_of(node)),
+            _ => None,
+        };
         if self.margin.is_none() && place.is_none() && level.is_none() {
             level = self.read.section(node);
         }
-        if let Some(many) = self.read.heads(node) {
+        let title = self.read.heads(node);
+        let prose = level.is_none() && title.is_none();
+        let mut line = self
+            .styles
+            .read_line(node, &mut aside, depth, true, prose)?;
+        let label = (!line.hidden)
+            .then(|| self.styles.label(node, place))
+            .flatten();
+        if let Some(Is::Heading(_, next)) = known {
+            for node in next {
+                let next = self.styles.paragraph(node, &mut aside, depth, true)?;
+                line.text.push('\n');
+                line.text.push_str(&next.text);
+            }
+        }
+        if let Some(many) = title {
             return self.headline(out, &line.text, many, label.as_deref(), aside, depth);
         }
+        let marked = line.marked();
+        let text = marked.trim();
         match place {
             _ if text.is_empty() => (),
             _ if self.note.is_some() => {
