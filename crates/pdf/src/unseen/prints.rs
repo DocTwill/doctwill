@@ -34,9 +34,113 @@ type Pictured<'a> = BTreeMap<[i64; 2], Vec<(usize, Vec<Near<'a>>)>>;
 #[derive(Clone, Copy, Default)]
 struct Print {
     letters: usize,
+    /// Each stretch of three letters meets visible ink, without a solid bar.
+    has_ink: bool,
+    paper: f32,
     ink: [usize; 2],
     blanks: [usize; 2],
     between: [usize; 2],
+}
+
+/// A scan of a different article can have the same lines and word
+/// boundaries. The rises and tails of letters must also agree with the
+/// pixels. Count the unexpected strokes and the missing ones separately.
+#[derive(Default)]
+struct Strokes {
+    expected: usize,
+    matched: usize,
+    bare: usize,
+    extra: usize,
+}
+
+impl Strokes {
+    fn see(&mut self, expected: bool, ink: bool) {
+        if expected {
+            self.expected += 1;
+            self.matched += usize::from(ink);
+        } else {
+            self.bare += 1;
+            self.extra += usize::from(ink);
+        }
+    }
+    fn add(&mut self, other: &Self) {
+        self.expected += other.expected;
+        self.matched += other.matched;
+        self.bare += other.bare;
+        self.extra += other.extra;
+    }
+    fn agrees(&self) -> bool {
+        self.expected >= LAYER / 10
+            && self.bare >= LAYER / 2
+            && self.matched * 4 >= self.expected * 3
+            && self.extra * 8 <= self.bare
+    }
+}
+
+/// A clipped article can agree everywhere except at one word. The same
+/// rasterized letter must have the same spelling elsewhere in the image.
+/// Compare the ink itself, without interpreting a glyph from the picture.
+type Outlines = Vec<(u8, Vec<u64>)>;
+
+fn corroborated(items: &[(usize, Area)], forms: &BTreeMap<usize, Outlines>) -> Vec<(usize, Area)> {
+    let mut seen = BTreeMap::<&[u64], usize>::new();
+    let mut letters = [0usize; 128];
+    let mut same = BTreeMap::<(u8, &[u64]), usize>::new();
+    for (index, _) in items {
+        let Some(shapes) = forms.get(index) else {
+            continue;
+        };
+        for (c, shape) in shapes {
+            letters[*c as usize] += 1;
+            *seen.entry(shape).or_default() += 1;
+            *same.entry((*c, shape)).or_default() += 1;
+        }
+    }
+    let mut accepted = Vec::new();
+    let mut confirmed = 0;
+    for &(index, area) in items {
+        let Some(shapes) = forms.get(&index) else {
+            continue;
+        };
+        let mut alone = 0;
+        let agrees = shapes.iter().all(|(c, shape)| {
+            let n = same[&(*c, shape.as_slice())];
+            let uses = seen[shape.as_slice()];
+            let printed = letters[*c as usize];
+            if n == 1 {
+                alone += 1;
+                // A rare letter is possible in a word with other
+                // confirmed letters, never a conflicting spelling.
+                return uses == 1 && printed == 1 && alone == 1 && shapes.len() >= 3;
+            }
+            n * 2 > uses && n * 2 > printed
+        });
+        if agrees {
+            confirmed += shapes.len() - alone;
+            accepted.push((index, area));
+        }
+    }
+    if confirmed < LAYER / 2 {
+        accepted.clear();
+    }
+    accepted
+}
+
+/// The words of two clipped articles cannot both describe the same
+/// print. Keep conflicting records out even when their middles coincide.
+fn conflicting(items: &mut [(usize, Area)]) -> bool {
+    items.sort_unstable_by(|a, b| a.1 .0[1].total_cmp(&b.1 .0[1]));
+    for line in items.chunk_by_mut(|a, b| {
+        let [_, y, _, top] = a.1 .0;
+        let [_, z, _, end] = b.1 .0;
+        z - y < (top - y).min(end - z) * 0.5
+    }) {
+        line.sort_unstable_by(|a, b| a.1 .0[0].total_cmp(&b.1 .0[0]));
+        if line.windows(2).any(|pair| pair[0].1.meets(&pair[1].1)) {
+            return true;
+        }
+    }
+    false
 }
 
 impl Print {
@@ -120,6 +224,7 @@ impl Walk<'_> {
             return;
         }
         self.hide_unprinted();
+        self.clipped_scans();
     }
 
     /// What some pictures show at a text. None if their pixels cannot be had.
@@ -180,8 +285,21 @@ impl Walk<'_> {
             let far = places.iter().filter(|light| (*light - paper).abs() > FAR);
             [far.count(), places.len()]
         };
+        let (mut missing, mut solid) = (0, 0);
+        let has_ink = ink.as_chunks::<9>().0.iter().all(|samples| {
+            let black = count(samples)[0];
+            solid = if black == 9 { solid + 1 } else { 0 };
+            if black > 0 {
+                missing = 0;
+            } else {
+                missing += 1;
+            }
+            missing < FEW && solid < 2
+        });
         Some(Print {
             letters,
+            has_ink,
+            paper,
             ink: count(&ink),
             blanks: count(&blanks),
             between: count(&between),
@@ -325,6 +443,253 @@ impl Walk<'_> {
         let hidden = hidden.filter(|(place, _)| hides(*place));
         gone.extend(hidden.map(|(_, (run, _))| *run));
         gone
+    }
+
+    /// Sample the parts above and below the body of lower-case
+    /// letters. These positions are relative to this run's own baseline.
+    /// Leave scripts and directions without this evidence to OCR.
+    fn strokes(&self, run: &Run, paint: &Paint, paper: f32) -> Option<Strokes> {
+        if run.kind.vertical()
+            || run.matrix.a <= 0.
+            || run.matrix.d <= 0.
+            || run.matrix.b != 0.
+            || run.matrix.c != 0.
+        {
+            return None;
+        }
+        let work = run
+            .count
+            .saturating_mul(18)
+            .saturating_mul(1 + paint.points());
+        if work > self.patience.get() / 4 || !self.may(work) {
+            return None;
+        }
+        let mut found = Strokes::default();
+        let mut known = true;
+        run.kind.write(self.operands(run), |glyph| {
+            if !known || run.kind.blank(&glyph) {
+                return;
+            }
+            let Some(text) = run.kind.text(&glyph) else {
+                known = false;
+                return;
+            };
+            let mut chars = text.chars();
+            let Some(c) = chars.next() else {
+                known = false;
+                return;
+            };
+            if chars.next().is_some() || c.is_alphanumeric() && !c.is_ascii_alphabetic() {
+                known = false;
+                return;
+            }
+            if !c.is_ascii_alphabetic() {
+                return;
+            }
+            let seen = |height: f32| -> Option<bool> {
+                for k in 1..=9 {
+                    let x = glyph.pen + glyph.width * (k as f32 / 10.);
+                    let y = run.kind.rise + height * run.em;
+                    let pt = on(&run.matrix, [x, y]);
+                    if !paint.holds(pt) {
+                        return None;
+                    }
+                    let [r, g, b] = self.pixel(paint, pt)?;
+                    if (0.3 * r + 0.59 * g + 0.11 * b - paper).abs() > FAR {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            };
+            let high = c.is_ascii_uppercase() || "bdfhiklt".contains(c);
+            let low = "gjpqy".contains(c);
+            if let (Some(up), Some(down)) = (seen(0.63), seen(-0.09)) {
+                found.see(high, up);
+                found.see(low, down);
+            } else {
+                known = false;
+            }
+        });
+        (known && self.may(0)).then_some(found)
+    }
+
+    /// Separate the printed glyphs at clear columns of paper. Keep
+    /// the heights of their strokes relative to the same baseline.
+    /// Touching or indistinct letters cannot establish this identity.
+    fn outlines(&self, run: &Run, paint: &Paint, paper: f32) -> Option<Outlines> {
+        let (id, picture) = self.picture_of(paint)?;
+        let m = &picture.place;
+        if m.b != 0. || m.c != 0. || m.a <= 0. || m.d <= 0. || run.em <= 0. {
+            return None;
+        }
+        let shown = self.shown.borrow();
+        let image = shown.get(&id)?.image.as_ref()?;
+        let [width, height] = image.size;
+        let mut letters = Vec::new();
+        let (mut begin, mut end) = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut known = true;
+        run.kind.write(self.operands(run), |g| {
+            if !known || run.kind.blank(&g) {
+                return;
+            }
+            let Some(text) = run.kind.text(&g) else {
+                known = false;
+                return;
+            };
+            let [c] = text.as_bytes() else {
+                known = false;
+                return;
+            };
+            if !c.is_ascii_alphabetic() || g.width <= 0. {
+                known = false;
+                return;
+            }
+            letters.push(*c);
+            begin = begin.min(g.pen);
+            end = end.max(g.pen + g.width);
+        });
+        if !known || letters.is_empty() {
+            return None;
+        }
+        let along = |x| on(&run.matrix, [x, run.kind.rise]);
+        let [x, y] = super::in_unit_square(m, along(begin));
+        let [right, _] = super::in_unit_square(m, along(end));
+        let em = run.size() / m.d * height as f32;
+        let base = (1. - y) * height as f32;
+        let start = (x * width as f32).floor().max(0.) as u32;
+        let stop = (right * width as f32).ceil().min(width as f32) as u32;
+        let top = (base - 0.83 * em).floor().max(0.) as u32;
+        let bottom = (base + 0.25 * em).ceil().min(height as f32) as u32;
+        let w = stop.checked_sub(start)? as usize;
+        let h = bottom.checked_sub(top)? as usize;
+        if !(8..=64).contains(&h)
+            || w < letters.len() * 2
+            || w > letters.len() * 64
+            || !self.may(w * h * super::PIXEL)
+        {
+            return None;
+        }
+        let mut ink = Vec::with_capacity(w);
+        for x in start..stop {
+            let mut bits = 0u64;
+            for y in top..bottom {
+                let [r, g, b] = image.at(self.doc, x, y)?.map(f32::from);
+                let light = (0.3 * r + 0.59 * g + 0.11 * b) / 255.;
+                if (light - paper).abs() > 0.5 {
+                    bits |= 1 << (y - top);
+                }
+            }
+            ink.push(bits);
+        }
+        let parts = ink.split(|col| *col == 0).filter(|p| !p.is_empty());
+        let mut forms = Vec::with_capacity(letters.len());
+        let mut letters = letters.into_iter();
+        for part in parts {
+            forms.push((letters.next()?, part.to_vec()));
+        }
+        letters.next().is_none().then_some(forms)
+    }
+
+    /// A press clipping can keep the original article outside a clip and
+    /// paint a scan of it instead. Require a whole block of matching ink
+    /// and evidence local to each run. A different paint on top (including
+    /// an opaque bar), a partial clip or a mask cannot qualify.
+    fn clipped_scans(&mut self) {
+        let none = |p: &[u16]| p.iter().all(|v| *v == 0);
+        let mut groups = BTreeMap::new();
+        let mut forms = BTreeMap::new();
+        let mut total = 0;
+        for (i, run) in self.runs.iter().enumerate() {
+            let Some(clip) = run.clip.as_deref() else {
+                continue;
+            };
+            if run.layer
+                || run.clips
+                || run.copy
+                || run.bare.is_some()
+                || run.masked
+                || run.veil.is_some()
+                || run.count == 0
+                || run.count > STRING
+                || self.too_small(run)
+                || !run.cut.as_deref().is_some_and(none)
+                || !run.points.as_deref().is_some_and(none)
+            {
+                continue;
+            }
+            let work = run.count.saturating_mul(9).saturating_mul(1 + clip.points);
+            if work > self.patience.get() / 4 || !self.may(work) {
+                break;
+            }
+            let spots = self.spots(i);
+            let area = Area::around(spots.iter().flatten().copied());
+            if !self.page.covers(&area) || spots.iter().flatten().any(|&p| clip.holds(p)) {
+                continue;
+            }
+            let Some(pictures) = self.pictures_over(i, &area, None) else {
+                continue;
+            };
+            let Some(top) = pictures.iter().find(|p| p.paint().meets(&area)) else {
+                continue;
+            };
+            let top = top.paint();
+            if !top.covers(&area) || self.over(top, run.size() * 0.5) != Some(Seen::Picture) {
+                continue;
+            }
+            let Some((id, picture)) = self.picture_of(top) else {
+                continue;
+            };
+            let m = &picture.place;
+            let key = (
+                id.id,
+                id.r#gen,
+                [m.a, m.b, m.c, m.d, m.e, m.f].map(f32::to_bits),
+            );
+            let Some(print) = self.print(run, &pictures) else {
+                continue;
+            };
+            let (all, strokes, shown) = groups
+                .entry(key)
+                .or_insert_with(|| (Print::default(), Strokes::default(), Vec::new()));
+            all.add(&print);
+            // Do not let the words around an empty line vouch for it.
+            if print.letters > 0
+                && print.ink[1] == 9 * print.letters
+                && (INK..0.9).contains(&Print::part(print.ink))
+                && Print::part(print.between) <= EMPTY
+                && Print::part(print.blanks) <= EMPTY
+                && print.has_ink
+            {
+                if let Some(profile) = self.strokes(run, top, print.paper) {
+                    strokes.add(&profile);
+                    let missed = profile.expected - profile.matched + profile.extra;
+                    if missed <= 1 + print.letters / 4 {
+                        if let Some(ink) = self.outlines(run, top, print.paper) {
+                            forms.insert(i, ink);
+                        }
+                        shown.push((i, area));
+                    }
+                }
+            }
+            total += run.count;
+            if total >= 8 * PICTURE {
+                break;
+            }
+        }
+        for (all, strokes, mut shown) in groups.into_values() {
+            if all.letters < LAYER
+                || !all.is_text()
+                || Print::part(all.between) > EMPTY
+                || !strokes.agrees()
+                || conflicting(&mut shown)
+            {
+                continue;
+            }
+            for (i, area) in corroborated(&shown, &forms) {
+                let run = &mut self.runs[i];
+                (run.points, run.cut, run.pale, run.core) = (None, None, None, area);
+            }
+        }
     }
 
     /// Leave out what is no text layer, though it is not painted and lies over a picture: a few

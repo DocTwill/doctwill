@@ -1413,6 +1413,8 @@ struct Run {
     strips: usize,
     /// Of each glyph, which of its nine points show. None for all.
     points: Option<Vec<u16>>,
+    /// A soft mask can suppress letters independently of the clipping path.
+    masked: bool,
     /// What is painted over them and lets a part of the light through.
     veil: Option<Box<Veil>>,
     /// The same as the clip leaves it, before words are made whole. None for
@@ -2634,6 +2636,7 @@ impl<'d> Walk<'d> {
             clip: None,
             strips: self.strips.len(),
             points: None,
+            masked: state.mask.is_some() || !state.around.masks.is_empty(),
             veil: None,
             cut: None,
             bare,

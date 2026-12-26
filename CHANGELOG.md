@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- For a PDF clipping with an image over the original article, the reader can recover text outside the clip when both the block and the individual runs align with visible ink. Covered and empty lines stay out. [#20](https://github.com/DocTwill/doctwill/issues/20)
 - PDF text hidden behind an opaque picture is left out when the picture shows no matching ink. The reader counts the hidden strings and preserves aligned scan text. [#19](https://github.com/DocTwill/doctwill/issues/19)
 - The default PDF reader keeps aligned equations and simple displayed fractions together, and joins the pieces of a large bracket. [#105](https://github.com/DocTwill/doctwill/issues/105)
 - Floating Word tables can take a caption after their anchor paragraph. An independent line below a measurement can now separate a caption from the next table. [#169](https://github.com/DocTwill/doctwill/issues/169)
