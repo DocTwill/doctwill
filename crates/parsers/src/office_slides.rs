@@ -52,6 +52,8 @@ pub(super) struct Concealed {
     pub pictures: usize,
     /// A slide counts as hidden because the file does not say clearly what shows.
     pub guessed: bool,
+    pub covers: crate::office_cut::Covers,
+    pub previews: HashMap<(usize, u32), String>,
 }
 
 /// The changed parts of a deck, and the pictures of each slide in the order of the deck.
@@ -71,6 +73,7 @@ struct Done {
     labels: super::note_labels::Labels,
     /// The pictures that show on it.
     pictures: Vec<Picture>,
+    previews: Vec<(u32, String)>,
 }
 
 /// For as many bytes of slides one more thread pays.
@@ -109,6 +112,8 @@ pub(super) fn arrange(
             let name = &names[order[at]];
             let mut done = one(name.clone(), package, scene, &numbers, limits)?;
             done.pictures = scene.pictures.remove(name).unwrap_or_default();
+            done.hidden.covers = std::mem::take(&mut scene.covers);
+            done.previews = std::mem::take(&mut scene.previews);
             Ok::<_, Error>((done, package.broken, package.transcode))
         })
     };
@@ -137,6 +142,7 @@ pub(super) fn arrange(
         }
     }
     let (mut parts, mut pictures) = (HashMap::new(), HashMap::new());
+    let mut previews = HashMap::new();
     let mut long = false;
     let mut labels = HashMap::new();
     for (name, (done, broken, transcode)) in names.iter().zip(done?) {
@@ -147,6 +153,10 @@ pub(super) fn arrange(
         hidden.shapes += done.hidden.shapes;
         hidden.pictures += done.hidden.pictures;
         hidden.guessed |= done.hidden.guessed;
+        hidden.covers.extend(done.hidden.covers);
+        if !done.previews.is_empty() {
+            previews.insert(name.clone(), done.previews);
+        }
         long |= done.long;
         if !done.labels.is_empty() {
             labels.insert(name.clone(), done.labels);
@@ -169,6 +179,15 @@ pub(super) fn arrange(
     {
         let pictures = |part| pictures.get(part).cloned().unwrap_or_default();
         pages.extend(order.iter().map(pictures));
+        if !previews.is_empty() {
+            for (page, name) in order.iter().enumerate() {
+                if let Some(labels) = previews.remove(name) {
+                    hidden
+                        .previews
+                        .extend(labels.into_iter().map(|(id, label)| ((page, id), label)));
+                }
+            }
+        }
     }
     Ok((parts, pages))
 }
@@ -186,6 +205,7 @@ fn one(
         parts,
         skipped,
         hidden,
+        previews: _,
         plays,
         long,
         pictures: _,
@@ -2039,6 +2059,93 @@ impl Shape {
         })
     }
 
+    /// The picture standing in for an embedded object has no alternate
+    /// text in the shared reader. The enclosing frame can have the
+    /// author's own description. Object names and file paths are not it.
+    pub fn preview(&self, xml: &str) -> Option<String> {
+        let name = xml.get(self.named.clone())?;
+        if !name.contains("descr") {
+            return None;
+        }
+        let frame = xml.get(self.span.clone())?;
+        if !frame.contains("oleObj") {
+            return None;
+        }
+        let mut reader = Tags::new(name, true);
+        let (Event::Start(tag) | Event::Empty(tag)) = reader.read_event().ok()? else {
+            return None;
+        };
+        let label = super::numbering::attribute(&tag, "descr")?;
+        if !super::pictures::written(&label) {
+            return None;
+        }
+        let mut tags = Tags::new(frame, true);
+        let (mut object, mut embed, mut image) = (false, false, false);
+        loop {
+            let tag = match tags.read_event().ok()? {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::Eof => break,
+                _ => continue,
+            };
+            let attr = |key| super::numbering::attribute(&tag, key);
+            match tag.local_name().as_ref() {
+                "oleObj" if object => return None,
+                "oleObj" => {
+                    object = true;
+                    for side in ["imgW", "imgH"] {
+                        if let Some(value) = attr(side)
+                            && value.trim().parse::<u32>().ok()? == 0
+                        {
+                            return None;
+                        }
+                    }
+                }
+                "link" if object => return None,
+                "embed" if object => embed = true,
+                "blip" if object => image = attr("embed").is_some(),
+                "cNvPr"
+                    if attr("hidden")
+                        .as_deref()
+                        .is_some_and(crate::visibility::flagged) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        (embed && image).then_some(label)
+    }
+
+    /// A plain picture with a known mapping to every side of its frame.
+    pub fn stretched(&self, xml: &str) -> Option<crate::office_cut::Crop> {
+        if self.square != Some(true)
+            || !self.frame.stretched
+            || self.frame.shifted
+            || self.clear
+            || self.turn != (0, false, false)
+        {
+            return None;
+        }
+        if self.frame.source == 0 {
+            return Some([0.; 4]);
+        }
+        let mut reader = Tags::new(xml.get(self.frame.source..)?, true);
+        let (Event::Start(tag) | Event::Empty(tag)) = reader.read_event().ok()? else {
+            return None;
+        };
+        let sides = ["l", "t", "r", "b"].map(|key| super::numbering::attribute(&tag, key));
+        if sides
+            .iter()
+            .flatten()
+            .any(|v| v.trim_start().starts_with('-'))
+        {
+            return None;
+        }
+        let crop = crate::office_cut::crop(sides.each_ref().map(Option::as_deref))?;
+        let [left, top, right, bottom] = crop;
+        (left + right < 1. && top + bottom < 1.).then_some(crop)
+    }
+
     /// Whether one sees its frame: a ground, or an outline.
     pub fn framed(&self) -> bool {
         let mut sides = self.painted.into_iter().zip(self.styled);
@@ -2068,6 +2175,10 @@ struct Frame {
     /// Where the picture that fills it begins, and what is said of its outline.
     fill: Option<usize>,
     line: Option<usize>,
+    stretched: bool,
+    shifted: bool,
+    /// Offset of srcRect in the slide XML. Zero when uncut.
+    source: usize,
 }
 
 /// What an open element of the shape tree is to this pass.
@@ -2745,6 +2856,8 @@ fn begin(
             }
             "solidFill" if frame.properties == Some(at) => shape.cover = Cover::Colour,
             "blipFill" if direct || frame.properties == Some(at) => frame.fill = Some(start),
+            "stretch" if frame.fill == Some(at) => frame.stretched = true,
+            "tile" if frame.fill == Some(at) => frame.shifted = true,
             "blip" if frame.fill == Some(at) => {
                 let mut attributes = tag.attributes().flatten();
                 let link = attributes.find(|a| a.key.local_name().as_ref() == "embed");
@@ -2756,6 +2869,12 @@ fn begin(
             "custGeom" if frame.properties == Some(at) => shape.square = Some(false),
             // A picture that is smaller than its frame.
             "srcRect" | "fillRect" => {
+                if name == "srcRect" && frame.fill == Some(at) {
+                    frame.shifted |= frame.source != 0;
+                    frame.source = start;
+                } else {
+                    frame.shifted |= tag.attributes().next().is_some();
+                }
                 let within = |key: &str| {
                     let side = number(key).unwrap_or(0);
                     if name == "srcRect" {

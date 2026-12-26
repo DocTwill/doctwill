@@ -161,6 +161,49 @@ impl Spot {
             && bottom >= d
     }
 
+    /// An opaque box laid over a stretched picture, measured in the
+    /// picture's coordinates. A turned or mirrored frame is uncertain.
+    fn covered(
+        &self,
+        cover: &Self,
+        crop: crate::office_cut::Crop,
+    ) -> Option<crate::office_cut::BoxArea> {
+        let [x, down, across, y, ..] = self.space.0;
+        let [_, slope, tilt, ..] = cover.space.0;
+        let [l, t, r, b] = self.sides;
+        let [left, top, right, bottom] = cover.sides;
+        if x <= 0.
+            || y <= 0.
+            || [down, across, slope, tilt].iter().any(|n| *n != 0.)
+            || l >= r
+            || t >= b
+            || left.max(l) >= right.min(r)
+            || top.max(t) >= bottom.min(b)
+        {
+            return None;
+        }
+        let inside = [
+            (left.max(l) - l) / (r - l),
+            (top.max(t) - t) / (b - t),
+            (right.min(r) - l) / (r - l),
+            (bottom.min(b) - t) / (b - t),
+        ];
+        if !inside.iter().all(|n| n.is_finite()) {
+            return None;
+        }
+        // The frame can show only a cropped source rectangle. Convert
+        // slide coordinates back into the original image before clipping.
+        let [left, top, right, bottom] = inside.map(|n| n as f32);
+        let [x0, y0, x1, y1] = crop;
+        let (width, height) = (1. - x0 - x1, 1. - y0 - y1);
+        Some([
+            x0 + left * width,
+            y0 + top * height,
+            x0 + right * width,
+            y0 + bottom * height,
+        ])
+    }
+
     fn beside(&self, [width, height]: [f64; 2]) -> bool {
         let [left, top, right, bottom] = self.sides;
         left >= width || top >= height || right <= 0.0 && left < 0.0 || bottom <= 0.0 && top < 0.0
@@ -629,6 +672,8 @@ pub(super) struct Scene<'a> {
     side: Side,
     /// The pictures that show on each slide.
     pub pictures: HashMap<String, Vec<Picture>>,
+    pub covers: crate::office_cut::Covers,
+    pub previews: Vec<(u32, String)>,
 }
 
 impl<'a> Scene<'a> {
@@ -640,6 +685,8 @@ impl<'a> Scene<'a> {
             images: None,
             side: Side::Left,
             pictures: HashMap::new(),
+            covers: Default::default(),
+            previews: Vec::new(),
         }
     }
 
@@ -684,6 +731,12 @@ impl<'a> Scene<'a> {
                 continue;
             };
             let share = spot.share(size);
+            if shape.kind == Kind::Other
+                && share > 0.
+                && let Some(label) = shape.preview(xml)
+            {
+                self.previews.push((id, label));
+            }
             if fill && share >= LEAST {
                 filled.push(at);
             }
@@ -863,7 +916,11 @@ impl<'a> Scene<'a> {
             let markup = &xml[shape.span.clone()];
             Some(letters::seen(markup, &usual, spot.sides))
         };
-        slide_order::order(&nodes, size, side, heads, single, letters)
+        let read = slide_order::order(&nodes, size, side, heads, single, letters);
+        if !heads.is_empty() {
+            return read;
+        }
+        slide_order::directed(&nodes, read, &arrows(xml, shapes, gone, title))
     }
 
     /// The file of the picture in a shape.
@@ -977,6 +1034,37 @@ impl<'a> Scene<'a> {
             });
         }
         self.keep_title(&mut gone, shapes, spots);
+        // A box can obscure just part of a visible vector drawing.
+        // Settle full occlusion first. A hidden copy cannot contribute
+        // a mask to another use of the same image.
+        if !boxes.is_empty() {
+            for (at, shape) in shapes.iter().enumerate() {
+                if gone[at]
+                    || !still(at)
+                    || shape.kind != Kind::Picture
+                    || shape.owner.is_some_and(|i| shapes[i].kind != Kind::Group)
+                {
+                    continue;
+                }
+                if let (Cover::Picture(id), Some(spot)) = (&shape.cover, spots[at])
+                    && let Some(part) = self.image(package, id)
+                    && part.rsplit_once('.').is_some_and(|(_, ext)| {
+                        ["emf", "emz", "wmf", "wmz"]
+                            .iter()
+                            .any(|known| ext.eq_ignore_ascii_case(known))
+                    })
+                    && let Some(crop) = shape.stretched(xml)
+                {
+                    self.covers.add(
+                        part,
+                        boxes
+                            .iter()
+                            .filter(|(over, _)| *over > at)
+                            .filter_map(|(_, cover)| spot.covered(cover, crop)),
+                    );
+                }
+            }
+        }
         (0..shapes.len()).filter(|&at| gone[at]).collect()
     }
 
@@ -1049,6 +1137,120 @@ impl<'a> Scene<'a> {
         let found = found.or_else(|| alike(&layout).filter(|_| number.is_none_or(|own| own == 0)));
         found.or_else(|| alike(layout.master.as_deref()?))
     }
+}
+
+/// Require both endpoints and exactly one arrowhead on this connector.
+/// DrawingML headEnd decorates the start, tailEnd the end.
+fn arrow(xml: &str) -> Option<(u32, u32)> {
+    let (mut from, mut to) = (None, None);
+    let (mut head, mut tail) = (None, None);
+    let mut tags = Tags::new(xml, true);
+    let mut parents = [""; 3];
+    let mut depth = 0usize;
+    loop {
+        let (tag, start) = match tags.read_event().ok()? {
+            Event::Start(tag) => (tag, true),
+            Event::Empty(tag) => (tag, false),
+            Event::End(_) => {
+                depth = depth.checked_sub(1)?;
+                continue;
+            }
+            Event::Eof if depth == 0 => break,
+            Event::Eof => return None,
+            _ => continue,
+        };
+        let attr = |name| super::numbering::attribute(&tag, name);
+        let name = tag.local_name();
+        let role = match (parents.get(..depth).unwrap_or_default(), name.as_ref()) {
+            ([], "cxnSp") => "connector",
+            (["connector"], "nvCxnSpPr") => "properties",
+            (["connector", "properties"], "cNvCxnSpPr") => "connect",
+            (["connector"], "spPr") => "drawing",
+            (["connector", "drawing"], "ln") => "line",
+            (["connector", "properties", "connect"], "stCxn" | "endCxn") => {
+                let place = if name.as_ref() == "stCxn" {
+                    &mut from
+                } else {
+                    &mut to
+                };
+                if place.replace(attr("id")?.parse().ok()?).is_some() {
+                    return None;
+                }
+                ""
+            }
+            (["connector", "drawing", "line"], "noFill") => return None,
+            (["connector", "drawing", "line"], "headEnd" | "tailEnd") => {
+                let mark = match attr("type")?.as_str() {
+                    "triangle" | "stealth" | "arrow" => true,
+                    "none" => false,
+                    _ => return None,
+                };
+                let place = if name.as_ref() == "headEnd" {
+                    &mut head
+                } else {
+                    &mut tail
+                };
+                if place.replace(mark).is_some() {
+                    return None;
+                }
+                ""
+            }
+            _ => "",
+        };
+        if start {
+            if let Some(slot) = parents.get_mut(depth) {
+                *slot = role;
+            }
+            depth += 1;
+        }
+    }
+    match (head.unwrap_or(false), tail.unwrap_or(false)) {
+        (true, false) => Some((to?, from?)),
+        (false, true) => Some((from?, to?)),
+        _ => None,
+    }
+}
+
+fn arrows(
+    xml: &str,
+    shapes: &[Shape],
+    gone: &BTreeSet<usize>,
+    title: Option<Title>,
+) -> Vec<(usize, usize)> {
+    if shapes.len() > slide_order::FLOW_LIMIT
+        || !shapes.iter().any(|shape| shape.kind == Kind::Line)
+    {
+        return Vec::new();
+    }
+    let mut ids = HashMap::new();
+    for (at, shape) in shapes.iter().enumerate() {
+        if let Some(id) = shape.id {
+            ids.entry(id)
+                .and_modify(|old| *old = None)
+                .or_insert(Some(at));
+        }
+    }
+    let text = |id| {
+        let at = ids.get(&id).copied().flatten()?;
+        let shape = &shapes[at];
+        (shape.kind == Kind::Text
+            && shape.filled
+            && !shape.titled()
+            && title.is_none_or(|t| t.at != at)
+            && !gone.contains(&at))
+        .then_some(at)
+    };
+    shapes
+        .iter()
+        .enumerate()
+        .filter_map(|(at, shape)| {
+            if shape.kind != Kind::Line || shape.clear || gone.contains(&at) {
+                return None;
+            }
+            let (a, b) = arrow(xml.get(shape.span.clone())?)?;
+            Some((text(a)?, text(b)?))
+        })
+        .collect()
 }
 
 /// The tree of the shapes.

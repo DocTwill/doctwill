@@ -12,12 +12,54 @@ use zip::ZipArchive;
 /// its width and height.
 pub(crate) type Crop = [f32; 4];
 
+/// Left, top, right and bottom of a cover in fractions of the whole frame.
+pub(crate) type BoxArea = [f32; 4];
+
+/// A picture used more than once must show the same words everywhere.
+/// Combine the opaque rectangles of all placements. A very complex mask
+/// withholds the drawing rather than trusting only some of the covers.
+#[derive(Default)]
+pub(crate) struct Covers(BTreeMap<String, Vec<BoxArea>>);
+
+impl Covers {
+    pub(crate) fn add(&mut self, file: String, mut areas: impl Iterator<Item = BoxArea>) {
+        let Some(first) = areas.next() else { return };
+        const ALL: BoxArea = [0., 0., 1., 1.];
+        let masks = self.0.entry(file).or_default();
+        for area in std::iter::once(first).chain(areas) {
+            if masks.first() == Some(&ALL) {
+                break;
+            }
+            if masks.contains(&area) {
+                continue;
+            }
+            if masks.len() >= 16 || area == ALL {
+                masks.clear();
+                masks.push(ALL);
+                break;
+            }
+            masks.push(area);
+        }
+    }
+
+    pub(crate) fn extend(&mut self, others: Self) {
+        for (name, areas) in others.0 {
+            self.add(name, areas.into_iter());
+        }
+    }
+
+    pub(crate) fn areas(&self, file: &str) -> &[BoxArea] {
+        self.0.get(file).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Pictures that some place of a document crops or draws at no size, by their digests.
 #[derive(Default)]
 pub(crate) struct Cut {
     pub pictures: HashSet<String>,
     /// What the places cut off together, for those that no place hides otherwise.
     pub crops: HashMap<String, Crop>,
+    pub covers: Covers,
 }
 
 impl Cut {
@@ -38,7 +80,7 @@ impl From<HashSet<String>> for Cut {
     fn from(pictures: HashSet<String>) -> Self {
         Self {
             pictures,
-            crops: HashMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -52,7 +94,7 @@ pub(crate) fn both(a: Option<Crop>, b: Option<Crop>) -> Option<Crop> {
 /// The metafiles that some place of the package crops or draws at no size. `None` when a
 /// part that shows pictures, or such a picture, cannot be read: then the file cannot say,
 /// and no metafile of it gives its text. Few bytes are left in the package of those `drawings`.
-pub(crate) fn cut(package: View<'_>, drawings: Option<&Drawings>) -> Option<Cut> {
+pub(crate) fn cut(package: View<'_>, drawings: Option<&Drawings>, covers: &Covers) -> Option<Cut> {
     let mut zip = ZipArchive::new(package).ok()?;
     let mut parts = Vec::new();
     for name in zip.file_names() {
@@ -62,6 +104,9 @@ pub(crate) fn cut(package: View<'_>, drawings: Option<&Drawings>) -> Option<Cut>
         }
     }
     let mut pictures: BTreeMap<String, Option<Crop>> = BTreeMap::new();
+    for name in covers.0.keys() {
+        pictures.insert(name.clone(), Some([0.; 4]));
+    }
     for part in parts {
         let xml = crate::tree::text(&mut zip, &part).ok()?;
         // Only a part that shows a picture can crop one or give it no size.
@@ -92,13 +137,17 @@ pub(crate) fn cut(package: View<'_>, drawings: Option<&Drawings>) -> Option<Cut>
     let mut found = Cut::default();
     for (part, crop) in pictures {
         let bytes = crate::tree::bytes(&mut zip, &part).ok()?;
-        if let Some(drawing) = drawings.and_then(|drawings| drawings.find(&bytes)) {
+        let digest = if let Some(drawing) = drawings.and_then(|drawings| drawings.find(&bytes)) {
             // Nobody asks for one without words.
-            if let Some(words) = drawing.words() {
-                found.add(words.sha256.clone(), crop);
+            drawing.words().map(|words| words.sha256.clone())
+        } else {
+            crate::pictures::may_say(&bytes).then(|| doctwill_core::sha256(&bytes))
+        };
+        if let Some(digest) = digest {
+            if let Some(areas) = covers.0.get(&part) {
+                found.covers.add(digest.clone(), areas.iter().copied());
             }
-        } else if crate::pictures::may_say(&bytes) {
-            found.add(doctwill_core::sha256(&bytes), crop);
+            found.add(digest, crop);
         }
     }
     Some(found)
@@ -157,7 +206,7 @@ fn in_a_frame(blip: Node<'_, '_>) -> bool {
 }
 
 /// The sides of a DrawingML crop: thousandths of a percent, or a number with its sign.
-fn crop(sides: [Option<&str>; 4]) -> Option<Crop> {
+pub(crate) fn crop(sides: [Option<&str>; 4]) -> Option<Crop> {
     let mut crop = Crop::default();
     for (cut, side) in crop.iter_mut().zip(sides) {
         let Some(side) = side.map(str::trim) else {

@@ -320,6 +320,7 @@ pub(crate) struct Page {
 
 /// A slide as the shared reader gives it, and what the file says of it.
 pub(crate) struct Stage<'a> {
+    pub records: &'a [u8],
     pub shapes: &'a [Shape<'a>],
     /// The texts of all shapes, and where those of each shape end.
     pub texts: &'a [Text<'a>],
@@ -343,7 +344,14 @@ impl Stage<'_> {
     pub(crate) fn page(&self) -> (Option<Page>, Option<Title>, Vec<Head>) {
         let holds = self.holds();
         let titled = self.texts.iter().any(|text| text.title() && text.says());
-        let seen = if titled && !self.speaks(&holds) {
+        let tables = || {
+            holds
+                .iter()
+                .filter(|hold| hold.grid.is_some())
+                .nth(1)
+                .is_some()
+        };
+        let seen = if titled && !self.speaks(&holds) && !tables() {
             Seen::default()
         } else {
             self.seen(&holds)
@@ -351,12 +359,26 @@ impl Stage<'_> {
         let height = self.size()[1];
         let title = if titled { None } else { seen.title(height) };
         let heads = self.heads(&holds, &seen, title.as_ref());
+        let captions: Vec<_> = if heads.is_empty() {
+            slide_heads::table_captions(&seen.all, height)
+                .into_iter()
+                .map(|(at, grid)| (seen.from[at].0, seen.from[grid].0))
+                .filter(|(at, _)| title.as_ref().is_none_or(|title| title.shape != *at))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ((order, first), heads) = slide_heads::settle(
             &seen.all,
             |text| seen.from[text].0,
             heads,
             |pairs| {
                 let found = title.as_ref().map(|title| title.shape);
+                let pairs = if captions.len() >= 2 {
+                    &captions
+                } else {
+                    pairs
+                };
                 let read = self.order(&holds, found, pairs);
                 let order = read.0.clone();
                 (read, order)
@@ -634,6 +656,73 @@ impl Stage<'_> {
         }
     }
 
+    /// Solver rules name the two end shapes and the connector. Its
+    /// line decorations supply the direction (MS-ODRAW).
+    fn arrows(&self, things: &[Option<Thing>]) -> Vec<(usize, usize)> {
+        let solver = child(self.records, DRAWING)
+            .and_then(|records| child(records, DG_CONTAINER))
+            .and_then(|drawing| child(drawing, 0xf005));
+        let Some(solver) = solver.filter(|data| {
+            self.shapes.len() <= slide_order::FLOW_LIMIT
+                && data.len() <= 32 * slide_order::FLOW_LIMIT
+        }) else {
+            return Vec::new();
+        };
+        // Repeated rules may reference the same long shape. Read its
+        // properties only once and reject conflicting decorations.
+        let reversed = |shape: &Shape| {
+            if shape.hidden || read_u32(shape.parts.form?, 4)? & 0x100 == 0 || !whole(shape.body) {
+                return None;
+            }
+            let mut ends = [None; 2];
+            for (id, complex, value) in properties(tables(shape.body)) {
+                if (0x01d0..=0x01d1).contains(&id) {
+                    if complex || !matches!(value, 0 | 1 | 2 | 5) {
+                        return None;
+                    }
+                    if ends[usize::from(id - 0x01d0)].replace(value != 0).is_some() {
+                        return None;
+                    }
+                }
+            }
+            match ends.map(Option::unwrap_or_default) {
+                [false, true] => Some(false),
+                [true, false] => Some(true),
+                _ => None,
+            }
+        };
+        let mut ids = std::collections::HashMap::new();
+        let mut directions = Vec::with_capacity(self.shapes.len());
+        for (at, shape) in self.shapes.iter().enumerate() {
+            if let Some(id) = shape.parts.form.and_then(|data| read_u32(data, 0)) {
+                ids.entry(id)
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(at));
+            }
+            directions.push(reversed(shape));
+        }
+        records(solver)
+            .filter_map(|(_, _, kind, rule)| {
+                if kind != 0xf012 || rule.len() != 24 {
+                    return None;
+                }
+                let located = |at| ids.get(&read_u32(rule, at)?).copied().flatten();
+                let text = |at| {
+                    let n = located(at)?;
+                    let own = things[n]?;
+                    (own.words && !own.picture && !own.title && self.shapes[n].kind == Kind::Single)
+                        .then_some(n)
+                };
+                let (a, b) = (text(4)?, text(8)?);
+                Some(if directions[located(12)?]? {
+                    (b, a)
+                } else {
+                    (a, b)
+                })
+            })
+            .collect()
+    }
+
     /// The shapes in the order of reading, the first title before all others, and the shape of that.
     /// `found` is the shape of the one that no placeholder has, and `heads` are headings, each with the
     /// shape below it that it names.
@@ -657,6 +746,11 @@ impl Stage<'_> {
         }
         let side = self.side();
         let read = slide_order::order(&nodes, size, side, heads, |at| things[at], |_| None);
+        let read = if heads.is_empty() {
+            slide_order::directed(&nodes, read, &self.arrows(&things))
+        } else {
+            read
+        };
         let mut order = Vec::with_capacity(nodes.len());
         match read {
             Some(read) => follow(&read, None, &nodes, &mut order),

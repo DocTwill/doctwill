@@ -793,6 +793,15 @@ impl Drawing<'_> {
             ];
             let some = frame && part[0] < part[2] && part[1] < part[3];
             self.dc.meta = sight::Sight::only(some.then_some((part, true)));
+            // Subtract the covered boxes from the permanent clip. A
+            // change to the drawing's own clip cannot undo these masks.
+            for &[left, top, right, bottom] in stand.covers {
+                let area = [left * size.x, top * size.y, right * size.x, bottom * size.y];
+                self.dc.meta =
+                    self.dc
+                        .meta
+                        .combined(4, sight::Sight::default(), Some((area, true)));
+            }
             shown = Point::from_xy(part[2] - part[0], part[3] - part[1]);
         }
         self.scene = Some(sight::Scene::new(shown, stand.dark));

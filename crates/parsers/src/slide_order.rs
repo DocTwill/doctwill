@@ -283,6 +283,87 @@ impl Behind {
     }
 }
 
+/// Maximum size of the extra endpoint and solver maps.
+pub(crate) const FLOW_LIMIT: usize = 4096;
+
+/// A drawing can say its reading order explicitly. Follow only complete
+/// single-direction chains. Keep every other shape in its existing slot,
+/// and use the first existing slot to break a circular chain.
+pub(crate) fn directed(
+    nodes: &[Node],
+    read: Option<Order>,
+    edges: &[(usize, usize)],
+) -> Option<Order> {
+    if edges.len() < 2 || nodes.len() > FLOW_LIMIT || edges.len() > FLOW_LIMIT {
+        return read;
+    }
+    let mut next = BTreeMap::new();
+    let mut before = BTreeMap::new();
+    for &(from, to) in edges {
+        if from == to
+            || from >= nodes.len()
+            || to >= nodes.len()
+            || nodes[from].owner != nodes[to].owner
+            || nodes[from].group
+            || nodes[to].group
+            || next.insert(from, to).is_some_and(|old| old != to)
+            || before.insert(to, from).is_some_and(|old| old != from)
+        {
+            return read;
+        }
+    }
+    let mut changed = read.is_some();
+    let mut ordered = read.unwrap_or_else(|| {
+        let mut order = Order::new();
+        for (at, node) in nodes.iter().enumerate() {
+            if node.owner.is_none_or(|owner| nodes[owner].group) {
+                order.entry(node.owner).or_default().push(at);
+            }
+        }
+        order
+    });
+    for members in ordered.values_mut() {
+        let places: BTreeMap<usize, usize> =
+            members.iter().enumerate().map(|(i, &at)| (at, i)).collect();
+        let start = members
+            .iter()
+            .copied()
+            .filter(|at| !before.contains_key(at));
+        let starts: Vec<_> = start
+            .chain(members.iter().copied())
+            .filter(|at| next.contains_key(at))
+            .collect();
+        let mut seen = BTreeSet::new();
+        for start in starts {
+            let mut chain = Vec::new();
+            let mut at = start;
+            while seen.insert(at) {
+                chain.push(at);
+                let Some(&following) = next.get(&at) else {
+                    break;
+                };
+                at = following;
+            }
+            if chain.len() < 3 {
+                continue;
+            }
+            let mut slots: Vec<_> = chain
+                .iter()
+                .filter_map(|at| places.get(at).copied())
+                .collect();
+            if slots.len() != chain.len() {
+                continue;
+            }
+            slots.sort_unstable();
+            for (place, shape) in slots.into_iter().zip(chain) {
+                changed |= members[place] != shape;
+                members[place] = shape;
+            }
+        }
+    }
+    changed.then_some(ordered)
+}
+
 /// All shapes in this order, a group before its members.
 pub(crate) fn flat(order: &Order) -> Vec<usize> {
     let members = |at: Option<usize>| order.get(&at).into_iter().flatten().rev().copied();
