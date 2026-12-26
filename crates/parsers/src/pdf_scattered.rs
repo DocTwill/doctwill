@@ -6,6 +6,7 @@ use super::{
     paint::{self, Group, Piece},
 };
 use doctwill_pdf::pipeline::converters::{ARTICLE, clause, counts_on, law};
+use doctwill_pdf::{layout::TextSpan, reads_from_right};
 use std::collections::{HashMap, HashSet};
 
 /// So many numbers of pages are painted apart from their titles. Two can be anything.
@@ -170,25 +171,268 @@ fn entry(level: &Level, number: usize) -> Option<Entry> {
 
 /// The numbers that are flush with each other, from the left, and the left and the right edge of them.
 fn flush(level: &Level, numbers: &[usize]) -> Vec<(f32, f32, Vec<usize>)> {
+    aligned(numbers, |i| {
+        let p = &level.pieces[i];
+        (p.x0, p.x1, p.em)
+    })
+}
+
+fn aligned(
+    numbers: &[usize],
+    position: impl Fn(usize) -> (f32, f32, f32),
+) -> Vec<(f32, f32, Vec<usize>)> {
     let mut found: Vec<(f32, f32, Vec<usize>)> = Vec::new();
     for &i in numbers {
-        let own = &level.pieces[i];
-        let near = |a: f32, b: f32| (a - b).abs() < 0.4 * own.em;
+        let (x0, x1, em) = position(i);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.4 * em;
         // The numbers of a column are flush at one of their edges.
-        let at = (found.iter()).position(|k| near(k.1, own.x1) || near(k.0, own.x0));
+        let at = (found.iter()).position(|k| near(k.1, x1) || near(k.0, x0));
         match at {
             Some(at) => {
                 let k = &mut found[at];
-                (k.0, k.1) = (k.0.min(own.x0), k.1.max(own.x1));
+                (k.0, k.1) = (k.0.min(x0), k.1.max(x1));
                 k.2.push(i);
             }
-            None if found.len() < LOOKS => found.push((own.x0, own.x1, vec![i])),
+            None if found.len() < LOOKS => found.push((x0, x1, vec![i])),
             None => return Vec::new(),
         }
     }
     found.retain(|k| k.2.len() >= LONE);
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     found
+}
+
+/// A chart label or a paragraph can touch a number before the reader
+/// has identified the two columns. Look for a complete, independently
+/// aligned run of titles and page numbers before joining nearby words.
+/// Leave wrapped titles and competing columns to the ordinary reader.
+pub(super) fn separate(
+    spans: &[TextSpan],
+    ctx: &compose::Context,
+) -> Option<(Vec<TextSpan>, Vec<compose::Part>)> {
+    let view = ctx.view?;
+    if !(2 * LONE + 1..=2048).contains(&spans.len()) || view.len() > 64 << 10 {
+        return None;
+    }
+    let level =
+        |s: &TextSpan| s.wmode == 0 && s.rotation_degrees == 0. && !s.mirrored && !s.is_invisible;
+    let value = |s: &TextSpan| {
+        let text = s.text.trim();
+        if !level(s) || text.is_empty() || text.len() > 8 {
+            return None;
+        }
+        text.chars().try_fold(0u32, |n, c| match c {
+            '0'..='9' | '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' => {
+                Some(10 * n + (c as u32 & 15))
+            }
+            _ => None,
+        })
+    };
+    let nums: Vec<_> = (0..spans.len())
+        .filter(|&i| value(&spans[i]).is_some())
+        .collect();
+    if nums.len() < LONE {
+        return None;
+    }
+    let mut columns = aligned(&nums, |i| {
+        (
+            spans[i].bbox.x,
+            spans[i].bbox.right(),
+            paint::size(&spans[i]),
+        )
+    });
+    let (start, end, mut numbers) = columns.pop()?;
+    if !columns.is_empty() {
+        return None;
+    }
+    let higher = |&i: &usize, &j: &usize| spans[j].bbox.y.total_cmp(&spans[i].bbox.y);
+    numbers.sort_by(higher);
+    let top = spans[numbers[0]].bbox.y;
+    let bottom = spans[*numbers.last()?].bbox.y;
+    // The first reading can have split the heading itself between
+    // table cells. Require a name in the visible source above the rows.
+    let head = spans
+        .iter()
+        .find(|s| level(s) && s.bbox.y > top && gaps::name(&s.text))?;
+    if spans.iter().any(|s| s.is_invisible || s.mirrored)
+        || spans.iter().map(|s| s.text.len()).sum::<usize>() > 64 << 10
+    {
+        return None;
+    }
+    let mut order = contents::Order::default();
+    for &i in &numbers {
+        order.add("", value(&spans[i]), false);
+    }
+    if order.counts() || order.falls > 0 || order.different < LONE {
+        return None;
+    }
+    // Keep the numbers out of word joining. A title in several runs
+    // then comes together without the number picking up a chart label.
+    let held: HashSet<_> = numbers.iter().copied().collect();
+    let other: Vec<_> = spans
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !held.contains(i))
+        .map(|(_, s)| s.clone())
+        .collect();
+    let pieces = paint::pieces_over(&other, ctx.blanks, true)?;
+    let mut lines: Vec<_> = (0..pieces.len())
+        .filter(|&i| pieces[i].level() && pieces[i].bits.iter().any(|b| letters(b.text)))
+        .collect();
+    lines.sort_by(|&i, &j| pieces[j].y.total_cmp(&pieces[i].y));
+    let pairs = |number_left: bool| {
+        let mut titles = Vec::with_capacity(numbers.len());
+        let mut widest = 0f32;
+        for &n in &numbers {
+            let (number, em) = (spans[n].bbox, paint::size(&spans[n]));
+            let from = lines.partition_point(|&i| pieces[i].y > number.y + 0.35 * em);
+            let near = lines[from..]
+                .iter()
+                .copied()
+                .take(LOOKS)
+                .take_while(|&i| pieces[i].y >= number.y - 0.35 * em);
+            let (title, gap) = near
+                .filter_map(|i| {
+                    let s = &pieces[i];
+                    let gap = if number_left {
+                        s.x0 - number.right()
+                    } else {
+                        number.x - s.x1
+                    };
+                    (gap > 0.2 * em).then_some((i, gap))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            widest = widest.max(gap / em);
+            titles.push(title);
+        }
+        // The surrounding article can be in another language. Only
+        // the titles determine which side is the beginning of a line.
+        let rtl = reads_from_right(
+            titles
+                .iter()
+                .flat_map(|&i| pieces[i].bits.iter().map(|b| b.text)),
+        );
+        let front = number_left != rtl;
+        let edge = |i: usize| if rtl { pieces[i].x1 } else { pieces[i].x0 };
+        if front && widest >= LABEL
+            || titles
+                .iter()
+                .any(|&i| (edge(i) - edge(titles[0])).abs() > 0.5 * pieces[i].em)
+        {
+            return None;
+        }
+        Some((titles, front, rtl))
+    };
+    let (titles, front, rtl) = match (pairs(false), pairs(true)) {
+        (Some(found), None) | (None, Some(found)) => found,
+        _ => return None,
+    };
+    let chosen: HashSet<_> = titles.iter().copied().collect();
+    let prose = titles
+        .iter()
+        .filter(|&&i| super::apart::goes_on(&pieces[i].text()))
+        .count();
+    if chosen.len() != numbers.len() || prose * PROSE > titles.len() {
+        return None;
+    }
+    // A run that also supplies words outside a title cannot be
+    // removed from the rest of the page in its entirety.
+    let mut used = HashMap::new();
+    for (i, p) in pieces.iter().enumerate() {
+        let take = chosen.contains(&i);
+        for bit in &p.bits {
+            if used
+                .insert(std::ptr::from_ref(bit.span), take)
+                .is_some_and(|old| old != take)
+            {
+                return None;
+            }
+        }
+    }
+    let left = titles
+        .iter()
+        .map(|&i| pieces[i].x0)
+        .fold(f32::MAX, f32::min);
+    let right = titles
+        .iter()
+        .map(|&i| pieces[i].x1)
+        .fold(f32::MIN, f32::max);
+    let em = paint::size(&spans[numbers[0]]);
+    let (a, b) = if front != rtl {
+        (end, left)
+    } else {
+        (right, start)
+    };
+    if a >= b
+        || ctx.boxes.iter().any(|line| {
+            a < line.x0
+                && line.x1 < b
+                && line.width() < 0.3 * em
+                && line.y1.min(top) - line.y0.max(bottom) > 0.5 * (top - bottom)
+        })
+    {
+        return None;
+    }
+    // Preserve column headings, section labels, continuations and
+    // repeated fields such as units in a third column. A smaller
+    // caption crossing a side between baselines is independent.
+    let mut beside = false;
+    let mut rest = Vec::new();
+    let mut fields = HashSet::new();
+    for s in &other {
+        if used.get(&std::ptr::from_ref(s)) == Some(&true) {
+            continue;
+        }
+        if !s.text.trim().is_empty() {
+            let r = s.bbox;
+            if level(s) && (bottom - 1.7 * em..head.bbox.y).contains(&r.y) {
+                let row = titles.partition_point(|&at| pieces[at].y > r.y + 0.35 * em);
+                let on = titles
+                    .get(row)
+                    .is_some_and(|&at| pieces[at].y >= r.y - 0.35 * em);
+                if on {
+                    if contents::label(&s.text).is_some() {
+                        return None;
+                    }
+                    fields.insert(row);
+                }
+                let crosses = r.x < left || r.right() > right;
+                let caption = !on && crosses && paint::size(s) < 0.9 * em;
+                let overlaps = r.x < right && r.right() > left;
+                if overlaps && !caption || r.y > top + 0.35 * em && r.x < end && r.right() > start {
+                    return None;
+                }
+            }
+            beside |= !level(s) || (bottom..=top).contains(&r.y);
+        }
+        rest.push(s.clone());
+    }
+    if !beside && !rtl || fields.len() * PROSE > (PROSE - 1) * numbers.len() {
+        return None;
+    }
+    let entries = titles
+        .into_iter()
+        .zip(numbers)
+        .map(|(i, n)| {
+            let (title, num) = (&pieces[i], &spans[n]);
+            let (words, page) = (title.text(), num.text.trim());
+            let text = if front {
+                format!("{page} {words}")
+            } else if rtl {
+                format!("{words} {page}")
+            } else {
+                format!("{words}\t{page}")
+            };
+            compose::Part {
+                rect: title
+                    .bits
+                    .iter()
+                    .fold(num.bbox, |r, b| r.union(&b.span.bbox)),
+                body: compose::Body::Text(text),
+            }
+        })
+        .collect();
+    Some((rest, entries))
 }
 
 /// The columns of numbers that stand behind titles, or `front` of them, from the left.

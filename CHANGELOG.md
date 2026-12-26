@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF contents pages keep page numbers beside their titles when a chart, caption, paragraph or margin note interrupts the columns. The titles determine reading direction on bilingual pages. [#72](https://github.com/DocTwill/doctwill/issues/72)
 - Keep author affiliations, short abstracts and the columns below them together on PDF title pages, with narrow side notes last. [#125](https://github.com/DocTwill/doctwill/issues/125)
 - Workbook explanations group consecutive identical rows by their row numbers and identify rows missing the first value. Long lists of cell references use one enclosing range. Search passages stay unchanged. [#377](https://github.com/DocTwill/doctwill/issues/377)
 - Keep PDF chart labels together beside prose and read wrapped flowchart captions one box at a time. [#108](https://github.com/DocTwill/doctwill/issues/108)
