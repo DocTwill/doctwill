@@ -828,7 +828,7 @@ fn in_index<'r, 'a>(
     }
     let mut out: Vec<Entry> = Vec::with_capacity(texts.len());
     for ((at, row), texts) in all[own.clone()].iter().enumerate().zip(&texts) {
-        let rows = (own.start + at, own.start + at);
+        let mut rows = (own.start + at, own.start + at);
         let fields = |cells: &'r [Cell<'a>]| cells.iter().flat_map(|c| &c.lines);
         let (title, mut numbers) = match (index::kind(texts), out.last_mut()) {
             (
@@ -836,7 +836,21 @@ fn in_index<'r, 'a>(
                     words, apart: true, ..
                 },
                 _,
-            ) => (lines(&row.cells[..words]), fields(&row.cells[words..])),
+            ) => {
+                let mut title = lines(&row.cells[..words]);
+                if let Some(previous) = out.last()
+                    && previous.number.is_none()
+                    && let [first] = &previous.title[..]
+                    && let [piece] = &first[..]
+                    && index::wrapped(&piece.text(), texts[0])
+                    && let Some(mut before) = out.pop()
+                {
+                    rows.0 = before.rows.0;
+                    before.title.append(&mut title);
+                    title = before.title;
+                }
+                (title, fields(&row.cells[words..]))
+            }
             (index::Kind::More, Some(last)) => {
                 last.rows.1 = rows.1;
                 match last.number {

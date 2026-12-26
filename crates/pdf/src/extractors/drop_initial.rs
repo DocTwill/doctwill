@@ -44,8 +44,8 @@ fn together(cap: &TextSpan, line: &TextSpan) -> bool {
 
 /// A drop cap may be drawn before the rest of the page or after the
 /// paragraph, so use the uppermost indented baseline in its height.
-fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
-    let edge = cap.bbox.x + cap.bbox.width;
+fn first(cap: &TextSpan, spans: &[TextSpan], width: f32) -> Option<usize> {
+    let edge = cap.bbox.x + width;
     let beside = |s: &TextSpan| s.bbox.x >= edge - REACH * s.font_size;
     let top = cap.bbox.y + cap.font_size;
     if !edge.is_finite() || !top.is_finite() {
@@ -99,7 +99,10 @@ fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
             && s.font_size == line.font_size
             && beside(s)
             && s.bbox.x - edge <= s.font_size
-            && s.text.starts_with(char::is_alphabetic)
+            && (s.text.starts_with(char::is_alphabetic)
+                || line.text.starts_with(char::is_lowercase)
+                    && s.text.starts_with(char::is_numeric)
+                    && s.text.contains(char::is_alphabetic))
         {
             second = Some(s.bbox.y.max(second.unwrap_or(s.bbox.y)));
         }
@@ -142,7 +145,7 @@ pub(super) fn place(spans: &mut [TextSpan]) {
     let mut largest = 0.0_f32;
     let capital = |s: &TextSpan| {
         let mut chars = s.text.chars();
-        chars.next().is_some_and(char::is_uppercase) && chars.next().is_none()
+        chars.next().is_some_and(char::is_uppercase) && chars.all(char::is_whitespace)
     };
     for s in spans.iter() {
         if s.font_size > 0.0 {
@@ -173,7 +176,21 @@ pub(super) fn place(spans: &mut [TextSpan]) {
     }
     for i in candidates {
         let cap = &spans[i];
-        let Some(j) = first(cap, spans) else { continue };
+        // A display face can include padding in the run of the capital.
+        // Only remove it when the next word touches the actual glyph.
+        let end = cap.text.trim_end().len();
+        let padded = end != cap.text.len();
+        let width = if padded {
+            let Some(&advance) = cap.char_widths.first() else {
+                continue;
+            };
+            advance
+        } else {
+            cap.bbox.width
+        };
+        let Some(j) = first(cap, spans, width) else {
+            continue;
+        };
         // Leave a gap that could hold the next body glyph to the
         // ordinary spacing rules. Smaller side bearings belong to the
         // initial, so the following glyph keeps its actual position.
@@ -181,10 +198,18 @@ pub(super) fn place(spans: &mut [TextSpan]) {
         if !distance.is_finite() || distance <= 0. {
             continue;
         }
+        if padded
+            && (spans[j].bbox.y <= cap.bbox.y
+                || distance - width > LEVEL * spans[j].font_size
+                || !spans[j].text.starts_with(char::is_lowercase))
+        {
+            continue;
+        }
         let width = match spans[j].char_widths.first() {
-            Some(&advance) if distance - cap.bbox.width < advance => distance,
-            _ => cap.bbox.width,
+            Some(&advance) if distance - width < advance => distance,
+            _ => width,
         };
+        spans[i].text.truncate(end);
         spans[i].bbox.y = spans[j].bbox.y;
         spans[i].bbox.width = width;
         spans[i].char_widths.clear();
