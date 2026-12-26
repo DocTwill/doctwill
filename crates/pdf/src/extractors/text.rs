@@ -5599,6 +5599,13 @@ impl<'doc> TextExtractor<'doc> {
 
         // Merge adjacent spans on the same line to reconstruct complete words
         Self::settle_blanks(&mut self.spans);
+        if let (None, Some(doc), Some(crate::structure::McidScope::Page(page))) = (
+            self.appearance,
+            self.document,
+            self.mcid_scope_stack.first(),
+        ) {
+            doc.join_printed_numbers(*page as usize, &mut self.spans);
+        }
         self.merge_adjacent_spans(has_rtl);
         self.figures = scripts::figures(&self.spans, &heights);
 

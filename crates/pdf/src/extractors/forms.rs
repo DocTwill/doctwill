@@ -19,6 +19,7 @@ use look::{take_value, Match};
 use std::collections::HashMap;
 
 mod beside;
+mod comb;
 mod grid;
 mod look;
 mod paint;
@@ -373,6 +374,15 @@ struct Words {
 }
 
 impl PdfDocument {
+    /// A row of single-digit cells has to be read before neighboring
+    /// digits could be taken for the two halves of a decimal amount.
+    pub(super) fn join_printed_numbers(&self, page: usize, spans: &mut Vec<TextSpan>) {
+        if comb::possible(spans) {
+            let visible = self.on_page(page);
+            let _ = self.with_paths(page, |paths| comb::join(spans, paths, visible));
+        }
+    }
+
     /// Put what the fields of a page show among its runs, and what somebody typed onto it. Returns
     /// the numbers of the notes that are read so.
     pub(crate) fn join_fields(
