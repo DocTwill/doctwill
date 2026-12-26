@@ -9,6 +9,8 @@ const TOKENS: usize = 4096;
 pub(super) struct Token<'a> {
     pub raw: &'a str,
     pub key: Cow<'a, str>,
+    /// An indexed name touches its opening parenthesis, including after a type suffix.
+    pub indexed: bool,
     span: usize,
 }
 pub(super) type Words<'a> = [Token<'a>];
@@ -183,6 +185,7 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
                 &line[..n]
             },
             key,
+            indexed: line[n..].starts_with('('),
             span: 1,
         });
         line = &line[n..];
