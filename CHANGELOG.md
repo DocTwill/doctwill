@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDFs keep the last digits of grouped amounts and tracked numbers together. A tightly set hyphen in a four-digit range stays with both endpoints. [#145](https://github.com/DocTwill/doctwill/issues/145)
 - The PDF reader warns about likely words drawn as outlines beside native text. With picture OCR enabled, it sends the cropped regions through the usual image reader. [#48](https://github.com/DocTwill/doctwill/issues/48)
 - PDF list numbers and letters printed separately from the items move beside their text when the sequence and the positions agree. [#94](https://github.com/DocTwill/doctwill/issues/94)
 - Macro summaries retain labeled page, room and year references near PIN, descriptive document names and camel-case Boolean flags. Actual credential uses remain withheld. [#35](https://github.com/DocTwill/doctwill/issues/35)
