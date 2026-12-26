@@ -540,6 +540,9 @@ impl<'a> Sheet<'a> {
         // The last formula, and whether its text follows.
         let mut last = None;
         let mut waits = false;
+        // A BIFF2 cell can hide its formula even without an XF table.
+        // The protection record may come after the cells.
+        let mut protected = Vec::new();
         // The look of the cells of Excel 2 whose own number is too small for it
         let mut large = u16::MAX;
         loop {
@@ -639,7 +642,30 @@ impl<'a> Sheet<'a> {
                         look => look.map_or(u16::MAX, u16::from),
                     };
                     let place = word(data, 0).zip(word(data, 2));
+                    let next = sheet.cells.len();
                     sheet.put(place, look, value, room, caps)?;
+                    if tag == 0x0006 {
+                        let Some(cell) = sheet.cells.get_mut(next) else {
+                            // A following STRING must never fill the preceding cell.
+                            waits = false;
+                            last = None;
+                            continue;
+                        };
+                        // In BIFF2 the result is followed by one flag byte,
+                        // a one-byte expression length and the token array.
+                        let formula = data.get(16..).and_then(|rest| {
+                            let (&size, body) = rest.split_first()?;
+                            body.split_at_checked(usize::from(size))
+                        });
+                        sheet.formulas.push(formula.unwrap_or_default());
+                        cell.formula = sheet.formulas.len() as u32;
+                        last = place;
+                        if data[4] & 0x80 != 0
+                            || globals.look(look).is_none_or(|style| style.secret)
+                        {
+                            protected.push(next);
+                        }
+                    }
                 }
                 // IXFE
                 0x0044 if version == Version::Two => large = word(data, 0).unwrap_or(u16::MAX),
@@ -688,6 +714,11 @@ impl<'a> Sheet<'a> {
                 // WSBOOL
                 0x0081 => sheet.dialog |= data.first().is_some_and(|flags| flags & 0x10 != 0),
                 _ => {}
+            }
+        }
+        if sheet.protected {
+            for i in protected {
+                sheet.cells[i].formula = 0;
             }
         }
         settle(&mut sheet.cells);
@@ -1002,6 +1033,7 @@ struct Writer<'a> {
     globals: &'a Globals,
     /// Whether the formulas are wanted, and not only those without a result.
     formulas: bool,
+    missing: usize,
     room: &'a mut usize,
     columns: &'a [String],
 }
@@ -1059,12 +1091,19 @@ impl Sheet<'_> {
 }
 
 impl Writer<'_> {
-    fn cell(&mut self, sheet: &Sheet<'_>, cell: &Cell) {
+    fn cell(&mut self, sheet: &Sheet<'_>, cell: &Cell, visible: bool) {
         let unknown = matches!(cell.value, Value::Unknown);
         let formula = match self.formulas || unknown {
             true => sheet.formula(cell, Some(&self.globals.links), self.room),
             false => None,
         };
+        let formula = formula.filter(|(_, text)| {
+            if self.globals.version == Version::Two && text.is_empty() {
+                self.missing += usize::from(visible);
+                return false;
+            }
+            true
+        });
         if unknown && formula.is_none() {
             return;
         }
@@ -1136,7 +1175,11 @@ impl Writer<'_> {
             let (number, flag) = (row + 1, if hidden { "\" hidden=\"1" } else { "" });
             self.parts.write(format_args!("<row r=\"{number}{flag}\">"));
             while let Some(cell) = cells.next_if(|cell| u32::from(cell.row) == row) {
-                self.cell(sheet, cell);
+                let visible = cell.formula != 0
+                    && self.globals.version == Version::Two
+                    && !hidden
+                    && !shown.column(u32::from(cell.column));
+                self.cell(sheet, cell, visible);
                 // The blank cells after a text that goes on over them
                 let look = self.globals.look(cell.look);
                 if look.is_some_and(|look| look.centered) {
@@ -1323,12 +1366,20 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
             parts: &mut parts,
             globals: &globals,
             formulas,
+            missing: 0,
             room: &mut room,
             columns: &columns,
         };
         let list = match kind {
             "worksheet" => {
                 let mut list = writer.sheet(number, &sheet, shown, unclear.is_some(), drawn)?;
+                if writer.missing > 0 {
+                    let count = writer.missing;
+                    let what = if count == 1 { "formula" } else { "formulas" };
+                    warnings.push(format!(
+                        "Left out {count} XLS {what} that could not be read."
+                    ));
+                }
                 let notes = shown.notes.iter().filter(|note| {
                     note.cell.1 < 256
                         && !note.text.is_empty()

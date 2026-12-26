@@ -622,9 +622,17 @@ impl Links {
                 0x16 => String::new(),
                 0x17 => literal(&self.string(&mut rest, 1)?),
                 0x19 => {
-                    let data = take(&mut rest, 3)?;
+                    // BIFF2 encodes the attribute operand and every
+                    // CHOOSE jump in one byte instead of two.
+                    let width = if self.version == Version::Two { 1 } else { 2 };
+                    let data = take(&mut rest, width + 1)?;
                     if data[0] & 0x04 != 0 {
-                        take(&mut rest, 2 * (usize::from(word(data, 1)?) + 1))?;
+                        let n = if width == 1 {
+                            u16::from(data[1])
+                        } else {
+                            word(data, 1)?
+                        };
+                        take(&mut rest, width * (usize::from(n) + 1))?;
                     }
                     if data[0] & 0x10 == 0 {
                         continue;
@@ -636,7 +644,7 @@ impl Links {
                 0x1e => word(take(&mut rest, 2)?, 0)?.to_string(),
                 0x1f => number(f64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?)),
                 0x20 => {
-                    take(&mut rest, 7)?;
+                    take(&mut rest, if self.version == Version::Two { 6 } else { 7 })?;
                     self.array(&mut extra, room)?
                 }
                 0x21 | 0x22 => {
@@ -674,6 +682,7 @@ impl Links {
                     let size = match self.version {
                         Version::Eight => 4,
                         Version::Five => 14,
+                        Version::Two => 7,
                         _ => 10,
                     };
                     let at = usize::from(word(take(&mut rest, size)?, 0)?);
@@ -685,7 +694,7 @@ impl Links {
                 0x2d => self.area(&mut rest, Some(near?))?,
                 // Areas that Excel has worked out. The tokens for them follow.
                 0x26..=0x28 => {
-                    take(&mut rest, 6)?;
+                    take(&mut rest, if self.version == Version::Two { 4 } else { 6 })?;
                     if token == 0x26 {
                         let count = usize::from(word(take(&mut extra, 2)?, 0)?);
                         let wide = self.version == Version::Eight;
@@ -694,7 +703,7 @@ impl Links {
                     continue;
                 }
                 0x29 | 0x2e | 0x2f => {
-                    take(&mut rest, 2)?;
+                    take(&mut rest, if self.version == Version::Two { 1 } else { 2 })?;
                     continue;
                 }
                 0x2a | 0x2b => {

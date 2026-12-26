@@ -176,7 +176,11 @@ fn foreign(out: &mut Builder, bytes: &[u8], session: &mut services::Session) -> 
         bytes: limits.max_archive_bytes,
         points: 0,
     };
-    let formulas = session.options.include_formulas || session.book.is_some();
+    // The Excel 2 sheet is read through its in-memory package. Keep
+    // its expressions there so a value-only view can count omissions
+    // after hidden rows, columns and number formats have been applied.
+    let formulas =
+        format == Format::Xls || session.options.include_formulas || session.book.is_some();
     let book = match format {
         Format::Xls => xls_book::read(bytes, &caps, formulas),
         _ => markup::workbooks::read(bytes, format, &name, caps, formulas),
@@ -201,6 +205,11 @@ fn foreign(out: &mut Builder, bytes: &[u8], session: &mut services::Session) -> 
     }
     out.doc.metadata.format = Format::Xlsx;
     let result = office::parse(out, book.package.into(), session);
+    if result.is_ok() && format == Format::Xls {
+        // This route populated the regular worksheet inventory. An
+        // empty direct BIFF inventory would mask it in passages.
+        session.xls = None;
+    }
     out.doc.metadata.format = format;
     result
 }
