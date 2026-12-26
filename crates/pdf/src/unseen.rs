@@ -69,6 +69,7 @@ mod light;
 mod masks;
 mod notes;
 mod pictures;
+mod prints;
 mod rims;
 pub(crate) mod scan;
 mod shape;
@@ -223,12 +224,14 @@ impl PdfDocument {
             walk.read(0, State::new(area), 0);
             walk.annotate(&drawings);
             walk.hide_finely();
+            walk.ask_pictures();
             walk
         };
         let mut walk = read(None);
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
         let mut scanned: Vec<_> = scanned.collect();
+        walk.leave_empty_places(&mut scanned);
         if masked {
             walk.masked_letters(&mut scanned);
         }
