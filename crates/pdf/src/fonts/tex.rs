@@ -4,6 +4,8 @@ use crate::{document::PdfDocument, object::Object};
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
+mod bitmap;
+
 // Read the original array. Layout tolerates missing numbers and rounds
 // widths to f32, either of which could manufacture an exact match here.
 fn advances(
@@ -213,13 +215,19 @@ pub(super) fn extend(
     doc: &PdfDocument,
     dict: &HashMap<String, Object>,
     slots: &[bool; 256],
+    names: &HashMap<u8, String>,
+    procedures: &HashMap<String, Object>,
+    dvips: bool,
     text: &mut HashMap<u8, String>,
 ) {
     let Some(w) = advances(doc, dict, slots) else {
         return;
     };
     if slots[128..].contains(&true) {
-        extend_cork(&w, text);
+        if !dvips {
+            extend_cork(&w, text);
+        }
+        bitmap::extend(doc, names, procedures, &w, text);
     } else if identifies_ot1(&w) {
         // OT1 27..31 are letters. A subset containing them also needs
         // the proven ligatures, which the shared-slot fallback omits.
@@ -236,6 +244,7 @@ pub(super) fn extend(
                 }
             }
         }
+        bitmap::separate(doc, names, procedures, &w, text);
         // Slot 36 can be either dollar or sterling in OT1.
     }
 }
