@@ -44,12 +44,13 @@ impl Loader {
         options.include_workflows = is_workbook(format) || format == Format::Xls;
         options.include_table_cells = !is_workbook(format) && format != Format::Pbix;
         let mut doc = if is_workbook(format) {
-            let book = self.services.passages(&reader, bytes, options, SIZE, &|| {
+            let mut book = self.services.passages(&reader, bytes, options, SIZE, &|| {
                 let counter = std::cell::RefCell::new(crate::tokens::Counter::default());
                 Box::new(move |s| counter.borrow_mut().tokens(s))
             })?;
-            for p in book.packets {
-                out.add(workbook_place(&p.evidence), p.text)?;
+            for p in std::mem::take(&mut book.packets) {
+                let text = table_reading(&book, &p).unwrap_or(p.text);
+                out.add(workbook_place(&p.evidence), text)?;
             }
             let mut doc = book.document;
             for message in book.lost {
@@ -236,6 +237,138 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     names.filter(|name| seen.insert(*name)).take(4).collect()
 }
 
+/// The workbook reader writes A1 addresses. Sort columns by length
+/// first so that Z precedes AA, and retain the original letters.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Column<'a>(usize, &'a str);
+
+fn coordinate(cell: &str) -> Option<(Column<'_>, usize)> {
+    let at = cell.find(|c: char| c.is_ascii_digit())?;
+    let (column, row) = cell.split_at(at);
+    if column.is_empty() || !column.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some((Column(at, column), row.parse().ok()?))
+}
+
+/// Keep each complete range, including isolated formula cells. When
+/// they would make the place too long, cite the enclosing rectangle.
+fn workbook_cells(sheet: &str, cells: &[&str]) -> Option<String> {
+    const WIDTH: usize = 80;
+    let commas = cells.len().checked_sub(1)?;
+    let width =
+        sheet.chars().count() + 2 + commas + cells.iter().map(|s| s.chars().count()).sum::<usize>();
+    if width <= WIDTH || cells.len() == 1 {
+        return Some(cells.join(","));
+    }
+    let mut corners = cells.iter().flat_map(|s| s.split(':')).map(coordinate);
+    let (mut left, mut top) = corners.next()??;
+    let (mut right, mut bottom) = (left, top);
+    for corner in corners {
+        let (col, row) = corner?;
+        left = left.min(col);
+        right = right.max(col);
+        top = top.min(row);
+        bottom = bottom.max(row);
+    }
+    Some(format!("{}{top}:{}{bottom}", left.1, right.1))
+}
+
+/// The index keeps one line per row. Only the short reading groups
+/// equal neighbours or numbers a row with no first cell. The range
+/// can cross blank and hidden rows, so take numbers from visible cells.
+fn table_reading(book: &crate::workbook::Workbook, p: &crate::workbook::Packet) -> Option<String> {
+    use std::fmt::Write;
+
+    if p.kind != "row" || p.part.is_some() || p.cells.is_empty() {
+        return None;
+    }
+    let mut cells = book.cells(p).peekable();
+    let mut blocks = p.text.split("\n\n");
+    let mut out = String::with_capacity(p.text.len());
+    // The reader may have joined several tables on one sheet. Each
+    // has its own heading, range and run of cell references.
+    for evidence in p.evidence.iter().filter(|e| e["role"] != "title") {
+        evidence.get("table")?;
+        let area = evidence["range"].as_str()?;
+        let (a, b) = area.split_once(':').unwrap_or((area, area));
+        let (left, first) = coordinate(a)?;
+        let (right, last) = coordinate(b)?;
+        let mut rows = Vec::new();
+        while let Some(cell) = cells.peek() {
+            let (col, row) = coordinate(&cell.address)?;
+            // Titles and column names precede the first data row.
+            if rows.is_empty() && row < first {
+                cells.next();
+                continue;
+            }
+            if !(first..=last).contains(&row) || !(left..=right).contains(&col) {
+                break;
+            }
+            match rows.last_mut() {
+                Some((previous, _)) if *previous > row => return None,
+                Some((previous, missing)) if *previous == row => *missing &= col != left,
+                _ => rows.push((row, col != left)),
+            }
+            cells.next();
+        }
+        if rows.first()?.0 != first || rows.last()?.0 != last {
+            return None;
+        }
+        // A label merged down the first column still identifies the
+        // rows it covers. A merged title above the table does not.
+        if let Some(merged) = p.data.get("merged") {
+            for span in merged.as_array()? {
+                let (a, b) = span.as_str()?.split_once(':')?;
+                let (from, top) = coordinate(a)?;
+                let (to, bottom) = coordinate(b)?;
+                if !(from..=to).contains(&left) || bottom < first || top >= last {
+                    continue;
+                }
+                let at = rows.partition_point(|&(row, _)| row <= top);
+                for (row, missing) in &mut rows[at..] {
+                    if *row > bottom {
+                        break;
+                    }
+                    *missing = false;
+                }
+            }
+        }
+        let mut lines = blocks.next()?.rsplitn(rows.len() + 1, '\n');
+        let mut body: Vec<_> = lines.by_ref().take(rows.len()).collect();
+        let head = lines.next()?;
+        if !head.lines().next()?.contains(area) {
+            return None;
+        }
+        body.reverse();
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(head);
+        let mut start = 0;
+        while start < rows.len() {
+            let (number, missing) = rows[start];
+            let mut end = start;
+            while end + 1 < rows.len()
+                && rows[end].0.checked_add(1) == Some(rows[end + 1].0)
+                && body[end] == body[end + 1]
+            {
+                end += 1;
+            }
+            out.push('\n');
+            if end > start {
+                write!(out, "rows {number}-{}: ", rows[end].0).ok()?;
+            } else if missing {
+                write!(out, "row {number}: ").ok()?;
+            }
+            out.push_str(body[start]);
+            start = end + 1;
+        }
+    }
+    // An incomplete or ambiguous mapping leaves the passage intact.
+    (cells.next().is_none() && blocks.next().is_none()).then_some(out)
+}
+
 /// The same locations a workbook passage gives as sheet, cells or row range.
 fn workbook_place(evidence: &[Value]) -> Place {
     let sheets = distinct(evidence.iter().filter_map(|e| e["sheet"].as_str()));
@@ -247,19 +380,17 @@ fn workbook_place(evidence: &[Value]) -> Place {
             .iter()
             .filter(|e| e["sheet"].as_str() == Some(sheet))
     };
-    let mut cells = distinct(
-        on_sheet()
-            .filter(|e| e["role"] != "title")
-            .filter_map(|e| e["range"].as_str()),
-    );
-    if cells.is_empty() {
-        cells = distinct(on_sheet().filter_map(|e| e["range"].as_str()));
+    fn address(e: &Value) -> Option<&str> {
+        e["range"].as_str().or_else(|| e["cell"].as_str())
     }
-    if cells.is_empty() {
-        cells = distinct(on_sheet().filter_map(|e| e["cell"].as_str()));
-    }
-    if !cells.is_empty() {
-        let at = first(&cells, ",");
+    let titles = !on_sheet().any(|e| e["role"] != "title" && address(e).is_some());
+    let mut seen = HashSet::new();
+    let cells: Vec<_> = on_sheet()
+        .filter(|e| titles || e["role"] != "title")
+        .filter_map(address)
+        .filter(|cell| seen.insert(*cell))
+        .collect();
+    if let Some(at) = workbook_cells(sheet, &cells) {
         return Place::new(format!("{sheet}, {at}"), format!("{sheet}!{at}"));
     }
     let rows = || {
