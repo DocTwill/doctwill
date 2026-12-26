@@ -46,6 +46,104 @@ def in_order(text, parts):
     return -1 not in places and places == sorted(places)
 
 
+@pytest.mark.parametrize("draw", ["first", "last", "between"])
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize("edge", ["left", "right"])
+@pytest.mark.parametrize("lower", ["none", "body", "heading", "bridge", "divider"])
+@pytest.mark.parametrize("count", [3, 6])
+def test_a_small_abstract_keeps_its_side_column_out_of_the_paper(tmp_path, draw, paired, edge, lower, count):
+    title = "New models for predicting floods across two valleys"
+    byline = [["Anna Miller and Beth Foster"]]
+    if paired:
+        byline = [["Anna Miller", "University of the North"], ["Beth Foster", "University of the South"]]
+    head = t(42, 45, title, 17, b"F2")
+    for i, author in enumerate(byline):
+        for j, text in enumerate(author):
+            head += t(42 + 280 * i, 76 + 17 * j, text, 10 if j else 12)
+    if lower == "divider":
+        head += b"42 673 m 548 673 l S\n"
+    summary = [
+        "Rivers across the district need a new system for the analysis",
+        "of flooding and the impact of heavy rainfall on the surrounding",
+        "fields. Our study reports data from ten stations in two valleys.",
+        "The teams collected samples over one month and measured the",
+        "flow rates of two major tributaries near the dam. The next trial",
+        "will continue the series through winter.",
+    ][:count]
+    notes = ["Published in spring", "Review completed", "Received last July", "Office series", "Issue eight"]
+    notes = notes[:count]
+    margin, main = (42, 180) if edge == "left" else (423, 42)
+    a = [t(margin, 145 + 17 * i, line, 8) for i, line in enumerate(notes)]
+    b = [t(main, 145 + 14 * i, line, 10) for i, line in enumerate(summary)]
+    middle = a + b if draw == "first" else b + a
+    if draw == "between":
+        middle = [a[i] + b[i] for i in range(len(a))] + b[len(a) :]
+    body = []
+    if lower != "none":
+        body = [[f"Section {i} covers the region of station {j}." for j in range(8)] for i in range(2)]
+    tail = b"".join(
+        t(42 + 278 * i, 265 + 13 * j, text, 10)
+        for i, lines in enumerate(body)
+        for j, text in enumerate(lines)
+    )
+    crossing = []
+    if lower == "heading":
+        crossing = ["Methods for choosing sites in the two valleys"]
+        tail = t(42, 240, crossing[0], 14, b"F2") + tail
+    if lower == "bridge":
+        crossing = ["Only sites with continuous readings entered the final survey."]
+        tail = t(42, 240, crossing[0], 10) + tail
+    doc = doctwill.load(page(tmp_path / "research.pdf", head + b"".join(middle) + tail))
+    assert key(doc.content) == order([title], *byline, summary, crossing, *body, notes)
+    if crossing:
+        assert any(line.strip("#* ") == crossing[0] for line in doc.content.splitlines())
+    assert not doc.tables
+
+
+@pytest.mark.parametrize("authors", [2, 3, 4])
+@pytest.mark.parametrize("draw", ["byline", "names", "late"])
+@pytest.mark.parametrize("headed", [False, True])
+@pytest.mark.parametrize("lower", [False, True])
+def test_a_full_width_abstract_keeps_each_author_with_their_address(tmp_path, authors, draw, headed, lower):
+    title = "Annual surveys of wildlife in coastal habitats"
+    names = [
+        ["Leslie Gray", "Marine College", "Westport"],
+        ["River Bell", "Research Centre", "Dunhill"],
+        ["Chris Finch", "School of Physics", "Cliffside"],
+        ["Bailey Moss", "City University", "Marina"],
+    ][:authors]
+    cells = [
+        [t(46 + i * (520 // authors), 82 + j * 15, word, 10 if j else 12) for j, word in enumerate(group)]
+        for i, group in enumerate(names)
+    ]
+    if draw != "byline":
+        cells = list(zip(*cells, strict=True))
+        if draw == "late":
+            cells = cells[1:] + cells[:1]
+    head = t(46, 48, title, 17, b"F2") + b"".join(item for group in cells for item in group)
+    label = ["Summary"] if headed else []
+    if headed:
+        head += t(46, 146, label[0], 13, b"F2")
+    abstract = [
+        "Continuous measurements on both banks revealed marked variations between the depths",
+        "of the channel at high and low tide. We compared data from four instruments and found",
+        "that the speed of the current made a difference to the size of the waves at the banks.",
+        "A longer survey would allow us to understand the effect on the farms near the estuary.",
+    ]
+    text = b"".join(t(46, 166 + 14 * i, words, 10) for i, words in enumerate(abstract))
+    groups = []
+    if lower:
+        groups = [[f"Report {i} includes the readings for day {j}." for j in range(5)] for i in range(2)]
+        text += b"".join(
+            t(46 + i * 274, 252 + j * 13, line, 10)
+            for i, lines in enumerate(groups)
+            for j, line in enumerate(lines)
+        )
+    doc = doctwill.load(page(tmp_path / "authors.pdf", head + text))
+    assert key(doc.content) == order([title], *names, label, abstract, *groups)
+    assert not doc.tables
+
+
 @pytest.mark.parametrize("space", [45, 12, 7])
 def test_the_numbers_of_authors_stay_at_their_names(tmp_path, space):
     names = [body(b"Anna One"), up(b"1"), body(b", Berta Two"), up(b"2"), body(b", Clara Three"), up(b"1,2")]

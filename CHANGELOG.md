@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep author affiliations, short abstracts and the columns below them together on PDF title pages, with narrow side notes last. [#125](https://github.com/DocTwill/doctwill/issues/125)
 - Workbook explanations group consecutive identical rows by their row numbers and identify rows missing the first value. Long lists of cell references use one enclosing range. Search passages stay unchanged. [#377](https://github.com/DocTwill/doctwill/issues/377)
 - Keep PDF chart labels together beside prose and read wrapped flowchart captions one box at a time. [#108](https://github.com/DocTwill/doctwill/issues/108)
 - Binary PowerPoint decks now include visible WordArt and text linked from a slide master’s outline once per deck. Hidden and unused masters and template placeholders stay out. [#158](https://github.com/DocTwill/doctwill/issues/158)
