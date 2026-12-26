@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Side-by-side PDF profiles keep each person’s name above the matching story when a gap crosses both columns. [#95](https://github.com/DocTwill/doctwill/issues/95)
 - Short side-by-side PDF sections keep each title with the text beneath it even when the titles were drawn together or last. [#113](https://github.com/DocTwill/doctwill/issues/113)
 - Later table passages can repeat both leading labels when missing labels sit beside consecutive years or numbered series. Totals and broken sequences stop the carryover. [#68](https://github.com/DocTwill/doctwill/issues/68)
 - Table passages keep the outer section across matching numbered subheadings and retain parent labels for repeating rows confirmed by their subtotals. [#33](https://github.com/DocTwill/doctwill/issues/33)
