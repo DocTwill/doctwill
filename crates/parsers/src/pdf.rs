@@ -1919,6 +1919,13 @@ pub(super) fn render_pages(
 pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<()> {
     let (pdf, pages) = open(bytes, &out.doc.metadata.filename)?;
     let rebuilt = pdf.xref_reconstructed();
+    if pdf.incomplete_page_index() {
+        session.incomplete = true;
+        out.warn(
+            "The PDF page index was damaged or cut short. Some pages or resources may be missing."
+                .to_owned(),
+        );
+    }
     out.field("page_count", pages);
     super::properties::pdf(out, &pdf);
     super::properties::attachments(out, &pdf);

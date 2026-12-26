@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
 
+mod partial;
+
 static RE_OBJ_PATTERN: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(r"(\d+)\s+(\d+)\s+obj").unwrap());
 static RE_TRAILER: LazyLock<regex::bytes::Regex> =
@@ -187,7 +189,7 @@ pub fn reconstruct_xref<R: Read + Seek>(
     }
 
     // Try to find the trailer dictionary
-    let (trailer, synthetic) = find_trailer(&contents, reader, &xref)?;
+    let (trailer, synthetic) = find_trailer(&contents, reader, &mut xref)?;
 
     Ok((xref, trailer, synthetic))
 }
@@ -200,7 +202,7 @@ pub fn reconstruct_xref<R: Read + Seek>(
 fn find_trailer<R: Read + Seek>(
     contents: &[u8],
     reader: &mut R,
-    xref: &CrossRefTable,
+    xref: &mut CrossRefTable,
 ) -> Result<(Object, Vec<(ObjectRef, Object)>)> {
     log::debug!("Searching for trailer dictionary...");
 
@@ -232,7 +234,12 @@ fn find_trailer<R: Read + Seek>(
 
         let trailer_keyword_end = trailer_start + 7; // len("trailer")
         let input = &contents[trailer_keyword_end..];
-        match parse_object(input) {
+        let parsed = parse_object(input).or_else(|err| {
+            let trailer = partial::trailer(input).ok_or(err)?;
+            xref.incomplete_index = true;
+            Ok::<_, nom::Err<nom::error::Error<&[u8]>>>((&input[input.len()..], trailer))
+        });
+        match parsed {
             Ok((_, obj)) => {
                 // Only accept a parsed trailer that actually carries /Root.
                 // A Linearized file's sparse end-of-file trailer legitimately
@@ -359,6 +366,11 @@ fn find_trailer<R: Read + Seek>(
         .map(|(k, (v, _))| (k.clone(), v.clone()))
         .collect();
 
+    // The fallback below only reads ordinary compressed objects. A
+    // protected document must go through the normal authenticated path.
+    let partial = (!salvaged_values.contains_key("Encrypt")
+        && memchr::memmem::find(contents, b"/Encrypt").is_none())
+    .then_some(contents);
     if let Some((mut fallback, fallback_off)) = best_fallback_trailer {
         merge_salvaged(&mut fallback, fallback_off);
         let is_encrypted = fallback
@@ -369,7 +381,9 @@ fn find_trailer<R: Read + Seek>(
             // Prefer a live Catalog or synthesized page tree recovered from
             // surviving objects if one exists; otherwise keep the fallback
             // trailer (e.g. compressed /Root or standard error reporting).
-            if let Ok(rebuilt) = reconstruct_minimal_trailer(reader, xref, &salvaged_values) {
+            if let Ok(rebuilt) =
+                reconstruct_minimal_trailer(reader, xref, &salvaged_values, partial)
+            {
                 log::info!(
                     "Recovered live catalog via object scan after unresolvable trailer /Root"
                 );
@@ -386,7 +400,7 @@ fn find_trailer<R: Read + Seek>(
     log::info!(
         "No /Root-bearing trailer found; reconstructing minimal trailer via Catalog scan..."
     );
-    reconstruct_minimal_trailer(reader, xref, &salvaged_values)
+    reconstruct_minimal_trailer(reader, xref, &salvaged_values, partial)
 }
 
 /// Reconstruct a minimal trailer dictionary.
@@ -397,8 +411,9 @@ fn find_trailer<R: Read + Seek>(
 /// /Root-less parsed trailer so encrypted documents remain decryptable.
 fn reconstruct_minimal_trailer<R: Read + Seek>(
     reader: &mut R,
-    xref: &CrossRefTable,
+    xref: &mut CrossRefTable,
     salvaged: &HashMap<String, Object>,
+    partial: Option<&[u8]>,
 ) -> Result<(Object, Vec<(ObjectRef, Object)>)> {
     log::debug!("Scanning objects to find catalog...");
 
@@ -479,7 +494,7 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     // the caller injects them into the object cache.
     let (root_ref, synthetic) = match catalog_ref {
         Some((cat_num, cat_gen, _)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
-        None => match synthesize_catalog_from_pages(reader, xref) {
+        None => match synthesize_catalog_from_pages(reader, xref, partial) {
             Ok(rebuilt) => rebuilt,
             Err(err) => match fallback_catalog_ref {
                 Some((cat_num, cat_gen, _)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
@@ -522,7 +537,8 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
 /// survived - there is genuinely nothing to show.
 fn synthesize_catalog_from_pages<R: Read + Seek>(
     reader: &mut R,
-    xref: &CrossRefTable,
+    xref: &mut CrossRefTable,
+    partial: Option<&[u8]>,
 ) -> Result<(ObjectRef, Vec<(ObjectRef, Object)>)> {
     // Free object numbers for the objects we invent: above every surviving one.
     //
@@ -600,7 +616,7 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
     // including /Contents streams, which live UNCOMPRESSED in the rebuilt xref -
     // resolve normally.
     if page_objs.is_empty() {
-        if let Some(result) = recover_from_objstms(reader, xref, catalog_num) {
+        if let Some(result) = recover_from_objstms(reader, xref, catalog_num, partial) {
             return Ok(result);
         }
         return Err(Error::InvalidPdf(
@@ -667,8 +683,9 @@ fn catalog_dict(pages: ObjectRef) -> Object {
 /// page dictionaries. `None` when no ObjStm yields a page.
 fn recover_from_objstms<R: Read + Seek>(
     reader: &mut R,
-    xref: &CrossRefTable,
+    xref: &mut CrossRefTable,
     catalog_num: u32,
+    partial: Option<&[u8]>,
 ) -> Option<(ObjectRef, Vec<(ObjectRef, Object)>)> {
     const MAX_SCAN: usize = 4096;
     let mut injected: Vec<(ObjectRef, Object)> = Vec::new();
@@ -676,6 +693,13 @@ fn recover_from_objstms<R: Read + Seek>(
     let mut pages_root: Option<u32> = None;
     let mut pages_any: Option<u32> = None;
     let mut page_objs: Vec<u32> = Vec::new();
+    let mut room = 8usize << 20;
+    let last = xref
+        .entries
+        .values()
+        .filter(|e| e.in_use)
+        .map(|e| e.offset)
+        .max();
 
     for obj_num in xref.smallest_object_numbers(MAX_SCAN) {
         let Some(entry) = xref.get(obj_num) else {
@@ -684,8 +708,18 @@ fn recover_from_objstms<R: Read + Seek>(
         if !entry.in_use {
             continue;
         }
-        let Ok(container) = load_object_at_offset(reader, entry.offset) else {
-            continue;
+        let (container, cut) = match load_object_at_offset(reader, entry.offset) {
+            Ok(container) => (container, false),
+            Err(_) if Some(entry.offset) == last => {
+                let Some(container) = partial
+                    .and_then(|p| p.get(entry.offset as usize..))
+                    .and_then(partial::last)
+                else {
+                    continue;
+                };
+                (container, true)
+            }
+            Err(_) => continue,
         };
         // Only /Type /ObjStm streams carry other objects.
         let is_objstm = container
@@ -696,8 +730,23 @@ fn recover_from_objstms<R: Read + Seek>(
         if !is_objstm {
             continue;
         }
-        let Ok(contained) = crate::objstm::parse_object_stream(&container) else {
-            continue;
+        let normal = if cut {
+            None
+        } else {
+            crate::objstm::parse_object_stream(&container).ok()
+        };
+        let contained = if let Some(objects) = normal {
+            objects
+        } else {
+            let Some(recovered) = partial.and_then(|_| partial::pages(&container, &mut room))
+            else {
+                continue;
+            };
+            if recovered.keys().any(|&id| xref.get(id).is_some()) {
+                continue;
+            }
+            xref.incomplete_index = true;
+            recovered
         };
         // `parse_object_stream` returns a HashMap, and the selections below are
         // all `get_or_insert` — first one seen wins. Walking it in hash order
@@ -738,17 +787,10 @@ fn recover_from_objstms<R: Read + Seek>(
     // Free object numbers for anything we synthesize must clear EVERY injected
     // number too, not just the uncompressed max (compressed objects can outrank
     // it), or a synthetic Catalog could shadow a real recovered object.
-    // Same hazard as `catalog_num` above: an injected object numbered at the
-    // top of the range must not wrap when we reach past it. Saturating is the
-    // right disposition here — this helper returns Option and its caller
-    // simply declines to synthesize, rather than failing the whole recovery.
-    let free_base = injected
-        .iter()
-        .map(|(r, _)| r.id)
-        .max()
-        .map_or(catalog_num, |m| {
-            m.max(catalog_num.saturating_sub(1)).saturating_add(1)
-        });
+    let free_base = match injected.iter().map(|(r, _)| r.id).max() {
+        Some(last) => catalog_num.max(last.checked_add(1)?),
+        None => catalog_num,
+    };
 
     // Else anchor a synthesized Catalog on the best page tree we found.
     if let Some(root) = pages_root.or(pages_any) {
@@ -767,7 +809,7 @@ fn recover_from_objstms<R: Read + Seek>(
         page_objs.len()
     );
     let synth_catalog = free_base;
-    let pages_num = free_base + 1;
+    let pages_num = free_base.checked_add(1)?;
     let kids: Vec<Object> = page_objs
         .iter()
         .map(|&n| Object::Reference(ObjectRef::new(n, 0)))
