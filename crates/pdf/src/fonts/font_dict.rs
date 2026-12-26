@@ -873,9 +873,9 @@ fn tex_slot(name: &str) -> Option<u8> {
 
 // With no named encoding, dvips can label a bitmap slot by its
 // quotient (A, B, ...) and remainder (0..9, A..Z) in base 36.
-// Restrict this convention to proven seven-bit OT1 below.
+// Require OT1 widths or proof from the bitmaps themselves below.
 fn dvips_slot(name: &str) -> Option<u8> {
-    let &[group @ b'A'..=b'D', digit] = name.as_bytes() else {
+    let &[group @ b'A'..=b'H', digit] = name.as_bytes() else {
         return None;
     };
     let remainder = match digit {
@@ -883,8 +883,7 @@ fn dvips_slot(name: &str) -> Option<u8> {
         b'A'..=b'Z' => digit - b'A' + 10,
         _ => return None,
     };
-    let slot = (group - b'A') * 36 + remainder;
-    (slot < 128).then_some(slot)
+    ((group - b'A') * 36).checked_add(remainder)
 }
 
 // A conservative test for the document's font cache. Indirect names
@@ -955,7 +954,7 @@ fn tex_text_slots(
     let ot1 = proportional && !slots[27..32].contains(&true) && !slots[128..].contains(&true);
     let mut text = HashMap::new();
     if slots[128..].contains(&true) || (slots[11] && slots[12] && slots[13]) {
-        super::tex::extend(doc, dict, &slots, &mut text);
+        super::tex::extend(doc, dict, &slots, names, procedures, dvips, &mut text);
     }
     // Modified by DocTwill: so does a letter with an accent, told by its width. The name in
     // the foot of a slide has no full stop.
