@@ -31,6 +31,92 @@ pub(super) fn places(notes: Vec<(Beside, String)>) -> Vec<(Place, String)> {
     notes.map(|(beside, text)| (place(beside), text)).collect()
 }
 
+/// Only explicit requests for search keep an input after the digest.
+pub(super) struct Input {
+    loader: Box<Loader>,
+    name: String,
+    bytes: Bytes,
+}
+
+impl Input {
+    pub(super) fn retain(
+        py: Python<'_>,
+        loader: &Loader,
+        path: &Path,
+        data: Option<&[u8]>,
+    ) -> PyResult<PyDocument> {
+        if loader.services.ocr.is_some() || loader.services.video.is_some() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "retain_input cannot repeat ocr or video callbacks. Use ingest() or convert(..., to='chunks') for media, or supply saved readings.",
+            ));
+        }
+        let (doc, digest, bytes) = crate::stream::detach(py, || -> Result<_> {
+            let bytes = Bytes::from(match data {
+                Some(data) => data.to_vec(),
+                None => loader.read_input(path)?,
+            });
+            let (mut doc, digest) =
+                loader
+                    .services
+                    .begin(path, bytes.clone(), loader.options, data.is_some())?;
+            if data.is_some() {
+                doctwill::name_pictures(&mut doc);
+            }
+            Ok((doc, digest, bytes))
+        })?
+        .map_err(exception)?;
+        let mut loader = Box::new(loader.clone());
+        // A second view must use precisely this input. Retain neither
+        // the original directory nor access to a caller's disk cache.
+        loader.services.cache_dir = None;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut result = PyDocument::with_limit(
+            crate::loaded::Loaded::new(doc, digest),
+            loader.options.limits.max_output_bytes,
+        );
+        result.2.pending = Some(Box::new(super::Pending::Search(Self {
+            loader,
+            name,
+            bytes,
+        })));
+        Ok(result)
+    }
+
+    pub(super) fn chunks(
+        &self,
+        py: Python<'_>,
+        size: i64,
+        layers: Option<Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let convert = py.import("doctwill._convert")?;
+        let (size, chosen): (usize, Py<PyAny>) = convert
+            .call_method1("_chunking", ("chunks", size, layers))?
+            .extract()?;
+        let parsed = crate::stream::detach(py, || {
+            reading("search chunks", || {
+                Parsed::read(
+                    &self.loader,
+                    &self.name,
+                    self.bytes.to_vec(),
+                    Some(size),
+                    true,
+                )
+            })
+        })?
+        .map_err(exception)?;
+        let parts =
+            reading("document layout", || Ok(parsed.into_parts(py))).map_err(exception)??;
+        let images = self.loader.options.extract_images;
+        Ok(convert
+            .call_method1("_search_chunks", (&self.name, parts, size, chosen, images))?
+            .unbind())
+    }
+}
+
 struct Parsed {
     read: Read,
     calculations: super::Calculations,
@@ -50,8 +136,7 @@ impl Parsed {
         result
             + self
                 .calculations
-                .xls
-                .as_ref()
+                .xls()
                 .map_or(0, |xls| xls.buffered_bytes())
             + self.name.capacity()
             + self.notice.as_ref().map_or(0, String::capacity)
@@ -150,7 +235,7 @@ impl Parsed {
                 false => (read(), None),
             };
             let (doc, recovered, spoken, xls) = read?;
-            calculations.xls = xls;
+            calculations.set_xls(xls);
             notes = spoken;
             let package = match recovered {
                 Some(file) => Some(Package::open(file.into())),

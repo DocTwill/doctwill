@@ -24,9 +24,9 @@ doctwill report.pdf                  # the command comes with it; or without an 
 
 | Call | What you get | Use it for |
 | --- | --- | --- |
-| `doctwill.convert(path)` | Markdown, or with `to=` JSON, XML, HTML or text; `to="chunks"` gives the passages of `ingest()` for one file | Reading or showing one file |
-| `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
-| `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
+| `doctwill.convert(path)` | Markdown, JSON, XML, HTML or text. Use `to="chunks"` for search passages with citations and embedding text. | Reading or indexing one file |
+| `doctwill.load(path)` | A `Document` with text, blocks, tables, metadata and warnings. Its `chunks()` splits individual blocks by character count. For search, use [`load(path, retain_input=True).search_chunks()`](docs/loaders.md#search-chunks-from-a-document). | Inspecting the document and its text offsets |
+| `doctwill.ingest(source)` | Each file has a status, warnings and `doc.chunks` containing search passages, units and citations. | Indexing a file, folder, ZIP, TAR or list |
 
 [Website](https://www.doctwill.com) · [Guides and FAQ](https://www.doctwill.com/docs) · [Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.5.0) · [Changes](docs/migration.md)
 

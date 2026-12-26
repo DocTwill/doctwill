@@ -468,11 +468,11 @@ impl Services {
     pub fn begin(
         &self,
         path: &Path,
-        bytes: Vec<u8>,
+        bytes: impl Into<Bytes>,
         options: Options,
         asks: bool,
     ) -> Result<(Document, Option<Digest>)> {
-        let read = self.read_file(path, bytes, options, asks)?;
+        let read = self.read_file(path, bytes.into(), options, asks)?;
         Ok((read.doc, read.digest))
     }
 
@@ -501,12 +501,12 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
     ) -> Result<(Document, Option<Vec<u8>>)> {
-        let read = self.read_file(path, bytes, options, true)?.settled();
+        let read = self.read_file(path, bytes.into(), options, true)?.settled();
         Ok((read.doc, read.package))
     }
 
     /// `asks` says whether the caller is going to ask for the digest.
-    fn read_file(&self, path: &Path, bytes: Vec<u8>, options: Options, asks: bool) -> Result<Read> {
+    fn read_file(&self, path: &Path, bytes: Bytes, options: Options, asks: bool) -> Result<Read> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -524,7 +524,7 @@ impl Services {
                 asks,
                 ..Default::default()
             };
-            self.load_as(path, bytes.into(), options, route, package, how)
+            self.load_as(path, bytes, options, route, package, how)
         })
     }
 

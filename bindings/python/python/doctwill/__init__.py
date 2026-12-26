@@ -68,23 +68,24 @@ def _advised(document: Document) -> Document:
     return document
 
 
-def load(path: str | PathLike[str], **options) -> Document:
+def load(path: str | PathLike[str], *, retain_input: bool = False, **options) -> Document:
     """Read one local file and return a Document. Keywords configure Loader.
 
     The document contains Markdown, blocks, tables, metadata and reader warnings.
+    Set retain_input=True to keep the input in memory for Document.search_chunks().
     OCR, video reading, disk caching and picture export are off by default.
     """
-    return _advised(Loader(**options).load(path))
+    return _advised(Loader(**options).load(path, retain_input=retain_input))
 
 
-def load_bytes(name: str, data: bytes, **options) -> Document:
+def load_bytes(name: str, data: bytes, *, retain_input: bool = False, **options) -> Document:
     """Read bytes with the same options and result as load().
 
     The name identifies the document and helps choose its reader. A recognized
     signature takes precedence. For text without a signature, the extension
-    can select the reader.
+    can select the reader. Set retain_input=True for Document.search_chunks().
     """
-    return _advised(Loader(**options).load_bytes(name, data))
+    return _advised(Loader(**options).load_bytes(name, data, retain_input=retain_input))
 
 
 # Optional utilities stay out of the import and dependency path of the Rust loader.
