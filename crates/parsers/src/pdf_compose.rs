@@ -28,6 +28,8 @@ use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+#[path = "pdf_diagrams.rs"]
+mod diagrams;
 #[path = "pdf_from_right.rs"]
 mod from_right;
 #[path = "pdf_regions.rs"]
@@ -3516,6 +3518,7 @@ fn chosen(
     if !tagged
         && links.known.is_empty()
         && let Some(parts) = super::outside::instructions(spans, &ctx, better.as_ref())
+            .or_else(|| diagrams::read(spans, &ctx, better.as_ref()))
     {
         return Some(Better::Page(parts));
     }

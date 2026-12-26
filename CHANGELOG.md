@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep PDF chart labels together beside prose and read wrapped flowchart captions one box at a time. [#108](https://github.com/DocTwill/doctwill/issues/108)
 - Binary PowerPoint decks now include visible WordArt and text linked from a slide master’s outline once per deck. Hidden and unused masters and template placeholders stay out. [#158](https://github.com/DocTwill/doctwill/issues/158)
 - Keep nearby headings and list items separate from small PDF tables with a border or horizontal rules. [#152](https://github.com/DocTwill/doctwill/issues/152)
 - Older PowerPoint decks open faster when several master IDs point to one stored set of shapes. The reader checks that the references agree before reusing a master. [#28](https://github.com/DocTwill/doctwill/issues/28)
