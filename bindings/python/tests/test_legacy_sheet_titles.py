@@ -212,3 +212,36 @@ def test_a_title_merged_over_two_rows_is_said_once(tmp_path):
     book.save(str(tmp_path / "fleet.xls"))
     (doc,) = doctwill.ingest(tmp_path / "fleet.xls")
     assert all(lines.count(TITLE) == 1 for lines in about(doc.chunks, "truck"))
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+@pytest.mark.parametrize(
+    ("stamp", "byline"),
+    [
+        ("APPROVED", "by the deputy on 7 April"),
+        ("Authorized", "Operations director, J. Smith"),
+        ("Reviewed by committee", "on 26 May 2027"),
+    ],
+)
+def test_approvals_left_or_in_the_middle_remain_once_as_data(passages, offset, stamp, byline):
+    lines = [[None] * offset + [text] for text in (stamp, byline)]
+    chunks = passages([*lines, [], [TITLE], [], *table("truck"), [], ["Buses"], [], *table("bus")])
+    text = "\n".join(chunk["text"] for chunk in chunks)
+    assert text.count(stamp) == text.count(byline) == 1
+    for titles in about(chunks, "bus"):
+        assert stamp not in titles and byline not in titles and "Buses" in titles
+
+
+@pytest.mark.parametrize("label", ["Approved orders", "Authorization policy", "Workshops"])
+def test_a_substantive_title_and_period_remain_an_outer_title(passages, label):
+    chunks = passages([[label], ["Reporting year 2027"], [], [TITLE], [], *table("truck"), [], *table("bus")])
+    assert all(label in title and "Reporting year 2027" in title for title in about(chunks, "bus"))
+
+
+@pytest.mark.parametrize("gap", [[], [[]]])
+def test_signatures_end_before_the_actual_title_in_the_same_small_table(passages, gap):
+    rows = [["APPROVED"], *gap, ["by the foreman"], ["7 May"], ["Fleet 2022 - 2026"]]
+    chunks = passages([*rows, [], *table("truck"), [], *table("bus")])
+    text = "\n".join(chunk["text"] for chunk in chunks)
+    assert text.count("APPROVED") == text.count("by the foreman") == text.count("7 May") == 1
+    assert all("Fleet 2022 - 2026" in title for title in about(chunks, "bus"))
