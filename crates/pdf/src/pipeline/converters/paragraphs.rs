@@ -1402,7 +1402,53 @@ pub(super) fn places(
     mirror(&mut lines);
     columns(&lines, parted, &mut places);
     spread(&lines, &mut places);
+    verses(spans, &lines, &mut places);
     places
+}
+
+/// Short verse lines can fill the width of their stanza. Check the
+/// entire group of lines at one margin.
+/// Two lines alone need the stronger signal of a repeated opening word.
+fn verses(spans: &[&OrderedTextSpan], lines: &[Line], places: &mut [Option<Place>]) {
+    let same = |a: &Line, b: &Line| {
+        (a.x0 - b.x0).abs() < 0.35 * a.em
+            && a.alike(b.em)
+            && (0.85..1.65).contains(&((a.y - b.y) / a.em))
+    };
+    let text = |line: &Line| spans[line.first].span.text.trim();
+    let verse = |line: &Line| {
+        if line.count > 40
+            || line.most != line.count
+            || line.bold.0
+            || line.rtl
+            || line.signed
+            || spans[line.first].struct_role.is_some()
+        {
+            return false;
+        }
+        let words = text(line);
+        words.starts_with(char::is_uppercase)
+            && words.contains(char::is_lowercase)
+            && (2..=7).contains(&words.split_whitespace().count())
+            && words
+                .chars()
+                .all(|c| c.is_alphabetic() || c.is_whitespace())
+    };
+    let begins = |line: &Line| text(line).split_whitespace().next();
+    for stanza in lines.chunk_by(same) {
+        if stanza.len() < 2
+            || !stanza.iter().all(verse)
+            || stanza.len() == 2 && begins(&stanza[0]) != begins(&stanza[1])
+        {
+            continue;
+        }
+        for line in &stanza[1..] {
+            if let Some(place) = &mut places[line.first] {
+                place.turn = Turn::Entry;
+                place.on = false;
+            }
+        }
+    }
 }
 
 /// Puts the words of a justified line together that stand as far apart as columns do. They fill the

@@ -622,6 +622,17 @@ fn sorted<'a>(pieces: &[Piece<'a>], found: &Found) -> Vec<Group<'a>> {
 fn ordinal(text: &str) -> Option<(char, Vec<u16>)> {
     let text = text.trim();
     let first = text.chars().next()?;
+    if let Some((hour, minute)) = text.split_once(':')
+        && (1..=2).contains(&hour.len())
+        && minute.len() == 2
+        && hour
+            .bytes()
+            .chain(minute.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        let (h, m) = (hour.parse::<u16>().ok()?, minute.parse::<u16>().ok()?);
+        return (h < 24 && m < 60).then(|| (':', vec![h * 60 + m]));
+    }
     if text.ends_with(['条', '條', '조'])
         && let Some((ARTICLE, n)) = law(text)
         && n < u32::from(u16::MAX)
@@ -695,16 +706,27 @@ fn marked(pieces: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
     let mut pairs: Vec<_> = marks.into_iter().filter_map(pair).collect();
     pairs.sort_by(|a, b| pieces[b.0].y.total_cmp(&pieces[a.0].y));
     let mut moves = HashMap::new();
+    let times = pairs
+        .iter()
+        .filter(|(_, _, (mark, _))| *mark == ':')
+        .take(3)
+        .count();
     for two in pairs.windows(2) {
         let ((a, x, first), (b, y, next)) = (&two[0], &two[1]);
         let (top, below) = (&pieces[*a], &pieces[*b]);
         let step = (top.y - below.y) / top.em;
         let flush = (top.x0 - below.x0).abs().min((top.x1 - below.x1).abs());
+        let continues = if first.0 == ':' {
+            // The meetings of an agenda need not be one hour apart.
+            times == 3 && first.1 < next.1
+        } else {
+            counts_on(&first.1, &next.1)
+        };
         if (0.7..8.).contains(&step)
             && flush < top.em
             && (pieces[*x].x0 - pieces[*y].x0).abs() < top.em
             && first.0 == next.0
-            && counts_on(&first.1, &next.1)
+            && continues
         {
             moves.insert(*a, *x);
             moves.insert(*b, *y);
