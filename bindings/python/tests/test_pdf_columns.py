@@ -213,6 +213,59 @@ def test_each_portrait_keeps_its_name(tmp_path, gap, paired, repeated):
     assert key(doc.content) == order([names[0]], stories[0], [names[1]], stories[1])
 
 
+@pytest.mark.parametrize("size", [11, 13, 17])
+@pytest.mark.parametrize("gap", [23, 74])
+@pytest.mark.parametrize("late", [False, True], ids=["titles-first", "titles-last"])
+def test_titles_painted_in_a_separate_pass_stand_before_their_text(tmp_path, size, gap, late):
+    headings = ["Market opening", "Harbour closing"]
+    stories = [
+        [
+            "The market opens at sunrise and",
+            "runs through the early morning.",
+            "People from local farms bring in",
+            "produce by road from the hills.",
+        ],
+        [
+            "The harbour closes on Fridays to",
+            "allow staff to check the lamps.",
+            "Crews on night shifts tie boats",
+            "along the western pier at dusk.",
+        ],
+    ]
+    titles = b"".join(t(72 + i * 260, 90, name, size, b"F2") for i, name in enumerate(headings))
+    body = b"".join(
+        t(72 + i * 260, 90 + gap + row * 13, word, 11)
+        for i, story in enumerate(stories)
+        for row, word in enumerate(story)
+    )
+    shown = body + titles if late else titles + body
+    doc = doctwill.load(page(tmp_path / "headings.pdf", shown))
+    assert key(doc.content) == order([headings[0]], stories[0], [headings[1]], stories[1])
+    assert not doc.tables
+
+
+def test_four_headings_drawn_together_stay_with_their_paragraphs(tmp_path):
+    names = ["Market opening", "Harbour closing", "Island trips", "Garden visits"]
+    bodies = []
+    titles = []
+    expected = []
+    for i, name in enumerate(names):
+        x = 72 + 260 * (i % 2)
+        top = 90 + 230 * (i // 2)
+        lines = [
+            f"The announcement of event {i + 1} is",
+            "available from the visitor office.",
+            "Arrangements can change in poor",
+            "weather. Please ask for updates.",
+        ]
+        bodies.extend(t(x, top + 74 + 13 * n, text, 11) for n, text in enumerate(lines))
+        titles.append(t(x, top, name, 17, b"F2"))
+        expected.append(order([name], lines))
+    doc = doctwill.load(page(tmp_path / "late.pdf", b"".join(bodies + titles)))
+    assert all(key(doc.content).count(paragraph) == 1 for paragraph in expected)
+    assert not doc.tables
+
+
 def test_the_article_above_comes_before_the_one_below(tmp_path):
     texts = prose(3, 18, 48)
     above, below = [text[:24] for text in texts], [text[24:] for text in texts]

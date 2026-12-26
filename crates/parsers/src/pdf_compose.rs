@@ -3554,6 +3554,14 @@ fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
         let words = text.trim().strip_prefix("**")?.strip_suffix("**")?;
         (words.len() <= 240 && !words.contains("**")).then_some(words)
     }
+    // A title in larger letters is already a heading in the first
+    // view. The late pass can paint several at once and lose their type.
+    fn heading(text: &str) -> Option<&str> {
+        let title = text.trim_start_matches('#');
+        let depth = text.len() - title.len();
+        (1..=6).contains(&depth).then_some(())?;
+        title.strip_prefix(' ').filter(|s| s.len() <= 120)
+    }
     // The name of a portrait can have the same type as the prose under
     // it. The name can recur there, or the story can consist of several
     // complete sentences in its own column.
@@ -3575,9 +3583,13 @@ fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
     let mut blocks = view.split("\n\n").peekable();
     while let Some(block) = blocks.next() {
         if let Some(words) = blocks.peek().filter(|line| line.len() >= 40) {
-            let styled = bold(block);
+            let known = heading(block);
+            let styled = known.or_else(|| bold(block));
             let title = styled.unwrap_or(block);
-            if portrait(title, words) {
+            let story = styled.is_some()
+                && ends_sentence(words.trim_end())
+                && crate::looks::sentence_inside(words);
+            if known.is_some() || story || portrait(title, words) {
                 names.insert(clean_key(title));
             } else if styled.is_none() {
                 continue;
@@ -3592,8 +3604,11 @@ fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
         return false;
     }
     parts.windows(3).any(|row| {
-        let [Body::Text(title), Body::Text(left), Body::Text(right)] =
-            [&row[0].body, &row[1].body, &row[2].body]
+        let [
+            Body::Text(title) | Body::Heading(title, _),
+            Body::Text(left),
+            Body::Text(right),
+        ] = [&row[0].body, &row[1].body, &row[2].body]
         else {
             return false;
         };
