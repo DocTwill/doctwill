@@ -653,6 +653,63 @@ impl<'a> Printed<'a> {
         Some((prefix, cut))
     }
 
+    /// A title on the same baseline as period names can occupy a column
+    /// that is empty in every other row. It must center on the whole
+    /// table, with the row labels entirely to its left.
+    pub fn centered(&self, rows: &mut [Vec<String>]) -> Option<String> {
+        let first = rows.first()?;
+        if rows.len() < 4 || !(3..=COLUMNS).contains(&first.len()) {
+            return None;
+        }
+        let at = first.iter().position(|s| !s.is_empty())?;
+        let title = &first[at];
+        if at > 1
+            || title.split_whitespace().count() < 3
+            || title.contains(char::is_numeric)
+            || !super::several::years(first[at + 1..].iter().map(String::as_str))
+            || rows[1..].iter().any(|r| {
+                r.len() != first.len()
+                    || r[0].is_empty()
+                    || at == 1 && !r[at].is_empty()
+                    || r[at + 1..].iter().any(|s| Shown::of(s) != Shown::Number)
+            })
+        {
+            return None;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let placed = lines.rows(&spelled(rows));
+        if placed.len() != rows.len() {
+            return None;
+        }
+        let words = |row: &Placed, n: usize| {
+            let (_, range) = row.cells.get(n)?;
+            let words = &lines.lines[row.line].words[range.clone()];
+            Some((words.first()?.x0, words.last()?.x1, words.first()?.em))
+        };
+        let head = placed[0].as_ref()?;
+        let (x0, x1, em) = words(head, 0)?;
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        for row in &placed[1..] {
+            let row = row.as_ref()?;
+            let (l, end, _) = words(row, 0)?;
+            if row.cells.len() != first.len() - at || end + em > x0 || words(row, 1)?.0 < x1 {
+                return None;
+            }
+            left = left.min(l);
+            right = right.max(words(row, row.cells.len() - 1)?.1);
+        }
+        if (x0 + x1 - left - right).abs() > 2. * em {
+            return None;
+        }
+        let caption = std::mem::take(&mut rows[0][at]);
+        if at == 1 {
+            for row in rows {
+                row.remove(at);
+            }
+        }
+        Some(caption)
+    }
+
     /// A short lowercase continuation can finish a heading, or a label
     /// alongside two amounts. A group title usually has more room above it.
     pub fn wrapped(&self, rows: &mut Vec<Vec<String>>, merges: &[Merge]) -> bool {
@@ -933,6 +990,16 @@ impl<'a> Printed<'a> {
                 self.part(rows, merges);
                 self.wrapped(rows, merges);
                 if merges.is_empty()
+                    && let Some(title) = self.centered(rows)
+                {
+                    extra.push((
+                        n,
+                        Part {
+                            rect: part.rect,
+                            body: Body::Text(title),
+                        },
+                    ));
+                } else if merges.is_empty()
                     && let Some((prefix, cut)) = self.descriptions(rows)
                 {
                     let mut rect = part.rect;

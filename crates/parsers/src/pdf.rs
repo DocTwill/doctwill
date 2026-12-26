@@ -843,7 +843,18 @@ fn table(
     (page, height): (usize, f32),
 ) -> Result<()> {
     if desk.take_rows(&mut region) {
-        tracker.emit(out, region, page, height)?;
+        if region.column_rules.is_empty()
+            && region.merges.is_empty()
+            && several::speech(&region.fields)
+        {
+            for row in region.fields {
+                let text = row.join(" ");
+                tracker.text(&text);
+                written(out, &text, page)?;
+            }
+        } else {
+            tracker.emit(out, region, page, height)?;
+        }
     }
     Ok(())
 }
