@@ -816,6 +816,42 @@ fn torn(rows: &[Vec<String>], merges: &[Merge], lines: &[Line]) -> bool {
     !seams.is_empty() && runs.any(|w| seams.contains(w))
 }
 
+/// A key below the contents may have only words. Require an intact
+/// rectangle of short fields, including a label in each row. Two
+/// columns alone can be ordinary prose on a page with the same tags.
+fn descriptions(rows: &[Vec<String>]) -> bool {
+    let columns = rows.first().map_or(0, Vec::len);
+    let word = |text: &String| {
+        text.contains(char::is_alphabetic)
+            && !text.contains(char::is_numeric)
+            && text.split_whitespace().nth(6).is_none()
+    };
+    rows.len() >= 2
+        && columns >= 3
+        && rows.iter().all(|row| {
+            row.len() == columns
+                && row.iter().all(word)
+                && row.iter().any(|text| text.contains([':', '：']))
+        })
+}
+
+/// The tag text has run the last field of a row and the first field
+/// of the next one together. Whole lines in their own tags stay put.
+fn run_on(rows: &[Vec<String>], lines: &[Line]) -> bool {
+    let mut seams = HashSet::new();
+    for pair in rows.windows(2) {
+        if let (Some(last), Some(first)) = (pair[0].last(), pair[1].first())
+            && let (Some(a), Some(b)) = (words(last).pop(), words(first).into_iter().next())
+        {
+            seams.insert([a, b]);
+        }
+    }
+    lines
+        .iter()
+        .filter(|l| l.kind == Kind::Text)
+        .any(|line| line.words.windows(2).any(|w| seams.contains(w)))
+}
+
 /// A view with tables of values in the place of the lines that hold their words, or of a worse table
 /// with these words, and the shapes of these tables. A heading that the page is `tagged` with is no row,
 /// and a paragraph is not two of them.
@@ -824,8 +860,17 @@ pub(super) fn place(
     tables: &[Part],
     tagged: bool,
 ) -> Option<(String, Vec<TableShape>)> {
+    let contents = std::cell::OnceCell::new();
     let tables = tables.iter().filter_map(|table| match &table.body {
-        Body::Table(rows, merges) if holds(rows) => Some((&rows[..], &merges[..])),
+        Body::Table(rows, merges)
+            if holds(rows)
+                || tagged
+                    && merges.is_empty()
+                    && descriptions(rows)
+                    && *contents.get_or_init(|| super::contents::shown(view)) =>
+        {
+            Some((&rows[..], &merges[..]))
+        }
         _ => None,
     });
     let (tables, merges): (Vec<_>, Vec<_>) = tables.unzip();
@@ -936,7 +981,10 @@ fn put(
     let covers = |n: usize| merges[n].iter().any(|m| m.rowspan > 1 || beside(n, m));
     let mut found = reading.take(tables, covers);
     found.retain(|(range, n)| {
-        !tagged || !torn(tables[*n], merges[*n], &reading.lines[range.clone()])
+        let lines = &reading.lines[range.clone()];
+        !tagged
+            || !torn(tables[*n], merges[*n], lines)
+                && (holds(tables[*n]) || run_on(tables[*n], lines))
     });
     let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
     let shapes = shapes.collect();
