@@ -36,6 +36,7 @@ impl Cell {
 }
 
 struct Row {
+    paint: (usize, usize),
     y: f32,
     em: f32,
     cells: Vec<Cell>,
@@ -68,7 +69,11 @@ impl Row {
                 text: t.to_string(),
             });
         }
+        let paint = items.iter().fold((usize::MAX, 0), |(first, last), s| {
+            (first.min(s.sequence), last.max(s.sequence))
+        });
         Self {
+            paint,
             y: items[0].bbox.y,
             em: items[0].font_size.clamp(5., 24.),
             cells,
@@ -440,7 +445,94 @@ fn neighbors(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Vec<Reg
     independent.then_some((end, out))
 }
 
-/// Each region and whether it is one of multiple tables sharing a header line.
+/// A producer can paint the first or last data row on the other side of
+/// the whole table, or of the paragraph immediately beside it. Look for
+/// one complete rectangle of amounts with an independently displaced edge.
+fn displaced(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
+    let first = &rows[start];
+    let above = start.checked_sub(1).map(|i| &rows[i]);
+    let width = first.cells.len();
+    if !first.detail()
+        || first.dated()
+        || above.is_some_and(|r| r.near(first) && r.cells.len() >= width - 1)
+    {
+        return None;
+    }
+    let like = |r: &Row| {
+        let label = &r.cells[0].text;
+        r.cells.len() == width
+            && r.detail()
+            && !r.dated()
+            && !label.ends_with(['.', ':', '!', '?'])
+            && crate::pdf_caption::table_label(label).is_none()
+            && r.cells
+                .iter()
+                .zip(&first.cells)
+                .all(|(a, b)| a.aligned(b, 0.45 * first.em))
+    };
+    if !like(first) {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < rows.len() && rows[end - 1].near(&rows[end]) && like(&rows[end]) {
+        end += 1;
+    }
+    if end - start < 4 || (end - start) * width > limit {
+        return None;
+    }
+    let body = &rows[start..end];
+    let last = &body[body.len() - 1];
+    let inside = &body[1..body.len() - 1];
+    let begin = inside.iter().map(|r| r.paint.0).min()?;
+    let finish = inside.iter().map(|r| r.paint.1).max()?;
+    let between = |r: &Row| {
+        first.paint.1 < r.paint.0 && r.paint.1 < begin
+            || finish < r.paint.0 && r.paint.1 < last.paint.0
+    };
+    let after = rows.get(end);
+    // A caption-like line with dates printed after the prose below it is
+    // a boundary. It cannot become a measurement row.
+    let footer = after.is_some_and(|r| {
+        r.dated()
+            && r.cells[0].text.ends_with([':', '：'])
+            && rows.get(end + 1).is_some_and(|p| p.paint.1 < r.paint.0)
+    });
+    let displaced = first.paint.0 > finish
+        || last.paint.1 < begin
+        || above.is_some_and(between)
+        || after.is_some_and(between)
+        || footer;
+    if !displaced {
+        return None;
+    }
+    let bbox = body
+        .iter()
+        .flat_map(|r| &r.cells)
+        .map(|c| c.bbox)
+        .reduce(|a, b| a.union(&b))?;
+    let adjacent = above.into_iter().chain(after);
+    if adjacent
+        .flat_map(|r| &r.cells)
+        .any(|c| bbox.contains_point(&c.bbox.center()))
+    {
+        return None;
+    }
+    let fields = body
+        .iter()
+        .map(|r| r.cells.iter().map(|c| c.text.clone()).collect())
+        .collect();
+    Some((
+        end,
+        Region {
+            column_rules: vec![],
+            bbox,
+            fields,
+            merges: vec![],
+        },
+    ))
+}
+
+/// Each region and whether an edge row or shared header requires the whole structure.
 fn regions(
     items: &[&TextSpan],
     md: &str,
@@ -464,8 +556,8 @@ fn regions(
         .map(Row::new)
         .collect::<Vec<_>>();
     // The text outside a region is filtered by the center of each
-    // printed run. A separate note above or below either neighbor can
-    // have its center inside that table, even between its columns.
+    // printed run. A note just outside the rows can have its center
+    // inside their rectangle, even when a nearer line does not.
     // Require the cells to account for exactly the text being removed.
     let placed = std::cell::LazyCell::new(|| {
         items
@@ -490,6 +582,13 @@ fn regions(
     let mut result = Vec::new();
     let mut i = 1;
     let visible = !items.iter().any(|s| s.is_invisible || s.wmode != 0);
+    if visible
+        && let Some((end, region)) = displaced(&rows, 0, limit)
+        && complete(&region)
+    {
+        result.push((region, true));
+        i = end + 1;
+    }
     let mut checks = 32;
     while i < rows.len() {
         let wider = visible && checks > 0 && rows[i - 1].cells.len() >= 6;
@@ -502,8 +601,16 @@ fn regions(
         {
             result.extend(tables.into_iter().map(|r| (r, true)));
             i = end + 1;
-        } else if let Some((end, region)) = detect(&rows, i, limit, by_rows) {
+        } else if let Some((end, region)) = detect(&rows, i, limit, by_rows)
+            && complete(&region)
+        {
             result.push((region, false));
+            i = end + 1;
+        } else if visible
+            && let Some((end, region)) = displaced(&rows, i, limit)
+            && complete(&region)
+        {
+            result.push((region, true));
             i = end + 1;
         } else {
             i += 1;
@@ -524,11 +631,11 @@ pub fn supplement(
     limit: usize,
     by_rows: &dyn Fn() -> bool,
 ) {
-    for (larger, shared) in regions(items, md, limit, by_rows) {
+    for (larger, inferred) in regions(items, md, limit, by_rows) {
         // If the original representation already kept each ordinary
         // data row intact, keep its prose, headings and reading order.
         // Matching each row as a substring cannot tell two tables apart.
-        if !shared
+        if !inferred
             && regions_out.is_empty()
             && larger.merges.is_empty()
             && md.contains('|')
