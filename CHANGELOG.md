@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDFs can recover tilted year-and-value tables from a common slope and keep labels on proportional bars and connected map markers out of inferred tables. [#18](https://github.com/DocTwill/doctwill/issues/18)
 - Side-by-side PDF profiles keep each person’s name above the matching story when a gap crosses both columns. [#95](https://github.com/DocTwill/doctwill/issues/95)
 - Short side-by-side PDF sections keep each title with the text beneath it even when the titles were drawn together or last. [#113](https://github.com/DocTwill/doctwill/issues/113)
 - Later table passages can repeat both leading labels when missing labels sit beside consecutive years or numbered series. Totals and broken sequences stop the carryover. [#68](https://github.com/DocTwill/doctwill/issues/68)

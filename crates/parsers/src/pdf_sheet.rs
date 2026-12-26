@@ -126,12 +126,76 @@ impl Blank {
     }
 }
 
+/// A small colored mark at the end of a line on a map or a diagram.
+/// A box used in a table seldom has oblique lines to other boxes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Marker {
+    pub place: doctwill_pdf::geometry::Rect,
+    pub linked: bool,
+}
+
+fn markers(paths: &[PathContent]) -> Vec<Marker> {
+    if !(9..=4096).contains(&paths.len()) {
+        return vec![];
+    }
+    let painted = |path: &&PathContent| {
+        let b = path.bbox;
+        !path.unseen
+            && path.fill_color.is_some()
+            && (2.0..=14.0).contains(&b.width)
+            && (0.8 * b.width..1.25 * b.width).contains(&b.height)
+    };
+    let mut dots: Vec<_> = paths
+        .iter()
+        .filter(painted)
+        .take(257)
+        .map(|p| Marker {
+            place: p.bbox,
+            linked: false,
+        })
+        .collect();
+    if !(6..=256).contains(&dots.len()) {
+        return vec![];
+    }
+    let mut edges = 0;
+    for path in paths
+        .iter()
+        .filter(|p| !p.unseen && p.stroke_color.is_some())
+    {
+        let [PathOperation::MoveTo(x, y), PathOperation::LineTo(u, v)] = path.operations.as_slice()
+        else {
+            continue;
+        };
+        let at = |a: f32, b: f32| {
+            dots.iter().position(|dot| {
+                let r = dot.place;
+                let center = r.center();
+                (center.x - a).abs() < 0.3 * r.width && (center.y - b).abs() < 0.3 * r.height
+            })
+        };
+        if (x - u).abs() < 10. || (y - v).abs() < 10. {
+            continue;
+        }
+        let (Some(a), Some(b)) = (at(*x, *y), at(*u, *v)) else {
+            continue;
+        };
+        dots[a].linked = true;
+        dots[b].linked = true;
+        edges += 1;
+    }
+    if edges < 3 {
+        return vec![];
+    }
+    dots
+}
+
 #[derive(Debug)]
 pub struct Sheet {
     pub page: usize,
     width: f32,
     height: f32,
     pub frames: Vec<Frame>,
+    pub(super) markers: Vec<Marker>,
     /// The glyphs without text of the page, as `Blank::of` gives them.
     pub blanks: Vec<Blank>,
     /// The runs that are not level, from the bottom up. None where most of the page is set so.
@@ -508,6 +572,7 @@ impl Sheet {
             frames,
             blanks: blanks.to_vec(),
             aslant: tilted,
+            markers: markers(paths),
             strokes: across,
         }
     }

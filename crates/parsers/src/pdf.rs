@@ -602,7 +602,7 @@ fn page_text(
     out: &mut Builder,
     spans: &[TextSpan],
     (md, key): (&str, fn(&str) -> String),
-    (paint_rows, mut merged, known): (bool, merged::Tables, gaps::Page),
+    (paint_rows, mut merged, known, printed): (bool, merged::Tables, gaps::Page, &crowded::Printed),
     place: (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -615,8 +615,7 @@ fn page_text(
     let md = titled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
-    let printed = crowded::Printed::of(spans).with_bands(known.boxes);
-    let tables = (paint_rows, &mut merged, &known, &printed);
+    let tables = (paint_rows, &mut merged, &known, printed);
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
@@ -743,7 +742,12 @@ fn paragraphs(
         };
         let first = out.doc.blocks.len();
         let rows = (kind == Kind::Table).then(|| merged::fields(paragraph));
-        let contents = rows.as_deref().and_then(|rows| gaps::table(rows, known));
+        let contents = rows.as_deref().and_then(|rows| {
+            printed
+                .diagram(rows)
+                .map(|v| v.into_iter().map(|(_, text)| text).collect())
+                .or_else(|| gaps::table(rows, known))
+        });
         let mut places = Vec::new();
         if let Some(lines) = contents {
             merged.pass(paragraph);
@@ -1653,7 +1657,14 @@ fn add_aligned(
     values: &pdf_numbers::Values,
     cells: usize,
 ) {
-    let Some(items) = visual else { return };
+    let Some(items) = visual else {
+        if regions.is_empty()
+            && let Some(table) = super::pdf_aligned::sloping(spans, text, cells)
+        {
+            regions.push(table);
+        }
+        return;
+    };
     let by_rows = LazyCell::new(|| {
         row_order::recover(spans, text, values, || None, compose::Links::default).is_some()
     });
@@ -2538,8 +2549,7 @@ fn write<'p>(
                     }
                 }
             }
-            let printed =
-                crowded::Printed::of(&spans).with_bands(sheet.as_deref().map_or(&[], Sheet::boxes));
+            let printed = crowded::Printed::of(&spans).with_sheet(sheet.as_deref());
             for region in &mut regions {
                 printed.drawn(&mut region.fields, &mut region.merges);
             }
@@ -2620,7 +2630,7 @@ fn write<'p>(
                         out,
                         &spans,
                         text,
-                        (ordered, merged, known),
+                        (ordered, merged, known, &printed),
                         (page, height),
                         &mut desk,
                         &mut boxes,

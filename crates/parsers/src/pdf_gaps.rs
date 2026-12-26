@@ -45,7 +45,7 @@ pub(super) struct Page<'a> {
     /// How many pages the file has.
     pages: &'a dyn Fn() -> usize,
     /// The lines and boxes that the page draws.
-    pub(super) boxes: &'a [Area],
+    boxes: &'a [Area],
     /// The words of the page, where their places are known.
     spans: Option<&'a [TextSpan]>,
     /// The numbers of pages that are painted apart from their titles.
@@ -919,8 +919,75 @@ pub(super) fn settle(view: &str, page: &Page) -> String {
     }
 }
 
+/// Values at the varying ends of bars do not occupy different table
+/// columns. Retain every label and value together as a line of text.
+fn bar_labels(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
+    let spans = page.spans?;
+    if !(4..=256).contains(&rows.len())
+        || page.boxes.len() < rows.len()
+        || rows.len() * (spans.len() + page.boxes.len()) > 500_000
+    {
+        return None;
+    }
+    let mut labels = Vec::new();
+    let mut axis = None::<f32>;
+    let mut scale = None::<f64>;
+    let mut top = f32::MAX;
+    let mut columns = HashSet::new();
+    for row in rows {
+        let mut cells = row.iter().enumerate().filter(|(_, s)| !s.is_empty());
+        let (0, name) = cells.next()? else {
+            return None;
+        };
+        let (column, value) = cells.next()?;
+        if cells.next().is_some()
+            || !name.contains(char::is_alphabetic)
+            || !super::grow::value(value)
+        {
+            return None;
+        }
+        let number = super::columns::worth(value)?;
+        if !number.is_finite() || number <= 0. {
+            return None;
+        }
+        let mut matches = spans
+            .iter()
+            .filter(|s| !s.is_invisible && s.text.trim() == name);
+        let label = matches.next()?;
+        if matches.next().is_some() || label.bbox.y >= top {
+            return None;
+        }
+        top = label.bbox.y;
+        let em = label.font_size.clamp(5., 24.);
+        let amount = spans.iter().find(|s| {
+            !s.is_invisible && s.text.trim() == value && (s.bbox.y - top).abs() < 0.35 * em
+        })?;
+        let bar = page.boxes.iter().find(|b| {
+            let y = top + 0.3 * em;
+            b.y0 < y
+                && b.y1 > y
+                && b.width() > 2. * b.height()
+                && (0.4 * em..2.5 * em).contains(&b.height())
+                && label.bbox.right() < b.x0
+                && (-0.15 * em..1.5 * em).contains(&(amount.bbox.x - b.x1))
+        })?;
+        let ratio = bar.width() as f64 / number;
+        if (bar.x0 - *axis.get_or_insert(bar.x0)).abs() > 0.35 * em
+            || (ratio - *scale.get_or_insert(ratio)).abs() > 0.08 * ratio
+        {
+            return None;
+        }
+        columns.insert(column);
+        labels.push(format!("{name} {value}"));
+    }
+    (columns.len() >= 2).then_some(labels)
+}
+
 /// The lines of a table that is written with bars, if it is contents.
 pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
+    if let Some(labels) = bar_labels(rows, page) {
+        return Some(labels);
+    }
     let slot = |(i, text): (usize, &String)| Slot {
         text: text.replace('*', ""),
         x0: i as f32,
