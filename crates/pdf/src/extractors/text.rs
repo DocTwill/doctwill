@@ -4283,7 +4283,11 @@ fn text_state(state: &GraphicsState) -> u64 {
     hasher.finish()
 }
 
+/// A fallback used at a specific place in an otherwise reusable form.
+type FormSubstitution = (Rect, PageFont, &'static str);
+
 pub(crate) struct FormSpans {
+    substitutions: Option<Arc<[FormSubstitution]>>,
     inherited: InheritedFont,
     taken: u64,
     mcid: Option<u32>,
@@ -4318,6 +4322,7 @@ pub struct TextExtractor<'doc> {
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<FontSet>,
     font_fallbacks: usize,
+    form_substitutions: Option<Vec<FormSubstitution>>,
     /// Modified by DocTwill: the fonts that graphics states set.
     state_fonts: HashMap<ObjectRef, Option<PageFont>>,
     /// Extracted text spans (complete strings from Tj/TJ operators)
@@ -4533,6 +4538,7 @@ impl<'doc> TextExtractor<'doc> {
             lost_codes: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
+            form_substitutions: None,
             state_fonts: HashMap::new(),
             spans: Vec::new(),
             chars: Vec::new(),
@@ -10638,6 +10644,13 @@ impl<'doc> TextExtractor<'doc> {
                     self.span_fonts.push(font);
                     self.spans.push(span);
                 }
+                let substitutions = hit.substitutions.clone();
+                drop(cache);
+                if let Some(used) = substitutions {
+                    for (area, font, encoding) in used.iter() {
+                        self.note_substitution(*area, font, encoding);
+                    }
+                }
                 return Ok(());
             }
         }
@@ -10861,10 +10874,13 @@ impl<'doc> TextExtractor<'doc> {
                     .push(crate::structure::McidScope::Form(xobject_ref));
 
                 self.xobject_depth += 1;
+                let outer_notes =
+                    std::mem::replace(&mut self.form_substitutions, alone.then(Vec::new));
                 let parse_result = self.run_content_stream(&stream_data);
                 // Flush even a missing ET in the form's own font, CTM and
                 // MCID scope, before clipping and caching the placement.
                 let flush_result = self.flush_tj_span_buffer();
+                let substitutions = std::mem::replace(&mut self.form_substitutions, outer_notes);
                 self.xobject_depth -= 1;
                 // Pop the Form XObject scope pushed before the
                 // content-stream walk. Cleared regardless of parse
@@ -10998,7 +11014,7 @@ impl<'doc> TextExtractor<'doc> {
                 // Modified by DocTwill: store only what a hit gives back in
                 // full. TJ statistics also survive a form and can change the
                 // caller's next word boundary.
-                if alone
+                if substitutions.is_some()
                     && complete
                     && self.pending_clip.is_none()
                     && !self.complex_path
@@ -11024,6 +11040,7 @@ impl<'doc> TextExtractor<'doc> {
                     doc.xobject_spans_cache.lock().unwrap().insert(
                         spans_cache_key,
                         FormSpans {
+                            substitutions: substitutions.filter(|v| !v.is_empty()).map(Arc::from),
                             inherited,
                             taken,
                             mcid,
@@ -12239,7 +12256,7 @@ impl<'doc> TextExtractor<'doc> {
                 .is_none_or(|clip| clip.width > 0. && clip.height > 0. && clip.intersects(&bounds))
     }
 
-    fn check_substitution(&self, bytes: &[u8]) {
+    fn check_substitution(&mut self, bytes: &[u8]) {
         let Some(font) = self.state_stack.current().font.as_ref() else {
             return;
         };
@@ -12253,43 +12270,63 @@ impl<'doc> TextExtractor<'doc> {
         if !(font.substituted || utf8 || legacy_cjk.is_some()) || self.is_content_suppressed() {
             return;
         }
-        if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
-            (self.document, self.mcid_scope_stack.first())
-        {
-            let state = self.state_stack.current();
-            let origin = state.text_matrix.transform_point(0., 0.);
-            let point = state.ctm.transform_point(origin.x, origin.y);
-            let em = state.font_size.abs();
-            let bounds = Rect::new(point.x, point.y, em, em);
-            if !self.can_paint(bounds) {
-                return;
-            }
-            if self.appearance.is_none() {
-                if let Ok((x, y, r, t)) = doc.get_page_visible_box(*page as usize) {
-                    if point.x + em < x.min(r)
-                        || point.x > x.max(r)
-                        || point.y + em < y.min(t)
-                        || point.y > y.max(t)
-                    {
-                        return;
-                    }
-                }
-            }
-            let map = font.to_unicode.as_ref().and_then(|m| m.get());
-            if utf8 {
-                doc.note_substitute(*page as usize, &font.base_font, "UTF-8");
-            } else if let Some(enc_name) = legacy_cjk {
-                doc.note_substitute(*page as usize, &font.base_font, enc_name);
-            } else if bytes.iter().any(|&code| {
-                font.uses_substitute(code)
-                    && map
-                        .as_ref()
-                        .is_none_or(|m| m.get(&u32::from(code)).is_none())
-                    && font.char_to_unicode(code.into()).is_some()
-            }) {
-                doc.note_substitute(*page as usize, &font.base_font, "substitute");
+        let state = self.state_stack.current();
+        let origin = state.text_matrix.transform_point(0., 0.);
+        let point = state.ctm.transform_point(origin.x, origin.y);
+        let em = state.font_size.abs();
+        let bounds = Rect::new(point.x, point.y, em, em);
+        if !self.can_paint(bounds) {
+            return;
+        }
+        let map = font.to_unicode.as_ref().and_then(|m| m.get());
+        let encoding = if utf8 {
+            "UTF-8"
+        } else if let Some(enc_name) = legacy_cjk {
+            enc_name
+        } else if bytes.iter().any(|&code| {
+            font.uses_substitute(code)
+                && map
+                    .as_ref()
+                    .is_none_or(|m| m.get(&u32::from(code)).is_none())
+                && font.char_to_unicode(code.into()).is_some()
+        }) {
+            "substitute"
+        } else {
+            return;
+        };
+        self.note_substitution(bounds, font, encoding);
+        if let Some(notes) = &mut self.form_substitutions {
+            // A form with many placements must not make the cache grow
+            // without bound. Decode it again if it has more to report.
+            if notes.len() >= 64 {
+                self.form_substitutions = None;
+            } else {
+                notes.push((bounds, font.clone(), encoding));
             }
         }
+    }
+
+    /// A shared form has its own origin, but every page has its own
+    /// crop. Check that crop each time the position is used.
+    fn note_substitution(&self, bounds: Rect, font: &PageFont, encoding: &str) {
+        let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
+            (self.document, self.mcid_scope_stack.first())
+        else {
+            return;
+        };
+        let page = *page as usize;
+        if self.appearance.is_none() {
+            if let Ok((x, y, r, t)) = doc.get_page_visible_box(page) {
+                if bounds.x + bounds.width < x.min(r)
+                    || bounds.x > x.max(r)
+                    || bounds.y + bounds.height < y.min(t)
+                    || bounds.y > y.max(t)
+                {
+                    return;
+                }
+            }
+        }
+        doc.note_substitute(page, &font.base_font, encoding);
     }
 
     /// Combined Unicode decode + width calculation in a single pass.
