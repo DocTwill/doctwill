@@ -43,14 +43,18 @@ pub(crate) fn drop_frames(paths: &mut Vec<PathContent>, spans: &[TextSpan]) {
         .filter(|run| run.text.contains([EMPTY, TICKED]))
     {
         let edges = letters(run);
-        for (sign, edge) in run.text.chars().zip(edges.windows(2)) {
-            let wide = edge[1] - edge[0];
+        // In a resolved right-to-left run the first character can
+        // occupy the rightmost position. Use the measured origin to
+        // keep the frame and its tick out of table detection.
+        let glyphs = run.glyphs_as_read();
+        for (i, (sign, edge)) in run.text.chars().zip(edges.windows(2)).enumerate() {
+            let (x, wide) = glyphs.map_or((edge[0], edge[1] - edge[0]), |glyphs| glyphs[i]);
             if !matches!(sign, EMPTY | TICKED) || !(0.0..PLACE * 2.0).contains(&wide) {
                 continue;
             }
             // The run tells the line that the box stands on, and a box reaches somewhat below or above it.
             let (low, high) = (run.bbox.y - wide * 0.6, run.bbox.y + wide * 1.6);
-            let place = [edge[0] - EDGE, low, edge[1] + EDGE, high];
+            let place = [x - EDGE, low, x + wide + EDGE, high];
             for column in at(place[0])..=at(place[2]) {
                 for row in at(low)..=at(high) {
                     let near = boxes.entry((column, row)).or_default();
