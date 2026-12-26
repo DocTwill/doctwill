@@ -897,6 +897,7 @@ struct Filler<'a> {
     /// The rows that name the columns, and one name for each column, if something names them.
     head: Range<usize>,
     names: Vec<String>,
+    possible: Option<Line>,
     /// So many columns at the left tell the rows apart. Each group repeats them.
     labels: usize,
     /// The number of columns.
@@ -961,6 +962,29 @@ impl<'a> Filler<'a> {
             }
             tagged.read(&cells);
         }
+        use doctwill_core::Format;
+        let possible = if !named
+            && (2..=8).contains(&table.columns)
+            && matches!(
+                doc.metadata.format,
+                Format::Doc | Format::Docx | Format::Rtf | Format::Odt | Format::Html | Format::Eml
+            )
+            && table.rows >= 3
+            && table.merges.is_empty()
+            && room.size >= LEAST
+            && texts.iter().take(3).all(|text| text.len() <= 1024)
+        {
+            let mut preview = Rows::new(table);
+            let rows = texts
+                .iter()
+                .take(3)
+                .map(|text| preview.read(text).into_iter().map(|cell| cell.text));
+            doctwill_core::titles::possible_columns(rows)
+                .map(|text| room.line(text.clone(), text))
+                .filter(|line| line.size <= room.size / 4)
+        } else {
+            None
+        };
         let mut filler = Self {
             doc,
             room,
@@ -969,6 +993,7 @@ impl<'a> Filler<'a> {
             same: false,
             head: head.clone(),
             names: Vec::new(),
+            possible,
             labels: 0,
             width: table.columns,
             groups: Vec::new(),
@@ -1334,7 +1359,10 @@ impl<'a> Filler<'a> {
         }
         self.read += row.text.len();
         let most = self.read.saturating_mul(4).saturating_add(MOST);
-        let repeats = self.grid.spread || self.grid.signs || !self.names.is_empty();
+        let repeats = self.grid.spread
+            || self.grid.signs
+            || !self.names.is_empty()
+            || self.possible.is_some();
         if self.written > most && repeats {
             self.repeat_nothing();
         }
@@ -1771,6 +1799,13 @@ impl<'a> Filler<'a> {
         {
             labels.remove(0);
         }
+        if !self.done.is_empty()
+            && !self.stacked
+            && let Some(hint) = &self.possible
+            && open.size + size(&labels) + hint.size + row_size <= self.room.size + 1
+        {
+            open.add(hint);
+        }
         labels.iter().for_each(|line| open.add(line));
         open
     }
@@ -1936,6 +1971,7 @@ impl<'a> Filler<'a> {
         self.stacked = false;
         (self.names, self.titles, self.labels) = Default::default();
         self.whole = None;
+        self.possible = None;
         (self.over, self.section, self.opening) = Default::default();
         self.groups = vec![Group {
             columns: 0..self.width,
