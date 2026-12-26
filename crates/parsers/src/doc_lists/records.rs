@@ -65,6 +65,8 @@ pub(super) struct Props {
     /// The file names a style for it and does not hold that style, so nobody knows how it looks.
     pub lost: bool,
     pub table: bool,
+    /// The paragraph after the last cell of a legacy row.
+    pub row_end: bool,
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
     pub title: bool,
@@ -81,6 +83,10 @@ pub(super) struct Props {
 }
 
 impl Props {
+    pub fn special(self) -> bool {
+        self.special == Some(true)
+    }
+
     pub fn hidden(self) -> bool {
         self.veiled() || self.deleted == Some(true)
     }
@@ -136,6 +142,7 @@ impl Props {
             0x4e | 0x4f | 0x58 | 0x59 | 0x74 => self.ground |= first != 0,
             0x5c => self.vanish = Some(first),
             0x62 => self.pale = Some(first == pale::WHITE),
+            0x68 => self.script = Some(first),
             0x75 => self.special = Some(matches!(first, 1 | 0x81)),
             _ => {}
         }

@@ -59,7 +59,7 @@ pub(super) struct Labels {
     /// The shared reader does not read the styles of the file.
     unread: bool,
     /// The marks of such a file.
-    marks: old_lists::Marks,
+    marks: Vec<old_lists::Marks>,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
     /// Leave out what the styles say about bold and italic letters.
@@ -316,14 +316,24 @@ impl Labels {
         self.conflict = withheld.is_none() && hides();
         let withheld = withheld.unwrap_or_default();
         self.unread = true;
-        let said = old::said(&mut doc, &mut self.marks, available).unwrap_or_default();
+        if let Some(notes) = old::references(&mut doc) {
+            self.notes = notes;
+        }
+        let said =
+            old::said(&mut doc, &mut self.marks, &mut self.raised, available).unwrap_or_default();
         let said = said.iter();
         self.said = Some(
             said.map(|(props, first)| guesses::Said::of(props, *first))
                 .collect(),
         );
         let calmer = self.settle(old::calm(&mut doc));
-        if language.is_some() || turned.any || expanded || withheld.any || calmer {
+        if language.is_some()
+            || turned.any
+            || expanded
+            || withheld.any
+            || calmer
+            || self.notes.stands()
+        {
             self.text = Some(Private {
                 text: doc,
                 tables: None,
@@ -537,9 +547,14 @@ impl Labels {
         }
         let mut skipped = self.skipped;
         if self.unread {
-            let body = Part::Body as usize;
-            skipped |= self.marks.skipped;
-            self.parts[body] = self.marks.story(slots[body].visible.len());
+            // The shared reader presents an old header story in a text
+            // box. Only use it when no other box story shares that slot.
+            let parts = [Part::Body, Part::Footnote, Part::Box];
+            for (marks, part) in self.marks.into_iter().zip(parts) {
+                let index = part as usize;
+                skipped |= marks.skipped;
+                self.parts[index] = marks.story(slots[index].visible.len());
+            }
         }
         for (i, (story, slots)) in self.parts.into_iter().zip(slots).enumerate() {
             // Boxes may be reordered by anchor. Header stories are
