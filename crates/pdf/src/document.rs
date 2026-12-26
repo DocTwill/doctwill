@@ -5420,6 +5420,42 @@ impl PdfDocument {
         if single_glyph_cjk * 2 < cjk.len() {
             return None;
         }
+        // A vertical CMap supplies the direction even when a glyph has
+        // zero horizontal advance. Use the declared type size to band
+        // those glyphs before a horizontal table detector sees them.
+        if single_glyph_cjk == spans.len()
+            && spans.iter().all(|s| {
+                s.wmode == 1
+                    && !s.is_invisible
+                    && !s.mirrored
+                    && s.font_size.is_finite()
+                    && s.bbox.x.is_finite()
+                    && s.bbox.y.is_finite()
+            })
+        {
+            let mut ordered = cjk.clone();
+            ordered.sort_by(|a, b| b.bbox.x.total_cmp(&a.bbox.x));
+            let mut columns = Vec::new();
+            for column in ordered.chunk_by_mut(|a, b| {
+                (a.bbox.x - b.bbox.x).abs() < 0.4 * a.font_size.min(b.font_size)
+            }) {
+                column.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+                if column.len() < 2
+                    || column.windows(2).any(|w| {
+                        let step = (w[0].bbox.y - w[1].bbox.y) / w[0].font_size;
+                        !(0.5..1.9).contains(&step)
+                    })
+                {
+                    columns.clear();
+                    break;
+                }
+                columns.push(column.iter().map(|s| s.text.trim()).collect::<String>());
+            }
+            if columns.len() > 1 {
+                return Some(columns.join("\n\n"));
+            }
+        }
+
         // CJK must be the clear majority of the page's non-space glyphs.
         let total_chars: usize = spans
             .iter()

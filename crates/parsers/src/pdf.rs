@@ -619,6 +619,46 @@ fn page_text(
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
+/// A single Han ideograph. Punctuation, kana and full-width digits are
+/// valid text in a CJK cell but do not prove a column of short names.
+pub(super) fn han_ideograph(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{2a6df}'
+    )
+}
+
+/// An explicitly spaced heading of single ideographs is often one
+/// stretched title. Keep calendar labels and multi-character words.
+fn compact_heading(raw: &str) -> Cow<'_, str> {
+    let title = raw.trim_start_matches('#').trim_start();
+    if raw.len() > 512 {
+        return Cow::Borrowed(raw);
+    }
+    if !title.contains([' ', '\u{3000}']) {
+        return Cow::Borrowed(raw);
+    }
+    let mut letters = String::new();
+    for word in title.split_whitespace() {
+        let mut chars = word.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && han_ideograph(c)
+        {
+            letters.push(c);
+        } else {
+            return Cow::Borrowed(raw);
+        }
+    }
+    // Weekday labels may begin with any day of the week.
+    let weekday = |c| "日月火水木金土一二三四五六天".contains(c);
+    if !(4..=32).contains(&letters.chars().count()) || letters.chars().all(weekday) {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(format!("{}{}", &raw[..raw.len() - title.len()], letters))
+    }
+}
+
 /// How many `#` stand before the words of a heading.
 fn depth(paragraph: &str) -> Option<usize> {
     let title = paragraph.trim_start_matches('#');
@@ -771,6 +811,9 @@ fn paragraphs(
             let text = ruled.as_deref().unwrap_or(text);
             match kind {
                 Kind::Text => written(out, text, page)?,
+                Kind::Heading => {
+                    out.block(&compact_heading(text), kind, Source::Page { page }, level)?
+                }
                 _ => out.block(text, kind, Source::Page { page }, level)?,
             }
         }
@@ -924,7 +967,7 @@ fn painted_page(
                     continue;
                 }
                 tracker.text(&text);
-                let text = format!("{} {text}", "#".repeat(level.into()));
+                let text = format!("{} {}", "#".repeat(level.into()), compact_heading(&text));
                 out.block(&text, Kind::Heading, source.clone(), Some(level))?;
             }
             Body::Table(fields, merges) => {
