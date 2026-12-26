@@ -55,6 +55,8 @@ mod package;
 #[path = "office_paper.rs"]
 mod paper;
 pub(crate) use package::{aligned, ampersands};
+#[path = "office_note_labels.rs"]
+mod note_labels;
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
 #[path = "office_references.rs"]

@@ -67,6 +67,8 @@ struct Done {
     plays: Option<String>,
     /// Its placeholders stood there in the long form.
     long: bool,
+    /// Free-standing labels of a notes page, with their location.
+    labels: super::note_labels::Labels,
     /// The pictures that show on it.
     pictures: Vec<Picture>,
 }
@@ -136,6 +138,7 @@ pub(super) fn arrange(
     }
     let (mut parts, mut pictures) = (HashMap::new(), HashMap::new());
     let mut long = false;
+    let mut labels = HashMap::new();
     for (name, (done, broken, transcode)) in names.iter().zip(done?) {
         package.broken |= broken;
         package.transcode |= transcode;
@@ -145,6 +148,9 @@ pub(super) fn arrange(
         hidden.pictures += done.hidden.pictures;
         hidden.guessed |= done.hidden.guessed;
         long |= done.long;
+        if !done.labels.is_empty() {
+            labels.insert(name.clone(), done.labels);
+        }
         if !done.pictures.is_empty() {
             pictures.insert(name.clone(), done.pictures);
         }
@@ -152,6 +158,7 @@ pub(super) fn arrange(
             media.slide(package, limits, name, &xml);
         }
     }
+    super::note_labels::remove(package, &mut parts, &labels);
     // A program that writes placeholders in the long form does so in every part.
     if long {
         shorten_layouts(package, &mut parts);
@@ -182,6 +189,7 @@ fn one(
         plays,
         long,
         pictures: _,
+        labels,
     } = &mut done;
     let diagram = name.starts_with("ppt/diagrams/");
     let xml = match package::text(package, &name) {
@@ -232,7 +240,7 @@ fn one(
                 text = updated;
                 changed = true;
             }
-            if let Some(updated) = note_boxes(&text, limits.max_archive_bytes)? {
+            if let Some(updated) = note_boxes(&text, limits.max_archive_bytes, labels)? {
                 text = updated;
                 changed = true;
             }
@@ -359,7 +367,11 @@ fn spoken(
 /// The shared reader takes only the first body placeholder of a notes page. Give it
 /// the paragraphs of all visible boxes in shape-tree order, after hidden shapes and
 /// alternate renderings have been taken out. Leave an ordinary notes body alone.
-fn note_boxes(xml: &str, limit: usize) -> Result<Option<String>> {
+fn note_boxes(
+    xml: &str,
+    limit: usize,
+    labels: &mut super::note_labels::Labels,
+) -> Result<Option<String>> {
     let doc = match crate::tree::parse(xml) {
         Ok(doc) => doc,
         Err(error @ Error::Limit(..)) => return Err(error),
@@ -429,6 +441,7 @@ fn note_boxes(xml: &str, limit: usize) -> Result<Option<String>> {
     if boxes.is_empty() || ordinary == 1 && matches!(&boxes[..], [(_, true)]) {
         return Ok((!fields.is_empty()).then(|| package::splice(xml, fields)));
     }
+    super::note_labels::record(tree, &boxes, labels);
     // Move just the text bodies, keeping the pictures and other shapes for the media pass.
     let Some(first) = tree.first_element_child().map(|n| n.range().start) else {
         return Ok(None);
