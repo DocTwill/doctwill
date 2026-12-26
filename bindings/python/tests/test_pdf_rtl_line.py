@@ -19,7 +19,7 @@ def face(chars):
     return stream(to_unicode(b"\n".join(cmap)))
 
 
-def draw(tmp_path, lines, *, base="rtl", order="read", seen=False, told=False):
+def draw(tmp_path, lines, *, base="rtl", order="read", seen=False, told=False, step=20):
     """Each line holds its runs in the order in which they are read, `(font, text)`: R is set from right to left, L from left to
     right, S is a sign of a right-to-left run in a font of its own, and B is like R in bold type. `order` tells whether the runs are drawn as they are read
     or from left to right; `seen` whether the file names a bracket by its shape instead of by the sign that was written;
@@ -34,7 +34,7 @@ def draw(tmp_path, lines, *, base="rtl", order="read", seen=False, told=False):
             width = 6 * len(text)
             x -= width if base == "rtl" else 0
             code = bytes(chars.index(c) + 65 for c in painted).hex().encode()
-            show = b"BT /%s 10 Tf %d %d Td <%s> Tj ET" % (font.encode(), x, 260 - 20 * row, code)
+            show = b"BT /%s 10 Tf %d %d Td <%s> Tj ET" % (font.encode(), x, 260 - step * row, code)
             if told:
                 show = b"/Span<</MCID %d>>BDC %s EMC" % (len(tags), show)
                 tags[20 + len(tags)] = (
@@ -53,6 +53,48 @@ def draw(tmp_path, lines, *, base="rtl", order="read", seen=False, told=False):
         kids = b" ".join(b"%d 0 R" % number for number in tags if number >= 20)
         tags[11] = b"<</Type/StructElem/S/Document/P 10 0 R/K[%s]>>" % kids
     return read(tmp_path, chars, draws, tags)
+
+
+@pytest.mark.parametrize(
+    "labels, font, words",
+    [
+        (
+            "אבגד",
+            "R",
+            [
+                "סגרו את הברז לפני פתיחת המכסה",
+                "הוציאו את המסנן מהמכשיר",
+                "שטפו את המסנן היטב במים",
+                "החזירו את המסנן למקומו",
+            ],
+        ),
+        (
+            "١٢٣٤",
+            "L",
+            [
+                "أغلق الصمام قبل فتح الغطاء",
+                "قم بإزالة المرشح من الجهاز",
+                "اغسل المرشح جيدًا بالماء",
+                "أعد المرشح إلى مكانه",
+            ],
+        ),
+        (
+            "۱۲۳۴",
+            "L",
+            [
+                "پیش از بازکردن درپوش شیر را ببندید",
+                "صافی را از دستگاه خارج کنید",
+                "صافی را با آب بشویید",
+                "صافی را در جای خود قرار دهید",
+            ],
+        ),
+    ],
+    ids=["Hebrew letters", "Arabic digits", "Persian digits"],
+)
+def test_an_item_begins_at_the_right_margin(tmp_path, labels, font, words):
+    # The Hebrew face stores visual order, the other two store logical order.
+    items = [f"{label}. {word}" for label, word in zip(labels, words, strict=True)]
+    assert draw(tmp_path, [[(font, item)] for item in items], step=12) == items
 
 
 def letters(lines):
