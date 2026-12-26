@@ -472,8 +472,14 @@ impl Labels {
     }
 
     /// Gives the marks that the authors of the notes chose.
-    pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
-        rows::level(ir, bytes, self.unread);
+    pub(super) fn apply(
+        mut self,
+        ir: &mut DocumentIR,
+        out: &mut Builder,
+        bytes: &[u8],
+        floating: &mut Vec<bool>,
+    ) -> Marks {
+        rows::level(ir, bytes, self.unread, floating);
         self.boxes.apply(ir, out);
         self.raised.mark(ir, self.available);
         if let Some(warning) = self

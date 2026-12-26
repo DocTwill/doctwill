@@ -50,6 +50,8 @@ impl Kind {
             (Self::Paragraphs, 0x2416 | 0x2417 | 0x244b | 0x244c | 0x3404 | 0x6649) => true,
             // The level in a list and in the outline, alignment, list, style.
             (Self::Paragraphs, 0x260a | 0x2640 | 0x2403 | 0x2461 | 0x460b | 0x4600) => true,
+            // Paragraph-relative placement of a floating table.
+            (Self::Paragraphs, 0x360d | 0x940f) => true,
             // More properties elsewhere, the cells of a row and their fills.
             (Self::Paragraphs, 0x6645 | 0x6646) => true,
             (Self::Paragraphs, 0xd608 | 0xd609 | 0xd60c | 0xd612 | 0xd616) => true,

@@ -32,6 +32,7 @@ struct Shape {
     /// Whether a cell is one with that before it, for Word 6 and 95. Later versions take the edge
     /// between them away.
     joined: Vec<bool>,
+    floating: bool,
 }
 
 const GOES_ON: u16 = 1;
@@ -53,6 +54,7 @@ impl Shape {
                 .collect(),
             fills: vec![],
             joined: vec![],
+            floating: false,
         })
     }
 
@@ -71,6 +73,7 @@ impl Shape {
             down: vec![0; count],
             fills: vec![],
             joined: (0..count).map(joined).collect(),
+            floating: false,
         })
     }
 
@@ -155,6 +158,8 @@ struct End {
     depth: usize,
     row: Option<Shape>,
     uncertain_fill: bool,
+    relative: bool,
+    below: bool,
 }
 
 impl End {
@@ -165,6 +170,11 @@ impl End {
             let value = &list[place];
             match code {
                 0x2416 => inside = value[0] & 1 != 0,
+                // sprmTPc and sprmTDyaAbs. A paragraph-relative
+                // position with a positive offset is distinct from a
+                // page or margin anchor and the reserved alignments.
+                0x360d => self.relative = value[0] >> 4 & 3 == 2,
+                0x940f => self.below = word(value, 0).is_some_and(|y| (y as i16) > 0),
                 0x6649 => depth = long(value, 0).map_or(0, |depth| depth as usize),
                 0x244c if value[0] & 1 != 0 => {
                     self.row.get_or_insert_default();
@@ -215,6 +225,9 @@ impl End {
                 _ => {}
             }
         });
+        if let Some(row) = &mut self.row {
+            row.floating = read.is_some() && self.relative && self.below;
+        }
         self.uncertain_fill |= read.is_none();
         let inside = inside || self.row.is_some();
         self.depth = if inside { depth.clamp(1, DEPTH) } else { 0 };
@@ -520,10 +533,19 @@ fn grid(table: &Table) -> bool {
 
 /// Gives the tables of the body the columns that a person sees, and their cells the fills. A row of
 /// Word 6 or 95 that stands alone can hold cells that are one, so all tables of such a file are looked at.
-pub(super) fn level(ir: &mut DocumentIR, bytes: &[u8], old: bool) -> Option<()> {
+pub(super) fn level(
+    ir: &mut DocumentIR,
+    bytes: &[u8],
+    old: bool,
+    floating: &mut Vec<bool>,
+) -> Option<()> {
     let sections = ir.sections.iter_mut();
     let found: Vec<_> = sections.flat_map(|s| inner(&mut s.elements)).collect();
-    if found.is_empty() || !old && !found.iter().any(|table| grid(table)) {
+    let layout = old || found.iter().any(|table| grid(table));
+    // A single row needs no column repair, but can still float. Only
+    // look up such rows when the file can contain sprmTPc. The actual
+    // property must be in the row's parsed property list below.
+    if found.is_empty() || !layout && memchr::memmem::find(bytes, &[0x0d, 0x36]).is_none() {
         return None;
     }
     let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
@@ -542,8 +564,21 @@ pub(super) fn level(ir: &mut DocumentIR, bytes: &[u8], old: bool) -> Option<()> 
     };
     let tables = tables(&ends, &pieces, body);
     if tables.len() == found.len() {
-        for (table, Inner(rows)) in found.into_iter().zip(&tables) {
-            settle(table, rows);
+        if !old
+            && tables
+                .iter()
+                .any(|Inner(rows)| rows.first().is_some_and(|(shape, _)| shape.floating))
+        {
+            floating.extend(found.iter().zip(&tables).map(|(table, Inner(rows))| {
+                !rows.is_empty()
+                    && table.rows.len() == rows.len()
+                    && rows.iter().all(|(shape, _)| shape.floating)
+            }));
+        }
+        if layout {
+            for (table, Inner(rows)) in found.into_iter().zip(&tables) {
+                settle(table, rows);
+            }
         }
     }
     Some(())

@@ -548,6 +548,11 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub pictures: Option<Vec<usize>>,
+    /// Paragraph-relative floating tables by their table indices.
+    /// Only used for Word caption placement.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub floating_tables: Vec<usize>,
     /// The native model of a drawing in `cad` has none of the signs that no viewer shows. Its reader
     /// looks for them, so that nobody walks the whole model once more.
     #[doc(hidden)]
@@ -573,6 +578,7 @@ impl Document {
             readings: vec![],
             unescaped: BTreeMap::new(),
             pictures: None,
+            floating_tables: Vec::new(),
             plain_model: false,
             programs: Programs::default(),
         }
@@ -1031,6 +1037,8 @@ impl Builder {
         self.doc.content.truncate(place.content);
         self.doc.blocks.truncate(place.blocks);
         self.doc.tables.truncate(place.tables);
+        let floats = &mut self.doc.floating_tables;
+        floats.truncate(floats.partition_point(|&table| table < place.tables));
         self.doc.warnings.truncate(place.warnings);
         self.doc.unescaped.split_off(&place.blocks);
         match (&mut self.doc.pictures, place.pictures) {
@@ -1075,6 +1083,12 @@ impl Builder {
                 block.end += text;
                 block
             }));
+        if !part.doc.floating_tables.is_empty() {
+            let tables = self.doc.tables.len();
+            self.doc
+                .floating_tables
+                .extend(part.doc.floating_tables.into_iter().map(|id| tables + id));
+        }
         let texts = part.doc.unescaped.into_iter();
         (self.doc.unescaped).extend(texts.map(|(block, text)| (block + first, text)));
         self.doc

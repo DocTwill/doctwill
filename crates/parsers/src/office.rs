@@ -197,6 +197,7 @@ fn read(
     let mut marks = notes::Marks::default();
     let mut chunks = altchunk::Chunks::default();
     let mut even = false;
+    let mut floating = Vec::new();
     let mut master_bullets = Vec::new();
     // The pictures of each slide.
     let mut pages = Vec::new();
@@ -453,6 +454,7 @@ fn read(
             marks = found.marks;
             chunks = found.chunks;
             even = found.even;
+            floating = found.floating;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
             crate::visibility::left_out(out, "shapes", found.shapes);
@@ -808,13 +810,13 @@ fn read(
         even = labels.even();
         session.cut = Some(labels.cut(document.one().as_doc()).map(Into::into));
         let bytes = doc_bytes.as_deref().unwrap_or_default();
-        let floating = match session.media() {
+        let floated = match session.media() {
             true => labels.floating(bytes),
             false => Vec::new(),
         };
-        marks = labels.apply(&mut ir, out, bytes);
+        marks = labels.apply(&mut ir, out, bytes, &mut floating);
         if let Some(last) = ir.sections.last_mut() {
-            last.elements.extend(floating);
+            last.elements.extend(floated);
         }
     }
     // The notes of each slide, for an index that reads them beside the text.
@@ -940,6 +942,21 @@ fn read(
         heads::correct(&mut ir.sections);
         unstyled::find(&mut ir.sections, &styled);
     }
+    // Every position must still identify the same top-level table after
+    // recovery, text box expansion and removal of invisible content.
+    if !floating.is_empty()
+        && ir
+            .sections
+            .iter()
+            .filter(|section| !section.hidden)
+            .flat_map(|section| &section.elements)
+            .filter(|item| matches!(item, Element::Table(_)))
+            .count()
+            != floating.len()
+    {
+        floating.clear();
+    }
+    let mut floating = floating.into_iter();
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
@@ -1057,6 +1074,10 @@ fn read(
                 margins.end(out, session, &mut writer)?;
             }
             element += 1;
+            let floated_table = (!floating.as_slice().is_empty()
+                && matches!(item, Element::Table(_))
+                && floating.next() == Some(true))
+            .then_some(out.doc.tables.len());
             // Word has logical page breaks, not authoritative print geometry.
             if word_breaks {
                 let before = match &item {
@@ -1135,6 +1156,13 @@ fn read(
                     Some(sheets) => sheets.beside(out, index, write)?,
                     None => write(out)?,
                 }
+            }
+            if let Some(table) = floated_table
+                && out.doc.tables.get(table).is_some_and(|table| {
+                    table.source == (Source::Element { element }) && table.parent_cell.is_none()
+                })
+            {
+                out.doc.floating_tables.push(table);
             }
             feet.element(index + 1, at, start..out.doc.blocks.len());
             if let Some(id) = id.filter(|_| kind == Office::Pptx)
