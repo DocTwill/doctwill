@@ -94,6 +94,8 @@ mod outlines;
 mod outside;
 #[path = "pdf_paint.rs"]
 pub(super) mod paint;
+#[path = "pdf_paper.rs"]
+mod paper;
 #[path = "pdf_pictures.rs"]
 mod pictures;
 #[path = "pdf_ranks.rs"]
@@ -1702,13 +1704,30 @@ impl Finish {
         // The last gutter pass can cut through both a display and
         // the line below it. Check the selected reading now.
         let selected = beside.as_deref().unwrap_or(view);
-        if !tagged
+        let plain = !tagged
             && !tags
             && !ordered
             && !steps
             && accented.is_none()
             && shapes.is_none()
-            && others.as_ref().is_none_or(Vec::is_empty)
+            && others.as_ref().is_none_or(Vec::is_empty);
+        // The gutters beneath an abstract can extend into its side
+        // notes, even when the first reading had the opening intact.
+        if plain
+            && let Some(sheet) = sheet
+            && let Some(parts) = paper::read(spans, sheet, selected, painted.as_deref())
+        {
+            return Reading {
+                bare: false,
+                text: None,
+                accented: None,
+                painted: Some(parts),
+                shapes: Vec::new(),
+                ordered: false,
+                better: true,
+            };
+        }
+        if plain
             && let Some(text) = turned::articles(spans, selected, painted.as_deref())
                 .or_else(|| side_by_side::quotation(spans, selected, painted.as_deref(), sheet))
         {
