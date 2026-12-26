@@ -153,6 +153,34 @@ def test_columns_of_short_articles(tmp_path, count, seed):
     assert order([TITLE], lines) in key(text), text
 
 
+@pytest.mark.parametrize("size", [11, 17])
+@pytest.mark.parametrize("order", [[0, 1, 2, 3], [0, 2, 1, 3], [2, 3, 0, 1]], ids=["across", "down", "late"])
+@pytest.mark.parametrize("right", [235, 340])
+def test_short_texts_belong_to_their_own_titles(tmp_path, size, order, right):
+    words = ["Opening times", "Support desk", "Mondays and Fridays", "555 0140"]
+    runs = [
+        t(72, 100, words[0], size, b"F2"),
+        t(right, 100, words[1], size, b"F2"),
+        t(72, 134, words[2], 11),
+        t(right, 134, words[3], 11),
+    ]
+    shown = b"".join(runs[n] for n in order)
+    doc = doctwill.load(page(tmp_path / "sections.pdf", shown))
+    assert key(doc.content) == key(" ".join(words[n] for n in (0, 2, 1, 3)))
+    assert not doc.tables
+    assert not doc.metadata.get("ordered_table_pages")
+
+
+def test_a_row_of_values_under_column_headers_stays_a_row(tmp_path):
+    words = ["Fixed expenses", "Variable expenses", "119.50", "201.25"]
+    text = b"".join(
+        t(72 + 232 * (i % 2), 100 + 34 * (i // 2), word, 11, b"F2" if i < 2 else b"F1")
+        for i, word in enumerate(words)
+    )
+    doc = doctwill.load(page(tmp_path / "values.pdf", text))
+    assert key(doc.content) == key(" ".join(words))
+
+
 def test_the_article_above_comes_before_the_one_below(tmp_path):
     texts = prose(3, 18, 48)
     above, below = [text[:24] for text in texts], [text[24:] for text in texts]

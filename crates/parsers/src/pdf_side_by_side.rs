@@ -38,6 +38,66 @@ pub(super) fn plain(parts: &[Part]) -> Option<String> {
     Some(texts?.join("\n"))
 }
 
+/// A short panel can hold just a title and one line below it. There is no
+/// wrapping to reveal the column, so require agreement of the left edges,
+/// type change, and a clear gutter between whole pairs. A row of amounts
+/// under table headers has no such evidence from the words.
+fn panels(spans: &[TextSpan], view: &str) -> Option<(Vec<TextSpan>, String)> {
+    if !(4..=16).contains(&spans.len()) || view.contains(['|', '\t']) || view.contains("<table") {
+        return None;
+    }
+    let mut runs: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    let n = runs.len() / 2;
+    if !(2..=4).contains(&n) || n * 2 != runs.len() {
+        return None;
+    }
+    runs.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let (titles, values) = runs.split_at_mut(n);
+    let em = values[0].font_size;
+    for row in [&mut *titles, &mut *values] {
+        let y = row[0].bbox.y;
+        if row
+            .iter()
+            .any(|s| s.rotation_degrees != 0. || s.wmode != 0 || (s.bbox.y - y).abs() > 0.4 * em)
+        {
+            return None;
+        }
+        row.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+    }
+    let words = |text: &str| {
+        text.split_whitespace()
+            .filter(|s| s.contains(char::is_alphabetic))
+            .take(2)
+            .count()
+    };
+    if !values.iter().any(|s| words(&s.text) >= 2) {
+        return None;
+    }
+    let mut edge = f32::MIN;
+    let mut order = Vec::with_capacity(2 * n);
+    for (&head, &value) in titles.iter().zip(values.iter()) {
+        let (a, b) = (head.bbox, value.bbox);
+        let larger = head.font_size >= 1.2 * value.font_size;
+        let heavier = head.font_weight.is_bold() && !value.font_weight.is_bold();
+        let number = !value.text.trim().contains(char::is_whitespace)
+            && doctwill_core::Shown::of(&value.text) != doctwill_core::Shown::Text;
+        if !(larger || heavier)
+            || number
+            || head.text.len() > 120
+            || words(&head.text) == 0
+            || (a.x - b.x).abs() > em
+            || !(0.8..7.).contains(&((a.y - b.y) / em))
+            || a.x.min(b.x) < edge + 2. * em
+        {
+            return None;
+        }
+        edge = a.right().max(b.right());
+        order.extend([head.clone(), value.clone()]);
+    }
+    let wanted: String = order.iter().map(|s| key(&s.text)).collect();
+    (key(view) != wanted).then_some((order, wanted))
+}
+
 /// The view of a page with its columns one after the other. None for a page
 /// with fewer columns that has none beside its abstract, or if the view or the
 /// page as it was `painted` is as good.
@@ -48,9 +108,21 @@ pub(super) fn recover(
     view: &str,
     painted: Option<&str>,
 ) -> Option<String> {
-    let text = quietly(|| pdf.columns_markdown(page, &Default::default(), spans))
-        .ok()?
-        .ok()??;
+    let (text, wanted) = match panels(spans, view) {
+        Some((runs, wanted)) => {
+            let text =
+                quietly(|| pdf.ordered_markdown(page, &Default::default(), runs, (&[], false)))
+                    .ok()?
+                    .ok()?;
+            (text, Some(wanted))
+        }
+        None => {
+            let text = quietly(|| pdf.columns_markdown(page, &Default::default(), spans))
+                .ok()?
+                .ok()??;
+            (text, None)
+        }
+    };
     let mut text = links::joined(&text).unwrap_or(text);
     crate::pdf_numbers::restore(spans, &mut text);
     let text = crate::pdf_signs::restore(spans, &text).unwrap_or(text);
@@ -59,6 +131,9 @@ pub(super) fn recover(
     let ((now, links), (before, known)) = (links::apart(&text), links::apart(view));
     if letters(&now) != letters(&before) || links != known {
         return None;
+    }
+    if let Some(wanted) = wanted {
+        return (key(&now) == wanted && key(&before) != wanted).then_some(text);
     }
     let lines: Vec<Line> = paint::pieces(spans)?
         .iter()
