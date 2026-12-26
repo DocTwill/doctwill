@@ -117,6 +117,26 @@ impl<'a> Parts<'a> {
 }
 
 impl<'a> Shape<'a> {
+    /// The static text of a visible master can come from the master
+    /// outline or WordArt. No placeholder, off-slide or hidden group
+    /// may bring the words of a template back into the deck.
+    pub(crate) fn fixed(&self, size: Option<[f64; 2]>) -> Option<&'a [u8]> {
+        let [left, top, right, bottom] = self.frame?;
+        let [width, height] = size?;
+        let seen = 0. <= left
+            && left < right
+            && right <= width
+            && 0. <= top
+            && top < bottom
+            && bottom <= height;
+        (!self.hidden
+            && self.kind == Kind::Single
+            && seen
+            && !crate::ppt_hidden::placeholder(self.body)
+            && !crate::ppt_pictures::shape_zero_size(self.body))
+        .then_some(self.body)
+    }
+
     /// What kind of placeholder it is.
     fn role(&self) -> Option<u8> {
         self.parts.added(PLACEHOLDER)?.get(4).copied()

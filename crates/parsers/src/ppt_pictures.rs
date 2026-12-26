@@ -35,7 +35,7 @@ const SLIDE: u16 = 0x03EE;
 const SLIDE_ATOM: u16 = 0x03EF;
 const NOTES: u16 = 0x03F0;
 const SLIDE_PERSIST_ATOM: u16 = 0x03F3;
-const MAIN_MASTER: u16 = 0x03F8;
+pub(crate) const MAIN_MASTER: u16 = 0x03F8;
 const SLIDE_SHOW_INFO: u16 = 0x03F9;
 const HANDOUT: u16 = 0x0FC9;
 const SLIDE_LIST_WITH_TEXT: u16 = 0x0FF0;
@@ -59,7 +59,7 @@ pub(crate) const DRAWING: u16 = 0x040C;
 pub(crate) const DG_CONTAINER: u16 = 0xF002;
 const MAX_EDIT_CHAIN: usize = 4096;
 /// How many masters office_oxide follows from one to the next.
-const MAX_MASTER_CHAIN: usize = 8;
+pub(crate) const MAX_MASTER_CHAIN: usize = 8;
 /// The property tables of a shape: primary, secondary and tertiary.
 const PRIMARY: u16 = 0xF00B;
 const SECONDARY: u16 = 0xF121;

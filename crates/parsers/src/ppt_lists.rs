@@ -1077,6 +1077,118 @@ fn symbol_fonts(environment: &[u8]) -> HashMap<u16, Font> {
     named.collect()
 }
 
+/// The ordinary deck reader supplies inline text of master shapes.
+/// WordArt and references into the master's own outline need the same
+/// visibility checks, with at most one visit to each physical master.
+fn master_words(
+    deck: &PptDocument,
+    ir: &mut DocumentIR,
+    masters: &HashMap<u32, Listed<'_>>,
+    listed: &[Listed<'_>],
+    size: Option<[f64; 2]>,
+    art: bool,
+) {
+    use crate::ppt_pictures::{MAIN_MASTER, MASTER_OBJECTS, MAX_MASTER_CHAIN, slide_master_ref};
+    use crate::ppt_tables::{shape_wordart, wordart_paragraph};
+    use std::collections::HashSet;
+    if size.is_none()
+        || listed.len() != deck.slides.len()
+        || !art && masters.values().all(|m| m.outline.is_empty())
+    {
+        return;
+    }
+    let active = listed
+        .iter()
+        .zip(&deck.slides)
+        .filter_map(|(entry, slide)| {
+            if slide.hidden {
+                return None;
+            }
+            slide_master_ref(entry.body, MASTER_OBJECTS)
+        });
+    let mut seen: HashSet<String> = deck
+        .master_text
+        .iter()
+        .map(|run| run.text.trim().to_owned())
+        .collect();
+    // A title master uses the same record type as a slide. A second
+    // directory entry for the live slide cannot also be a master.
+    let mut used: HashSet<usize> = listed.iter().filter_map(|entry| entry.place).collect();
+    let mut extra = Vec::new();
+    for first in active {
+        let mut next = Some(first);
+        for _ in 0..MAX_MASTER_CHAIN {
+            let Some(master) = next.and_then(|id| masters.get(&id)) else {
+                break;
+            };
+            let Some(place) = master.place else { break };
+            if !matches!(master.kind, MAIN_MASTER | SLIDE) || !used.insert(place) {
+                break;
+            }
+            next = if master.kind == SLIDE {
+                slide_master_ref(master.body, MASTER_OBJECTS)
+            } else {
+                None
+            };
+            if !art && master.outline.is_empty() {
+                continue;
+            }
+            // The slide parser can assume a missing text role is an
+            // ordinary box. A master must prove that role explicitly.
+            let known = records(master.outline)
+                .all(|(_, _, kind, data)| kind != TEXT_HEADER || data.len() == 4);
+            let mut outline: Vec<_> = if known {
+                texts(master.outline, &mut [], &[])
+                    .into_iter()
+                    .map(Some)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for shape in ppt_scene::shapes(master.body) {
+                let Some(bytes) = shape.fixed(size) else {
+                    continue;
+                };
+                let referenced = || {
+                    let (body, _) = shape.text()?;
+                    let mut refs = records(body).filter(|item| item.2 == OUTLINE_REFERENCE);
+                    let id = u32::from_le_bytes(refs.next()?.3.try_into().ok()?) as usize;
+                    if refs.next().is_some()
+                        || records(body)
+                            .any(|item| matches!(item.2, TEXT_HEADER | TEXT_BYTES | TEXT_CHARS))
+                    {
+                        return None;
+                    }
+                    let text = outline.get_mut(id)?.take()?;
+                    // Only Tx_TYPE_OTHER can contain fixed words. The
+                    // other classes supply editable placeholder prompts.
+                    (text.kind == 4 && text.fields.is_empty()).then(|| text.string())
+                };
+                let wordart = || art.then(|| shape_wordart(bytes)).flatten();
+                let Some(words) = wordart().or_else(referenced) else {
+                    continue;
+                };
+                let words = words.trim();
+                if words.chars().all(|c| c.is_whitespace() || c == '*')
+                    || !seen.insert(words.to_owned())
+                {
+                    continue;
+                }
+                extra.push(wordart_paragraph(words.to_owned()));
+            }
+        }
+    }
+    if extra.is_empty() {
+        return;
+    }
+    if ir.sections.len() == deck.slides.len() {
+        ir.sections.push(office_oxide::ir::Section::default());
+    }
+    if let Some(section) = ir.sections.get_mut(deck.slides.len()) {
+        section.elements.extend(extra);
+    }
+}
+
 /// Give the texts of a deck the lists that its slides show, and its signs their fonts, and put what each
 /// slide gives into the order of reading. `spoken` has the notes of each slide, or nothing if nobody asks
 /// for them. `art` says whether the deck has WordArt. An object that is a chart gets the mark of `charts`
@@ -1144,11 +1256,11 @@ pub(crate) fn apply(
     let side = |at: usize| read_i32(atom, at).filter(|&side| side > 0).map(f64::from);
     let size = side(0).zip(side(4)).map(|(width, height)| [width, height]);
     let mut grounds = Grounds::new(live.document, &masters);
+    let listed = live.slides();
     let mut pictures = vec![Vec::new(); deck.slides.len()];
     let sections = deck.slides.iter().zip(&mut ir.sections).zip(&mut pictures);
     let mut opens = deck.slides.len() > slide_heads::SLIDES;
-    for ((entry, number), ((slide, section), pictures)) in
-        live.slides().into_iter().zip(numbers).zip(sections)
+    for ((entry, number), ((slide, section), pictures)) in listed.iter().zip(numbers).zip(sections)
     {
         let opens = std::mem::take(&mut opens);
         let spoken = spoken.next().filter(|notes| !notes.is_empty());
@@ -1268,6 +1380,7 @@ pub(crate) fn apply(
             marked.list(&mut section.elements, runs, (None, &[]), |_, _| {});
         }
     }
+    master_words(deck, ir, &masters, &listed, size, art);
     pictures
 }
 
