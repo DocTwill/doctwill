@@ -228,7 +228,7 @@ impl Walk<'_> {
         self.hide_words(&words);
     }
 
-    fn take_away(&mut self, index: usize) {
+    pub(super) fn take_away(&mut self, index: usize) {
         let run = &mut self.runs[index];
         (run.points, run.pale) = (Some(vec![0; run.count]), None);
         run.cut = run.cut.is_some().then(|| vec![0; run.count]);
