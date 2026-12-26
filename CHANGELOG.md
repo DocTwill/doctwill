@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The default PDF reader keeps aligned equations and simple displayed fractions together, and joins the pieces of a large bracket. [#105](https://github.com/DocTwill/doctwill/issues/105)
 - Floating Word tables can take a caption after their anchor paragraph. An independent line below a measurement can now separate a caption from the next table. [#169](https://github.com/DocTwill/doctwill/issues/169)
 - Keep titles drawn together before or after the paragraphs of a PDF page above their own stories, even across a wide gap. [#111](https://github.com/DocTwill/doctwill/issues/111)
 - Respect word positions in Hebrew and Arabic scan layers, join narrow Arabic glyph pieces and recover named vowel marks from private character codes. [#128](https://github.com/DocTwill/doctwill/issues/128)

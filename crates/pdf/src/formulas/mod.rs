@@ -11,6 +11,7 @@ use walk::{join, Box4, Page};
 use zones::{Seen, Zone};
 
 mod check;
+mod display;
 mod face;
 mod latex;
 mod near;

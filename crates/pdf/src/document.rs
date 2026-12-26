@@ -20415,14 +20415,24 @@ impl PdfDocument {
         options: &crate::converters::ConversionOptions,
         rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Result<String> {
+        self.markdown_layout(page_index, options, None, rules)
+    }
+
+    /// Render a reading of the body that keeps displayed equations together.
+    #[doc(hidden)]
+    pub fn markdown_layout(
+        &self,
+        page_index: usize,
+        options: &crate::converters::ConversionOptions,
+        spans: Option<Vec<TextSpan>>,
+        rules: Option<Vec<crate::elements::PathContent>>,
+    ) -> Result<String> {
         let _sink = self.sink_scope();
-        self.to_markdown_inner(
-            page_index,
-            options,
-            self.page_layout(page_index)?.0,
-            rules,
-            Columns::Found,
-        )
+        let spans = match spans {
+            Some(spans) => spans,
+            None => self.page_layout(page_index)?.0,
+        };
+        self.to_markdown_inner(page_index, options, spans, rules, Columns::Found)
     }
 
     /// The same for the runs of a page that `keep` takes, without looking for tables among them.
