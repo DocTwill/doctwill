@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Put short i after its full consonant cluster in visually ordered Hindi, Punjabi and Gujarati PDF text. Close measured padding before attached vowels. [#127](https://github.com/DocTwill/doctwill/issues/127)
 - Keep the chart title in workbook search units when the list of series names would crowd it out. [#350](https://github.com/DocTwill/doctwill/issues/350)
 - Chinese and Japanese PDFs separate stacked names and amounts in ruled cells, keep dates intact, close spaces in stretched headings and read vertical glyph columns from the right. [#131](https://github.com/DocTwill/doctwill/issues/131)
 - PDFs can recover tilted year-and-value tables from a common slope and keep labels on proportional bars and connected map markers out of inferred tables. [#18](https://github.com/DocTwill/doctwill/issues/18)
