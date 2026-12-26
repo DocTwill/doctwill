@@ -218,9 +218,16 @@ pub(super) fn recover(
         columns.cells.fill(false);
         found = plan(&columns);
     }
-    let text = found.and_then(|found| compose(&columns, &found));
+    let text = found.and_then(|found| compose(&columns, &found))?;
+    if !tags
+        && painted.is_none()
+        && known.is_empty()
+        && super::labels::separates(spans, view, &text)
+    {
+        return None;
+    }
     let shapes = painted.unwrap_or_default().iter().filter_map(shape);
-    Some((text?, shapes.collect()))
+    Some((text, shapes.collect()))
 }
 
 /// A line with letters that are written from the right.

@@ -1,16 +1,23 @@
 //! The labels of a form and the values beside them, where the page paints the one column after the other.
-use super::compose::{Body, Part};
+use super::compose::{Better, Body, Part};
 use super::paint::{Cell, Group, Piece, Row};
 use doctwill_pdf::layout::TextSpan;
+
+#[derive(PartialEq)]
+enum Pairing {
+    Label,
+    Amount,
+    Description,
+}
 
 /// Two independent forms can be painted as two columns of labels
 /// followed by two columns of values. A continuation in one then sits
 /// beside a new name in the other. Establish the baselines of each
 /// form separately, leaving an ordinary grid alone.
-pub(super) fn forms(spans: &[TextSpan], view: &str) -> Option<Vec<Part>> {
+pub(super) fn forms(spans: &[TextSpan], view: &str, reading: Option<&Better>) -> Option<Vec<Part>> {
     if !(12..=256).contains(&spans.len())
         || view.contains("](")
-        || !view.contains([':', '：'])
+        || !view.contains([':', '：', '.', '!', '?'])
         || spans
             .iter()
             .any(|s| s.is_invisible || s.wmode != 0 || s.rotation_degrees != 0.)
@@ -18,6 +25,44 @@ pub(super) fn forms(spans: &[TextSpan], view: &str) -> Option<Vec<Part>> {
         return None;
     }
     let mut runs: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    let label = |s: &TextSpan| s.text.trim_end().ends_with([':', '：']);
+    let short = |s: &TextSpan| {
+        let word = s.text.trim();
+        word.starts_with(char::is_alphabetic)
+            && word.split_whitespace().nth(2).is_none()
+            && word
+                .chars()
+                .all(|c| c.is_alphabetic() || c.is_whitespace() || matches!(c, '-' | '_'))
+    };
+    runs.iter().filter(|s| short(s) || label(s)).nth(5)?;
+    // A shared heading can be split into the fields of a table
+    // when a small baseline shift puts all amounts on their own rows.
+    let top = runs
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.bbox.y.total_cmp(&b.bbox.y))?
+        .0;
+    let title = runs[top];
+    let below = |s: &&TextSpan| {
+        std::ptr::eq(*s, title)
+            || title.bbox.y > s.bbox.y + 2. * s.font_size && title.font_size >= 1.2 * s.font_size
+    };
+    let mut parts = Vec::new();
+    if title.font_weight.is_bold() && short(title) && runs.iter().all(below) {
+        runs.remove(top);
+        let body = runs.first()?.font_size;
+        let level = if title.font_size >= 1.8 * body {
+            1
+        } else if title.font_size >= 1.4 * body {
+            2
+        } else {
+            3
+        };
+        parts.push(Part {
+            rect: title.bbox,
+            body: Body::Heading(title.text.trim().to_owned(), level),
+        });
+    }
     runs.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
     let em = runs.first()?.font_size;
     let same = |a: &&TextSpan, b: &&TextSpan| b.bbox.x - a.bbox.x < 0.35 * em;
@@ -40,21 +85,34 @@ pub(super) fn forms(spans: &[TextSpan], view: &str) -> Option<Vec<Part>> {
         right = column.iter().map(|s| s.bbox.right()).reduce(f32::max)?;
         column.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
     }
-    let label = |s: &TextSpan| s.text.trim_end().ends_with([':', '：']);
     let form = |name: &[&TextSpan], values: &[&TextSpan]| {
-        if name.len() >= values.len()
-            || !name
-                .iter()
-                .all(|s| label(s) && s.text.contains(char::is_alphabetic))
-            || values.iter().any(|s| label(s))
-        {
+        if values.iter().any(|s| label(s)) || values.len() < name.len() {
             return None;
         }
+        let kind = if name.len() < values.len()
+            && name
+                .iter()
+                .all(|s| label(s) && s.text.contains(char::is_alphabetic))
+        {
+            Pairing::Label
+        } else if !name.iter().all(|s| short(s)) {
+            return None;
+        } else if name.len() < values.len() {
+            Pairing::Description
+        } else if values
+            .iter()
+            .all(|s| doctwill_core::Shown::of(&s.text) == doctwill_core::Shown::Number)
+        {
+            Pairing::Amount
+        } else {
+            return None;
+        };
         let shift = values[0].bbox.y - name[0].bbox.y;
         if shift.abs() > 0.55 * em {
             return None;
         }
         let mut rows = Vec::new();
+        let mut wrapped = false;
         let mut rest = values;
         for (i, field) in name.iter().enumerate() {
             let y = field.bbox.y + shift;
@@ -76,24 +134,74 @@ pub(super) fn forms(spans: &[TextSpan], view: &str) -> Option<Vec<Part>> {
                 .map(|s| s.text.trim())
                 .collect::<Vec<_>>()
                 .join(" ");
+            if kind == Pairing::Description {
+                // Adjacent headings also have short names. Require
+                // complete explanations and a lowercase continuation
+                // at the margin of each column of explanations.
+                if value.split_whitespace().nth(2).is_none()
+                    || !super::compose::ends_sentence(&value)
+                {
+                    return None;
+                }
+                wrapped |= lines
+                    .get(1)
+                    .is_some_and(|s| s.text.trim_start().starts_with(char::is_lowercase));
+            }
             rows.push(vec![field.text.trim().to_owned(), value]);
             rest = more;
+        }
+        if kind == Pairing::Description && !wrapped {
+            return None;
         }
         let rect = name
             .iter()
             .chain(values)
             .map(|s| s.bbox)
             .reduce(|a, b| a.union(&b))?;
-        Some(Part {
+        let part = Part {
             rect,
             body: Body::Table(rows, Vec::new()),
-        })
+        };
+        Some((part, kind))
     };
-    let parts = vec![form(groups[0], groups[1])?, form(groups[2], groups[3])?];
+    let (left, kind) = form(groups[0], groups[1])?;
+    let (right, other) = form(groups[2], groups[3])?;
+    if kind != other {
+        return None;
+    }
+    parts.extend([left, right]);
+    // The first view can have every pair intact, and a later reading
+    // can still tear it. Keep an intact list or grid in its own form.
+    if kind != Pairing::Label {
+        let chosen = match reading {
+            Some(Better::Page(parts)) => super::compose::text_of(parts),
+            Some(Better::View(Some(text), _)) => text.clone(),
+            _ => view.to_owned(),
+        };
+        if keeps_pairs(&parts, &chosen) {
+            return None;
+        }
+    }
     let rendered = super::compose::displayed(view);
     let original: String = spans.iter().map(|s| s.text.as_str()).collect();
     let letters = super::side_by_side::letters;
     (letters(&rendered) == letters(&original)).then_some(parts)
+}
+
+fn keeps_pairs(parts: &[Part], text: &str) -> bool {
+    let shown = super::clean_key(text);
+    parts
+        .iter()
+        .filter_map(Part::table)
+        .flatten()
+        .all(|row| shown.contains(&super::clean_key(&row.join(" "))))
+}
+
+/// A final pass by gutters can undo a correct reading even when the
+/// composed page kept every pair. Leave the earlier text in that case.
+pub(super) fn separates(spans: &[TextSpan], before: &str, after: &str) -> bool {
+    forms(spans, after, None)
+        .is_some_and(|pairs| keeps_pairs(&pairs, before) && !keeps_pairs(&pairs, after))
 }
 
 /// A label ends in a colon.
