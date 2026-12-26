@@ -3452,7 +3452,16 @@ pub(super) fn recover(
     (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
     pages: &dyn Fn() -> usize,
 ) -> Option<Better> {
-    let mut better = chosen(spans, seen, marks, links, values, (height, sheet), pages)?;
+    let mut better = chosen(spans, seen, marks, links, values, (height, sheet), pages);
+    let (view, _, tagged, _) = seen;
+    if !tagged
+        && links.known.is_empty()
+        && sheet.is_none_or(|s| s.boxes().is_empty())
+        && let Some(forms) = labels::forms(spans, view, better.as_ref())
+    {
+        better = Some(Better::Page(forms));
+    }
+    let mut better = better?;
     if let Better::Page(parts) = &mut better {
         addressed(parts, seen.0, links, height);
     }
@@ -3488,13 +3497,6 @@ fn chosen(
     (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
     pages: &dyn Fn() -> usize,
 ) -> Option<Better> {
-    if !tagged
-        && links.known.is_empty()
-        && sheet.is_none_or(|s| s.boxes().is_empty())
-        && let Some(forms) = labels::forms(spans, view)
-    {
-        return Some(Better::Page(forms));
-    }
     let ctx = Context {
         regions: &[],
         links,

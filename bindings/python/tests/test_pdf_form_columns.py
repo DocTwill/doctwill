@@ -82,6 +82,80 @@ def test_every_label_keeps_all_lines_of_its_own_form(tmp_path, draw, gap, shift)
     assert [(table["rows"], table["columns"]) for table in doc.tables] == [(4, 2), (4, 2)]
 
 
+def commands():
+    return [
+        [
+            ("Build", ["Compile all source", "and run checks."]),
+            ("Send", ["Transfer the files."]),
+            ("Verify", ["Review the contents", "of the new copy."]),
+            ("Release", ["Publish the bundle."]),
+        ],
+        [
+            ("Find", ["Look for an item", "in the local list."]),
+            ("Edit", ["Open the editor."]),
+            ("Store", ["Save changes", "to the local list."]),
+            ("Clear", ["Delete all items."]),
+        ],
+    ]
+
+
+@pytest.mark.parametrize("draw", ["rows", "columns"])
+@pytest.mark.parametrize("gap", [82, 123])
+@pytest.mark.parametrize("shift", [0, 3, 5])
+@pytest.mark.parametrize("lowercase", [False, True])
+def test_a_column_of_commands_keeps_each_explanation_with_its_name(tmp_path, draw, gap, shift, lowercase):
+    forms = commands()
+    if lowercase:
+        forms = [[(name.lower() + "-all", lines) for name, lines in form] for form in forms]
+    doc = panels(tmp_path, forms, draw, gap, shift)
+    for form in forms:
+        for name, lines in form:
+            assert key(doc.content).count(key(" ".join([name, *lines]))) == 1
+            assert doc.content.count(name) == 1
+
+
+@pytest.mark.parametrize(("draw", "columns"), [("rows", [4]), ("columns", [])])
+def test_an_intact_command_list_keeps_its_original_structure(tmp_path, draw, columns):
+    doc = panels(tmp_path, commands(), draw, 82, 0)
+    assert [table["columns"] for table in doc.tables] == columns
+    if not columns:
+        assert "**Build**" in doc.content
+
+
+@pytest.mark.parametrize("names_first", [False, True])
+@pytest.mark.parametrize("shift", [0, 3])
+@pytest.mark.parametrize("heading", ["Payment ledger", "Quarterly costs by department"])
+def test_two_columns_of_payments_keep_each_amount_with_its_name(tmp_path, names_first, shift, heading):
+    offices = [
+        [("Clerk", "216.00"), ("Fees", "53.00"), ("Garden", "61.20")],
+        [("Taxes", "64.00"), ("Supplies", "21.00"), ("Heating", "43.20")],
+    ]
+    names = []
+    values = []
+    for i, office in enumerate(offices):
+        for j, (name, payment) in enumerate(office):
+            x, top = 50 + 270 * i, 140 + 13 * j
+            names.append(t(x, top, name, 10))
+            values.append(t(x + 90, top + shift, payment, 10))
+    head = t(50, 74, heading, 16, b"F2")
+    parts = names + values if names_first else values + names
+    doc = doctwill.load(page(tmp_path / "payments.pdf", head + b"".join(parts)))
+    for office in offices:
+        for name, value in office:
+            assert key(doc.content).count(key(name + value)) == 1
+    assert key(doc.content).startswith(key(heading))
+
+
+def test_two_columns_of_titles_are_not_commands(tmp_path):
+    columns = [
+        [("North", ["River valley", "Hill country"]), ("West", ["New city"]), ("South", ["Old town"])],
+        [("Sail", ["Yard boats", "Town marina"]), ("Walk", ["Quiet spots"]), ("Meet", ["Main hall"])],
+    ]
+    doc = panels(tmp_path, columns, "columns", 112, 0)
+    assert all(table["columns"] != 2 for table in doc.tables)
+    assert all(name in doc.content for column in columns for name, _ in column)
+
+
 @pytest.mark.parametrize("step", [13, 18])
 def test_a_mail_address_is_a_value_like_the_others(tmp_path, step):
     """It begins in small letters, but no sentence goes on with it."""
