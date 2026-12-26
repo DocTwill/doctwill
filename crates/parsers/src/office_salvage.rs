@@ -54,9 +54,24 @@ pub(super) fn again(
     let reason = |text| matches!(&error, Error::Invalid(reason) if reason == text);
     // Nothing is damaged in a file that simply has no style that applies.
     let plain = reason(mend::UNSTYLED) && mend::plain(bytes, meta.format);
-    let repaired = match plain {
-        true => Ok(None),
-        false => recover(bytes, meta.format, out.limits),
+    let workbook = matches!(
+        meta.format,
+        Format::Xls | Format::Xlsx | Format::Xlsm | Format::Ods
+    );
+    let transfer = if plain {
+        None
+    } else {
+        crate::xls_transfer::workbook(bytes, meta.format, out.limits)?
+    };
+    let incomplete = transfer.as_ref().is_none_or(|repair| repair.incomplete);
+    let mut limits = out.limits;
+    let repaired = match transfer {
+        Some(repair) => {
+            limits.max_archive_bytes -= repair.copy.len();
+            Ok(Some((repair.copy, repair.notice.to_owned())))
+        }
+        None if plain => Ok(None),
+        None => recover(bytes, meta.format, out.limits),
     };
     let (copy, message) = match repaired {
         Ok(Some((copy, message))) => (copy, Some(message)),
@@ -66,7 +81,7 @@ pub(super) fn again(
         Err(error) => return Err(error),
     };
     let name = Path::new(&meta.filename);
-    let mut next = Builder::undigested(name, meta.format, bytes.len(), out.limits)?;
+    let mut next = Builder::undigested(name, meta.format, bytes.len(), limits)?;
     // A verified Excel package can be smaller than its outer compound file.
     next.doc.metadata.sha256.clone_from(&meta.sha256);
     next.doc.metadata.size_bytes = meta.size_bytes;
@@ -77,7 +92,9 @@ pub(super) fn again(
     let settled = message.is_none();
     if let Some(message) = message {
         next.warn(message);
-        next.field("incomplete", true);
+        if incomplete {
+            next.field("incomplete", true);
+        }
         next.field("package_recovered", true);
     }
     *out = next;
@@ -85,11 +102,20 @@ pub(super) fn again(
     if session.book.is_some() {
         fresh.book = Some(crate::workbook::Book::new(out.limits.max_output_bytes));
     }
-    fresh.settled = true;
+    if workbook {
+        fresh.unlisted = session.unlisted;
+        fresh.notes = session.notes.as_ref().map(|_| Vec::new());
+        fresh.xls = session.xls.as_ref().map(|_| Box::default());
+    }
+    // A complete transfer restoration still needs the ordinary checks
+    // for untrusted package styles and discarded members.
+    fresh.settled = incomplete || out.doc.metadata.format == Format::Xls;
     fresh.plain = session.plain;
     if !settled {
-        fresh.incomplete = true;
-        fresh.recovered = Some(copy.clone());
+        fresh.incomplete = incomplete;
+        if out.doc.metadata.format != Format::Xls {
+            fresh.recovered = Some(copy.clone());
+        }
     }
     *session = fresh;
     super::read(out, copy, session, true)

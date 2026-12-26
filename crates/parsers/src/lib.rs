@@ -38,6 +38,7 @@ mod xls_package;
 mod xls_pages;
 mod xls_records;
 mod xls_texts;
+mod xls_transfer;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]

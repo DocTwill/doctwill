@@ -391,6 +391,10 @@ impl Services {
         limits: doctwill_core::Limits,
     ) -> Result<Option<(Vec<u8>, String)>> {
         doctwill_core::reading("package recovery", || {
+            // The typed reader has already failed on the original.
+            if let Some(repair) = crate::xls_transfer::workbook(input, format, limits)? {
+                return Ok(Some((repair.copy.into(), repair.notice.to_owned())));
+            }
             Ok(crate::office::salvage::recover(input, format, limits)?
                 .map(|(bytes, message)| (bytes.into(), message)))
         })
