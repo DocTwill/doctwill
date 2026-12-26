@@ -42,7 +42,9 @@ _SIGN = re.compile(r"<!-- picture(?:: (.*?))? -->")
 
 
 def words(s):
-    s = _SIGN.sub(lambda sign: sign[1] or "", s.removeprefix("```json\n"))
+    # Ignore the language marker of every rendered record. A word
+    # inside a record, even "json" itself, must still be counted.
+    s = _SIGN.sub(lambda sign: sign[1] or "", re.sub(r"(?m)^`{3,}json\n", "", s))
     return Counter(_WORD.findall(html.unescape(_TAG.sub(" ", s))))
 
 
@@ -435,8 +437,8 @@ def test_web_and_mail_headers_captions_and_nested_tables(tmp_path, ext):
         ),
         (
             "jsonl",
-            '{"valve":"Niedrig","rpm":3257}\n{"valve":"Hoch","rpm":4589}\n',
-            ["valve", "Niedrig", "3257", "Hoch", "4589"],
+            '{"valve":"Niedrig","rpm":3257,"format":"json"}\n{"valve":"Hoch","rpm":4589,"ticks":"```"}\n',
+            ["valve", "Niedrig", "3257", "Hoch", "4589", '"json"', '"```"'],
         ),
         (
             "xml",

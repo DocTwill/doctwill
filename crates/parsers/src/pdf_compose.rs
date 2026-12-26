@@ -511,12 +511,11 @@ fn beside_code(view: &str, pieces: &[Piece]) -> Option<String> {
     if 4 * typed > 3 * all || lines.saturating_mul(view.len()) > MAX_LOOKS {
         return None;
     }
-    let mut code = false;
+    let mut code = 0;
     let mut out = String::from("\n");
     for line in view.lines() {
-        let fence = line.trim_start().starts_with("```");
-        code ^= fence;
-        if !code && !fence {
+        let fence = crate::markup::code_line(line, &mut code);
+        if code == 0 && !fence {
             out.push_str(&clean_key(line));
             out.push('\n');
         }
@@ -607,7 +606,7 @@ fn program(lines: &[Line]) -> String {
         (wide + b.x1 - b.x0, signs + b.text.chars().count())
     });
     let step = (wide / signs.max(1) as f32).max(1.);
-    let mut out = String::from("```\n");
+    let mut out = String::new();
     for line in lines {
         let mut end = left;
         for (i, piece) in line.pieces.iter().enumerate() {
@@ -619,7 +618,8 @@ fn program(lines: &[Line]) -> String {
         }
         out.push('\n');
     }
-    out + "```"
+    let fence = crate::markup::fence(&out);
+    format!("{fence}\n{out}{fence}")
 }
 
 /// The pieces that raised numbers and formulas make of a line, at most.
@@ -1949,8 +1949,7 @@ impl Composer<'_> {
             return false;
         };
         let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
-        // The sign that would end the program is none of its own.
-        if !bits.all(|b| b.span.is_monospace && !b.text.contains("```")) {
+        if !bits.all(|b| b.span.is_monospace) {
             return false;
         }
         let text: String = line.pieces.iter().map(|p| p.text()).collect();

@@ -598,8 +598,28 @@ fn write(doc: &mut Document, links: Places, limit: usize) {
         if start < at || cut || out.len() + content.len() - at + address.len() + 4 > limit {
             continue;
         }
-        out.push_str(&content[at..start]);
-        out.push_str(&format!("[{words}]({address})"));
+        let block = doc.blocks.partition_point(|block| block.end <= start);
+        let html = doc.blocks.get(block).is_some_and(|block| {
+            matches!(block.kind, Kind::TableRow | Kind::TableHeader | Kind::Table)
+                && block.start <= start
+                && end <= block.end
+                && content[block.start..block.end].starts_with('<')
+        });
+        if html {
+            use doctwill_core::plain::{ANCHOR, LABEL};
+            let Some(href) = doctwill_renderers::html_address(&address) else {
+                continue;
+            };
+            let extra = ANCHOR.len() + href.len() + LABEL.len() + 4;
+            if out.len() + content.len() - at + extra > limit {
+                continue;
+            }
+            out.push_str(&content[at..start]);
+            out.extend([ANCHOR, &href, LABEL, words, "</a>"]);
+        } else {
+            out.push_str(&content[at..start]);
+            out.push_str(&format!("[{words}]({address})"));
+        }
         at = end;
         ends.push((end, out.len()));
     }

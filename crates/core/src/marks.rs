@@ -1465,6 +1465,40 @@ pub fn wordy(field: &str) -> Cow<'_, str> {
     out.into()
 }
 
+/// Only links whose opening and closing signs the writer marked.
+/// A literal Markdown link, or an image, must remain plain text.
+#[doc(hidden)]
+pub fn cell_links(field: &str) -> impl Iterator<Item = (Range<usize>, &str, &str)> {
+    let bytes = field.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let mut opened = None;
+        while let Some(sign) = next(bytes, at) {
+            at = sign + OPEN.len_utf8();
+            if script(bytes, sign) {
+                continue;
+            }
+            let end = next(bytes, at)?;
+            let mark = &field[at..end];
+            at = end + CLOSE.len_utf8();
+            match mark {
+                "[" => opened = Some((sign, at)),
+                "![" => opened = None,
+                _ => {
+                    if let Some(url) = mark
+                        .strip_prefix("](")
+                        .and_then(|rest| rest.strip_suffix(')'))
+                        && let Some((start, label)) = opened.take()
+                    {
+                        return Some((start..at, &field[label..sign], url));
+                    }
+                }
+            }
+        }
+        None
+    })
+}
+
 /// A text with its marks as they are written, and where they stand.
 pub fn parts(field: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
     let mut sign = next(field.as_bytes(), 0);

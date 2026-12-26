@@ -75,7 +75,7 @@ impl Signs {
     /// sign that begins a line is ours.
     pub fn finish(self, doc: &mut Document, converted: &[usize], limit: usize) {
         let mut changed = Vec::new();
-        let mut fenced = false;
+        let mut fenced = 0;
         let mut from = 0;
         // The writer of a table whose cells we know has put the marks into them.
         let mut tables = doc.tables.iter().peekable();
@@ -95,6 +95,16 @@ impl Signs {
             let page = Page::new(self.0.get(&page).map_or("", String::as_str), guarded);
             // Such a row of the page itself begins no code.
             let ticks = page.typed[TICKS];
+            let least = if ticks {
+                crate::markup::fence_width(page.text)
+            } else {
+                3
+            };
+            let typed = if ticks {
+                page.text.matches("```").count()
+            } else {
+                0
+            };
             let mut lines = Vec::new();
             for at in blocks {
                 let block = &doc.blocks[at];
@@ -127,18 +137,51 @@ impl Signs {
                     }));
                     continue;
                 }
-                let begins = !ticks && !fenced && text.starts_with("```");
-                let code = begins || fenced;
-                fenced = code && !(text.ends_with("```") && (fenced || text.len() > 6));
+                // The first view can already have enclosed a listing
+                // in three ticks. Only change those outer lines if the
+                // listing accounts for all literal ticks of the page.
+                if ticks
+                    && fenced == 0
+                    && block.kind == Kind::Text
+                    && block.reading.is_none()
+                    && let Some(body) = text
+                        .strip_prefix("```\n")
+                        .and_then(|s| s.strip_suffix("\n```"))
+                    && body.matches("```").count() == typed
+                    && body.lines().nth(2).is_some()
+                {
+                    let mut line = page.read(body, None, false);
+                    if !line.leads() {
+                        line.fence = Some(true);
+                        line.rewrap = true;
+                        lines.push(((at, 0..text.len()), line));
+                        continue;
+                    }
+                }
+                let run = text.len() - text.trim_start_matches('`').len();
+                let begins = fenced == 0 && run >= least;
+                if begins {
+                    fenced = run;
+                }
+                let code = fenced != 0;
+                if code
+                    && (!begins || text.len() > run)
+                    && text
+                        .rsplit('\n')
+                        .next()
+                        .is_some_and(|end| end.len() >= fenced && end.bytes().all(|b| b == b'`'))
+                {
+                    fenced = 0;
+                }
                 let words = matches!(block.kind, Kind::Text | Kind::Heading | Kind::Caption);
                 if !words || block.reading.is_some() || !code && clear(text) {
                     continue;
                 }
                 if code {
-                    let inside = code_of(text, begins, !fenced);
+                    let inside = code_of(text, begins, fenced == 0);
                     let mut line = page.read(&text[inside.clone()], None, false);
                     // Code can have no link, and the address of one would be lost.
-                    let whole = begins && !fenced && line.leads();
+                    let whole = begins && fenced == 0 && line.leads();
                     line.fence = Some(!whole);
                     let place = if whole { 0..text.len() } else { inside };
                     lines.push(((at, place), line));
@@ -325,6 +368,8 @@ struct Line<'t> {
     cell: bool,
     /// Whether it stands between the ticks of code, and whether these stay.
     fence: Option<bool>,
+    /// The original fence was too short for literal ticks.
+    rewrap: bool,
     /// Whether its writer has put the marks into it, so that it stays.
     known: bool,
     /// Whether it has to be put together again, wherever its marks stand.
@@ -421,6 +466,7 @@ impl<'p> Page<'p> {
             heading: level.is_some(),
             cell: false,
             fence: None,
+            rewrap: false,
             known: false,
             changed: false,
         };
@@ -493,6 +539,7 @@ impl<'p> Page<'p> {
             heading: false,
             cell: true,
             fence: None,
+            rewrap: false,
             known: false,
             changed: false,
         };
@@ -1439,6 +1486,11 @@ impl<'t> Line<'t> {
     fn marked(&self) -> Option<(String, String)> {
         if self.fence == Some(true) {
             let text = self.bare();
+            if self.rewrap {
+                let mark = crate::markup::fence(&text);
+                let block = format!("{mark}\n{text}\n{mark}");
+                return Some((block.clone(), block));
+            }
             return (text != self.text).then(|| (text.clone(), text));
         }
         let (place, bars): (_, fn(String) -> String) = match self.cell {

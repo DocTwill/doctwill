@@ -18,9 +18,9 @@ use acadrust::{
 };
 use annotation::Notes;
 use assembly::{Assembly, Attribute};
-use doctwill_core::{
-    Builder, Error, Format, Kind, Merge, Result, Source, invalid, quietly, silent,
-};
+#[cfg(test)]
+use doctwill_core::Kind;
+use doctwill_core::{Builder, Error, Format, Merge, Result, Source, invalid, quietly, silent};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -1559,8 +1559,7 @@ impl Drawing<'_> {
             if v.version >= 2 {
                 item["reference_point"] = json!(xyz(v.reference_point));
             }
-            self.out
-                .block(&item.to_string(), Kind::Record, Source::Document, None)?;
+            crate::data::record(self.out, &item.to_string(), Source::Document, "json")?;
         }
         if !defined && !georeferenced {
             self.out.warn(annotation::nothing_shown(

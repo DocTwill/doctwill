@@ -872,7 +872,7 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
 }
 
 /// Links only to the web, to mail, or within the page: no scripts, no local files.
-fn safe(href: &str) -> bool {
+pub(super) fn safe(href: &str) -> bool {
     let lower = href.trim().to_ascii_lowercase();
     lower.starts_with("https://")
         || lower.starts_with("http://")

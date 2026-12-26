@@ -52,10 +52,13 @@ def test_every_way_out_has_the_addresses(named):
 def test_a_table_with_merged_cells(named):
     rows = ROWS.replace("<th>Price", "<th colspan='2'>Price").replace("13</td>", "13</td><td>14</td>")
     doc = doctwill.load(named("page.html", f"<table>{rows}</table>"))
-    assert doc.content.startswith(
-        f'<table>\n<tr><th>[Name]({SITE}name)</th><th colspan="2">Price</th></tr>\n'
-    )
-    assert f"<tr><td>{LIST}</td><td>12</td>" in doc.content
+    link = f'<a href="{SITE}list" rel="noopener noreferrer nofollow">the list</a>'
+    name = f'<a href="{SITE}name" rel="noopener noreferrer nofollow">Name</a>'
+    assert doc.content.startswith(f'<table>\n<tr><th>{name}</th><th colspan="2">Price</th></tr>\n')
+    assert f"<tr><td>see {link}</td><td>12</td>" in doc.content
+    assert f"<td>see {link}</td>" in doc.render("html")
+    assert f'<link href="{SITE}list">the list</link>' in doc.render("xml")
+    assert f"the list ({SITE}list)" in doc.render("text")
     assert doc.tables[0]["headers"] == ["Name", "Price", "Price"]
 
 
@@ -154,7 +157,10 @@ def test_a_table_of_an_opendocument_file(merged):
     doc = opendocument("odt", table(*(row(*cells) for cells in rows), *last), include_table_cells=True)
     lines = doc.content.split("\n")
     if merged:
-        assert f"<tr><td>{LIST}</td><td>12</td></tr>" in lines
+        link = f'<a href="{SITE}list" rel="noopener noreferrer nofollow">the list</a>'
+        assert f"<tr><td>see {link}</td><td>12</td></tr>" in lines
+        assert link in doc.render("html")
+        assert f"the list ({SITE}list)" in doc.render("text")
     else:
         assert lines[0] == f"| see [Name]({SITE}name) | Price |"
         assert lines[2:] == [f"| {LIST} | 12 |", "| pear | 13 |"]
