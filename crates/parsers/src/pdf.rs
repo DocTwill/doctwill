@@ -86,6 +86,8 @@ mod loose;
 mod merged;
 pub use gaps::name as names_contents;
 pub use merged::page_table;
+#[path = "pdf_outlines.rs"]
+mod outlines;
 #[path = "pdf_outside.rs"]
 mod outside;
 #[path = "pdf_paint.rs"]
@@ -1019,6 +1021,7 @@ struct View<'p> {
     /// Whether the page itself paints slanted lines, and not only a field of it.
     crossed: bool,
     drawings: std::sync::Arc<Vec<Vec<TextSpan>>>,
+    outlines: Vec<outlines::Drawing>,
     sheet: Option<Arc<Sheet>>,
     /// Whether ruled tables decide how the page is read, and these tables.
     ruled: bool,
@@ -1100,7 +1103,16 @@ impl<'p> View<'p> {
         // A ruled page is emitted from the positioned spans and grid.
         // Skip the competing Markdown and secondary renderers altogether
         // unless the OCR decision still needs the original text view.
-        let drawn = (ruled && !spans.is_empty()).then(|| drawn(pdf, i, size, &spans, cells));
+        let mut outlines = Vec::new();
+        let bounds = visible(pdf, i, media);
+        let drawn = (ruled && !spans.is_empty())
+            .then(|| drawn(pdf, i, size, &spans, cells, Some((&mut outlines, bounds))));
+        if !ruled
+            && !spans.is_empty()
+            && let Ok(paths) = pdf.extract_paths(i)
+        {
+            outlines = outlines::find(&paths, &spans, bounds);
+        }
         let (sheet, regions, rules) = drawn.map_or((None, None, None), |(sheet, all, rules)| {
             (sheet, Some(all), rules)
         });
@@ -1161,6 +1173,7 @@ impl<'p> View<'p> {
             slanted,
             crossed,
             drawings,
+            outlines,
             sheet,
             ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
             regions,
@@ -1315,7 +1328,7 @@ impl Settled {
     ) -> Self {
         let mut regions = regions.unwrap_or_else(|| {
             let regions;
-            (sheet, regions, _) = drawn(pdf, i, size, spans, cells);
+            (sheet, regions, _) = drawn(pdf, i, size, spans, cells, None);
             regions
         });
         let visual = super::pdf_flow::visual_order(spans);
@@ -1677,6 +1690,7 @@ fn drawn(
     size: (f32, f32),
     spans: &[TextSpan],
     cells: usize,
+    outlines: Option<(&mut Vec<outlines::Drawing>, Rect)>,
 ) -> (
     Option<Arc<Sheet>>,
     Vec<ruled::Region>,
@@ -1685,6 +1699,10 @@ fn drawn(
     let Ok(mut paths) = pdf.extract_paths(i) else {
         return (None, Vec::new(), None);
     };
+    // Share the table pass's paths. A native read never paints the page.
+    if let Some((found, bounds)) = outlines {
+        *found = outlines::find(&paths, spans, bounds);
+    }
     let chars = pdf.extract_chars(i).unwrap_or_default();
     let blanks = super::pdf_sheet::Blank::of(&chars);
     let sheet = Sheet::new(i + 1, size, spans, &blanks, &paths, false);
@@ -2015,6 +2033,7 @@ fn write<'p>(
     let mut reflowed = Vec::new();
     let mut converted = Vec::new();
     let mut row_pages = Vec::new();
+    let mut outline_pages = Vec::new();
     // The corner of each page that its boxes are measured from.
     let mut origins = Vec::new();
     let estimate = session.options.estimate_ocr && !session.media();
@@ -2073,6 +2092,7 @@ fn write<'p>(
             slanted,
             crossed,
             drawings,
+            outlines,
             mut sheet,
             ruled: direct_grid,
             regions,
@@ -2181,7 +2201,14 @@ fn write<'p>(
             } else {
                 pictures.iter().map(|p| p.paint_order).collect()
             };
+        let own_figures = !empty && !page_ocr && !outlines.is_empty();
+        if own_figures && (!session.ocr() || scope == Scope::Pages) {
+            outline_pages.push(page);
+        }
         if estimate {
+            if own_figures {
+                page_inputs += outlines.len();
+            }
             if page_ocr {
                 page_inputs += 1;
             } else {
@@ -2674,6 +2701,13 @@ fn write<'p>(
                     )?;
                 }
             } else if session.media() {
+                if own_figures && scope != Scope::Pages {
+                    outlines::read(out, session, &source, (pdf, i), &outlines, |range, rect| {
+                        for index in range {
+                            bbox(&mut boxes, index, rect, height);
+                        }
+                    })?;
+                }
                 extract_pictures(
                     out,
                     session,
@@ -2782,6 +2816,13 @@ fn write<'p>(
         out.warn(format!(
             "Page {} has more text commands than the limit allows. Any text behind the limit was left out.",
             page + 1
+        ));
+    }
+    if !outline_pages.is_empty() {
+        let plural = if outline_pages.len() == 1 { "" } else { "s" };
+        out.warn(format!(
+            "Possible text drawn as outlines on page{plural} {}. OCR may be required.",
+            super::without_text::ranges(&outline_pages)
         ));
     }
     if !coded.is_empty() {
