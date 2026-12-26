@@ -300,6 +300,9 @@ def test_the_first_lines_of_a_letter_or_a_report_name_it(blocks, name):
         (["### Contents", "Oil", "## Care of old pumps"], "Care of old pumps"),
         (["# Contents", "Oil", "## Care of old pumps"], ""),
         (["## Care of old pumps", "Oil the shaft. " * 60, "# Oil and water"], "Care of old pumps"),
+        (["# Pump maintenance", "## 3. Annual costs 2025"], "Pump maintenance"),
+        (["# Pump maintenance", "## Meeting on 12 May 2025"], "Pump maintenance"),
+        (["# Building plans 2023", "## Revisions for 2025"], "Building plans 2023"),
         (["Oil the shaft. " * 60, "# Oil and water"], ""),
         (["## Care of old pumps", 2, "# Oil and water"], "Care of old pumps"),
         (["Ann Lee", 2, "# Oil and water"], ""),
@@ -318,6 +321,47 @@ def test_the_highest_heading_at_the_top_of_a_pdf_names_it(blocks, name):
         node = graph.add(kind, words, {"page": page}, above[-1][1] if above else None, **given)
         above += [(level, node)] if level else []
     assert title(SimpleNamespace(metadata={"format": "pdf"}), graph) == name
+
+
+@pytest.mark.parametrize("logo_first", [True, False])
+@pytest.mark.parametrize("evidence", ["year", "author", "bookmark", "running", "ambiguous", "stated"])
+def test_pdf_cover_title_beside_a_larger_heading(tmp_path, logo_first, evidence):
+    from test_pdf_paint import canvas
+    from test_pdf_section_numbers import BODY
+
+    path = tmp_path / "cover.pdf"
+    page = canvas(path)
+    title = "Lock maintenance report"
+    logo = "A better future for local rivers"
+    if evidence in ("year", "stated"):
+        title += " 2025"
+    if evidence == "year":
+        page.setTitle("Unrelated manuscript draft")
+    if evidence == "author":
+        logo = "Hartley Engineering"
+        page.setAuthor(logo)
+    if evidence == "bookmark":
+        page.bookmarkPage("cover")
+        page.addOutlineEntry(title, "cover", level=0)
+    if evidence == "stated":
+        page.setTitle(logo)
+    headings = [(logo, 26), (title, 18)]
+    for i, (name, size) in enumerate(headings if logo_first else reversed(headings)):
+        page.setFont("Helvetica-Bold", size)
+        page.drawString(72, 740 - 65 * i, name)
+    for n in range(4):
+        if n:
+            page.showPage()
+            if evidence == "running":
+                page.setFont("Helvetica", 9)
+                page.drawString(72, 755, title)
+        page.setFont("Helvetica", 11)
+        for i, line in enumerate(BODY * 4):
+            page.drawString(72, 610 - 14 * i, f"{line} {n}.{i}")
+    page.save()
+    (doc,) = doctwill.ingest(path)
+    expected = logo if evidence in ("ambiguous", "stated") else title
+    assert {chunk["document"]["title"] for chunk in doc.chunks} == {expected}
 
 
 def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):

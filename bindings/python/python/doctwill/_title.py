@@ -76,7 +76,7 @@ def title(doc, graph, meta=None) -> str:
     form = meta.get("format")
     head = next((b for b in opening if b.kind in _HEADS and b.parent is None), None)
     if head is not None:
-        text = _highest(opening) if form == "pdf" else _plain(head.text)
+        text = _cover(opening, meta) if form == "pdf" else _plain(head.text)
         shown = text if len(text) <= _LONGEST and _named(text) else ""
     else:
         shown = _typed(opening) if form in _TYPED else ""
@@ -97,6 +97,54 @@ def _unfiled(name, blocks):
     if _ENDING.search(bare) and not said(bare.split()[-1].casefold()):
         bare = _ENDING.sub("", bare)
     return name if bare == name else " ".join(bare.replace("_", " ").split())
+
+
+def _cover(opening, meta):
+    """Two adjacent cover headings can be a document title and a larger company name or slogan.
+    Only choose between complete, unnumbered candidates before the first paragraph."""
+    highest = _highest(opening)
+    pair = opening[:2]
+    if len(pair) < 2 or any(b.kind not in _HEADS or b.source.get("page") != 1 for b in pair):
+        return highest
+    names = [_plain(b.text) for b in pair]
+    if highest not in names or not all(_named(s) and not _ENTRY.match(s) for s in names):
+        return highest
+    other = names[1] if names[0] == highest else names[0]
+    if len(other) > _LONGEST or other.endswith(_ENDS):
+        return highest
+    # A named author can appear as a wordmark. A sole top-level bookmark on
+    # the cover or the repeated document name in later headers is direct evidence.
+    author = _plain(str((meta.get("properties") or {}).get("author") or "")).casefold()
+    if author in {name.casefold() for name in names}:
+        return other if highest.casefold() == author else highest
+    bookmarks = {
+        _plain(str(mark.get("title") or "")).casefold()
+        for mark in (meta.get("bookmarks") or [])[:_OPENING]
+        if mark.get("level") == 1 and mark.get("page") == 1
+    }
+    if len(bookmarks) == 1 and bookmarks.intersection(name.casefold() for name in names):
+        return other if other.casefold() in bookmarks else highest
+    headers = [
+        (row["page"], _plain(str(row.get("text") or "")).casefold())
+        for row in (meta.get("page_furniture") or [])[:_OPENING]
+        if row.get("place") == "header" and row.get("page", 1) > 1
+    ]
+
+    def repeated(name):
+        key = name.casefold()
+        return len({page for page, words in headers if words == key}) >= 2
+
+    high, low = repeated(highest), repeated(other)
+    if high != low:
+        return highest if high else other
+    # A single edition year at one end of a descriptive title distinguishes
+    # it from a nearby slogan. A calendar date or a chapter number does not.
+    match = _YEAR.search(other)
+    if match and (not match.start() or match.end() == len(other)) and not _YEAR.search(highest):
+        words = (other[: match.start()] + other[match.end() :]).strip()
+        if _named(words) and not any(map(str.isdigit, words)):
+            return other
+    return highest
 
 
 def _highest(opening):
