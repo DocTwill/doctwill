@@ -2,6 +2,7 @@
 
 import io
 import struct
+import time
 
 import doctwill
 import pytest
@@ -135,6 +136,47 @@ def test_pdf_page_order_rotation_and_resolution(tmp_path):
     for page in doctwill.Loader(max_pixels=10_000).to_png(data, dpi=600):
         image = rgb(page)
         assert image.width * image.height <= 10_000
+
+
+def _overprinted_stamps(grouped):
+    stamps = [f"{x} {y} 7 5 re" for y in range(10, 500, 25) for x in range(10, 410, 40)]
+    marks = " ".join(stamps) + " f" if grouped else " ".join(f"{stamp} f" for stamp in stamps)
+    commands = f"1 0 0 0 k 0 0 419 507 re f /G gs 0 0 1 0 k {marks}"
+    return document(
+        [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            (
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 419 507]/Contents 4 0 R"
+                "/Resources<</ExtGState<</G<</op true/OPM 1>>>>>>>>"
+            ),
+            stream("", commands.encode()),
+        ]
+    )
+
+
+def test_small_overprints_only_visit_the_rows_they_paint():
+    """Two hundred separate stamps must give the pixels of one path at comparable cost."""
+
+    def draw(grouped):
+        data = _overprinted_stamps(grouped)
+        times = []
+        for _ in range(3):
+            start = time.process_time()
+            (png,) = doctwill.to_png(data, dpi=72)
+            times.append(time.process_time() - start)
+        return png, min(times)
+
+    one, grouped = draw(True)
+    many, separate = draw(False)
+    assert many == one
+    image = rgb(many)
+    # Yellow over cyan leaves green ink inside the stamp and cyan outside.
+    red, green, blue = image.getpixel((11, 494))
+    assert green > max(red, blue)
+    red, green, blue = image.getpixel((15, 480))
+    assert min(green, blue) > red
+    assert separate < 12 * grouped + 0.02
 
 
 def test_pdf_export_rejects_a_page_that_omits_the_last_picture():

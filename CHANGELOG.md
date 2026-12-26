@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF rendering for OCR and PNG export spends less time on small overprinted shapes and text. It skips unchanged pixels and keeps the original ink blending. [#179](https://github.com/DocTwill/doctwill/issues/179)
 - Read formulas and their saved results from Excel 2 sheets, report undecodable expressions and tell callers when a view omits a visible formula. [#376](https://github.com/DocTwill/doctwill/issues/376)
 - Word keeps page numbers out of the outline, marks missing page fields in numbered labels and opens Word 2003 XML text frames. Office omits short image-search placeholders while retaining descriptive captions. [#172](https://github.com/DocTwill/doctwill/issues/172)
 - PDF row labels printed between two columns of figures keep their values even when a title and paragraphs precede the table. [#161](https://github.com/DocTwill/doctwill/issues/161)
