@@ -3488,6 +3488,36 @@ fn addressed(parts: &mut [Part], view: &str, links: &Links, height: f32) {
     }
 }
 
+/// Keep the text around a verified contents column in the hands of the
+/// ordinary composer. Only exchange readings when every printed letter
+/// and digit is accounted for, including repetitions.
+fn beside_contents(spans: &[TextSpan], ctx: &Context) -> Option<Vec<Part>> {
+    let view = ctx.view?;
+    let (rest, entries) = scattered::separate(spans, ctx)?;
+    let current: HashSet<_> = view.lines().map(str::trim).collect();
+    if entries
+        .iter()
+        .all(|entry| entry.text().is_some_and(|s| current.contains(s)))
+    {
+        return None;
+    }
+    let plain = Plain {
+        ordered: true,
+        ..Default::default()
+    };
+    let mut parts = compose(&rest, ctx, &plain)?.0;
+    let head = parts
+        .iter()
+        .position(|part| part.text().is_some_and(gaps::name))?;
+    parts.splice(head + 1..head + 1, entries);
+    let letters = |text: &str| {
+        let mut all: Vec<_> = clean_key(&displayed(text)).chars().collect();
+        all.sort_unstable();
+        all
+    };
+    (letters(view) == letters(&text_of(&parts))).then_some(parts)
+}
+
 /// The page as it was painted or its view, whichever is better; see `recover`.
 fn chosen(
     spans: &[TextSpan],
@@ -3513,6 +3543,12 @@ fn chosen(
         parted: tagged && parts_clauses(view),
     };
     let mut paired = false;
+    if !tagged
+        && links.known.is_empty()
+        && let Some(parts) = beside_contents(spans, &ctx)
+    {
+        return Some(Better::Page(parts));
+    }
     let seen = (view, tagged, by_rows);
     let better = weigh(spans, &ctx, seen, values, sheet, &mut paired);
     if !tagged
