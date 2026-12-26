@@ -402,11 +402,60 @@ fn signed(text: &str) -> bool {
         || unnumbered(text).len() < text.len()
 }
 
+/// The ordinal of a right-to-left item. Compare neighboring markers at the
+/// mirrored right edge while keeping the original script in the output.
+fn rtl_ordinal(text: &str, open: Option<char>) -> Option<(char, u32)> {
+    let first = text.chars().next()?;
+    let zero = match first {
+        '٠'..='٩' => Some('٠'),
+        '۰'..='۹' => Some('۰'),
+        _ => None,
+    };
+    let (value, rest) = if let Some(zero) = zero {
+        let mut value = 0;
+        let mut rest = text;
+        for c in text.chars().take(3) {
+            let digit = (c as u32).wrapping_sub(zero as u32);
+            if digit >= 10 {
+                break;
+            }
+            value = value * 10 + digit;
+            rest = &rest[c.len_utf8()..];
+        }
+        (value, rest)
+    } else {
+        // Skip final letter forms in Hebrew. In Arabic the traditional
+        // numbering order differs from the alphabet printed in dictionaries.
+        if !text[first.len_utf8()..].starts_with(['.', ')', ']']) {
+            return None;
+        }
+        let alphabet = match first {
+            'א'..='ת' => "אבגדהוזחטיכלמנסעפצקרשת",
+            'ء'..='ي' => "ابجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+            _ => return None,
+        };
+        let letter = if first == 'أ' { 'ا' } else { first };
+        let ordinal = alphabet.chars().position(|c| c == letter)?;
+        let base = alphabet.chars().next()? as u32;
+        (base + ordinal as u32, &text[first.len_utf8()..])
+    };
+    let mut rest = rest.chars();
+    let sign = rest.next()?;
+    let paired = matches!(
+        (open, sign),
+        (None, '.' | ')') | (Some('('), ')') | (Some('['), ']')
+    );
+    (paired && rest.next().is_none_or(char::is_whitespace)).then_some((open.unwrap_or(sign), value))
+}
+
 /// The number of an entry in a list and the sign behind it: "12.", "12)", "(12)" and "[12]". The number
 /// before a decimal point is none.
 fn numbered(text: &str) -> Option<(char, u32)> {
     let open = text.chars().next().filter(|c| matches!(c, '[' | '('));
     let rest = &text[open.map_or(0, char::len_utf8)..];
+    if rest.as_bytes().first().is_some_and(|b| !b.is_ascii()) {
+        return rtl_ordinal(rest, open);
+    }
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let mut behind = rest[digits..].chars();
     let close = behind.next()?;
@@ -1552,6 +1601,20 @@ fn columns(lines: &[Line], parted: Vec<usize>, places: &mut [Option<Place>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_to_left_ordinals_keep_their_punctuation() {
+        assert_eq!(numbered("١٢. نص"), Some(('.', 12)));
+        assert_eq!(numbered("(۲۴)"), Some(('(', 24)));
+        for (a, b) in [("י.", "כ."), ("أ.", "ب."), ("ب.", "ج.")] {
+            let (sign, n) = numbered(a).unwrap();
+            assert_eq!(numbered(b), Some((sign, n + 1)));
+        }
+        for value in ["١.٢", "۲.۵", "١٩٨٤.", "א.ב.", "ا.ب.", "۱۲]", "١٢.٤ متر"]
+        {
+            assert_eq!(numbered(value), None, "{value}");
+        }
+    }
 
     /// Whether the second word of the second of three rows goes on in its line.
     fn goes_on_beside(rows: [&[(&str, f32, f32)]; 3]) -> bool {
