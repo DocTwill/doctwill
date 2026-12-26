@@ -707,8 +707,8 @@ where
     Some(format!("Row 1 (possible header) · {}", labels.join(" | ")))
 }
 
-/// A vocabulary of common field roles, not names of particular people
-/// or places. This cue only ever supplies an explicitly tentative line.
+/// Common field roles. Additional structural evidence distinguishes
+/// potential column names from a series of unfilled form fields.
 fn field_word(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
@@ -783,6 +783,82 @@ fn field_word(name: &str) -> bool {
             | "이름"
             | "주소"
     )
+}
+
+/// A repeated marker or a two-cell numbered caption above actual
+/// column names. Distinct boolean choices can be real alternatives.
+#[doc(hidden)]
+pub fn form_line<'a>(mut cells: impl Iterator<Item = &'a str>) -> bool {
+    let (Some(first), Some(second)) = (cells.next(), cells.next()) else {
+        return false;
+    };
+    let (first, second) = (first.trim(), second.trim());
+    if matches!(first, "*" | "☐" | "□")
+        || first.eq_ignore_ascii_case("false")
+        || first.eq_ignore_ascii_case("true")
+    {
+        return first.eq_ignore_ascii_case(second)
+            && cells.all(|cell| first.eq_ignore_ascii_case(cell.trim()));
+    }
+    let Some(number) = first.strip_suffix(['.', ')']) else {
+        return false;
+    };
+    (1..=3).contains(&number.len())
+        && number.bytes().all(|c| c.is_ascii_digit())
+        && cells.next().is_none()
+        && second
+            .split_whitespace()
+            .filter(|word| word.contains(char::is_alphabetic))
+            .nth(1)
+            .is_some()
+}
+
+/// A series of blank fields. Individual labels can stand for a title,
+/// so only a set of several distinct ones in the same column counts.
+#[doc(hidden)]
+pub fn blank_fields<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
+    let Some(first) = names.next() else {
+        return false;
+    };
+    let mut personal = false;
+    let mut distinct = false;
+    for name in std::iter::once(first).chain(names) {
+        let label = name.trim_end_matches([':', '：', ' ']);
+        if label.len() > 72 || !field_word(label) {
+            return false;
+        }
+        distinct |= !name.eq_ignore_ascii_case(first);
+        personal |= label != name
+            || matches!(
+                label.to_lowercase().as_str(),
+                "name"
+                    | "first name"
+                    | "last name"
+                    | "surname"
+                    | "full name"
+                    | "address"
+                    | "home address"
+                    | "contact"
+                    | "email"
+                    | "nom"
+                    | "prénom"
+                    | "adresse"
+                    | "nombre"
+                    | "apellido"
+                    | "nome"
+                    | "vorname"
+                    | "nachname"
+                    | "姓名"
+                    | "地址"
+                    | "氏名"
+                    | "名前"
+                    | "住所"
+                    | "성명"
+                    | "이름"
+                    | "주소"
+            );
+    }
+    distinct && personal
 }
 
 fn word_cell(text: &str) -> bool {

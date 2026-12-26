@@ -510,7 +510,27 @@ impl Header {
                 first..last.map_or(count, |last| count.max(last + 1))
             }
             _ => {
-                let rows = lines.found(first, merges);
+                let mut rows = lines.found(first, merges);
+                let top = if rows.is_empty() { first } else { rows.start };
+                let line = &lines.cells[top];
+                if line
+                    .iter()
+                    .all(|cell| cell.top == top && cell.bottom == top)
+                    && doctwill_core::titles::form_line(line.iter().map(|cell| lines.text(cell)))
+                {
+                    let next = top + 1;
+                    rows = if lines.cells.get(next).is_some_and(|line| {
+                        line.len() > 1
+                            && !doctwill_core::titles::form_line(
+                                line.iter().map(|cell| lines.text(cell)),
+                            )
+                    }) {
+                        let below = lines.found(next, merges);
+                        below.start.max(next)..below.end.max(next)
+                    } else {
+                        0..0
+                    };
+                }
                 // Without looks, as in a sheet, blank rows can part the names from their values.
                 match looks.is_none_or(|looks| lines.set_apart(&rows, looks)) {
                     true => rows,

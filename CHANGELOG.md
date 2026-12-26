@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Forms retain numbered captions, repeated markers and empty fields as rows. Later passages repeat the actual column names. [#32](https://github.com/DocTwill/doctwill/issues/32)
 - Later passages of plain all-text tables can show the first row as a possible header when two or more distinct field labels support it. The first row stays in the data. [#29](https://github.com/DocTwill/doctwill/issues/29)
 - XLS and ODS passages keep an approval with its signer or date as a single source entry when it stands above the sheet title. [#164](https://github.com/DocTwill/doctwill/issues/164)
 - Workbook tables can recover column names above a separate title even with one complete record. XLSX and XLSM passages also recognize matching sparse continuations across sections. [#166](https://github.com/DocTwill/doctwill/issues/166)

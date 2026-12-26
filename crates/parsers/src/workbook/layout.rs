@@ -132,7 +132,13 @@ impl<'a> Table<'a> {
             |cell: &Cell| is_label(cell) && !self.sheet.shown(cell).trim_end().ends_with(':');
         let few = |line: &Line<'_>| 2 * line.cells.len() <= names.cells.len();
         let alone = above.len() <= TITLE_LINES && above.iter().all(few);
-        (alone && names.cells.len() > 1 && names.cells.iter().all(name)).then_some(names)
+        (alone
+            && names.cells.len() > 1
+            && names.cells.iter().all(name)
+            && !doctwill_core::titles::form_line(
+                names.cells.iter().map(|cell| self.sheet.plain(cell)),
+            ))
+        .then_some(names)
     }
 
     /// What the columns hold in these lines.
@@ -970,6 +976,18 @@ impl<'a> Reader<'a, '_> {
         (a.bold, a.fill) == (b.bold, b.fill)
     }
 
+    fn blank_fields(&self, lines: &[Line<'_>]) -> bool {
+        lines.len() >= 2
+            && lines.iter().all(|line| {
+                line.cells.len() == 1
+                    && line.cells[0].column == lines[0].cells[0].column
+                    && self.sheet.merge(&line.cells[0]).is_none()
+            })
+            && doctwill_core::titles::blank_fields(
+                lines.iter().map(|line| self.sheet.plain(&line.cells[0])),
+            )
+    }
+
     /// A short block of single texts that says what follows, as opposed to a list or a note.
     fn is_title(&self, table: &Table<'a>) -> bool {
         let lines = &table.lines;
@@ -982,6 +1000,7 @@ impl<'a> Reader<'a, '_> {
             && table.header.is_empty()
             && bytes <= TITLE_BYTES
             && lines.iter().all(|line| self.single(line))
+            && !self.blank_fields(lines)
     }
 
     /// Whether a formula stands right beside the only text of a line. Its result shows nothing
@@ -1029,7 +1048,27 @@ impl<'a> Reader<'a, '_> {
             lines: table.lines,
             titles,
         };
-        [above, below].map(|part| self.table(part, merges).0).into()
+        let [above, mut below] = [above, below].map(|part| self.table(part, merges).0);
+        // A single line of names below a form can look like another
+        // field-value pair. The sheet reader must independently agree.
+        if below.header.is_empty()
+            && below.columns.len() == 2
+            && (self.blank_fields(&above.lines)
+                || above.lines.last().is_some_and(|line| {
+                    doctwill_core::titles::form_line(
+                        line.cells.iter().map(|cell| self.sheet.plain(cell)),
+                    )
+                }))
+        {
+            let (header, spans) = self.as_loaded(&below, 0);
+            if header.read(&spans, 0, None).1 == [1] && below.lines.len() > 1 {
+                below.header = 0..1;
+                below.body = 1;
+                self.name_columns(&mut below);
+                self.count_labels(&mut below);
+            }
+        }
+        vec![above, below]
     }
 
     /// Reads a part with at least one line. `merges` are in the order of their first rows. The second
@@ -1162,6 +1201,32 @@ impl<'a> Reader<'a, '_> {
         if top == lines.len() {
             // Only single texts: a list or a note.
             return None;
+        }
+        if self.blank_fields(&lines[..top])
+            && lines[top].cells.len() > 1
+            && self.names_only(lines, top)
+        {
+            return Some(top);
+        }
+        if marked != Some(top)
+            && lines[top]
+                .cells
+                .iter()
+                .all(|cell| self.sheet.merge(cell).is_none())
+            && doctwill_core::titles::form_line(
+                lines[top].cells.iter().map(|cell| self.sheet.plain(cell)),
+            )
+        {
+            // Answer choices can begin directly below the question,
+            // leaving its number's column empty. Only split off a form
+            // when the following names cover the first field too.
+            let next = top + 1;
+            let first = lines[top].cells[0].column;
+            return (lines
+                .get(next)
+                .is_some_and(|line| line.cells.len() > 1 && cell_at(line, first).is_some())
+                && self.names_only(lines, next))
+            .then_some(next);
         }
         let first = top;
         let mut end = first;

@@ -948,6 +948,7 @@ impl<'a> Filler<'a> {
         let names = named.then(|| other.unwrap_or(&table.headers));
         let grid = Grid::read(table, texts, head.end, names, sheet);
         let (mut own, mut whole) = (Vec::new(), true);
+        let mut aligned = head.start >= 2;
         let mut tagged = Tagged::default();
         let mut rows = Rows::new(table).once(grid.once);
         for (i, text) in texts.iter().enumerate().take(head.end) {
@@ -956,11 +957,24 @@ impl<'a> Filler<'a> {
                 let (title, all) = title(&cells);
                 // A text that reaches down is said once.
                 let begins = cells.iter().any(|cell| cell.filled() && cell.row == i);
-                own.extend(Some(title).filter(|title| begins && !title.is_empty()));
+                aligned &= cells.first().is_some_and(Cell::filled);
+                let form = doctwill_core::titles::form_line(
+                    cells.iter().filter(|c| c.filled()).map(Cell::words),
+                );
+                own.extend(Some(title).filter(|title| begins && !form && !title.is_empty()));
                 let mut filled = cells.iter().filter(|cell| cell.filled());
                 whole &= all && !filled.any(|cell| grid.told(cell));
             }
             tagged.read(&cells);
+        }
+        if aligned
+            && whole
+            && table.merges.is_empty()
+            && own.len() == head.start
+            && doctwill_core::titles::blank_fields(own.iter().map(String::as_str))
+        {
+            own.clear();
+            whole = false;
         }
         use doctwill_core::Format;
         let possible = if !named
