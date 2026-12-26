@@ -5,17 +5,20 @@ import pytest
 from test_pdf_actual_text import DESCRIPTOR, USUAL, stream, usual, write
 
 
-def positioned(tmp_path, text, *, size=12, spacing=0.25, fixed=False, line_break=False):
+def positioned(
+    tmp_path, text, *, size=12, spacing=0.25, fixed=False, line_break=False, blanks=True, more=b""
+):
     step = size * spacing
     line = [b"BT /Face %g Tf 35 450 Td" % size]
     for i, c in enumerate(text.encode("cp1252")):
-        line.append(b"<%02x> Tj" % c)
+        if blanks or c != 32:
+            line.append(b"<%02x> Tj" % c)
         width = size * usual(c) / 1000
         if line_break and i == text.index(" "):
             line.append(b"1 0 0 1 35 360 Tm")
         else:
             line.append(b"%.6f 0 Td" % ((size if fixed else width) + step))
-    line.append(b"ET")
+    line.append(b"ET " + more)
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -33,6 +36,47 @@ def positioned(tmp_path, text, *, size=12, spacing=0.25, fixed=False, line_break
 def test_words_keep_their_printed_spaces(tmp_path, size, spacing):
     text = "Fête du vélo"
     assert positioned(tmp_path, text, size=size, spacing=spacing) == text
+
+
+@pytest.mark.parametrize("spacing", [0.1, 0.16, 0.2, 0.3])
+@pytest.mark.parametrize("text", ["Notice to all owners", "THE MILL IS OPEN", "March to the end of May"])
+def test_the_gaps_part_the_words_where_no_blank_is_drawn(tmp_path, text, spacing):
+    """The gaps inside the words are all alike, and those between two words are wider by a blank."""
+    assert positioned(tmp_path, text, spacing=spacing, blanks=False) == text
+
+
+@pytest.mark.parametrize("text", ["ABC DEF", "AB CD EF GH", "ABCDEFGHI"])
+def test_few_letters_without_a_drawn_blank_are_labels(tmp_path, text):
+    assert positioned(tmp_path, text, blanks=False) == " ".join(text.replace(" ", ""))
+
+
+def test_letter_cells_without_a_blank_stay_apart(tmp_path):
+    # The starts have a fixed pitch, so the gaps differ as the widths of the letters do.
+    text = "iWmWillWim imWilliWm"
+    assert positioned(tmp_path, text, fixed=True, blanks=False) == " ".join(text.replace(" ", ""))
+
+
+def test_a_line_beside_letters_set_apart_changes_none_of_them(tmp_path):
+    beside = b"BT /Face 12 Tf 400 450 Td (The mill opens at nine.) Tj ET"
+    for text in ("WHEN YOU LEFT.", "Fête du vélo"):
+        assert positioned(tmp_path, text, more=beside).startswith(text)
+
+
+@pytest.mark.parametrize("spacing", [0.2, 0.3])
+@pytest.mark.parametrize(
+    "other", ["Owners who cannot move their boat should call us.", "The basin will be drained."]
+)
+def test_no_column_begins_inside_of_a_line_whose_letters_are_set_apart(tmp_path, other, spacing):
+    """Two short lines leave gaps above each other that look like gutters."""
+    text = "Please move your boat before the end of February"
+    more = b"BT /Face 12 Tf 35 420 Td (%s) Tj ET" % other.encode()
+    assert positioned(tmp_path, text, spacing=spacing, blanks=False, more=more) == f"{text} {other}"
+
+
+@pytest.mark.parametrize("spacing", [0.18, 0.25])
+@pytest.mark.parametrize("text", ["call 555-0134", "Please call 555-0134", "Dates 2026 2027"])
+def test_positioned_digits_follow_established_letter_spacing(tmp_path, spacing, text):
+    assert positioned(tmp_path, text, spacing=spacing) == text
 
 
 def test_single_letter_labels_and_numeric_columns(tmp_path):

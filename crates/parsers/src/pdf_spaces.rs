@@ -638,10 +638,27 @@ impl Page {
             }
             None => None,
         };
-        for (place, gap, open) in line.moves {
-            let spaced = space.is_none_or(|space| gap * (1. + SPACE) >= space);
-            if open && gap - inside >= PART && spaced {
-                self.parts.insert(place);
+        // A title across a gutter can have wider tracking than the
+        // sentence beside it. Measure each uninterrupted part separately
+        // when its own letters supply enough consistent advances.
+        let segment = |at| self.cuts.partition_point(|&cut| cut <= at);
+        for part in line.moves.chunk_by(|a, b| segment(a.0) == segment(b.0)) {
+            let local = if part.len() >= 6 && part.len() < line.moves.len() {
+                let mut gaps = part.iter().map(|m| m.1).collect::<Vec<_>>();
+                median(&mut gaps).filter(|gap| {
+                    *gap > inside
+                        && gaps.iter().filter(|m| (**m - gap).abs() < 0.035).count() * 4
+                            >= 3 * part.len()
+                })
+            } else {
+                None
+            };
+            let own = local.unwrap_or(inside);
+            for &(place, gap, open) in part {
+                let spaced = space.is_none_or(|space| gap * (1. + SPACE) >= space);
+                if open && gap - own >= PART && spaced {
+                    self.parts.insert(place);
+                }
             }
         }
         for (place, kind, gap, open) in line.punct_moves {
