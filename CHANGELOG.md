@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report substitute font encodings on every PDF page that displays the same reusable form, respecting each page’s crop. [#344](https://github.com/DocTwill/doctwill/issues/344)
 - Keep the measured positions of linked PDF words when a preceding accent joins its letter. [#106](https://github.com/DocTwill/doctwill/issues/106)
 - Read mathabx brackets, primes and operators in ordinary PDF text using the same glyph names as the LaTeX reader. [#154](https://github.com/DocTwill/doctwill/issues/154)
 - Read more accented letters in TeX PDFs when the bitmap matches the plain letter and the mark above it, or a separate accent can be verified in a known font. [#75](https://github.com/DocTwill/doctwill/issues/75)
