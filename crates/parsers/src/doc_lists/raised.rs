@@ -26,6 +26,7 @@ const ALIKE: usize = 16;
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
     script: Option<Script>,
+    deleted: bool,
     /// Bold, italic, struck out
     strong: [bool; 3],
 }
@@ -34,6 +35,8 @@ struct Look {
 #[derive(Default)]
 struct Line {
     signs: Vec<char>,
+    links: Vec<(Range<usize>, String)>,
+    copies: usize,
     scripts: Vec<(Range<usize>, Script)>,
     /// The bold ones, the italic ones, those that are struck out
     strong: [Vec<Range<usize>>; 3],
@@ -43,7 +46,9 @@ struct Line {
 
 impl Line {
     fn has_look(&self) -> bool {
-        !self.scripts.is_empty() || self.strong.iter().any(|places| !places.is_empty())
+        !self.links.is_empty()
+            || !self.scripts.is_empty()
+            || self.strong.iter().any(|places| !places.is_empty())
     }
 }
 
@@ -61,7 +66,12 @@ const STRUCK_TWICE: u16 = 0x2a53;
 
 /// Paragraphs of the body whose letters lose their looks for the shared reader. Nothing if they cannot
 /// be read.
-pub(super) struct Kept(Option<Places>);
+pub(super) struct Kept {
+    /// Runs that need to be compared after symbol substitutions.
+    places: Option<Places>,
+    /// When fields have to be flattened, collect their targets first.
+    before: Option<Raised>,
+}
 
 struct Places {
     /// Where they stand in the stream, in the order of the text, and how many bytes a character takes.
@@ -71,12 +81,49 @@ struct Places {
 
 impl Kept {
     /// `doc` is the stream while they still have them.
-    pub fn read(doc: &[u8], table: &[u8], places: &[Range<usize>]) -> Self {
-        Self(Self::find(doc, table, places))
+    pub fn read(
+        doc: &[u8],
+        table: &[u8],
+        places: &[Range<usize>],
+        fields: bool,
+        stand: Option<char>,
+    ) -> Self {
+        let mut places = Self::find(doc, table, places, fields);
+        let before = if fields {
+            places.take().and_then(|places| {
+                let mut reader = Reader::new(doc, stand);
+                reader.capture = Some(Capture::default());
+                reader.body(&places)?;
+                reader.lines.uncertain = reader.capture.is_none_or(|capture| capture.incomplete);
+                Some(reader.lines)
+            })
+        } else {
+            None
+        };
+        Self { places, before }
     }
 
-    fn find(doc: &[u8], table: &[u8], places: &[Range<usize>]) -> Option<Places> {
+    fn find(doc: &[u8], table: &[u8], places: &[Range<usize>], fields: bool) -> Option<Places> {
         let text = Text::read(doc, table)?;
+        if fields {
+            // All fields in the stream are flattened at once. Only the
+            // body has recoverable links. Read in piece order, even if
+            // a later piece stands earlier in the stream.
+            let body = long(doc, 0x4c)? as usize;
+            let places = text
+                .pieces
+                .iter()
+                .take_while(|piece| piece.cp < body)
+                .map(|piece| {
+                    let len = piece.len.min(body - piece.cp);
+                    (piece.at..piece.at + len * piece.width, piece.width)
+                })
+                .collect();
+            return Some(Places {
+                places,
+                runs: runs(doc, part(doc, table, 0xfa)?, 0..doc.len())?,
+            });
+        }
         let pieces = text.pieces.iter();
         let mut pieces: Vec<_> = pieces.map(|piece| (piece.bytes(), piece.width)).collect();
         pieces.sort_unstable_by_key(|(bytes, _)| bytes.start);
@@ -102,6 +149,65 @@ pub(super) struct Raised {
     /// How many lines of the body have a look, and how many of them were found again.
     body: usize,
     found: usize,
+    links: usize,
+    linked: usize,
+    uncertain: bool,
+}
+
+/// A top-level hyperlink can be restored from its literal external
+/// destination and a single, unambiguous visible result. Instructions
+/// nested inside other fields are never visible text.
+#[derive(Default)]
+struct Capture {
+    instruction: Vec<u16>,
+    pending: Option<(usize, String)>,
+    line: Vec<(Range<usize>, String)>,
+    complex: bool,
+    incomplete: bool,
+}
+
+impl Capture {
+    fn start(&mut self, nested: bool) {
+        self.complex = nested;
+        if nested {
+            self.incomplete = true;
+        } else {
+            self.instruction.clear();
+            self.pending = None;
+        }
+    }
+
+    fn result(&mut self, at: usize) {
+        if self.complex {
+            return;
+        }
+        let Ok(code) = String::from_utf16(&self.instruction) else {
+            self.incomplete = true;
+            return;
+        };
+        let Some((word, rest)) = code.trim_start().split_once(char::is_whitespace) else {
+            return;
+        };
+        if !word.eq_ignore_ascii_case("HYPERLINK") {
+            return;
+        }
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            return;
+        };
+        let Some((address, _)) = rest.split_once('"') else {
+            return;
+        };
+        self.pending = crate::office::target(address).map(|address| (at, address));
+    }
+
+    fn finish(&mut self, end: usize) {
+        if let Some((start, address)) = self.pending.take()
+            && !self.complex
+            && start < end
+        {
+            self.line.push((start..end, address));
+        }
+    }
 }
 
 /// Goes over the characters of the stories as the shared reader does.
@@ -114,12 +220,28 @@ struct Reader<'a> {
     /// Whether each open field shows its result, and how many show nothing yet.
     fields: Vec<bool>,
     instructions: usize,
+    capture: Option<Capture>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(doc: &'a [u8], stand: Option<char>) -> Self {
+        Self {
+            doc,
+            stand,
+            lines: Raised::default(),
+            line: Vec::new(),
+            fields: Vec::new(),
+            instructions: 0,
+            capture: None,
+        }
+    }
+
     /// Takes the character of this width at `at`. `kind` is the story, if it is not the body. Nothing
     /// if the stream ends before it.
     fn take(&mut self, at: usize, width: usize, kind: Option<Part>, look: Look) -> Option<()> {
+        if look.deleted && kind.is_none() {
+            return Some(());
+        }
         let unit = match width {
             1 => self.doc.get(at).map(|&byte| letter(byte)),
             _ => word(self.doc, at),
@@ -136,6 +258,9 @@ impl Reader<'_> {
                 self.instructions = 0;
             }
             19 => {
+                if let Some(capture) = &mut self.capture {
+                    capture.start(!self.fields.is_empty());
+                }
                 self.fields.push(false);
                 self.instructions += 1;
             }
@@ -143,9 +268,21 @@ impl Reader<'_> {
                 if let Some(shows @ false) = self.fields.last_mut() {
                     *shows = true;
                     self.instructions -= 1;
+                    if self.fields.len() == 1
+                        && let Some(capture) = &mut self.capture
+                    {
+                        capture.result(self.line.len());
+                    }
                 }
             }
-            21 => self.instructions -= usize::from(self.fields.pop() == Some(false)),
+            21 => {
+                if self.fields.len() == 1
+                    && let Some(capture) = &mut self.capture
+                {
+                    capture.finish(self.line.len());
+                }
+                self.instructions -= usize::from(self.fields.pop() == Some(false));
+            }
             1 | 2 | 5 | 8 | 31 => {}
             unit if self.instructions == 0 => {
                 let unit = match unit {
@@ -155,13 +292,31 @@ impl Reader<'_> {
                 };
                 self.line.push((unit, look));
             }
+            unit if self.fields.len() == 1 => {
+                if let Some(capture) = &mut self.capture {
+                    if capture.instruction.len() < 8192 {
+                        capture.instruction.push(unit);
+                    } else {
+                        capture.complex = true;
+                        capture.incomplete = true;
+                    }
+                }
+            }
             _ => {}
         }
         Some(())
     }
 
     fn end(&mut self, body: bool) {
-        self.lines.add(&mut self.line, self.stand, body);
+        let links = self
+            .capture
+            .as_mut()
+            .map(|capture| {
+                capture.incomplete |= capture.pending.take().is_some();
+                take(&mut capture.line)
+            })
+            .unwrap_or_default();
+        self.lines.add(&mut self.line, self.stand, body, links);
     }
 
     /// The same for the paragraphs of the body.
@@ -231,20 +386,18 @@ impl Raised {
     /// characters stand in for the signs of symbol fonts and for the references to notes, for which
     /// it is `stand`.
     pub fn read(doc: &[u8], table: &[u8], stand: Option<char>, kept: Option<Kept>) -> Self {
-        let mut reader = Reader {
-            doc,
-            stand,
-            lines: Self::default(),
-            line: Vec::new(),
-            fields: Vec::new(),
-            instructions: 0,
-        };
-        if let Some(Kept(kept)) = kept
-            && kept.and_then(|kept| reader.body(&kept)).is_none()
-        {
-            // Then nobody can say how much is missing.
-            reader.lines.body = usize::MAX;
-            reader.line.clear();
+        let mut reader = Reader::new(doc, stand);
+        if let Some(kept) = kept {
+            if let Some(lines) = kept.before {
+                reader.lines = lines;
+            } else if kept
+                .places
+                .and_then(|places| reader.body(&places))
+                .is_none()
+            {
+                reader.lines.body = usize::MAX;
+                reader.line.clear();
+            }
         }
         let _ = reader.aside(table);
         let mut lines = reader.lines;
@@ -259,19 +412,33 @@ impl Raised {
         self.found >= self.body
     }
 
+    pub fn all_links(&self) -> bool {
+        self.links > 0 && self.linked == self.links && !self.uncertain
+    }
+
     /// Keep a line, given by its UTF-16 units and by how each looks. Two notes meet at a character that
     /// stands in for a reference, so no look goes on behind it.
-    fn add(&mut self, units: &mut Vec<(u16, Look)>, stand: Option<char>, body: bool) {
+    fn add(
+        &mut self,
+        units: &mut Vec<(u16, Look)>,
+        stand: Option<char>,
+        body: bool,
+        links: Vec<(Range<usize>, String)>,
+    ) {
         let (mut line, mut last, mut at) = (Line::default(), None, 0);
+        let mut offsets = Vec::new();
         for sign in char::decode_utf16(units.iter().map(|(unit, _)| *unit)) {
             let sign = sign.unwrap_or(char::REPLACEMENT_CHARACTER);
-            let Look { script, strong } = units[at].1;
+            let Look { script, strong, .. } = units[at].1;
             at += sign.len_utf16();
             let sign = drawn(sign);
             if sign.is_whitespace() {
                 // One that is not raised itself parts two marks. Nobody sees whether it is bold.
                 last = last.filter(|_| last == script);
                 continue;
+            }
+            if !links.is_empty() {
+                offsets.push(at - sign.len_utf16());
             }
             let end = line.signs.len() + 1;
             match (script, line.scripts.last_mut()) {
@@ -293,7 +460,16 @@ impl Raised {
         if line.signs.is_empty() {
             return;
         }
+        for (range, address) in links {
+            let sign = |at| offsets.partition_point(|offset| *offset < at);
+            let range = sign(range.start)..sign(range.end);
+            if !range.is_empty() {
+                line.links.push((range, address));
+                self.links += 1;
+            }
+        }
         line.body = body;
+        line.copies = 1;
         if body && line.has_look() {
             self.body = self.body.saturating_add(1);
         }
@@ -305,6 +481,10 @@ impl Raised {
             return;
         };
         // Nothing tells later which of the two lines this is.
+        known.copies += 1;
+        if known.links != line.links {
+            known.links.clear();
+        }
         if known.scripts != line.scripts {
             known.scripts.clear();
         }
@@ -317,36 +497,78 @@ impl Raised {
 
     /// Put marks around the text with a look in the finished document, while the characters that stand
     /// in for others are still there.
-    pub fn mark(&mut self, ir: &mut DocumentIR) {
-        let mut found = 0;
-        self.each(ir, &mut |content| {
-            let breaks = |item: Option<&InlineContent>| {
-                item.is_none_or(|item| matches!(item, InlineContent::LineBreak))
-            };
-            for i in 0..content.len() {
-                // One that is not a whole line has a look or a link beside it.
-                if !breaks(content.get(i + 1)) || i > 0 && !breaks(content.get(i - 1)) {
-                    continue;
+    pub fn mark(&mut self, ir: &mut DocumentIR, mut available: usize) {
+        let breaks = |item: &InlineContent| matches!(item, InlineContent::LineBreak);
+        let signs = |pieces: &[InlineContent]| {
+            let mut signs = Vec::new();
+            for item in pieces {
+                let InlineContent::Text(span) = item else {
+                    return None;
+                };
+                signs.extend(span.text.chars().filter(|c| !c.is_whitespace()));
+            }
+            Some(signs)
+        };
+        // The same words could appear in a header, a note or another
+        // paragraph. Require exactly as many matching lines as there were
+        // original copies with that destination before attaching a link.
+        let mut copies: HashMap<&[char], isize> = self
+            .lines
+            .values()
+            .flatten()
+            .filter(|line| !line.links.is_empty())
+            .map(|line| (line.signs.as_slice(), line.copies as isize))
+            .collect();
+        if !copies.is_empty() {
+            self.each(ir, &mut |content| {
+                for pieces in content.split(breaks) {
+                    if let Some(line) = signs(pieces)
+                        && let Some(left) = copies.get_mut(line.as_slice())
+                    {
+                        *left -= 1;
+                    }
                 }
-                let InlineContent::Text(span) = &mut content[i] else {
-                    continue;
+            });
+        }
+        let (mut found, mut linked) = (0, 0);
+        self.each(ir, &mut |content| {
+            let mut original = take(content);
+            for pieces in original.split_inclusive_mut(breaks) {
+                let ended = pieces.last().is_some_and(breaks);
+                let end = pieces.len() - usize::from(ended);
+                let pieces = &mut pieces[..end];
+                let matching = |signs: Vec<char>| {
+                    let same = |line: &&Line| {
+                        // A symbol substitution can carry emphasis, but
+                        // cannot prove a hyperlink destination.
+                        if !line.links.is_empty() {
+                            return line.signs == signs && copies.get(signs.as_slice()) == Some(&0);
+                        }
+                        let mut pairs = line.signs.iter().zip(&signs);
+                        pairs.all(|(own, sign)| {
+                            own == sign || matches!(own, '\u{f000}'..='\u{f0ff}')
+                        })
+                    };
+                    self.lines.get(&key(&signs))?.iter().find(same)
                 };
-                let signs = span.text.chars().filter(|c| !c.is_whitespace());
-                let signs: Vec<_> = signs.collect();
-                let same = |line: &&Line| {
-                    // The shared reader shows what a letter of a symbol font looks like.
-                    let mut pairs = line.signs.iter().zip(&signs);
-                    pairs.all(|(own, sign)| own == sign || matches!(own, '\u{f000}'..='\u{f0ff}'))
-                };
-                let line = self.lines.get(&key(&signs));
-                let line = line.and_then(|alike| alike.iter().find(same));
+                let line = signs(pieces).and_then(matching);
                 if let Some(line) = line.filter(|line| line.has_look()) {
-                    span.text = marked(&span.text, line);
-                    found += usize::from(line.body);
+                    if restore(pieces, line, content, &mut available) {
+                        linked += line.links.len();
+                        found += usize::from(line.body);
+                    }
+                } else {
+                    for piece in pieces {
+                        content.push(std::mem::replace(piece, InlineContent::LineBreak));
+                    }
+                }
+                if ended {
+                    content.push(InlineContent::LineBreak);
                 }
             }
         });
         self.found = found;
+        self.linked = linked;
     }
 
     /// Turn the marks into looks, once the notes have their places.
@@ -411,7 +633,7 @@ fn aside_items(list: &mut List, f: &mut impl FnMut(&mut Vec<InlineContent>)) {
 /// The stretches of the stream in `place` whose own properties give them a look. What their styles say
 /// is among them since `scripts::settle` and `styled::settle`.
 fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Vec<(Range<usize>, Look)>> {
-    let codes = [SCRIPT, SHIFT, BOLD, SLANTED, STRUCK, STRUCK_TWICE];
+    let codes = [SCRIPT, SHIFT, BOLD, SLANTED, STRUCK, STRUCK_TWICE, 0x0800];
     let finders = codes.map(|code| Finder::new(&code.to_le_bytes()).into_owned());
     let mut runs = Vec::new();
     for (i, page) in pages(doc, index).enumerate().take(doc.len() / 512) {
@@ -432,7 +654,9 @@ fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Vec<(Range<usiz
                 continue;
             };
             let (mut kind, mut height, mut strong, mut twice) = (0, 0, [false; 3], false);
+            let mut deleted = false;
             each(record, |code, value| match code {
+                0x0800 => deleted = record[value.start] != 0,
                 SCRIPT => kind = record[value.start],
                 SHIFT => height = word(record, value.start).unwrap_or_default() as i16,
                 BOLD..=STRUCK => {
@@ -448,7 +672,11 @@ fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Vec<(Range<usiz
                 (2, _) | (0, -1) => Some(Script::Lowered),
                 _ => None,
             };
-            let look = Look { script, strong };
+            let look = Look {
+                script,
+                strong,
+                deleted,
+            };
             if look != Look::default() {
                 runs.push((stretch, look));
             }
@@ -487,21 +715,110 @@ fn key(signs: &[char]) -> String {
         .collect()
 }
 
-/// The text with marks around the characters of a line that have a look, the blanks not counted.
-fn marked(text: &str, line: &Line) -> String {
-    let scripts = line.scripts.iter().map(|(place, script)| {
-        let marks = script.marks().map(|mark| mark.chars().next());
-        (place, marks.map(|mark| mark.unwrap_or_default()))
-    });
+/// Match the entire line, then cut each span only at its own link boundaries.
+/// Both source styles and restored ones can continue across a hyperlink.
+fn restore(
+    pieces: &mut [InlineContent],
+    line: &Line,
+    out: &mut Vec<InlineContent>,
+    available: &mut usize,
+) -> bool {
+    let mut complete = true;
+    let mut offset = 0;
+    let mut links = line.links.iter().peekable();
+    for piece in pieces {
+        let InlineContent::Text(span) = piece else {
+            continue;
+        };
+        let text = take(&mut span.text);
+        let mut emit = |part: &str, range: Range<usize>, url: Option<&str>| {
+            if part.is_empty() {
+                return;
+            }
+            let mut value = span.clone();
+            value.text = marked(part, line, range);
+            if let Some(url) = url {
+                // Each change of look can create another copy of this
+                // destination when the marked text is written as spans.
+                let copies = 1 + value.text.matches(is_mark).count();
+                let bytes = url.len().saturating_mul(copies);
+                if let Some(left) = available.checked_sub(bytes) {
+                    *available = left;
+                    value.hyperlink = Some(url.to_owned());
+                } else {
+                    complete = false;
+                }
+            } else if let Some(existing) = &value.hyperlink {
+                // The original reader can preserve one long link across
+                // a whole paragraph. Avoid multiplying its URL by every
+                // style change without bound. Retain the original link.
+                let extra = existing
+                    .len()
+                    .saturating_mul(value.text.matches(is_mark).count());
+                if let Some(left) = available.checked_sub(extra) {
+                    *available = left;
+                } else {
+                    value.text = part.to_owned();
+                    complete = false;
+                }
+            }
+            out.push(InlineContent::Text(value));
+        };
+        let (mut start, mut first, mut active) = (0, offset, None);
+        for (at, _) in text
+            .char_indices()
+            .filter(|(_, sign)| !sign.is_whitespace())
+        {
+            while links.next_if(|(range, _)| range.end <= offset).is_some() {}
+            let current = links
+                .peek()
+                .copied()
+                .filter(|(range, _)| range.start <= offset)
+                .map(|(_, url)| url.as_str());
+            if active != current {
+                emit(&text[start..at], first..offset, active);
+                (start, first, active) = (at, offset, current);
+            }
+            offset += 1;
+        }
+        emit(&text[start..], first..offset, active);
+    }
+    complete
+}
+
+/// The marks for one piece of the original line. Intersecting ranges
+/// are found by position so many short links never rescan all the looks.
+fn marked(text: &str, line: &Line, piece: Range<usize>) -> String {
+    let from = line
+        .scripts
+        .partition_point(|(range, _)| range.end <= piece.start);
+    let scripts = line.scripts[from..]
+        .iter()
+        .take_while(|(range, _)| range.start < piece.end)
+        .map(|(place, script)| {
+            let marks = script.marks().map(|mark| mark.chars().next());
+            (place, marks.map(|mark| mark.unwrap_or_default()))
+        });
     let strong = line.strong.iter().zip(STRONG);
-    let strong = strong.flat_map(|(places, marks)| places.iter().map(move |place| (place, marks)));
+    let strong = strong.flat_map(|(places, marks)| {
+        let from = places.partition_point(|range| range.end <= piece.start);
+        places[from..]
+            .iter()
+            .take_while(|range| range.start < piece.end)
+            .map(move |place| (place, marks))
+    });
     // Where each mark stands. Those that close come before those that open there.
     let mut marks: Vec<_> = scripts
         .chain(strong)
-        .flat_map(|(place, [open, close])| [(place.end, false, close), (place.start, true, open)])
+        .flat_map(|(place, [open, close])| {
+            [
+                (place.end.min(piece.end), false, close),
+                (place.start.max(piece.start), true, open),
+            ]
+        })
         .collect();
     marks.sort_by_key(|&(at, opens, _)| (at, opens));
-    let (mut marks, mut n) = (marks.into_iter().peekable(), 0);
+    let (mut marks, mut n) = (marks.into_iter().peekable(), piece.start);
     let mut out = String::with_capacity(text.len() + 4 * marks.len());
     for c in text.chars() {
         if !c.is_whitespace() {

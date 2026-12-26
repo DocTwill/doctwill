@@ -289,7 +289,7 @@ impl Labels {
             self.conflict = may_hide;
             if numbered || may_hide {
                 // The shared reader gets the file as it is.
-                if self.settle(turns::calm(&mut doc, &table, |_, _| ())) {
+                if self.settle(turns::calm(&mut doc, &table, |_, _, _| ())) {
                     self.limit = Some(turns::limit());
                 }
             } else {
@@ -357,15 +357,15 @@ impl Labels {
         let left = |doc: &[u8]| dense::Pages::read(doc, table, name);
         let tables = styled::Tables::of(name, length, table);
         let mut kept = None;
-        let calmer = self.settle(turns::calm(&mut doc, table, |doc, places| {
-            kept = Some(raised::Kept::read(doc, table, places));
+        let stand = self.notes.stand();
+        let calmer = self.settle(turns::calm(&mut doc, table, |doc, places, fields| {
+            kept = Some(raised::Kept::read(doc, table, places, fields, stand));
         }));
         let styled = std::mem::take(&mut self.styled);
         if (calmer || tables.is_some() || !styled.is_empty()) && !self.pages.empty() {
             self.pages = left(&doc).unwrap_or_default();
         }
         let symbols = symbols::Symbols::mark(&mut doc, table);
-        let stand = self.notes.stand();
         self.raised = raised::Raised::read(&doc, table, stand, kept);
         let stands = self.notes.stands();
         let needed = withheld.any || expanded || symbols.is_some() || stands || calmer;
@@ -436,11 +436,6 @@ impl Labels {
                 Some(false) if !styled => false,
                 _ if replace().is_ok() => {
                     crate::visibility::left_out(out, "text", withheld.count);
-                    self.calmed
-                        .links
-                        .take()
-                        .into_iter()
-                        .for_each(|said| out.warn(said));
                     true
                 }
                 // The container is damaged. Without the looks of the styles, less of it has to change.
@@ -480,7 +475,15 @@ impl Labels {
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
         rows::level(ir, bytes, self.unread);
         self.boxes.apply(ir, out);
-        self.raised.mark(ir);
+        self.raised.mark(ir, self.available);
+        if let Some(warning) = self
+            .calmed
+            .links
+            .take()
+            .filter(|_| !self.raised.all_links())
+        {
+            out.warn(warning);
+        }
         if let Some(said) = self.calmed.looks.take().filter(|_| !self.raised.whole()) {
             out.warn(said);
         }

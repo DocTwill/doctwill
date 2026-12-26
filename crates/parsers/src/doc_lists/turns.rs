@@ -93,7 +93,7 @@ pub(super) fn limit() -> Error {
 pub(super) fn calm(
     doc: &mut [u8],
     table: &[u8],
-    keep: impl FnOnce(&[u8], &[Range<usize>]),
+    keep: impl FnOnce(&[u8], &[Range<usize>], bool),
 ) -> Result<Calmed> {
     let (Some(text), Some(index)) = (Text::read(doc, table), part(doc, table, 0xfa)) else {
         return Ok(Calmed::default());
@@ -114,7 +114,7 @@ pub(super) fn calm_places(
     mut places: Vec<Place>,
     shared: bool,
     parts: bool,
-    keep: impl FnOnce(&[u8], &[Range<usize>]),
+    keep: impl FnOnce(&[u8], &[Range<usize>], bool),
 ) -> Result<Calmed> {
     for Place { at, .. } in &mut places {
         *at = at.start.min(doc.len())..at.end.min(doc.len());
@@ -129,11 +129,11 @@ pub(super) fn calm_places(
     if busy.fields && shared {
         return Err(limit());
     }
+    // Read the fields before losing their target instructions. A link
+    // is only restored if we can match its visible result afterwards.
+    keep(doc, &busy.looks, busy.fields);
     if busy.fields {
         flatten(doc, &places, parts);
-    }
-    if busy.count > 0 {
-        keep(doc, &busy.looks);
     }
     plain_pages(doc, index, &busy.looks);
     match Busy::find(doc, index, &places)? {

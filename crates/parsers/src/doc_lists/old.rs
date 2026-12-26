@@ -276,7 +276,7 @@ pub(super) fn calm(doc: &mut [u8]) -> Result<Calmed> {
     // No character of a sound file is read twice.
     let sum = places.iter().map(|place| place.at.len());
     let shared = sum.fold(0, usize::saturating_add) > doc.len();
-    calm_places(doc, &[], places, shared, false, |_, _| ())
+    calm_places(doc, &[], places, shared, false, |_, _, _| ())
 }
 
 /// The places of the text in the stream.

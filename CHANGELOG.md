@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Word 97 paragraphs with thousands of formatting changes can keep their emphasis across links and tracked deletions. Large sets of simple hyperlinks regain their destinations when the visible results match unambiguously. [#171](https://github.com/DocTwill/doctwill/issues/171)
 - PDF financial rows printed as one run now separate labels from aligned amounts after dotted leaders, including among ordinarily printed rows. [#84](https://github.com/DocTwill/doctwill/issues/84)
 - Bold titles level with each other over two PDF columns stay above their own paragraphs, even at the size of the body text. [#92](https://github.com/DocTwill/doctwill/issues/92)
 - Single-line steps in PDF manuals follow their numbers across rows when each line matches the order and position printed on the page. [#160](https://github.com/DocTwill/doctwill/issues/160)
