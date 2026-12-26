@@ -790,6 +790,66 @@ impl<'a> Printed<'a> {
         Some(caption)
     }
 
+    /// A single ordinary typewriter space between two parts of a name
+    /// is not a column separator just because it repeats in every row.
+    pub fn compound_names(&self, rows: &mut [Vec<String>]) -> bool {
+        let Some(first) = rows.first() else {
+            return false;
+        };
+        if rows.len() < 4 || !(3..=COLUMNS).contains(&first.len()) {
+            return false;
+        }
+        let word = |s: &String| s.chars().count() >= 2 && s.chars().all(char::is_uppercase);
+        let mixed = |r: &Vec<String>| {
+            r.len() == first.len()
+                && word(&r[0])
+                && word(&r[1])
+                && r[2..].iter().all(|s| Shown::of(s) == Shown::Number)
+        };
+        // Two columns of short day and month abbreviations can have
+        // exactly the same spacing.
+        if !rows.iter().all(mixed)
+            || !rows
+                .iter()
+                .any(|r| r[..2].iter().any(|v| v.chars().count() > 3))
+        {
+            return false;
+        }
+        if self
+            .spans
+            .iter()
+            .any(|s| s.mcid.is_some() || s.is_invisible)
+        {
+            return false;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let placed = lines.rows(&spelled(rows));
+        let aligned = |p: &Option<Placed>| {
+            let row = p.as_ref()?;
+            let [(0, a), (1, b), (2, c), ..] = row.cells.as_slice() else {
+                return None;
+            };
+            let words = &lines.lines[row.line].words;
+            if a.len() != 1 || b.len() != 1 {
+                return None;
+            }
+            let (x, y, z) = (&words[a.start], &words[b.start], &words[c.start]);
+            let pitch = (x.x1 - x.x0) / x.letters.max(1) as f32;
+            let typed = x.blank >= TYPED && x.face == y.face && pitch > 0.;
+            let one = (y.x0 - x.x1 - pitch).abs() < 0.12 * pitch;
+            (typed && one && z.x0 - y.x1 > 1.5 * pitch).then_some(())
+        };
+        if placed.len() != rows.len() || !placed.iter().all(|p| aligned(p).is_some()) {
+            return false;
+        }
+        for r in rows {
+            let last = r.remove(1);
+            r[0].push(' ');
+            r[0].push_str(&last);
+        }
+        true
+    }
+
     /// A short lowercase continuation can finish a heading, or a label
     /// alongside two amounts. A group title usually has more room above it.
     pub fn wrapped(&self, rows: &mut Vec<Vec<String>>, merges: &[Merge]) -> bool {
@@ -1209,6 +1269,9 @@ impl<'a> Printed<'a> {
                 let strip = self.strip(rows, merges);
                 self.sparse(rows, merges);
                 self.part(rows, merges);
+                if merges.is_empty() {
+                    self.compound_names(rows);
+                }
                 self.wrapped(rows, merges);
                 if merges.is_empty()
                     && let Some(title) = strip.or_else(|| self.centered(rows))
