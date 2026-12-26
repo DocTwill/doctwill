@@ -90,6 +90,8 @@ mod loose;
 mod merged;
 pub use gaps::name as names_contents;
 pub use merged::page_table;
+#[path = "pdf_inset.rs"]
+mod inset;
 #[path = "pdf_outlines.rs"]
 mod outlines;
 #[path = "pdf_outside.rs"]
@@ -1706,13 +1708,12 @@ impl Finish {
         // The last gutter pass can cut through both a display and
         // the line below it. Check the selected reading now.
         let selected = beside.as_deref().unwrap_or(view);
-        let plain = !tagged
+        let can_reorder = !tagged
             && !tags
-            && !ordered
             && !steps
             && accented.is_none()
-            && shapes.is_none()
             && others.as_ref().is_none_or(Vec::is_empty);
+        let plain = can_reorder && !ordered && shapes.is_none();
         // The gutters beneath an abstract can extend into its side
         // notes, even when the first reading had the opening intact.
         if plain
@@ -1729,10 +1730,22 @@ impl Finish {
                 better: true,
             };
         }
-        if plain
-            && let Some(text) = turned::articles(spans, selected, painted.as_deref())
+        // A quotation on consecutive article baselines can itself
+        // trigger row ordering. Check the physical margins in that case too.
+        let inset = || {
+            if !can_reorder || shapes.as_ref().is_some_and(|s| !s.is_empty()) {
+                return None;
+            }
+            inset::read(pdf, i, spans, sheet?, selected, painted.as_deref())
+        };
+        let articles = || {
+            if !plain {
+                return None;
+            }
+            turned::articles(spans, selected, painted.as_deref())
                 .or_else(|| side_by_side::quotation(spans, selected, painted.as_deref(), sheet))
-        {
+        };
+        if let Some(text) = articles().or_else(inset) {
             return Reading {
                 bare: true,
                 text: Some(text),

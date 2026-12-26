@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 /// A link of Markdown: its words and its address.
-static LINK: LazyLock<Regex> =
+pub(super) static LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\[\]\n]*)\]\(([^()\s]+)\)").unwrap());
 
 /// The annotations of all pages, from one walk through the page tree. The
