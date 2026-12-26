@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Later passages of plain all-text tables can show the first row as a possible header when two or more distinct field labels support it. The first row stays in the data. [#29](https://github.com/DocTwill/doctwill/issues/29)
 - XLS and ODS passages keep an approval with its signer or date as a single source entry when it stands above the sheet title. [#164](https://github.com/DocTwill/doctwill/issues/164)
 - Workbook tables can recover column names above a separate title even with one complete record. XLSX and XLSM passages also recognize matching sparse continuations across sections. [#166](https://github.com/DocTwill/doctwill/issues/166)
 - The PDF reader keeps raised cents and confirmed axis values plain, and recognizes a lone raised number in a scan when its note is present. [#126](https://github.com/DocTwill/doctwill/issues/126)

@@ -650,6 +650,149 @@ fn plain_number(text: &str) -> Option<&str> {
     Some(&text[at..])
 }
 
+/// A rectangular table of words can have column names that are
+/// indistinguishable from data. Preserve the whole first row as data.
+/// A later passage can repeat it as an explicitly uncertain cue.
+#[doc(hidden)]
+pub fn possible_columns<I, R, T>(rows: I) -> Option<String>
+where
+    I: IntoIterator<Item = R>,
+    R: IntoIterator<Item = T>,
+    T: AsRef<str>,
+{
+    let mut rows = rows.into_iter();
+    let mut labels = Vec::new();
+    for value in rows.next()? {
+        let name = value.as_ref().trim();
+        if labels.len() == 8
+            || !word_cell(name)
+            || name.split_whitespace().count() > 4
+            || labels
+                .iter()
+                .any(|other: &String| other.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        labels.push(name.to_owned());
+    }
+    if labels.len() < 2
+        || labels
+            .iter()
+            .filter(|name| field_word(name))
+            .take(2)
+            .count()
+            < 2
+    {
+        return None;
+    }
+    for _ in 0..2 {
+        let mut count = 0;
+        for value in rows.next()? {
+            let word = value.as_ref().trim();
+            if !word_cell(word) {
+                return None;
+            }
+            // A label that recurs in the data is weak evidence. A
+            // column of field names is more likely a form.
+            let first = labels.get(count)?;
+            if word.eq_ignore_ascii_case(first) || field_word(first) && field_word(word) {
+                return None;
+            }
+            count += 1;
+        }
+        if count != labels.len() {
+            return None;
+        }
+    }
+    Some(format!("Row 1 (possible header) · {}", labels.join(" | ")))
+}
+
+/// A vocabulary of common field roles, not names of particular people
+/// or places. This cue only ever supplies an explicitly tentative line.
+fn field_word(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "name"
+            | "first name"
+            | "last name"
+            | "surname"
+            | "full name"
+            | "person"
+            | "member"
+            | "address"
+            | "home address"
+            | "office"
+            | "job"
+            | "profession"
+            | "position"
+            | "group"
+            | "role"
+            | "team"
+            | "organization"
+            | "department"
+            | "code"
+            | "title"
+            | "type"
+            | "category"
+            | "description"
+            | "status"
+            | "country"
+            | "region"
+            | "city"
+            | "town"
+            | "village"
+            | "residence"
+            | "workplace"
+            | "location"
+            | "district"
+            | "province"
+            | "language"
+            | "contact"
+            | "email"
+            | "nom"
+            | "prénom"
+            | "adresse"
+            | "ville"
+            | "pays"
+            | "nombre"
+            | "apellido"
+            | "ciudad"
+            | "país"
+            | "nome"
+            | "cidade"
+            | "ort"
+            | "stadt"
+            | "land"
+            | "vorname"
+            | "nachname"
+            | "姓名"
+            | "職稱"
+            | "職業"
+            | "名稱"
+            | "名称"
+            | "地區"
+            | "地区"
+            | "地址"
+            | "城市"
+            | "部門"
+            | "部门"
+            | "氏名"
+            | "名前"
+            | "住所"
+            | "성명"
+            | "이름"
+            | "주소"
+    )
+}
+
+fn word_cell(text: &str) -> bool {
+    text.len() <= 72
+        && text.contains(char::is_alphabetic)
+        && text
+            .chars()
+            .all(|c| c.is_alphabetic() || " -'’".contains(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
