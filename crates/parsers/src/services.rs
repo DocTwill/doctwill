@@ -378,6 +378,8 @@ struct Kept<D> {
     unescaped: std::collections::BTreeMap<usize, String>,
     #[serde(default)]
     pictures: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    floating_tables: Vec<usize>,
 }
 
 impl Services {
@@ -637,6 +639,7 @@ impl Services {
             programs,
             unescaped,
             pictures,
+            floating_tables,
         }) = self.read::<Kept<Document>>(&key)
             && doc.metadata.sha256 == out.doc.metadata.sha256
             && doc.metadata.filename == out.doc.metadata.filename
@@ -659,6 +662,7 @@ impl Services {
             doc.programs = programs;
             doc.unescaped = unescaped;
             doc.pictures = pictures;
+            doc.floating_tables = floating_tables;
             return Ok(Read {
                 doc,
                 package: None,
@@ -680,15 +684,18 @@ impl Services {
         clear(&mut out, &mut notes, removed);
         let unescaped = std::mem::take(&mut out.doc.unescaped);
         let pictures = std::mem::take(&mut out.doc.pictures);
+        let floating_tables = std::mem::take(&mut out.doc.floating_tables);
         let doc = &out.doc;
         let kept = Kept {
             programs: doc.programs,
             doc,
             unescaped,
             pictures,
+            floating_tables,
         };
         let failed = !session.incomplete && Self::write(key, &kept).is_err();
-        (out.doc.unescaped, out.doc.pictures) = (kept.unescaped, kept.pictures);
+        (out.doc.unescaped, out.doc.pictures, out.doc.floating_tables) =
+            (kept.unescaped, kept.pictures, kept.floating_tables);
         if failed {
             out.warn("Document cache write failed".into());
         }

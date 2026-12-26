@@ -17,6 +17,8 @@ use std::{collections::HashMap, ops::Range};
 pub(super) struct Found {
     /// Tables nested too deeply, which are read as paragraphs.
     pub nested: usize,
+    /// The top-level body tables with text-relative placement.
+    pub floating: Vec<bool>,
     /// A warning for each part too large to read.
     pub skipped: Vec<String>,
     /// The marks that the document shows for its notes.
@@ -116,6 +118,7 @@ pub(super) fn prepare(
         package::splice(&xml, ff_cuts)
     };
     // The text boxes of list items follow their paragraph, as those of others.
+    found.floating = floating_tables(&xml);
     let lifted = memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
         let sheet = sheet.map(|text| super::names::canonical(&text).unwrap_or(text));
@@ -410,6 +413,65 @@ pub(super) fn nested_links(xml: &str) -> Edits {
             Ok(Event::Eof) | Err(_) => return edits,
             _ => {}
         }
+    }
+}
+
+/// Word stores a table before the paragraph it hangs from. Only a
+/// current, text-relative position on a direct body table can use that
+/// paragraph. Page placements, revisions and nested tables cannot.
+fn floating_tables(xml: &str) -> Vec<bool> {
+    if memmem::find(xml.as_bytes(), b"tblpPr").is_none() {
+        return Vec::new();
+    }
+    let mut body = Vec::new();
+    // Only the four direct ancestors of a position matter.
+    let mut open = [""; 4];
+    let mut depth = 0usize;
+    let mut reader = Tags::new(xml, true);
+    loop {
+        let (tag, start) = match reader.read_event() {
+            Ok(Event::Start(tag)) => (tag, true),
+            Ok(Event::Empty(tag)) => (tag, false),
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Ok(Event::Eof) if depth == 0 => break,
+            Err(_) | Ok(Event::Eof) => return Vec::new(),
+            _ => continue,
+        };
+        let name = match tag.name().as_ref() {
+            "w:document" => "document",
+            "w:body" => "body",
+            "w:tbl" => "table",
+            "w:tblPr" => "properties",
+            "w:tblpPr" => "position",
+            _ => "",
+        };
+        match (open.get(..depth).unwrap_or_default(), name) {
+            (["document", "body"], "table") => body.push(false),
+            (["document", "body", "table", "properties"], "position") => {
+                let vertical = numbering::attribute(&tag, "vertAnchor");
+                let y = numbering::attribute(&tag, "tblpY").and_then(|y| y.parse::<i32>().ok());
+                if let Some(placed) = body.last_mut() {
+                    *placed = vertical.as_deref() == Some("text")
+                        && y.is_some_and(|y| y >= 0)
+                        && numbering::attribute(&tag, "tblpYSpec").is_none();
+                }
+            }
+            _ => {}
+        }
+        if start {
+            if let Some(slot) = open.get_mut(depth) {
+                *slot = name;
+            }
+            depth += 1;
+        }
+    }
+    if body.contains(&true) {
+        body
+    } else {
+        Vec::new()
     }
 }
 

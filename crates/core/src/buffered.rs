@@ -62,6 +62,7 @@ impl Document {
             + array(&self.blocks)
             + array(&self.tables)
             + array(&self.readings)
+            + array(&self.floating_tables)
             + self.pictures.as_ref().map_or(0, array);
         for picture in &self.images {
             bytes += picture.data.capacity()

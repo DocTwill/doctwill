@@ -358,6 +358,50 @@ impl Row<'_> {
         titles.filter_map(move |(at, place)| (place.part == Part::Title(named)).then_some(at))
     }
 
+    /// A paragraph-relative table can precede the short text beside
+    /// it. An explicit table title or a caption-styled line can follow.
+    /// Never reach past prose or a competing table.
+    fn anchored(&self, doc: &Document, at: usize) -> Option<(usize, usize)> {
+        let place = &self.places[at];
+        let Part::Table(table) = place.part else {
+            return None;
+        };
+        if doc.floating_tables.binary_search(&table).is_err()
+            || (at.saturating_sub(LINES + 1)..at).any(|before| {
+                matches!(
+                    self.places[before].part,
+                    Part::Title(Named::Table | Named::Either)
+                ) && self.beside(before, Named::Table, false) == Some(at)
+            })
+        {
+            return None;
+        }
+        let anchor = self.next(at, false)?;
+        let line = &self.places[anchor];
+        if line.part != Part::Line || line.element? != place.element?.checked_add(1)? {
+            return None;
+        }
+        let text = doc.plain_text(line.block?)?;
+        let text = text.trim();
+        if text.split_whitespace().count() > 8 || text.ends_with(['.', '!', '?', '。', '？', '！'])
+        {
+            return None;
+        }
+        let title = self.next(anchor, false)?;
+        if !matches!(
+            self.places[title].part,
+            Part::Title(Named::Table | Named::Either)
+        ) || self.places[title].element? != line.element?.checked_add(1)?
+            || self.beside(title, Named::Table, false).is_some()
+            || self
+                .next(title, false)
+                .is_some_and(|next| self.places[next].holds(Named::Picture))
+        {
+            return None;
+        }
+        Some((title, at))
+    }
+
     /// The titles that are part of a table or stand in one paragraph with a picture or a chart.
     fn certain(&self, doc: &Document) -> Vec<(usize, usize)> {
         let pair = |at: usize| {
@@ -383,7 +427,11 @@ impl Row<'_> {
                 _ => None,
             }
         };
-        (1..self.places.len()).filter_map(pair).collect()
+        let mut certain: Vec<_> = (1..self.places.len()).filter_map(pair).collect();
+        if !doc.floating_tables.is_empty() {
+            certain.extend((0..self.places.len()).filter_map(|at| self.anchored(doc, at)));
+        }
+        certain
     }
 
     /// Whether the titles of this kind stand below what they name, and whether anything says so.
@@ -676,7 +724,76 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
         };
         place(part, Some(at), element, &block.source);
     }
+    if matches!(
+        doc.metadata.format,
+        doctwill_core::Format::Doc | doctwill_core::Format::Docx
+    ) {
+        part_at_unit(doc, &mut places);
+    }
     places
+}
+
+/// In Word, units can end a complete caption. A new, independent line
+/// behind them need not give that caption to the next table. Keep bare
+/// numbers open, and captions whose units come last.
+fn part_at_unit(doc: &Document, places: &mut [Place<'_>]) {
+    let unit = |line: &str| {
+        let line = line.trim();
+        let line = line
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(line);
+        let mut words = line.split_whitespace();
+        let Some(intro) = words.next() else {
+            return false;
+        };
+        let Some(measure) = words.next() else {
+            return false;
+        };
+        ["in", "en", "em", "per", "par", "por"]
+            .iter()
+            .any(|word| intro.eq_ignore_ascii_case(word))
+            && measure.contains(char::is_alphabetic)
+            && measure.chars().all(|c| c.is_alphanumeric() || c == '/')
+            && words.next().is_none()
+    };
+    for at in 0..places.len() {
+        if places[at].part != Part::Title(Named::Table) {
+            continue;
+        }
+        let Some(title) = places[at].block.and_then(|i| doc.plain_text(i)) else {
+            continue;
+        };
+        if caption_number(&title) {
+            continue;
+        }
+        let after = &places[at + 1..];
+        let count = after
+            .iter()
+            .take(LINES)
+            .take_while(|line| line.part == Part::Line)
+            .count();
+        if count < 2
+            || !after.get(count).is_some_and(|last| {
+                matches!(last.part, Part::Table(_)) && same_area(places[at].source, last.source)
+            })
+        {
+            continue;
+        }
+        let text = |i: usize| after[i].block.and_then(|i| doc.plain_text(i));
+        if text(count - 2).is_some_and(|line| unit(&line))
+            && text(count - 1).is_some_and(|line| {
+                let line = line.trim();
+                line.starts_with(char::is_uppercase)
+                    && (1..=5).contains(&line.split_whitespace().count())
+                    && line
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " -'’".contains(c))
+            })
+        {
+            places[at + count].part = Part::Other;
+        }
+    }
 }
 
 /// Whether the cells of a table hold nothing but letters, each another one.
