@@ -4,6 +4,8 @@ from textwrap import wrap
 
 import doctwill
 import pytest
+from test_pdf_order import inventory, t
+from test_pdf_order import page as prepare_display
 from test_pdf_paint import canvas
 from test_pdf_section_numbers import BODY, headings
 
@@ -50,6 +52,104 @@ def test_a_bold_line_over_running_text_is_a_heading(tmp_path, apart):
     for title in titles:
         parts += [[(title, True)], TEXT] if apart else [[(title, True), *TEXT]]
     assert headings(page_of(tmp_path / "bold.pdf", parts)) == titles
+
+
+@pytest.mark.parametrize("gap", [20, 24, 32])
+@pytest.mark.parametrize("control", [False, True])
+def test_two_short_calls_in_display_type_are_independent_headings(tmp_path, gap, control):
+    titles = ["Talk to the crew.", "They can advise you!"]
+    body = b"".join(t(72, 300 + 14 * i, line, 10) for i, line in enumerate(BODY * 3))
+    lead = b"/Span <</ActualText <FEFF0007>>> BDC " + t(48, 200, " ", 10) + b" EMC\n"
+    displayed = b"".join(t(72, 200 + gap * i, line, 18, b"F2") for i, line in enumerate(titles))
+    path = prepare_display(tmp_path / "calls.pdf", (lead if control else b"") + displayed + body)
+    assert headings(path) == titles
+    assert "\x07" not in doctwill.load(path).content
+
+
+@pytest.mark.parametrize("bold", [False, True])
+def test_a_stanza_above_the_prose_is_not_a_series_of_headings(tmp_path, bold):
+    stanza = ["Where is the light?", "Over the hill.", "Beyond the night.", "Shining still!"]
+    body = b"".join(t(72, 330 + 14 * i, line, 10) for i, line in enumerate(BODY * 3))
+    font = b"F2" if bold else b"F1"
+    lines = b"".join(t(72, 200 + 22 * i, line, 18, font) for i, line in enumerate(stanza))
+    path = prepare_display(tmp_path / "stanza.pdf", lines + body)
+    assert not headings(path)
+    text = doctwill.load(path).content
+    assert all(line in text for line in stanza)
+
+
+@pytest.mark.parametrize("size", [13, 17])
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("blank", ["none", "space", "tab"])
+def test_a_blank_before_the_first_words_keeps_the_heading_level(tmp_path, size, wrapped, blank):
+    def body(top):
+        return b"".join(t(72, top + 14 * i, line, 10) for i, line in enumerate(BODY * 2))
+
+    title = ["Opening hours and prices"]
+    if wrapped:
+        title.append("for the evening classes")
+    shown = b"".join(t(72, 222 + i * 1.2 * size, line, size, b"F2") for i, line in enumerate(title))
+    lead = b""
+    if blank == "space":
+        lead = t(67, 222, " ", 10)
+    elif blank == "tab":
+        for x, tag in [(61, b"0007"), (67, b"0009")]:
+            lead += b"/Span <</ActualText <FEFF" + tag + b">>> BDC " + t(x, 222, " ", 10) + b" EMC\n"
+    path = prepare_display(tmp_path / "tab.pdf", body(61) + lead + shown + body(298))
+    assert headings(path) == [" ".join(title)]
+    assert "\x07" not in doctwill.load(path).content
+
+
+def article(top):
+    return b"".join(t(72, top + 13 * i, text, 10) for i, text in enumerate(BODY * 2))
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+@pytest.mark.parametrize("size", [10, 13], ids=["body", "display"])
+def test_a_rejected_reading_can_still_supply_the_level_of_a_display_line(tmp_path, offset, size):
+    fields = [["North", "Point", "City"], ["East", "Route", "Elm"], ["West", "Cove", "Sea"]]
+    # The producer returns to finish the middle row and column last.
+    runs = []
+    for i, row in enumerate(fields):
+        x = 42
+        for j, word in enumerate(row):
+            runs.append((i, j, t(x, 78 + 18 * i + offset * (j % 2), word, 10)))
+            x += 5 * len(word) + 9
+    runs.sort(key=lambda r: (r[0] % 2, r[1] % 2, r[1], r[0]))
+    upper = b"".join(run for _, _, run in runs)
+    sign = b"/Span <</ActualText <FEFF0007>>> BDC " + t(50, 335, " ", 10) + b" EMC\n"
+    title = "A short guide to the routes along the coast in summer"
+    before = t(72, 347, "General information", 13) + t(72, 370, BODY[0], 10)
+    section = t(72, 410, title, size) + article(438)
+    tail = t(72, 546, "Travelling on foot", 13) + article(573)
+    path = prepare_display(tmp_path / "layers.pdf", upper + sign + before + section + tail)
+    text = doctwill.load(path).content
+    assert (title in headings(path)) == (size == 13)
+    assert text.count(title) == 1 and "\x07" not in text
+    assert all(" ".join(row) in text for row in fields)
+
+
+@pytest.mark.parametrize("form", ["beside", "two-lines"])
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_reading_that_keeps_the_table_also_keeps_an_independent_title(tmp_path, form, marked):
+    upper = inventory(False, ruled=False, marked=marked)
+    sign = b"/Span <</ActualText <FEFF0007>>> BDC " + t(54, 355, " ", 10) + b" EMC\n"
+    size = 11 if form == "beside" else 13
+    before = t(72, 362, "General information", size, b"F2") + t(72, 385, BODY[0], 10)
+    title = "Hours for visiting teams"
+    if form == "beside":
+        section = t(72, 416, title, size, b"F2") + t(490, 416, "Map 3", 9) + article(434)
+    else:
+        section = t(72, 416, "Hours for", size, b"F2")
+        section += t(72, 432, "visiting teams", size, b"F2") + article(450)
+    tail = t(72, 566, "Directions to the pier", size, b"F2") + article(596)
+    path = prepare_display(tmp_path / "repairs.pdf", upper + sign + before + section + tail)
+    doc = doctwill.load(path)
+    assert title in headings(path)
+    assert doc.content.count(title) == 1 and "\x07" not in doc.content
+    assert "| Commercial aircraft programs | 67,702 | 68,106 |" in doc.content
+    if form == "beside":
+        assert doc.content.count("Map 3") == 1 and "Map 3" not in headings(path)
 
 
 def test_the_numbers_of_articles_and_parts_belong_to_their_titles(tmp_path):
