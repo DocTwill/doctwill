@@ -463,6 +463,10 @@ pub(super) struct Shared {
     opaque: Table<String, bool>,
     /// The pixels that may still be looked through.
     pixels: Mutex<u64>,
+    /// Checking one picture over another must not consume the budget
+    /// reserved for detecting text behind pictures.
+    covers_images: Table<String, bool>,
+    image_pixels: Mutex<u64>,
     /// Who looks at a large picture holds this, so that one of them is in memory at a time.
     large: Mutex<()>,
     limits: Limits,
@@ -477,6 +481,8 @@ impl Shared {
             seen: Table::default(),
             opaque: Table::default(),
             pixels: Mutex::new(limits.max_pixels.saturating_mul(PICTURES)),
+            covers_images: Table::default(),
+            image_pixels: Mutex::new(limits.max_pixels),
             large: Mutex::default(),
             limits,
         }
@@ -486,7 +492,7 @@ impl Shared {
     /// counts which slide comes first. What was seen of a picture stays known.
     pub fn again(self) -> Option<Self> {
         let left = *lock(&self.pixels);
-        (left == 0).then(|| Self {
+        (left == 0 || *lock(&self.image_pixels) == 0).then(|| Self {
             deck: self.deck,
             page: self.page,
             holders: self.holders,
@@ -509,15 +515,20 @@ impl Shared {
         page.as_deref() == Some(part)
     }
 
-    fn hides(&self, package: &mut Package<'_>, file: String) -> bool {
+    fn hides(&self, package: &mut Package<'_>, file: String, picture: bool) -> bool {
+        let (known, remaining) = if picture {
+            (&self.covers_images, &self.image_pixels)
+        } else {
+            (&self.opaque, &self.pixels)
+        };
         let key = file.clone();
-        self.opaque.get(key, || {
-            if *lock(&self.pixels) == 0 {
+        known.get(key, || {
+            if *lock(remaining) == 0 {
                 return false;
             }
             let look = || self.look(package, &file).unwrap_or_default();
             let (answer, pixels) = self.seen.get(file.clone(), look);
-            let mut left = lock(&self.pixels);
+            let mut left = lock(remaining);
             *left = left.saturating_sub(pixels);
             answer
         })
@@ -903,7 +914,12 @@ impl<'a> Scene<'a> {
                 spot.beside(size)
                     && (shapes[at].kind == Kind::Picture || reach(at, spot).beside(size))
             };
-            gone[at] = still(at) && speaks(&shapes[at]) && spot.as_ref().is_some_and(beside);
+            gone[at] = still(at)
+                && speaks(&shapes[at])
+                && (spot.as_ref().is_some_and(beside)
+                    || shapes[at].kind == Kind::Picture
+                        && shapes[at].clear
+                        && super::pictures::transparent(&xml[shapes[at].span.clone()]));
         }
         let mut covers: Vec<_> = (spots.iter().zip(shapes).enumerate())
             .filter(|&(at, (_, shape))| still(at) && !gone[at] && !shape.clear)
@@ -915,15 +931,15 @@ impl<'a> Scene<'a> {
             covers.sort_by_key(|(at, spot)| Reverse((spot.area() as u128, *at)));
             covers.truncate(COVERS);
         }
-        // Only solid boxes hide pictures here. Opening more images for this would spend the
-        // deck's pixel allowance and could bring back hidden words on a later slide.
+        // Prefer a solid rectangle. Only inspect the opacity of an image
+        // that actually contains a previous placement in its entirety.
         let boxes: Vec<_> = covers
             .iter()
             .filter(|(at, _)| shapes[*at].kind == Kind::Text && shapes[*at].cover == Cover::Colour)
             .filter(|(at, _)| shapes[*at].square == Some(true))
             .collect();
-        // A picture is opened when it lies on words or on a table, and once.
         let mut solid = vec![None; covers.len()];
+        let mut over_image = vec![None; covers.len()];
         for (at, spot) in spots.iter().enumerate() {
             let (Some(spot), true) = (spot, still(at) && !gone[at] && speaks(&shapes[at])) else {
                 continue;
@@ -934,9 +950,20 @@ impl<'a> Scene<'a> {
                     .owner
                     .is_none_or(|i| shapes[i].kind == Kind::Group);
                 gone[at] = own
-                    && boxes
+                    && (boxes
                         .iter()
-                        .any(|(over, cover)| *over > at && spot.inside(cover));
+                        .any(|(over, cover)| *over > at && spot.inside(cover))
+                        || covers
+                            .iter()
+                            .zip(&mut over_image)
+                            .any(|((over, cover), solid)| {
+                                *over > at
+                                    && shapes[*over].cover.pictured()
+                                    && spot.inside(cover)
+                                    && *solid.get_or_insert_with(|| {
+                                        self.hides(package, &shapes[*over], true)
+                                    })
+                            }));
                 continue;
             }
             let mut words = None;
@@ -946,7 +973,7 @@ impl<'a> Scene<'a> {
                     && shapes[*over].owner != Some(at)
                     && spot.under(cover) >= WHOLE
                     && words.get_or_insert_with(|| reach(at, spot)).under(cover) >= WHOLE
-                    && *solid.get_or_insert_with(|| self.hides(package, &shapes[*over]))
+                    && *solid.get_or_insert_with(|| self.hides(package, &shapes[*over], false))
             });
         }
         self.keep_title(&mut gone, shapes, spots);
@@ -987,7 +1014,7 @@ impl<'a> Scene<'a> {
         given.unwrap_or(shape.kind == Kind::Picture || shape.holder.is_some())
     }
 
-    fn hides(&mut self, package: &mut Package<'_>, shape: &Shape) -> bool {
+    fn hides(&mut self, package: &mut Package<'_>, shape: &Shape, picture: bool) -> bool {
         if !self.square(package, shape) {
             return false;
         }
@@ -999,7 +1026,7 @@ impl<'a> Scene<'a> {
         let Some(file) = self.image(package, id) else {
             return false;
         };
-        self.shared.hides(package, file)
+        self.shared.hides(package, file, picture)
     }
 
     /// The placeholder of the layout that one of the slide stands for, or that of the master.

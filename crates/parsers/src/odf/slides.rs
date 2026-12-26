@@ -121,6 +121,98 @@ pub(super) fn pictured(shape: Element<'_>) -> bool {
     tag(shape) == "frame" && holds("image") && !holds("table")
 }
 
+/// Certain picture occlusion in OpenDocument. Frames in a word processor
+/// need a layout engine for absolute positions. On slides, siblings in
+/// the same layer share coordinates and the file supplies a paint order.
+pub(super) fn covered<'a>(
+    body: Element<'a>,
+    styles: &Styles<'a>,
+    slides: bool,
+) -> super::Set<Element<'a>> {
+    let mut hidden = super::Set::default();
+    let property = |n, key| attr(n, key).or_else(|| styles.says(family(n), n, key));
+    let image = |n: Element| {
+        pictured(n)
+            && is_drawing(n)
+            && !n
+                .children()
+                .any(|c| matches!(tag(c), "object" | "object-ole" | "text-box" | "plugin"))
+    };
+    for frame in body.descendants().filter(|n| image(*n)) {
+        let opacity = property(frame, "image-opacity");
+        if opacity.and_then(|v| v.trim().strip_suffix('%')?.parse::<f32>().ok()) == Some(0.) {
+            hidden.insert(frame);
+        }
+    }
+    if !slides {
+        return hidden;
+    }
+    for page in body
+        .descendants()
+        .filter(|n| tag(*n) == "page" && is_drawing(*n))
+    {
+        // Even when it is covered initially an animated object can appear.
+        if page
+            .descendants()
+            .any(|n| matches!(tag(n), "animations" | "animate" | "par" | "seq" | "set"))
+        {
+            continue;
+        }
+        let candidates = page
+            .children()
+            .enumerate()
+            .filter(|(_, n)| is_drawing(*n) && tag(*n) == "rect" && !styles.gone(*n));
+        let boxes: Vec<_> = candidates
+            .filter_map(|(i, n)| {
+                let ink = |key| property(n, key);
+                if attr(n, "transform").is_some()
+                    || ink("fill") != Some("solid")
+                    || ink("fill-color").is_none()
+                    || ink("opacity").is_some_and(|s| s != "100%")
+                    || ink("opacity-name").is_some()
+                    || ink("clip").is_some()
+                    || attr(n, "corner-radius").is_some()
+                {
+                    return None;
+                }
+                Some((i, n, place(n)?.0))
+            })
+            .take(128)
+            .collect();
+        if boxes.is_empty() {
+            continue;
+        }
+        for (i, n) in page.children().enumerate().filter(|(_, n)| image(*n)) {
+            let Some(([a, b, c, d], false)) = place(n) else {
+                continue;
+            };
+            if attr(n, "transform").is_some() || !(a < c && b < d) {
+                continue;
+            }
+            let on_top = |above, pos| match (attr(n, "z-index"), attr(above, "z-index")) {
+                (None, None) => pos > i,
+                (Some(z), Some(w)) => z
+                    .parse::<u32>()
+                    .ok()
+                    .zip(w.parse::<u32>().ok())
+                    .is_some_and(|(z, w)| w > z),
+                _ => false,
+            };
+            if boxes.iter().any(|&(j, top, [l, t, r, bottom])| {
+                attr(n, "layer") == attr(top, "layer")
+                    && on_top(top, j)
+                    && l <= a
+                    && t <= b
+                    && c <= r
+                    && d <= bottom
+            }) {
+                hidden.insert(n);
+            }
+        }
+    }
+    hidden
+}
+
 /// The title of a slide: the part that holds it, and its paragraphs with how many of their lines it takes.
 struct Title {
     part: usize,

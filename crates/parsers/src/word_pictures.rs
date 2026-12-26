@@ -304,7 +304,7 @@ fn hidden_objects(
     shape_count: &mut usize,
     media: bool,
 ) -> Cuts {
-    let own = names(xml, &["vanish", "hidden", "visibility"]);
+    let own = names(xml, &["vanish", "hidden", "visibility", "alphaModFix"]);
     if !own && !styles.hide_in(xml) {
         return Vec::new();
     }
@@ -343,9 +343,22 @@ fn hidden_objects(
                 continue;
             }
             Event::End(_) => {
-                let Some(element) = open.pop() else {
+                let Some(mut element) = open.pop() else {
                     return Vec::new();
                 };
+                if !media
+                    && element.name == "pic"
+                    && !element.cut
+                    && crate::office::pictures::transparent(&xml[element.start..end])
+                {
+                    let whole = open.last().is_some_and(|o| o.name == "graphicData");
+                    let holder = open.iter().rposition(|o| o.role == Role::Holder);
+                    if let (true, Some(at)) = (whole, holder) {
+                        cut(&mut open, at);
+                    } else if !open.iter().any(|o| o.cut) {
+                        element.cut = true;
+                    }
+                }
                 holders -= usize::from(element.role == Role::Holder);
                 match element.name {
                     "txbxContent" | "textbox" | "txBody" => {

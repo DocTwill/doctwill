@@ -141,10 +141,12 @@ def letter(body="", background="", note="", comment="", link=""):
     )
 
 
-def deck(slide="", background="", layout="", master="", show="", names="", notes=""):
+def deck(slide="", background="", layout="", master="", show="", names="", notes="", aside=False):
     """A PPTX with one slide that has a picture of its own, `s`, and the given places for the picture `f`."""
     tree = "<p:nvGrpSpPr><p:cNvPr id='1' name=''/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
-    box = "<a:xfrm><a:off x='0' y='0'/><a:ext cx='4000000' cy='1500000'/></a:xfrm>"
+    # Place the shape beside the picture when both need to be visible.
+    x = 4200000 if aside else 0
+    box = f"<a:xfrm><a:off x='{x}' y='0'/><a:ext cx='4000000' cy='1500000'/></a:xfrm>"
     shape = (
         f"<p:sp><p:nvSpPr><p:cNvPr id='5' name='S'{names}/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{box}"
         f"<a:prstGeom prst='rect'/>{FILL.format('f')}</p:spPr></p:sp>"
@@ -242,7 +244,7 @@ def test_a_letter_names_the_picture_that_nobody_read(places, why):
 @pytest.mark.parametrize(
     ("places", "why"),
     [
-        ({"slide": "shape"}, "it fills a shape"),
+        ({"slide": "shape", "aside": True}, "it fills a shape"),
         ({"slide": "cell"}, "it fills a cell of a table"),
         ({"background": "yes"}, "it is the background"),
         ({"layout": "picture"}, "it stands on the layout of the slide"),
@@ -271,6 +273,16 @@ def test_a_deck_names_the_picture_that_nobody_read_and_its_slide(places, why):
 )
 def test_nothing_is_said_of_a_picture_that_is_hidden_or_was_read(name, data):
     assert read(name, data()) == ([], [])
+
+
+def test_a_picture_fill_prevents_reading_the_picture_it_completely_covers():
+    reader = Reader()
+    doc = doctwill.load_bytes("deck.pptx", deck(slide="shape"), ocr=reader)
+    assert reader.calls == 0 and "PICTURE" not in doc.content
+    assert doc.metadata["hidden_content"] == {"pictures": 1}
+    assert doc.metadata["ocr"]["skipped"] == 1
+    assert [(r["status"], r["reason"]) for r in doc.readings] == [("skipped", "it fills a shape")]
+    assert doc.warnings == ["OCR did not read a picture on slide 1 (it fills a shape)."]
 
 
 def test_a_link_to_a_picture_outside_is_named_and_never_opened():
