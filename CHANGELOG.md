@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Single-line steps in PDF manuals follow their numbers across rows when each line matches the order and position printed on the page. [#160](https://github.com/DocTwill/doctwill/issues/160)
 - Repeated link labels in a PDF table with merged rows retain their individual destinations when the printed column and every row match. [#102](https://github.com/DocTwill/doctwill/issues/102)
 - PDF rendering for OCR and PNG export spends less time on small overprinted shapes and text. It skips unchanged pixels and keeps the original ink blending. [#179](https://github.com/DocTwill/doctwill/issues/179)
 - Read formulas and their saved results from Excel 2 sheets, report undecodable expressions and tell callers when a view omits a visible formula. [#376](https://github.com/DocTwill/doctwill/issues/376)

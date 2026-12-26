@@ -339,6 +339,45 @@ def test_steps_that_stand_in_rows_are_read_by_their_numbers(tmp_path, count, ste
     assert order(["A new cord for the rower"], *steps) in key(text), text
 
 
+@pytest.mark.parametrize("count", [4, 6])
+@pytest.mark.parametrize("down", [False, True], ids=["across", "down"])
+@pytest.mark.parametrize("offset", [0, 3])
+@pytest.mark.parametrize("end", [".", r"\)"])
+def test_one_line_steps_keep_the_order_of_their_numbers(tmp_path, count, down, offset, end):
+    instructions = [
+        "Unplug the device.",
+        "Release the latch.",
+        "Slide the cover out.",
+        "Clean the metal contacts.",
+        "Replace the cover.",
+        "Reconnect the plug.",
+    ]
+    steps = [f"{n + 1}{end} {words}" for n, words in enumerate(instructions[:count])]
+    content = t(60, 60, "Service instructions", 18)
+    # Always paint across. On one page the numbering runs down each column.
+    for i in range(count):
+        row, col = divmod(i, 2)
+        n = col * (count // 2) + row if down else i
+        content += t(60 + 270 * col, 110 + 160 * row + offset * col, steps[n], 11)
+    doc = doctwill.load(page(tmp_path / "steps.pdf", content))
+    assert key(doc.content) == key("Service instructions" + "".join(steps))
+    assert not doc.tables
+    assert not doc.metadata.get("ordered_table_pages")
+    if not down:
+        assert doc.metadata["reflowed_pages"] == [1]
+
+
+@pytest.mark.parametrize("numbers", [[1, 1, 2, 2], [1, 2, 3, 5], [1.2, 2.3, 3.4, 4.5]])
+def test_missing_or_repeated_steps_and_decimals_do_not_prove_row_order(tmp_path, numbers):
+    rows = ["Unplug the device.", "Release the latch.", "Slide the cover out.", "Clean the contacts."]
+    steps = [f"{n}. {words}" for n, words in zip(numbers, rows, strict=True)]
+    content = t(60, 60, "Service instructions", 18)
+    for i, words in enumerate(steps):
+        content += t(60 + 270 * (i % 2), 110 + 160 * (i // 2), words, 11)
+    doc = doctwill.load(page(tmp_path / "values.pdf", content))
+    assert key(doc.content) == key("Service instructions" + "".join(steps[::2] + steps[1::2]))
+
+
 @pytest.mark.parametrize("turns", [False, True], ids=["in-turn", "by-paragraph"])
 @pytest.mark.parametrize("gap", [12, 30])
 def test_a_law_in_two_languages_is_read_one_after_the_other(tmp_path, gap, turns):

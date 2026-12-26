@@ -1358,6 +1358,8 @@ impl Settled {
 struct Finish {
     /// Whether the rows of its tables were put in order.
     ordered: bool,
+    /// A numbered list can change reading order without a table.
+    steps: bool,
     /// The text, if a step has changed it.
     text: Option<String>,
     accented: Option<String>,
@@ -1402,7 +1404,12 @@ impl Finish {
             false => second.get_or_init(|| better(md, false)).as_ref()?.lines(),
         };
         let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
-        let view = ordered.as_deref().unwrap_or(md);
+        let steps = if tagged || ordered.is_some() {
+            None
+        } else {
+            turned::steps(spans, md)
+        };
+        let view = ordered.as_deref().or(steps.as_deref()).unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
         let view = complete.as_deref().unwrap_or(view);
         let parted = super::pdf_spaces::restore(pdf, i, spans, view);
@@ -1420,7 +1427,8 @@ impl Finish {
         });
         Self {
             ordered: ordered.is_some(),
-            text: parted.or(complete).or(ordered),
+            steps: steps.is_some(),
+            text: parted.or(complete).or(ordered).or(steps),
             accented,
             painted,
             tables: second
@@ -1471,6 +1479,7 @@ impl Finish {
     ) -> Reading {
         let Self {
             ordered,
+            steps,
             text,
             mut accented,
             painted,
@@ -1491,6 +1500,7 @@ impl Finish {
             && led.is_none()
             && accented.is_none()
             && !ordered
+            && !steps
             && !pdf.follows_tags(i);
         let plain = plain.flatten();
         let columns = first
@@ -1510,7 +1520,7 @@ impl Finish {
             grown
         });
         let grown = grown.or(named);
-        let better = painted.is_some() || led.is_some() || grown.is_some();
+        let better = steps || painted.is_some() || led.is_some() || grown.is_some();
         let view = grown.as_deref().unwrap_or(view);
         let tags = pdf.follows_tags(i);
         let beside = gutters::recover(pdf, i, spans, (view, tags), painted.as_deref());
@@ -1526,7 +1536,7 @@ impl Finish {
         let painted = painted.filter(|_| beside.is_none());
         let (beside, others) = beside.unzip();
         Reading {
-            bare: ordered || columns.is_some() || beside.is_some(),
+            bare: ordered || steps || columns.is_some() || beside.is_some(),
             text: beside.or(grown).or(columns).or(led).or(text),
             accented,
             painted,

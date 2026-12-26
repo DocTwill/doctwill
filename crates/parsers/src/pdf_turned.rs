@@ -999,6 +999,80 @@ pub(super) fn tears_items(view: &str, other: &str) -> bool {
     still < follow && found * 10 >= all * 9
 }
 
+/// A short list can be a single block in the view, and a pair of steps a
+/// single line in the second reading. Compare its lines directly with the
+/// painted pieces. Every step must match, including its text, and the
+/// numbers must count up across at least two rows in paint order.
+pub(super) fn steps(spans: &[doctwill_pdf::layout::TextSpan], view: &str) -> Option<String> {
+    fn step(line: &str) -> Option<u16> {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let words = line[digits..].strip_prefix(['.', ')'])?;
+        if (1..=3).contains(&digits)
+            && words.starts_with(char::is_whitespace)
+            && words.contains(char::is_alphabetic)
+        {
+            line[..digits].parse().ok()
+        } else {
+            None
+        }
+    }
+    let items = view
+        .split('\n')
+        .enumerate()
+        .filter_map(|(i, line)| Some((step(line)?, i)));
+    let mut order: Vec<_> = items.take(1001).collect();
+    if order.len() < 4 || order.len() > 1000 || order.is_sorted() {
+        return None;
+    }
+    let slots: Vec<_> = order.iter().map(|&(_, i)| i).collect();
+    let mut lines: Vec<_> = view.split('\n').collect();
+    let apart = |s: &[usize]| lines[s[0] + 1..s[1]].iter().any(|l| !l.trim().is_empty());
+    if slots.windows(2).any(apart) {
+        return None;
+    }
+    order.sort_unstable();
+    if !order.windows(2).all(|pair| pair[0].0 + 1 == pair[1].0) {
+        return None;
+    }
+    let pieces = paint::pieces(spans)?;
+    let mut rows = Vec::new();
+    for p in pieces.iter().filter(|p| p.level()) {
+        let text = p.text();
+        if let Some(n) = step(&text) {
+            let &(number, i) = order.get(rows.len())?;
+            if n != number || letters(&text) != letters(&displayed(lines[i])) {
+                return None;
+            }
+            rows.push(p);
+        }
+    }
+    if rows.len() != order.len() {
+        return None;
+    }
+    let em = rows[0].em;
+    let level = |a: &paint::Piece, b: &paint::Piece| (a.y - b.y).abs() < 0.4 * em;
+    let count = rows.iter().take_while(|p| level(rows[0], p)).count();
+    if count < 2 || rows.len() < 2 * count {
+        return None;
+    }
+    for (i, row) in rows.chunks(count).enumerate() {
+        if i > 0 && rows[(i - 1) * count].y - row[0].y < em
+            || row.windows(2).any(|p| p[0].x1 > p[1].x0)
+            || row
+                .iter()
+                .zip(&rows)
+                .any(|(p, first)| !level(row[0], p) || (p.x0 - first.x0).abs() > em)
+        {
+            return None;
+        }
+    }
+    let ordered: Vec<_> = order.iter().map(|&(_, i)| lines[i]).collect();
+    for (slot, line) in slots.into_iter().zip(ordered) {
+        lines[slot] = line;
+    }
+    Some(lines.join("\n"))
+}
+
 /// Whether the numbers of the items count up by one all over a page as it was painted, but not in its view,
 /// which has the same ones: the steps of a manual, beside each other below their pictures.
 fn counts_up(painted: &str, view: &str) -> bool {
