@@ -679,6 +679,145 @@ fn display(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> 
     ))
 }
 
+/// A small rotation of the whole page keeps it out of the ordinary
+/// horizontal reading. It still has to pass every test of a tilted
+/// numeric table, including complete coverage of the enclosed text.
+pub(super) fn sloping(spans: &[TextSpan], md: &str, limit: usize) -> Option<Region> {
+    if !(12..=5000).contains(&spans.len()) || md.contains("](") || md.contains("<table") {
+        return None;
+    }
+    let first = spans.iter().find(|s| !s.text.trim().is_empty())?;
+    let angle = first.rotation_degrees;
+    if !(0.5..=5.5).contains(&angle.abs()) {
+        return None;
+    }
+    let items: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    if items.iter().any(|s| {
+        s.is_invisible
+            || s.wmode != 0
+            || s.mcid.is_some()
+            || (s.rotation_degrees - angle).abs() > 0.4
+            || !s.bbox.x.is_finite()
+            || !s.bbox.y.is_finite()
+    }) {
+        return None;
+    }
+    tilted(&items, limit)
+}
+
+/// On a tilted page the right edges of numeric columns still repeat even
+/// when their baselines cross the next row. Estimate one common slope and
+/// verify every value against it instead of widening the line tolerance.
+fn tilted(items: &[&TextSpan], limit: usize) -> Option<Region> {
+    let years = items.iter().filter(|s| {
+        s.text.len() == 4 && doctwill_core::Shown::of(&s.text) == doctwill_core::Shown::Year
+    });
+    if years.take(2).count() < 2 {
+        return None;
+    }
+    let mut values: Vec<_> = items
+        .iter()
+        .copied()
+        .filter(|s| numeric(s.text.trim()))
+        .collect();
+    if values.len() < 8 {
+        return None;
+    }
+    values.sort_by(|a, b| a.bbox.right().total_cmp(&b.bbox.right()));
+    let em = values[0].font_size.clamp(5., 24.);
+    let mut columns = Vec::new();
+    for column in values.chunk_by_mut(|a, b| (a.bbox.right() - b.bbox.right()).abs() < 0.35 * em) {
+        if column.len() < 4 || columns.len() >= 24 {
+            return None;
+        }
+        column.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+        if column
+            .windows(2)
+            .any(|w| !(0.85 * em..3.5 * em).contains(&(w[0].bbox.y - w[1].bbox.y)))
+        {
+            return None;
+        }
+        columns.push(&*column);
+    }
+    let first = columns[0];
+    let last = *columns.last()?;
+    let count = first.len();
+    if columns.len() < 2
+        || (columns.len() + 1) * count > limit
+        || columns.iter().any(|c| c.len() != count)
+        || !several::years(columns.iter().map(|c| c[0].text.trim()))
+    {
+        return None;
+    }
+    // Estimate the slope over all records. Rounding on a single
+    // heading can move the opposite end of a narrow table by a line.
+    let (mut square, mut product) = (0., 0.);
+    for (a, b) in first.iter().zip(last) {
+        let dx = b.bbox.right() - a.bbox.right();
+        if dx < 5. * em {
+            return None;
+        }
+        square += dx * dx;
+        product += dx * (b.bbox.y - a.bbox.y);
+    }
+    let slope = product / square;
+    if !(0.005..=0.09).contains(&slope.abs()) {
+        return None;
+    }
+    let y = |s: &TextSpan| s.bbox.y - slope * s.bbox.right();
+    let data = |s: &TextSpan| {
+        !numeric(s.text.trim())
+            && s.text.contains(char::is_alphabetic)
+            && s.bbox.right() < first[0].bbox.x - em
+    };
+    let mut labels: Vec<_> = items.iter().copied().filter(|s| data(s)).collect();
+    let level = |s: &TextSpan| s.bbox.y - slope * s.bbox.x;
+    labels.sort_by(|a, b| level(b).total_cmp(&level(a)));
+    let mut fields = Vec::new();
+    let mut bbox = first[0].bbox;
+    let mut edge = None::<f32>;
+    for (n, reference) in first.iter().enumerate() {
+        let target = y(reference);
+        let mut row = vec![String::new()];
+        if n > 0 {
+            let at = labels.partition_point(|s| level(s) > target + 0.4 * em);
+            let label = *labels.get(at)?;
+            if level(label) < target - 0.4 * em
+                || labels
+                    .get(at + 1)
+                    .is_some_and(|s| level(s) >= target - 0.4 * em)
+                || (label.bbox.x - *edge.get_or_insert(label.bbox.x)).abs() > 0.5 * em
+            {
+                return None;
+            }
+            bbox = bbox.union(&label.bbox);
+            row[0] = label.text.trim().to_string();
+        }
+        for column in &columns {
+            let s = column[n];
+            if (y(s) - target).abs() > 0.3 * em {
+                return None;
+            }
+            row.push(s.text.trim().to_string());
+            bbox = bbox.union(&s.bbox);
+        }
+        fields.push(row);
+    }
+    let inside = items
+        .iter()
+        .filter(|s| bbox.contains_point(&s.bbox.center()))
+        .count();
+    if inside != count * (columns.len() + 1) - 1 || slope.abs() * bbox.width < em {
+        return None;
+    }
+    Some(Region {
+        bbox,
+        fields,
+        column_rules: Vec::new(),
+        merges: Vec::new(),
+    })
+}
+
 /// Each region and whether an edge row or shared header requires the whole structure.
 fn regions(
     items: &[&TextSpan],
@@ -722,6 +861,9 @@ fn regions(
     let mut result = Vec::new();
     let mut i = 1;
     let visible = !items.iter().any(|s| s.is_invisible || s.wmode != 0);
+    if visible && let Some(region) = tilted(items, limit) {
+        return vec![(region, true)];
+    }
     if visible
         && let Some((end, region)) = displaced(&rows, 0, limit)
         && complete(&region)

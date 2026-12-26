@@ -118,6 +118,7 @@ pub(super) struct Printed<'a> {
     spans: &'a [TextSpan],
     lines: OnceCell<Lines>,
     bands: &'a [crate::pdf_sheet::Area],
+    markers: &'a [crate::pdf_sheet::Marker],
 }
 
 /// A row of a table on the page: its line, and the words of its first cells, by their columns.
@@ -1150,7 +1151,72 @@ impl<'a> Printed<'a> {
             spans,
             lines,
             bands: &[],
+            markers: &[],
         }
+    }
+
+    pub fn with_sheet(mut self, sheet: Option<&'a crate::pdf_sheet::Sheet>) -> Self {
+        if let Some(sheet) = sheet {
+            self.bands = sheet.boxes();
+            self.markers = &sheet.markers;
+        }
+        self
+    }
+
+    /// A row of words next to route markers can resemble table cells.
+    /// Require a distinct marker for every name, and actual connections
+    /// between the markers before giving up the inferred columns.
+    pub fn diagram(
+        &self,
+        rows: &[Vec<String>],
+    ) -> Option<Vec<(doctwill_pdf::geometry::Rect, String)>> {
+        if self.markers.is_empty()
+            || !(3..=128).contains(&rows.len())
+            || rows
+                .iter()
+                .any(|r| r.iter().filter(|v| !v.is_empty()).nth(1).is_none())
+        {
+            return None;
+        }
+        let cells = rows.iter().flatten().filter(|s| !s.is_empty());
+        let n = cells.clone().count();
+        if n > self.markers.len() || self.spans.len() * n > 250_000 {
+            return None;
+        }
+        let mut seen = vec![false; self.markers.len()];
+        let mut marked = 0;
+        let mut names = Vec::new();
+        for name in cells {
+            if name.len() > 120
+                || !name.contains(char::is_alphabetic)
+                || name.contains(char::is_numeric)
+            {
+                return None;
+            }
+            let mut exact = self.spans.iter().filter(|s| s.text.trim() == name);
+            let span = exact.next()?;
+            if exact.next().is_some()
+                || span.mcid.is_some()
+                || span.is_invisible
+                || span.rotation_degrees != 0.
+            {
+                return None;
+            }
+            let b = span.bbox;
+            let em = span.font_size;
+            let i = self.markers.iter().position(|m| {
+                let p = m.place;
+                (0.2 * em..0.9 * em).contains(&p.height)
+                    && (0.0..1.5 * em).contains(&(b.x - p.right()))
+                    && (p.center().y - b.y - 0.3 * em).abs() < 0.32 * em
+            })?;
+            if std::mem::replace(&mut seen[i], true) {
+                return None;
+            }
+            marked += usize::from(self.markers[i].linked);
+            names.push((b, name.clone()));
+        }
+        (marked >= 4).then_some(names)
     }
 
     pub fn with_bands(mut self, bands: &'a [crate::pdf_sheet::Area]) -> Self {
@@ -1263,6 +1329,20 @@ impl<'a> Printed<'a> {
 
     /// The same for the tables of a page that was read as it is painted.
     pub fn parts(&self, parts: &mut Vec<Part>) {
+        if !self.markers.is_empty() {
+            for i in (0..parts.len()).rev() {
+                if let Body::Table(rows, merges) = &parts[i].body
+                    && merges.is_empty()
+                    && let Some(names) = self.diagram(rows)
+                {
+                    let labels = names.into_iter().map(|(rect, text)| Part {
+                        rect,
+                        body: Body::Text(text),
+                    });
+                    parts.splice(i..=i, labels);
+                }
+            }
+        }
         let mut extra = Vec::new();
         for (n, part) in parts.iter_mut().enumerate() {
             if let Body::Table(rows, merges) = &mut part.body {
