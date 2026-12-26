@@ -98,6 +98,75 @@ fn panels(spans: &[TextSpan], view: &str) -> Option<(Vec<TextSpan>, String)> {
     (key(view) != wanted).then_some((order, wanted))
 }
 
+/// The last line on the left may be an author's note in the body type.
+/// Restore only an interrupted column wrap and move the exact printed note
+/// after the paragraph it interrupted. A list after a full stop stays put.
+fn note(spans: &[TextSpan], view: &str) -> Option<String> {
+    let marked = |text: &str| {
+        let Some((mark, words)) = text.split_once(char::is_whitespace) else {
+            return false;
+        };
+        let number = mark.trim_matches(['(', ')', '.']);
+        let sign = matches!(mark, "*" | "†" | "‡" | "§")
+            || mark.ends_with(['.', ')'])
+                && (1..=3).contains(&number.len())
+                && number.bytes().all(|n| n.is_ascii_digit());
+        sign && words.split_whitespace().nth(2).is_some()
+    };
+    if !(7..=2000).contains(&spans.len()) || view.contains('|') {
+        return None;
+    }
+    let mut notes = spans
+        .iter()
+        .filter(|s| s.text.len() <= 256 && marked(s.text.trim()));
+    let foot = notes.next()?;
+    if notes.next().is_some() || foot.rotation_degrees != 0. {
+        return None;
+    }
+    let note = foot.text.trim();
+    let (above, rest) = view.split_once(note)?;
+    let before = above.trim_end();
+    let after = rest.trim_start();
+    if rest.contains(note)
+        || !before.ends_with(char::is_lowercase)
+        || !after.starts_with(char::is_lowercase)
+    {
+        return None;
+    }
+    let same = |s: &&TextSpan| {
+        s.rotation_degrees == 0. && !s.text.trim().is_empty() && !std::ptr::eq(*s, foot)
+    };
+    let mut left = spans
+        .iter()
+        .filter(same)
+        .filter(|s| (s.bbox.x - foot.bbox.x).abs() < s.font_size);
+    let prior = left.clone().min_by(|a, b| a.bbox.y.total_cmp(&b.bbox.y))?;
+    let em = prior.font_size;
+    if left.nth(2).is_none()
+        || !before.ends_with(prior.text.trim())
+        || !(0.7..2.).contains(&((prior.bbox.y - foot.bbox.y) / em))
+        || foot.font_size > 1.05 * em
+    {
+        return None;
+    }
+    let to_right = |s: &&TextSpan| s.bbox.x > prior.bbox.right().max(foot.bbox.right());
+    let right = spans.iter().filter(same).filter(to_right);
+    let first = right.clone().max_by(|a, b| a.bbox.y.total_cmp(&b.bbox.y))?;
+    if !after.starts_with(first.text.trim())
+        || first.bbox.y < prior.bbox.y + 2. * em
+        || (first.font_size - em).abs() > 0.1 * em
+        || right
+            .filter(|s| (s.bbox.x - first.bbox.x).abs() < em)
+            .nth(2)
+            .is_none()
+    {
+        return None;
+    }
+    let at = after.find("\n\n").unwrap_or(after.trim_end().len());
+    let (paragraph, tail) = after.split_at(at);
+    Some(format!("{before} {paragraph}\n\n{note}{tail}"))
+}
+
 /// The view of a page with its columns one after the other. None for a page
 /// with fewer columns that has none beside its abstract, or if the view or the
 /// page as it was `painted` is as good.
@@ -108,6 +177,11 @@ pub(super) fn recover(
     view: &str,
     painted: Option<&str>,
 ) -> Option<String> {
+    if painted.is_none()
+        && let Some(text) = note(spans, view)
+    {
+        return Some(text);
+    }
     let (text, wanted) = match panels(spans, view) {
         Some((runs, wanted)) => {
             let text =

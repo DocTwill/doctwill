@@ -8,7 +8,10 @@ comes last. What stands left of the text above it is no side column.
 
 import re
 
+import doctwill
 import pytest
+from test_pdf_columns import order
+from test_pdf_order import key, page, t
 from test_pdf_raised import BODY, body, read, runs, up
 from test_pdf_scripts import w
 
@@ -55,6 +58,48 @@ def test_the_numbers_of_authors_stay_at_their_names(tmp_path, space):
     assert names in text, text
     order = ["A paper", "Anna", "line 0 says", "line 25 says", *(line.decode() for line in SIDE)]
     assert in_order(text, order), text
+
+
+@pytest.mark.parametrize("marker", ["*", "†", "1."])
+@pytest.mark.parametrize("after", [False, True], ids=["before-right-column", "after-both"])
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_footnote_cannot_interrupt_a_sentence_between_columns(tmp_path, marker, after, closed):
+    left = [
+        "The visiting committee arrived on",
+        "a warm afternoon in early spring.",
+        "We asked them to bring a report on",
+        "the condition of the pier. The new",
+        "method was chosen because the last",
+        "attempt had proved unsuccessful.",
+        "Two of the boats left the town in",
+    ]
+    right = [
+        "the early morning. The others stayed",
+        "until the storm passed over the hills.",
+        "There were no further difficulties",
+        "during the remainder of the work.",
+        "Inspection of the storage sheds was",
+        "postponed until next year, following",
+        "changes to the original schedule.",
+    ]
+    if closed:
+        left[-1] = "Two of the boats had already left."
+        right[0] = "The others remained in the harbour"
+    a = b"".join(t(62, 542 + 14 * n, line, 11) for n, line in enumerate(left))
+    b = b"".join(t(324, 542 + 14 * n, line, 11) for n, line in enumerate(right))
+    note = t(62, 640, marker + " Contact the author at the institute.", 11)
+    content = a + (b + note if after else note + b)
+    doc = doctwill.load(page(tmp_path / "notes.pdf", content))
+    assert doc.content.count("Contact the author") == 1
+    if closed:
+        assert "already left." in doc.content
+        assert "The others remained in the harbour" in doc.content
+        if not after:
+            assert doc.content.index("Contact the author") < doc.content.index("others remained")
+    else:
+        assert "town in the early morning" in doc.content
+        assert order(left, right) in key(doc.content)
+        assert doc.content.index("Contact the author") > doc.content.index("original schedule")
 
 
 def test_short_lines_above_the_text_belong_to_the_title(tmp_path):
