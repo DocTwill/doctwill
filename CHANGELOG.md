@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Table passages keep the outer section across matching numbered subheadings and retain parent labels for repeating rows confirmed by their subtotals. [#33](https://github.com/DocTwill/doctwill/issues/33)
 - Recover complete PDF page dictionaries from a damaged compressed index, warn when recovery is partial and preserve password checks on a cut trailer. [#77](https://github.com/DocTwill/doctwill/issues/77)
 - Omit repeating labels at a fixed position on PowerPoint notes pages while preserving the speaker’s notes, including repeated body paragraphs. [#339](https://github.com/DocTwill/doctwill/issues/339)
 - Show assignments to indexed VBA values declared outside the module. Count ambiguous statements among the unresolved lines. [#338](https://github.com/DocTwill/doctwill/issues/338)

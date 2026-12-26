@@ -886,6 +886,121 @@ impl Grid {
     }
 }
 
+/// The hierarchy in a numbered heading. A period is required so that
+/// a year, an amount or a product code alone cannot promote a label.
+fn heading_number(text: &str) -> Option<&str> {
+    let (number, words) = text.split_once(char::is_whitespace)?;
+    if !number.contains('.') || !words.contains(char::is_alphabetic) {
+        return None;
+    }
+    let number = number.strip_suffix('.').unwrap_or(number);
+    if number.len() >= LEVELS * 4 {
+        return None;
+    }
+    for (i, part) in number.split('.').enumerate() {
+        if i >= LEVELS
+            || !(1..=3).contains(&part.len())
+            || !part.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+    Some(number)
+}
+
+/// Readers often discard leading spaces. Recover a group whose first
+/// value is the subtotal of the following rows, but only if the very
+/// same labels follow a different subtotal. Stop at the first mismatch.
+struct Subtotals {
+    first: usize,
+    end: usize,
+    period: usize,
+    parent: Option<Cell<'static>>,
+}
+
+impl Subtotals {
+    fn read(table: &Table, texts: &[&str], first: usize) -> Option<Self> {
+        if first == 0
+            || texts.len() < first + 6
+            || !table.merges.is_empty()
+            || !(2..=12).contains(&table.columns)
+        {
+            return None;
+        }
+        let texts = &texts[first..];
+        let child = texts[1].split('|').nth(1)?.trim();
+        if child.is_empty()
+            || child.len() > 120
+            || !texts.iter().skip(4).take(4).any(|line| {
+                line.len() <= 1024
+                    && line
+                        .split('|')
+                        .nth(1)
+                        .is_some_and(|name| name.trim() == child)
+            })
+        {
+            return None;
+        }
+        let group = |rows: &[&str]| {
+            let mut grid = Rows::new(table);
+            let mut entries = Vec::new();
+            let mut balance = 0i64;
+            for (i, text) in rows.iter().enumerate() {
+                if text.len() > 1024 {
+                    return None;
+                }
+                let cells = grid.read(text);
+                let [name, amount, ..] = &cells[..] else {
+                    return None;
+                };
+                if name.long
+                    || Shown::of(name.words()) != Shown::Text
+                    || entries.iter().any(|other| other == name.words())
+                {
+                    return None;
+                }
+                let amount = amount.words().trim().parse::<i64>().ok()?;
+                balance = if i == 0 {
+                    amount
+                } else {
+                    balance.checked_sub(amount)?
+                };
+                entries.push(name.words().to_owned());
+            }
+            (balance == 0).then_some(entries)
+        };
+        for period in 3..=6.min(texts.len() / 2) {
+            let Some(template) = group(&texts[..period]) else {
+                continue;
+            };
+            let mut previous = template[0].clone();
+            let follows = |rows: &&[&str]| {
+                let Some(labels) = group(rows) else {
+                    return false;
+                };
+                if labels[1..] != template[1..] || labels[0] == previous {
+                    return false;
+                }
+                previous = labels[0].clone();
+                true
+            };
+            let count = texts[period..]
+                .chunks_exact(period)
+                .take_while(follows)
+                .count();
+            if count > 0 {
+                return Some(Self {
+                    first,
+                    end: first + period * (count + 1),
+                    period,
+                    parent: None,
+                });
+            }
+        }
+        None
+    }
+}
+
 struct Filler<'a> {
     doc: &'a Document,
     room: &'a Room<'a>,
@@ -916,6 +1031,9 @@ struct Filler<'a> {
     /// with a label at the left.
     over: Vec<String>,
     section: Option<Cell<'static>>,
+    /// Explicitly numbered sections can have siblings at several levels.
+    numbered: Vec<(Cell<'static>, bool)>,
+    subtotals: Option<Subtotals>,
     opening: Option<Row<'a>>,
     /// Whether that row holds amounts beside its label, once somebody asks.
     record: OnceCell<bool>,
@@ -1017,6 +1135,22 @@ impl<'a> Filler<'a> {
             above: Vec::new(),
             over: Vec::new(),
             section: None,
+            numbered: Vec::new(),
+            subtotals: if matches!(
+                doc.metadata.format,
+                Format::Doc
+                    | Format::Docx
+                    | Format::Rtf
+                    | Format::Html
+                    | Format::Eml
+                    | Format::Odt
+                    | Format::Xls
+                    | Format::Ods
+            ) {
+                Subtotals::read(table, texts, head.end)
+            } else {
+                None
+            },
             opening: None,
             record: OnceCell::new(),
             run: 0,
@@ -1380,6 +1514,36 @@ impl<'a> Filler<'a> {
         if self.written > most && repeats {
             self.repeat_nothing();
         }
+        let number = section
+            .as_ref()
+            .and_then(|(cell, _)| heading_number(cell.words()));
+        if let Some((_, title)) = section.as_ref() {
+            self.numbered.retain(|(parent, full)| {
+                if let Some(number) = number {
+                    heading_number(parent.words())
+                        .and_then(|prefix| number.strip_prefix(prefix))
+                        .is_some_and(|rest| rest.starts_with('.'))
+                } else {
+                    *full && !title
+                }
+            });
+            if number.is_some() {
+                self.section = None;
+                if *title {
+                    self.over.clear();
+                }
+            }
+        }
+        if let Some(totals) = &mut self.subtotals {
+            if row.number < totals.first || row.number >= totals.end {
+                self.subtotals = None;
+            } else if (row.number - totals.first).is_multiple_of(totals.period) {
+                totals.parent = row
+                    .cells
+                    .first()
+                    .map(|cell| cell.with(cell.words().to_owned()));
+            }
+        }
         let labels: Vec<_> = row.over(&(0..self.labels)).collect();
         let brief = match self.groups.len() {
             1 => Vec::new(),
@@ -1457,7 +1621,9 @@ impl<'a> Filler<'a> {
             }
             let mut open = match moved {
                 Some((outer, rows)) => {
-                    let mut open = self.begin(g, self.over(g, outer), rows.size + size);
+                    let start = rows.blocks.first().copied().unwrap_or(row.block);
+                    let before = row.number.saturating_sub(row.block.saturating_sub(start));
+                    let mut open = self.begin(g, self.over(g, outer, before), rows.size + size);
                     let above = (self.opening.iter())
                         .flat_map(|row| row.filled().filter(|cell| cell.row < row.number));
                     open.push("", &self.index(above), 0);
@@ -1485,7 +1651,12 @@ impl<'a> Filler<'a> {
             self.groups[g].open = Some(open);
         }
         let run = mem::take(&mut self.run);
+        let numbered = number.is_some();
         match section {
+            Some(pair) if numbered => {
+                self.numbered.push(pair);
+                self.opening = None;
+            }
             Some((cell, true)) => {
                 if !(1..LEVELS).contains(&run) {
                     self.over.clear();
@@ -1717,13 +1888,28 @@ impl<'a> Filler<'a> {
     }
 
     /// The titles and the label that stand above a row of this level.
-    fn over(&self, g: usize, level: Level) -> Vec<Line> {
+    fn over(&self, g: usize, level: Level, before: usize) -> Vec<Line> {
         let over = self.over.iter().filter(|_| level > Level::Title);
         let section = self.section.iter().filter(|_| level > Level::Section);
         let mut labels: Vec<_> = over
             .map(|text| self.label(text, &format!("| {text} |")))
             .collect();
+        for (cell, title) in self.numbered.iter().filter(|(cell, _)| cell.row < before) {
+            labels.push(if *title {
+                self.label(cell.words(), &format!("| {} |", cell.words()))
+            } else {
+                self.again(g, cell)
+            });
+        }
         labels.extend(section.map(|cell| self.again(g, cell)));
+        if let Some(parent) = self
+            .subtotals
+            .as_ref()
+            .and_then(|totals| totals.parent.as_ref())
+            && parent.row < before
+        {
+            labels.push(self.again(g, parent));
+        }
         labels
     }
 
@@ -1770,9 +1956,11 @@ impl<'a> Filler<'a> {
     fn names_of(&self, g: usize, row: &Row, more: bool) -> Vec<Line> {
         let mut labels = match self.section(row) {
             // A title below other rows begins a group of its own.
-            Some((_, true)) if !(1..LEVELS).contains(&self.run) => return Vec::new(),
-            Some(_) => return self.over(g, Level::Section),
-            None => self.over(g, Level::Row),
+            Some((_, true)) if !(1..LEVELS).contains(&self.run) && self.numbered.is_empty() => {
+                return Vec::new();
+            }
+            Some(_) => return self.over(g, Level::Section, row.number),
+            None => self.over(g, Level::Row, row.number),
         };
         let Some(opening) = self.opening.as_ref().filter(|_| more) else {
             return labels;
@@ -1986,6 +2174,8 @@ impl<'a> Filler<'a> {
         (self.names, self.titles, self.labels) = Default::default();
         self.whole = None;
         self.possible = None;
+        self.numbered.clear();
+        self.subtotals = None;
         (self.over, self.section, self.opening) = Default::default();
         self.groups = vec![Group {
             columns: 0..self.width,
