@@ -38,6 +38,8 @@ pub(crate) enum Fact {
     File = 256,
     /// It begins with the folder of the workbook.
     Own = 512,
+    /// A macro uses this variable as a worksheet selector.
+    Sheet = 1024,
 }
 use Fact::{Among, Closed, Ends, File, Folder, Home, Named, Own, Parted, Rest};
 

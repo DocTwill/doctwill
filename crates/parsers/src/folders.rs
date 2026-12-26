@@ -890,7 +890,17 @@ fn file(s: &str) -> Option<usize> {
             Some('.') => more[1..].starts_with(char::is_alphanumeric),
             Some(c) => letter(c) || matches!(c, '-' | '~'),
         };
-        (!goes_on && ending(&rest[..len])).then_some(dot + 1 + len)
+        let suffix = &rest[..len];
+        if goes_on || !ending(suffix) {
+            return None;
+        }
+        // Backup suffixes often label directories as well. In an
+        // untyped path keep them only after an existing file name.
+        // A temporary file has an extension of its own.
+        let backup = ["old", "bak", "bkp"]
+            .iter()
+            .any(|kind| suffix.eq_ignore_ascii_case(kind));
+        (!backup || ended(&s[..dot])).then_some(dot + 1 + len)
     })
 }
 fn ending(s: &str) -> bool {
@@ -1358,6 +1368,32 @@ mod tests {
                 "{from}"
             );
         }
+    }
+
+    #[test]
+    fn temporary_files_and_backup_folders_have_different_endings() {
+        for (from, to) in [
+            (r"C:\Work\reports\snapshot.TMP", r"[folder]\snapshot.TMP"),
+            (r"Z:\Archive\person.bak\rates.tmp", r"[folder]\rates.tmp"),
+            ("/var/tmp/cache.tmp", "[folder]/cache.tmp"),
+            (r"C:\Work\costs.xlsx.OLD", r"[folder]\costs.xlsx.OLD"),
+        ] {
+            assert_eq!(text(from), to, "{from}");
+            assert_eq!(text(to), to);
+            assert_eq!(path(from, Last::Folder), "[folder]");
+        }
+        for from in [
+            r"C:\Users\person.tmp",
+            r"D:\Teams\person.oLd",
+            r"D:\Teams\person.BAK",
+            r"D:\Teams\person.bkp",
+        ] {
+            assert_eq!(text(from), "[folder]", "{from}");
+        }
+        assert_eq!(
+            path(r"C:\Data\ledger.bak", Last::File),
+            r"[folder]\ledger.bak"
+        );
     }
 
     #[test]

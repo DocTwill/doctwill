@@ -23,6 +23,8 @@ enum Shape<'a> {
     Name(&'a str),
     /// What a function makes of the text of a name.
     Part(&'a str),
+    /// A conditional result or a statically selected collection item.
+    Slot(usize),
     Gap,
 }
 
@@ -39,6 +41,7 @@ enum Goal<'a> {
     Like(&'a str),
     /// To a function, by its place among the arguments.
     Param(&'a str, usize),
+    Slot(usize),
     /// It picks a row by its name: `Source{[Name="Maria"]}`.
     Name,
 }
@@ -102,6 +105,10 @@ struct Frame<'a> {
     field: bool,
     /// In a record that picks a row of a table: how many names were opened before.
     row: Option<usize>,
+    collection: Option<&'a str>,
+    lookup: Option<(&'a str, usize)>,
+    result: Option<usize>,
+    closing: bool,
 }
 impl<'a> Frame<'a> {
     fn new(goal: Goal<'a>, open: char) -> Self {
@@ -130,6 +137,10 @@ impl<'a> Frame<'a> {
             word: "",
             field: open == '[',
             row: None,
+            collection: None,
+            lookup: None,
+            result: None,
+            closing: false,
         }
     }
     fn piece(&mut self, shape: Shape<'a>) {
@@ -141,13 +152,24 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// What a bracket opens.
-enum Level<'a> {
-    Frame(Frame<'a>),
+/// A bracket that continues the current frame.
+enum Group {
     /// Nothing but a part of the text that is open.
-    Group,
+    Plain,
     /// The same, where a comma stands for the sign `&`.
     Concat,
+}
+
+/// Literal record fields and list indices are distinct even if their
+/// containers happen to have the same name.
+#[derive(Hash, PartialEq, Eq)]
+enum Item<'a> {
+    Field(&'a str, &'a str),
+    Index(&'a str, usize),
+}
+
+fn slot(id: usize) -> String {
+    format!("\u{1}{id}")
 }
 
 /// The texts that some code joins, and its names.
@@ -162,6 +184,8 @@ struct Walk<'a> {
     opened: Vec<Range<usize>>,
     named: Vec<Range<usize>>,
     changed: Vec<(Range<usize>, String)>,
+    items: HashMap<Item<'a>, usize>,
+    slots: usize,
 }
 impl<'a> Walk<'a> {
     fn new(code: &'a str, language: Language) -> Self {
@@ -174,9 +198,18 @@ impl<'a> Walk<'a> {
             opened: vec![],
             named: vec![],
             changed: vec![],
+            items: HashMap::new(),
+            slots: 0,
         };
         walk.all();
         walk
+    }
+
+    fn add_item(&mut self, name: Item<'a>) -> Goal<'a> {
+        let id = self.slots;
+        self.slots += 1;
+        self.items.insert(name, id);
+        Goal::Slot(id)
     }
 
     fn change(&mut self, place: Range<usize>, last: Last) -> bool {
@@ -205,7 +238,12 @@ impl<'a> Walk<'a> {
             frame.first = Some(name);
         }
         let part = last == Last::Folder && frame.last != last;
-        let goal = frame.goal;
+        // Only the values of a conditional can supply a folder. Leave
+        // the selector, tests and matching labels independent.
+        let goal = match frame.result {
+            Some(id) if arm(frame.call, frame.args, frame.closing) => Goal::Slot(id),
+            _ => frame.goal,
+        };
         match &pieces[..] {
             [Shape::Text(at)] if goal == Goal::Name => {
                 if !self.change(at.clone(), last) {
@@ -229,7 +267,11 @@ impl<'a> Walk<'a> {
     fn all(&mut self) {
         let code = self.code;
         let m = self.language == Language::M;
-        let mut above: Vec<Level> = vec![];
+        let mut above = Vec::new();
+        // A group belongs to the frame that opened it. A nested call
+        // suspends that group until it returns. Keep these small markers
+        // apart so they cost no frame, and no allocation per call.
+        let mut groups: Vec<(usize, Group)> = Vec::new();
         let mut here = Frame::new(Goal::Query, '(');
         let mut at = 0;
         while let Some(c) = code[at..].chars().next() {
@@ -299,16 +341,17 @@ impl<'a> Walk<'a> {
                                 self.gets = names;
                             }
                         }
-                        None => above.push(Level::Group),
+                        None => groups.push((above.len(), Group::Plain)),
                     }
                 }
                 '(' if !m && concat(here.word) => {
                     here.pieces.pop();
                     here.fresh = true;
-                    above.push(Level::Concat);
+                    groups.push((above.len(), Group::Concat));
                     at = next;
                 }
-                ',' | ';' if matches!(above.last(), Some(Level::Concat)) => {
+                ',' | ';' if matches!(groups.last(), Some((depth, Group::Concat)) if *depth == above.len()) =>
+                {
                     here.fresh = true;
                     at = next;
                 }
@@ -319,6 +362,23 @@ impl<'a> Walk<'a> {
                         _ => Goal::Line,
                     };
                     let mut inner = Frame::new(goal, c);
+                    if c == '(' && choice(inner.call, m) {
+                        inner.result = Some(self.slots);
+                        self.slots += 1;
+                    } else if m && matches!(c, '[' | '{') {
+                        if here.fresh
+                            && let Goal::Step(name) = here.goal
+                        {
+                            inner.collection = Some(name);
+                            if c == '{' {
+                                inner.goal = self.add_item(Item::Index(name, 0));
+                            }
+                        } else if !here.fresh
+                            && let Some(Shape::Name(name)) = here.pieces.last()
+                        {
+                            inner.lookup = Some((*name, next));
+                        }
+                    }
                     let row = m && c == '[' && picks(&code[..at]);
                     inner.row = row.then_some(self.opened.len());
                     inner.choices = match c {
@@ -326,20 +386,22 @@ impl<'a> Walk<'a> {
                         '{' => goal,
                         _ => Goal::Line,
                     };
-                    above.push(Level::Frame(std::mem::replace(&mut here, inner)));
+                    above.push(std::mem::replace(&mut here, inner));
                     at = next;
                 }
-                ')' | ']' | '}' if matches!(above.last(), Some(Level::Group | Level::Concat)) => {
-                    above.pop();
+                ')' | ']' | '}'
+                    if groups
+                        .last()
+                        .is_some_and(|(depth, _)| *depth == above.len()) =>
+                {
+                    groups.pop();
                     here.fresh = false;
                     at = next;
                 }
                 ')' | ']' | '}' => {
                     at = next;
-                    let frame = match above.pop() {
-                        Some(Level::Frame(frame)) => frame,
-                        _ => Frame::new(Goal::Line, '('),
-                    };
+                    let frame = above.pop().unwrap_or_else(|| Frame::new(Goal::Line, '('));
+                    here.closing = true;
                     self.finish(&mut here);
                     let inner = std::mem::replace(&mut here, frame);
                     // `Orders{[Name="Maria"]}[Price]` opens nothing.
@@ -352,16 +414,29 @@ impl<'a> Walk<'a> {
                     if same || c == ']' && code[..next].ends_with("[Folder Path]") {
                         here.column = Column::Here;
                     }
-                    match here.pieces.last_mut().filter(|_| !here.fresh) {
+                    let item = inner.lookup.and_then(|(owner, start)| {
+                        let field = code[start..next - c.len_utf8()].trim();
+                        let key = match c {
+                            ']' => Item::Field(owner, field),
+                            '}' => Item::Index(owner, field.parse().ok()?),
+                            _ => return None,
+                        };
+                        self.items.get(&key).copied()
+                    });
+                    match (
+                        here.pieces.last_mut().filter(|_| !here.fresh),
+                        inner.result.or(item),
+                    ) {
+                        (Some(open), Some(id)) => *open = Shape::Slot(id),
                         // What a function of the file itself gives has its name.
-                        Some(Shape::Name(name)) if c == ')' && !name.contains('.') => {}
-                        Some(open) => {
+                        (Some(Shape::Name(name)), _) if c == ')' && !name.contains('.') => {}
+                        (Some(open), _) => {
                             *open = match inner.first.filter(|_| texts) {
                                 Some(name) => Shape::Part(name),
                                 None => Shape::Gap,
                             }
                         }
-                        None => here.piece(Shape::Gap),
+                        (None, _) => here.piece(Shape::Gap),
                     }
                 }
                 _ if letter(c) => {
@@ -416,6 +491,17 @@ impl<'a> Walk<'a> {
                             Goal::Step(here.word)
                         }
                         '=' if here.row.is_some() && here.word == "Name" => Goal::Name,
+                        '=' if here.open == '['
+                            && here.collection.is_some()
+                            && !here.word.is_empty() =>
+                        {
+                            self.add_item(Item::Field(
+                                here.collection.unwrap_or_default(),
+                                here.word,
+                            ))
+                        }
+                        ',' if here.open == '{' && here.collection.is_some() => self
+                            .add_item(Item::Index(here.collection.unwrap_or_default(), here.args)),
                         '=' if !record && !here.word.is_empty() => Goal::Like(here.word),
                         '=' if matches!(here.word, "DefaultValue" | "List") => here.choices,
                         ',' if here.open == '{' => here.choices,
@@ -430,10 +516,8 @@ impl<'a> Walk<'a> {
             here.word = word;
         }
         self.finish(&mut here);
-        for level in above {
-            if let Level::Frame(mut frame) = level {
-                self.finish(&mut frame);
-            }
+        for mut frame in above {
+            self.finish(&mut frame);
         }
     }
 
@@ -514,6 +598,7 @@ impl<'a> Walk<'a> {
             Goal::Query | Goal::Like("") => names.gives(query),
             Goal::Step(name) | Goal::Like(name) => names.facts(query, name),
             Goal::Param(name, at) => names.handed(query, name, at),
+            Goal::Slot(id) => names.facts(query, &slot(id)),
         };
         if let [Shape::Text(at)] = &join.pieces[..]
             && (facts.is_empty() || join.last != Last::Unknown)
@@ -530,6 +615,7 @@ impl<'a> Walk<'a> {
                     None => names.facts(query, name).into(),
                 },
                 Shape::Part(name) => names.facts(query, name).into(),
+                Shape::Slot(id) => names.facts(query, &slot(*id)).into(),
                 Shape::Gap => Part::GAP,
             })
             .collect();
@@ -586,7 +672,42 @@ const KEYWORDS: [&str; 18] = [
 /// Whether a function of a sheet joins the texts that it gets.
 fn concat(name: &str) -> bool {
     let name = plain(name);
-    name.eq_ignore_ascii_case("CONCATENATE") || name.eq_ignore_ascii_case("CONCAT")
+    [
+        "CONCATENATE",
+        "CONCAT",
+        "UPPER",
+        "LOWER",
+        "PROPER",
+        "TRIM",
+        "CLEAN",
+    ]
+    .iter()
+    .any(|kind| name.eq_ignore_ascii_case(kind))
+}
+
+fn choice(name: &str, m: bool) -> bool {
+    if m {
+        return matches!(name, "Text.Upper" | "Text.Lower" | "Text.Trim");
+    }
+    let name = plain(name);
+    ["SWITCH", "IF", "IFS", "CHOOSE", "IFERROR", "IFNA"]
+        .iter()
+        .any(|kind| name.eq_ignore_ascii_case(kind))
+}
+
+fn arm(name: &str, at: usize, last: bool) -> bool {
+    let name = plain(name);
+    if name.eq_ignore_ascii_case("SWITCH") {
+        at >= 2 && (at.is_multiple_of(2) || last)
+    } else if name.eq_ignore_ascii_case("IFS") {
+        at % 2 == 1
+    } else if name.eq_ignore_ascii_case("IFERROR") || name.eq_ignore_ascii_case("IFNA") {
+        true
+    } else if name.starts_with("Text.") {
+        at == 0
+    } else {
+        at > 0
+    }
 }
 
 /// Whether this holds for a name, or without the number that Power Query puts behind the name of
@@ -715,6 +836,7 @@ impl Queries {
                 None => Bit::Names(vec![self.key(query, name)]),
             },
             Shape::Part(name) => Bit::Names(vec![self.key(query, name)]),
+            Shape::Slot(id) => Bit::Names(vec![slot(*id)]),
             Shape::Gap => Bit::Gap,
         };
         let bits: Vec<_> = join.pieces.iter().map(bit).collect();
@@ -722,6 +844,7 @@ impl Queries {
         let to = match join.goal {
             Goal::Query => Some(Who::Name(self.all[query].title.clone())),
             Goal::Step(name) => Some(Who::Name(name.to_owned())),
+            Goal::Slot(id) => Some(Who::Name(slot(id))),
             Goal::Param(name, at) => self
                 .called(query, name)
                 .map(|called| Who::Param(called, at)),
@@ -890,7 +1013,7 @@ pub(crate) fn dax(code: &str) -> Cow<'_, str> {
 /// Some code that has no names but its own.
 fn alone(code: &str, language: Language) -> Cow<'_, str> {
     let walk = Walk::new(code, language);
-    let names = match walk.own.is_empty() {
+    let names = match walk.own.is_empty() && walk.slots == 0 {
         true => Queries::default(),
         false => Queries::new(&[("", code)], language),
     };
@@ -1295,6 +1418,16 @@ mod tests {
                 assert_eq!(query(title, from, &names), *to);
             }
         }
+    }
+
+    #[test]
+    fn a_nested_call_suspends_the_enclosing_concat() {
+        let from =
+            r#"HYPERLINK(CONCAT("C:\Users\",(IF(A1="chosen","London","Paris")),"\a.csv"),"Open")"#;
+        let to = r#"HYPERLINK(CONCAT("[folder]\",(IF(A1="chosen","[folder]","[folder]")),"\a.csv"),"Open")"#;
+        assert_eq!(formula(from), to);
+        let plain = r#"CONCAT(("Start"),IF(B1="name","Alice","Bob"),"End")"#;
+        assert_eq!(formula(plain), plain);
     }
 
     #[test]

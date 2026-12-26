@@ -965,3 +965,98 @@ def test_a_power_bi_model_names_files_without_their_folders(tmp_path):
     doc = doctwill.load(path)
     assert "zebra" not in str(doc.to_dict()).lower()
     assert any("query literal was withheld" in warning for warning in doc.warnings)
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        'UPPER("Zebra")',
+        'LOWER("Zebra")',
+        'PROPER(TRIM("Zebra"))',
+        'SWITCH(A2,"Special","Zebra","South")',
+        'IF(A2="Special","Zebra","North")',
+        'CHOOSE(B2,"North","Zebra")',
+        '_xlfn.IFS(A2="Special","Zebra",A2="Base","East")',
+    ],
+)
+def test_folder_roles_reach_only_the_result_arms_of_formulas(tmp_path, piece):
+    path = tmp_path / "forms.xlsx"
+    code = '=HYPERLINK("D:\\Projects\\"&' + piece + '&"\\rates.pdf","Open")'
+    with xlsxwriter.Workbook(path) as workbook:
+        page = workbook.add_worksheet("Rates")
+        page.write_row("A1", ["Name", "Index", "Record"])
+        page.write_row("A2", ["Code", 2])
+        page.write_formula("C2", code, value="")
+    shown = told(path)
+    assert "rates.pdf" in shown and "Open" in shown
+    assert "Zebra" not in doctwill.convert(path)
+    if "Special" in piece:
+        assert "Special" in shown
+    assert (
+        doctwill.load(path, include_formulas=True)
+        .metadata["formulas"][0]["formula"]
+        .endswith('&"\\rates.pdf","Open")')
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "keep"),
+    [
+        (
+            (
+                'Data = let Cfg = [Folder="Zebra", Note="Winter"], '
+                'Rows = File.Contents("D:\\Plans\\" & Cfg[Folder] & "\\rates.csv") in Rows'
+            ),
+            'Note="Winter"',
+        ),
+        (
+            (
+                'Data = let Areas = {"East", "Zebra"}, '
+                'Rows = File.Contents("D:\\Plans\\" & Areas{1} & "\\rates.csv") in Rows'
+            ),
+            '"East"',
+        ),
+        ('Data = "D:\\Projects\\Zebra.old"', '"[folder]"'),
+        ('Data = File.Contents("D:\\Zebra\\ledger.xlsx.old")', "ledger.xlsx.old"),
+    ],
+)
+def test_local_folders_propagate_through_m_items_but_other_fields_stay(tmp_path, query, keep):
+    assert keep in told(with_query(tmp_path, query))
+
+
+@pytest.mark.parametrize(
+    ("setup", "source", "keep"),
+    [
+        ('Dim sections(2) As String\nsections(1) = "Zebra"\nsections(2) = "Winter"', "sections(1)", "Winter"),
+        (LIST + 'd("root") = "Zebra"\nd("title") = "Notice"', 'd("root")', "Notice"),
+        (LIST + 'd.Add "root", "Zebra"\nd.Add "title", "Notice"', 'd.Item("root")', "Notice"),
+        ('Range("B1").Value = "Zebra"\nRange("C1").Value = "Notes"', 'Range("B1")', "Notes"),
+        ('Cells(1, 2).Value = "Zebra"\nCells(1, 3).Value = "Notes"', "Cells(1, 2)", "Notes"),
+        ('items = Array("Zebra", "West")', "items(0)", "items"),
+        (
+            'Sheets("From").Range("$B$1").Value = "Zebra"\nSheets("Other").Range("$B$1").Value = "Notes"',
+            'Sheets("From").Range("B1")',
+            "Notes",
+        ),
+    ],
+)
+def test_path_slots_do_not_confuse_unrelated_macro_values(tmp_path, setup, source, keep):
+    code = f'Sub Run()\n{setup}\nWorkbooks.Open "D:\\Archive\\" & {source} & "\\prices.xlsx"\nEnd Sub'
+    shown = told(with_macros(tmp_path, code))
+    assert "prices.xlsx" in shown and keep in shown
+
+
+def test_sheet_selectors_keep_their_names_when_also_used_in_paths(tmp_path):
+    code = """Sub Run()
+For Each region In Array("North", "South")
+    Sheets(region).Copy
+    MkDir "D:\\Archive\\" & region
+Next
+For Each person In Array("Zebra", "Private")
+    Sheets("Rates").Copy
+    MkDir "D:\\Archive\\" & person
+Next
+End Sub"""
+    shown = told(with_macros(tmp_path, code))
+    assert "North" in shown and "South" in shown and "Rates" in shown
+    assert "Private" not in shown and "Archive" not in shown
