@@ -147,11 +147,13 @@ pub fn reads(format: Format) -> bool {
 }
 
 pub fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut Session) -> Result<()> {
-    if !bytes.starts_with(b"PK\x03\x04") {
+    let legacy =
+        out.doc.metadata.format == Format::Xls && bytes.starts_with(crate::xls_transfer::CFB);
+    if !legacy && !bytes.starts_with(b"PK\x03\x04") {
         session.settled = true;
         return read(out, bytes, session, true);
     }
-    session.settled = false;
+    session.settled = legacy;
     session.file = Some(bytes.clone());
     let before = out.doc.warnings.len();
     let result = read(out, bytes, session, true);

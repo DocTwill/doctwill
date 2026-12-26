@@ -78,6 +78,15 @@ fn identify(
         }
         found => found,
     };
+    // A raw byte stream has no extension to choose the workbook reader
+    // when the ordinary container directory cannot be read.
+    if recover
+        && named.is_none()
+        && found == Content::Binary
+        && let Some(repaired) = crate::xls_transfer::repair(data, limits)?
+    {
+        return Ok((plain(Some(repaired.format)), None));
+    }
     let content = match found {
         Content::Encrypted if matches!(named, Some(Format::Pbix | Format::Pbit)) => {
             return Err(crate::powerbi::protected());
@@ -819,6 +828,22 @@ fn zip(data: &[u8], named: Option<Format>) -> Content {
         return Content::Binary;
     }
     Content::Archive("ZIP")
+}
+
+/// A workbook directory restored at its original physical offsets.
+pub(super) fn confirmed_book(data: &[u8]) -> Option<Format> {
+    if data.starts_with(crate::xls_transfer::CFB) {
+        return (data.len().is_multiple_of(512) && compound(data) == Content::Proven(Format::Xls))
+            .then_some(Format::Xls);
+    }
+    let dir = directory(data)?;
+    if dir.shift != 0 || dir.end != data.len() {
+        return None;
+    }
+    match zip(data, None) {
+        Content::Proven(format @ (Format::Xlsx | Format::Xlsm | Format::Ods)) => Some(format),
+        _ => None,
+    }
 }
 
 /// The streams at the top of a compound file (OLE2) name its application.

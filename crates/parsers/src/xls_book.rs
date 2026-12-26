@@ -1259,6 +1259,38 @@ fn workbook_stream(bytes: &[u8], held: Option<Vec<u8>>) -> Result<(Cow<'_, [u8]>
 /// error. `formulas` asks for the text of all formulas; without it only those come that have no
 /// result.
 pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
+    let error = match read_book(bytes, caps, formulas) {
+        Err(Error::Invalid(reason))
+            if bytes.starts_with(crate::xls_transfer::CFB)
+                && !reason.contains("password")
+                && !reason.contains("encrypted") =>
+        {
+            reason
+        }
+        other => return other,
+    };
+    let limits = doctwill_core::Limits {
+        max_input_bytes: caps.bytes,
+        max_archive_bytes: caps.bytes,
+        ..Default::default()
+    };
+    let repaired = crate::xls_transfer::repair(bytes, limits).map_err(|error| match error {
+        Error::Limit(..) => Error::Limit("max_total_bytes", caps.bytes),
+        other => other,
+    })?;
+    let Some(repair) = repaired else {
+        return Err(Error::Invalid(error));
+    };
+    let remaining = Caps {
+        bytes: caps.bytes - repair.copy.len(),
+        ..*caps
+    };
+    let mut book = read_book(&repair.copy, &remaining, formulas)?;
+    book.warnings.insert(0, repair.notice.to_owned());
+    Ok(book)
+}
+
+fn read_book(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     let settled = xls_flat::settle(bytes);
     let bytes = settled.as_deref().unwrap_or(bytes);
     let (records, clear, held) = Records::workbook(bytes, true, true);
