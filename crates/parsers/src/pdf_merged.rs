@@ -63,6 +63,24 @@ impl Tables {
         let ordinary = shape
             .as_ref()
             .is_none_or(|(merges, header)| merges.is_empty() && *header == 0);
+        // The initial reading can put the title in the same cell as the
+        // first period. The printed edges separate them before measuring
+        // the title, just as they do on a composed page.
+        if ordinary
+            && let Some([empty, label, ..]) = rows.first().map(Vec::as_slice)
+            && empty.is_empty()
+            && label.split_whitespace().nth(2).is_some()
+            && label
+                .split_whitespace()
+                .next_back()
+                .is_some_and(super::several::period)
+        {
+            printed.part(&mut rows, &mut Vec::new());
+        }
+        let caption = ordinary.then(|| printed.centered(&mut rows)).flatten();
+        if let Some(title) = &caption {
+            out.prose(title, Kind::Caption, Source::Page { page }, None)?;
+        }
         let prefix = ordinary.then(|| printed.descriptions(&mut rows)).flatten();
         if let Some((first, _)) = &prefix {
             doctwill_renderers::grid(out, first, vec![], Source::Page { page })?;
@@ -73,7 +91,11 @@ impl Tables {
         } else {
             let mut merges = vec![];
             let wrapped = printed.wrapped(&mut rows, &merges);
-            if !printed.paired(&mut rows, &mut merges) && !wrapped && prefix.is_none() {
+            if !printed.paired(&mut rows, &mut merges)
+                && !wrapped
+                && prefix.is_none()
+                && caption.is_none()
+            {
                 return Ok(false);
             }
             (merges, 0)

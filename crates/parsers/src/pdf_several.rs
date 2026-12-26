@@ -211,3 +211,37 @@ fn parts(rows: &[Row]) -> Vec<(Range<usize>, usize)> {
     out.push((from..rows.len(), rows.len()));
     out
 }
+
+/// Distinguish a dialogue from a glossary using repeated short
+/// speaker labels, complete sentences and a question or exclamation.
+pub(super) fn speech(rows: &[Vec<String>]) -> bool {
+    if rows.len() < 4 || rows.iter().any(|r| r.len() != 2) {
+        return false;
+    }
+    let mut speakers = std::collections::HashSet::new();
+    let mut turns = 0;
+    let mut last = "";
+    let mut dialogue = false;
+    for row in rows {
+        let name = row[0].trim_end_matches(':');
+        let speech = row[1].trim_end_matches(['"', '”', '’']);
+        if name.is_empty()
+            || name.chars().count() > 32
+            || !name.contains(char::is_uppercase)
+            || name.contains(char::is_lowercase)
+            || name.contains(char::is_numeric)
+            || !speech.ends_with(['.', '!', '?'])
+            || speech.split_whitespace().count() < 4
+        {
+            return false;
+        }
+        speakers.insert(name);
+        dialogue |= speech.ends_with(['!', '?']);
+        turns += usize::from(name != last);
+        last = name;
+    }
+    dialogue
+        && speakers.len() >= 2
+        && speakers.len() * 2 <= rows.len()
+        && turns * 4 >= 3 * rows.len()
+}

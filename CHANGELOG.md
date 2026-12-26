@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDFs keep centered titles above dated tables and read alternating speakers with full sentences as dialogue. [#86](https://github.com/DocTwill/doctwill/issues/86)
 - PDF lists in Hebrew, Arabic and Persian keep consecutive right-aligned items on separate lines, with their original letters and digits. [#98](https://github.com/DocTwill/doctwill/issues/98)
 - A two-column table of descriptions stays separate from a wider PDF table below it when the spacing and date headers show the break. [#85](https://github.com/DocTwill/doctwill/issues/85)
 - On PDF covers with two opening headings, `ingest()` checks the author, bookmarks, running headers and edition year before choosing the larger heading as the document title. [#90](https://github.com/DocTwill/doctwill/issues/90)
