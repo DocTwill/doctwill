@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep PDF bookmarks aimed at a page inside a single-page branch, even when the root has as many children as pages. [#295](https://github.com/DocTwill/doctwill/issues/295)
+
 ## 0.6.0 (27 December 2026)
 
 This release improves page citations in damaged PDFs, reading order in multi-column documents and the text recovered from Office files. Python can now build cited search chunks from a document loaded with `retain_input=True`. Worksheet passages can include link destinations in `model_text`.

@@ -2397,11 +2397,6 @@ impl PdfDocument {
 
     /// Map references to page positions for bookmarks and article threads.
     /// A damaged tree must keep the same positions as its page dictionaries.
-    ///
-    /// Optimised for the common flat-tree case: when a `Pages` node's
-    /// `Count` matches `Kids.len()`, every kid is a leaf and we can take
-    /// the references straight from the array without loading each leaf.
-    /// Only when the tree is multi-level do we recurse and load child nodes.
     pub(crate) fn all_page_refs(&self) -> Result<HashMap<ObjectRef, usize>> {
         if let Some(slots) = self.partial_page_index() {
             return Ok(slots
@@ -2458,18 +2453,8 @@ impl PdfDocument {
             }
         };
 
-        // Fast path: flat subtree — every kid is a leaf when /Count == kids.len().
-        let count = dict.get("Count").and_then(|c| c.as_integer()).unwrap_or(-1);
-        if count >= 0 && (count as usize) == kids.len() {
-            for kid in kids {
-                if let Some(kid_ref) = kid.as_reference() {
-                    out.push(kid_ref);
-                }
-            }
-            return Ok(());
-        }
-
-        // Mixed tree — recurse into each kid.
+        // A child can itself contain just one page, even when /Count
+        // equals the length of /Kids. Destinations refer to the leaf.
         for kid in kids {
             if let Some(kid_ref) = kid.as_reference() {
                 self.collect_page_refs(kid_ref, out, visited, depth + 1)?;
