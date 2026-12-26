@@ -7,6 +7,7 @@
 //! pages that cannot be read safely. Even the library's first text read can
 //! inspect *other* pages, so this precedes all extraction.
 use super::pdf_update::Update;
+use super::pdf_upright::PageIds;
 use doctwill_core::{Result, invalid, quietly};
 use doctwill_pdf::{
     PdfDocument,
@@ -746,6 +747,12 @@ pub(super) fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef
     let parent = super::pdf_upright::page_tree(pdf)?;
     let mut ids = Vec::with_capacity(pages);
     for index in 0..pages {
+        if pdf.missing_page_dictionary(index) {
+            // A separate repair may require rewriting the tree. Keep the
+            // missing reference missing rather than adding a blank page.
+            ids.push(update.add(&Object::Null));
+            continue;
+        }
         let mut entry = pdf
             .get_page(index)
             .ok()
@@ -783,6 +790,8 @@ fn parted(update: &mut Update, resources: Object) -> Object {
 /// Replace page dictionaries, never shared streams, and check that the
 /// reopened document actually uses the new definitions.
 pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Result<CheckedPages> {
+    doctwill_core::cancel::check()?;
+    pdf.prepare_page_index(pages);
     let mut actual = false;
     let mut skipped = Vec::new();
     let mut partial = Vec::new();
@@ -800,13 +809,17 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
         });
     };
     let failed = || invalid("could not isolate an unreadable PDF page");
-    let mut ids: Option<Vec<ObjectRef>> = None;
+    let mut ids: Option<PageIds> = None;
     let mut lists = Lists::default();
     let mut content = 0usize;
     let mut room = max_output;
     let mut left = FILE_FORMS;
     for i in 0..pages {
         doctwill_core::cancel::check()?;
+        if pdf.missing_page_dictionary(i) {
+            skipped.push((i, "missing PDF page dictionary"));
+            continue;
+        }
         let checked = quietly(|| check(&update, i, room, &mut lists)).unwrap_or(Err(BROKEN));
         let action = checked.map(|(action, work)| {
             if work > 0 {
@@ -840,25 +853,28 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             Ok(_) if update.is_full() => Action::Skip(LARGE),
             Ok(edit) => edit,
         };
-        // Written at once, since a page can keep much of its content
-        let id = match &ids {
-            Some(ids) => ids[i],
+        // A known hole is no reason to renumber every good page. Keep
+        // their references intact for bookmarks, form fields and tags.
+        let positions = match &ids {
+            Some(ids) => ids,
             None => {
                 let found = super::pdf_upright::page_ids(&pdf, pages)
-                    .or_else(|| rebuild(&mut update, pages))
+                    .or_else(|| rebuild(&mut update, pages).map(PageIds::Complete))
                     .ok_or_else(failed)?;
-                ids.insert(found)[i]
+                ids.insert(found)
             }
         };
+        let id = positions.get(i).ok_or_else(failed)?;
         let mut page = pdf
             .get_page(i)
             .ok()
             .and_then(|p| p.entries().cloned())
             .unwrap_or_default();
-        if pdf
-            .load_object(id)
-            .ok()
-            .is_none_or(|obj| obj.as_dict().is_none())
+        if matches!(positions, PageIds::Complete(_))
+            && pdf
+                .load_object(id)
+                .ok()
+                .is_none_or(|obj| obj.as_dict().is_none())
         {
             page.insert("Type".into(), Object::Name("Page".into()));
             if let Some(parent) = super::pdf_upright::page_tree(&pdf) {
@@ -902,7 +918,11 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
         });
     }
     let copy = update.open(pages).ok_or_else(failed)?;
+    copy.prepare_page_index(pages);
     for &(index, _) in &skipped {
+        if copy.missing_page_dictionary(index) {
+            continue;
+        }
         let page = copy.get_page(index).map_err(invalid)?;
         if page
             .as_dict()

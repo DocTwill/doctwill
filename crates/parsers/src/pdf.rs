@@ -2016,16 +2016,22 @@ fn prepare(
     // The page check already saw the decoded instructions. Only a
     // document that uses ActualText needs the pass over those entries.
     let pdf = if actual {
+        pdf.prepare_page_index(pages);
         super::pdf_actual::shown(pdf, pages, limits.max_media_bytes).0
     } else {
         pdf
     };
+    // Repairing fonts, hidden text or page turns can open a fresh
+    // document. Finish its page index before a pass can read ahead.
+    pdf.prepare_page_index(pages);
     let work = content.saturating_add(fonts * super::pdf_ahead::FONT);
     let threads = steady && work >= super::pdf_ahead::HIDDEN;
     let (pdf, unseen, looks) = super::pdf_unseen::shown(pdf, pages, threads, masked);
+    pdf.prepare_page_index(pages);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages, looks);
+    document.pdf.prepare_page_index(pages);
     Prepared {
         document,
         corners,

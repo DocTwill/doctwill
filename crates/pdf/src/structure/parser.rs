@@ -143,6 +143,14 @@ fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Held<'a
 /// This allows resolving /Pg references in marked content references.
 fn build_page_map(document: &PdfDocument) -> HashMap<u32, u32> {
     let mut page_map = HashMap::new();
+    if let Some(pages) = document.partial_page_index() {
+        for (index, page) in pages.iter().enumerate() {
+            if let Some(page) = page {
+                page_map.insert(page.id, index as u32);
+            }
+        }
+        return page_map;
+    }
 
     // Get the root Pages node from the catalog
     let pages_ref = match document.catalog().ok().and_then(|cat| {

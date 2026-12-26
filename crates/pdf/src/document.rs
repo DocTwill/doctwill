@@ -31,6 +31,12 @@ use std::sync::Mutex;
 // Re-export MutexExt from cache module for local use and backward compatibility
 pub(crate) use crate::cache::MutexExt;
 
+/// A full read above this size already pays for a single walk of /Kids.
+const PAGE_CACHE_THRESHOLD: usize = 64;
+
+/// Bound the initial read and any stricter check of a final page node.
+const MAX_UNCOMPRESSED_OBJECT: usize = 100 * 1024 * 1024;
+
 /// Maximum recursion depth for object resolution
 const MAX_RECURSION_DEPTH: u32 = 100;
 
@@ -39,6 +45,62 @@ const MAX_RECURSION_DEPTH: u32 = 100;
 // Largest measured debug frame on AArch64 was 4,288 bytes. Allow 8 KiB
 // per level and leave half of the 2 MiB stack for parsing and callers.
 const MAX_PAGE_DEPTH: usize = (2 << 20) / 2 / (8 << 10);
+
+/// Count real leaves independently from unusable entries. A full walk
+/// can still satisfy /Count if a broken producer left stray kids in it.
+#[derive(Default)]
+struct PageWalk {
+    slots: Vec<Option<(ObjectRef, Arc<Object>)>>,
+    leaves: usize,
+    claimed: usize,
+    limit: usize,
+    recovered: bool,
+    /// Nodes whose children could not establish the damaged delimiter.
+    unconfirmed: HashSet<ObjectRef>,
+    /// A reachable list of children takes precedence over loose objects.
+    linked: bool,
+    /// Possible gaps at the ends of subtrees, by position in slots.
+    gaps: Vec<(usize, usize)>,
+    shortfall: usize,
+    /// At least one surviving sibling has more entries than it claimed.
+    conflicting: bool,
+    /// Repeated leaves can occupy a missing slot. A cycle in /Pages cannot.
+    seen: HashMap<ObjectRef, bool>,
+}
+
+impl PageWalk {
+    fn missing(&mut self) {
+        if self.slots.len() < self.claimed {
+            self.slots.push(None);
+        }
+    }
+
+    fn accounted(&self) -> usize {
+        self.slots.len().saturating_add(self.shortfall)
+    }
+
+    /// A branch can have lost the end of its Kids array. Record a
+    /// possible shortfall without allocating space from its count.
+    fn branch(&mut self, from: usize, count: usize) {
+        let found = self.accounted().saturating_sub(from);
+        if count < found || count > self.claimed || count == 0 {
+            self.conflicting = true;
+        } else if count > found {
+            let lost = count - found;
+            self.gaps.push((self.slots.len(), lost));
+            self.shortfall = self.shortfall.saturating_add(lost);
+        }
+    }
+}
+
+/// The object scan can recover a page dictionary whose type was lost.
+/// A usable reference to the same dictionary also gives its position.
+fn untyped_page(dict: &HashMap<String, Object>) -> bool {
+    matches!(dict.get("Type"), None | Some(Object::Null))
+        && (dict.contains_key("MediaBox")
+            || dict.contains_key("Contents")
+            || dict.contains_key("Resources") && dict.contains_key("Parent"))
+}
 
 /// Modified by DocTwill: what a node hands down to the pages below it. There can
 /// be a hundred thousand, and each gets a copy, so nothing long goes with it but
@@ -1016,9 +1078,12 @@ pub struct PdfDocument {
     /// Unique leaves in /Kids order. An annotation may not be assigned
     /// to an orphan recovered by scanning objects outside the page tree.
     annotation_pages: std::sync::OnceLock<Vec<ObjectRef>>,
-    /// Whether the bulk page tree walk has been attempted (successful or not).
-    /// Prevents re-walking the tree on every cache miss for malformed PDFs.
-    page_cache_populated: AtomicBool,
+    /// Shared completion of the bulk walk. Only a damaged tree needs
+    /// an explicit mapping from page positions to surviving references.
+    page_cache_populated: std::sync::OnceLock<Vec<Option<ObjectRef>>>,
+    /// A reachable branch at the physical cut. Its surviving children
+    /// need reciprocal parent checks on every private copy too.
+    cut_branch: std::sync::OnceLock<ObjectRef>,
     /// The pages that a look at all objects finds, in the order of their numbers.
     /// See `pages_by_scanning`.
     scanned_pages: std::sync::OnceLock<Vec<ObjectRef>>,
@@ -1842,7 +1907,8 @@ impl PdfDocument {
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
-            page_cache_populated: AtomicBool::new(false),
+            page_cache_populated: std::sync::OnceLock::new(),
+            cut_branch: std::sync::OnceLock::new(),
             scanned_pages: std::sync::OnceLock::new(),
             scanned_object_offsets: Mutex::new(prepopulated_scan),
             objstm_recovery_done: Mutex::new(false),
@@ -2329,14 +2395,21 @@ impl PdfDocument {
         &self.trailer
     }
 
-    /// Return references to every leaf page, in document order, with a single
-    /// page-tree traversal.
+    /// Map references to page positions for bookmarks and article threads.
+    /// A damaged tree must keep the same positions as its page dictionaries.
     ///
     /// Optimised for the common flat-tree case: when a `Pages` node's
     /// `Count` matches `Kids.len()`, every kid is a leaf and we can take
     /// the references straight from the array without loading each leaf.
     /// Only when the tree is multi-level do we recurse and load child nodes.
-    pub(crate) fn all_page_refs(&self) -> Result<Vec<ObjectRef>> {
+    pub(crate) fn all_page_refs(&self) -> Result<HashMap<ObjectRef, usize>> {
+        if let Some(slots) = self.partial_page_index() {
+            return Ok(slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, page)| page.map(|id| (id, i)))
+                .collect());
+        }
         let catalog = self.catalog()?;
         let catalog_dict = catalog.as_dict().ok_or_else(|| Error::InvalidObjectType {
             expected: "Dictionary".to_string(),
@@ -2350,7 +2423,11 @@ impl PdfDocument {
         let mut out: Vec<ObjectRef> = Vec::new();
         let mut visited: HashSet<ObjectRef> = HashSet::new();
         self.collect_page_refs(pages_ref, &mut out, &mut visited, 0)?;
-        Ok(out)
+        Ok(out
+            .into_iter()
+            .enumerate()
+            .map(|(i, page)| (page, i))
+            .collect())
     }
 
     fn collect_page_refs(
@@ -2645,6 +2722,12 @@ impl PdfDocument {
 
             let mut cache = self.object_cache.lock_or_recover();
             for (obj_num, object) in objects_map {
+                // A sweep for a free entry can meet an earlier version of a
+                // different page. An active reference wins, even before its
+                // object is loaded (including an edit that hid page text).
+                if self.xref.get(obj_num).is_some_and(|entry| entry.in_use) {
+                    continue;
+                }
                 let cache_ref = ObjectRef::new(obj_num, 0);
                 // Only overwrite entries we'd otherwise have resolved to
                 // Null (the free-entry short-circuit caches Null). Never
@@ -3333,15 +3416,14 @@ impl PdfDocument {
         // ISO 32000-1 §7.3.10: the header ends with the keyword obj. The
         // dictionary can follow immediately, including on a CR-only line.
         // Never decode a potentially multi-megabyte line to read two numbers.
-        const MAX_BYTES: usize = 100 * 1024 * 1024;
         let next = self.object_offsets.partition_point(|&at| at <= offset);
         let limit = self
             .object_offsets
             .get(next)
             .and_then(|at| usize::try_from(at - offset).ok())
-            .unwrap_or(MAX_BYTES);
+            .unwrap_or(MAX_UNCOMPRESSED_OBJECT);
         let bytes = self
-            .bytes_at(offset, limit.min(MAX_BYTES))
+            .bytes_at(offset, limit.min(MAX_UNCOMPRESSED_OBJECT))
             .ok_or(Error::UnexpectedEof)?;
         let Some((number, generation, data)) = object_header(bytes) else {
             if !already_corrected {
@@ -3407,7 +3489,14 @@ impl PdfDocument {
         // data containing the bytes "endobj" do not truncate the object.
         // Corrupted objects degrade to Null so extraction can continue on
         // partial PDFs rather than aborting.
-        let mut obj = match parse_object(data) {
+        let parsed = if self.xref_reconstructed
+            && offset + bytes.len() as u64 == self.source_bytes.len() as u64
+        {
+            crate::parser::parse_at_cut(data)
+        } else {
+            parse_object(data)
+        };
+        let mut obj = match parsed {
             Ok((_, parsed_obj)) => parsed_obj,
             Err(e) => {
                 let error_kind = match &e {
@@ -4578,6 +4667,13 @@ impl PdfDocument {
     }
 
     pub(crate) fn get_page_ref(&self, page_index: usize) -> Result<ObjectRef> {
+        if let Some(slots) = self.partial_page_index() {
+            return slots
+                .get(page_index)
+                .copied()
+                .flatten()
+                .ok_or_else(|| Error::InvalidPdf(format!("Page {page_index} not found")));
+        }
         if self.annotation_pages.get().is_none() {
             let catalog = self.catalog()?;
             let root = catalog
@@ -4657,29 +4753,118 @@ impl PdfDocument {
         Ok(Object::clone(&*self.page(page_index)?))
     }
 
-    /// `get_page` without a copy. A page can name a hundred fonts and pictures.
-    pub fn page(&self, page_index: usize) -> Result<Arc<Object>> {
-        // Check page cache first — page tree is static per §7.7.3.2
-        if let Some(cached) = self.page_cache.lock_or_recover().get(&page_index).cloned() {
-            return Ok(cached);
+    /// Use one page order from the start of a full document read. A
+    /// damaged child count can cause an individual lookup to skip the
+    /// wrong subtree. Once a page has supplied text, replacing its cached
+    /// dictionary cannot correct the content already keyed by its index.
+    pub fn prepare_page_index(&self, pages: usize) {
+        if pages > PAGE_CACHE_THRESHOLD || self.pages_counted.get() == Some(&pages) {
+            self.index_pages(pages);
         }
+    }
 
-        // Defer bulk page tree walk until enough pages are accessed.
-        const LAZY_THRESHOLD: usize = 64;
-        let cache_misses = self.page_cache.lock_or_recover().len();
+    /// Checked positions in a damaged tree. Unrecorded trailing slots
+    /// are missing too. Private page edits must use this same ordering.
+    #[doc(hidden)]
+    pub fn partial_page_index(&self) -> Option<&[Option<ObjectRef>]> {
+        self.page_cache_populated
+            .get()
+            .filter(|index| !index.is_empty())
+            .map(Vec::as_slice)
+    }
 
-        if !self.page_cache_populated.load(Ordering::Acquire) && cache_misses >= LAZY_THRESHOLD {
-            self.page_cache_populated.store(true, Ordering::Release);
-            if let Err(e) = self.populate_page_cache() {
+    /// The page node that would no longer parse after appending an edit.
+    #[doc(hidden)]
+    pub fn cut_page_branch(&self) -> Option<ObjectRef> {
+        self.cut_branch.get().copied()
+    }
+
+    /// Keep the original page checks, even after a private edit has
+    /// written the surviving branch with a new closing delimiter.
+    #[doc(hidden)]
+    pub fn inherit_page_checks(&self, original: &Self) {
+        self.allow_same_forms(original);
+        if let Some(id) = original.cut_page_branch() {
+            let _ = self.cut_branch.set(id);
+        }
+    }
+
+    /// Only the last physical object can have been accepted as a
+    /// dictionary solely because the file ended at a token boundary.
+    fn cut_page_dictionary(&self, id: ObjectRef) -> bool {
+        if !self.xref_reconstructed {
+            return false;
+        }
+        let Some(entry) = self.xref.get(id.id) else {
+            return false;
+        };
+        if self.object_offsets.last() != Some(&entry.offset)
+            || entry.entry_type != crate::xref::XRefEntryType::Uncompressed
+        {
+            return false;
+        }
+        self.bytes_at(entry.offset, MAX_UNCOMPRESSED_OBJECT)
+            .and_then(object_header)
+            .is_some_and(|(_, _, data)| !crate::parser::complete_dictionary(data))
+    }
+
+    /// An explicitly missing leaf must not be filled by scanning orphan
+    /// objects. The document reader can report its original position.
+    #[doc(hidden)]
+    pub fn missing_page_dictionary(&self, page_index: usize) -> bool {
+        self.partial_page_index()
+            .is_some_and(|refs| match refs.get(page_index) {
+                Some(slot) => slot.is_none(),
+                None => self
+                    .pages_counted
+                    .get()
+                    .is_some_and(|&count| page_index < count),
+            })
+    }
+
+    /// A repaired dictionary can hold annotations even when the raw
+    /// object at its address cannot be parsed.
+    pub(crate) fn annotation_page(&self, page_index: usize) -> Result<Arc<Object>> {
+        if self.partial_page_index().is_some() {
+            self.page(page_index)
+        } else {
+            self.shared_object(self.get_page_ref(page_index)?)
+        }
+    }
+
+    fn index_pages(&self, limit: usize) {
+        self.page_cache_populated.get_or_init(|| {
+            self.populate_page_cache(limit).unwrap_or_else(|e| {
                 log::warn!(
                     "Bulk page tree walk failed ({}), falling back to per-page traversal",
                     e
                 );
+                Vec::new()
+            })
+        });
+    }
+
+    /// `get_page` without a copy. A page can name a hundred fonts and pictures.
+    pub fn page(&self, page_index: usize) -> Result<Arc<Object>> {
+        // A caller asking for just a few pages still gets lazy lookup.
+        let cached = {
+            let pages = self.page_cache.lock_or_recover();
+            if let Some(page) = pages.get(&page_index) {
+                return Ok(Arc::clone(page));
             }
-            // Check cache after bulk population
-            if let Some(cached) = self.page_cache.lock_or_recover().get(&page_index).cloned() {
-                return Ok(cached);
+            pages.len()
+        };
+        if cached >= PAGE_CACHE_THRESHOLD {
+            self.index_pages(usize::MAX);
+            if let Some(page) = self.page_cache.lock_or_recover().get(&page_index).cloned() {
+                return Ok(page);
             }
+        }
+
+        if self.missing_page_dictionary(page_index) {
+            return Err(Error::InvalidPdf(format!(
+                "Missing page dictionary at index {page_index}"
+            )));
         }
 
         // Per-page tree traversal: walks only the branches needed to find target page
@@ -4729,16 +4914,18 @@ impl PdfDocument {
             }
         }?;
 
-        let page = Arc::new(page);
-        self.page_cache
-            .lock_or_recover()
-            .insert(page_index, Arc::clone(&page));
-        Ok(page)
+        // A walk started while this individual lookup was in progress
+        // may already have found this page by its actual position.
+        let mut pages = self.page_cache.lock_or_recover();
+        Ok(Arc::clone(
+            pages.entry(page_index).or_insert_with(|| Arc::new(page)),
+        ))
     }
 
-    /// Walk the page tree once and populate page_cache for ALL pages.
-    /// This avoids O(n²) cost when pages are accessed sequentially.
-    fn populate_page_cache(&self) -> Result<()> {
+    /// Traverse only as many leaves as the full reader requested, without
+    /// reserving space from the file's untrusted count. A caller exploring
+    /// individual pages can still reach leaves beyond a stale count.
+    fn populate_page_cache(&self, limit: usize) -> Result<Vec<Option<ObjectRef>>> {
         let catalog = self.catalog()?;
         let catalog_dict = catalog.as_dict().ok_or_else(|| Error::InvalidObjectType {
             expected: "Dictionary".to_string(),
@@ -4751,56 +4938,428 @@ impl PdfDocument {
             .as_reference()
             .ok_or_else(|| Error::InvalidPdf("/Pages is not a reference".to_string()))?;
 
-        let mut page_index = 0usize;
-        let mut inherited = HashMap::new();
-        self.collect_all_pages(
-            pages_ref,
-            &mut page_index,
-            &mut inherited,
-            &mut HashSet::new(),
-            0,
-        )?;
-        log::debug!("Populated page cache with {} pages", page_index);
-        Ok(())
+        let mut walk = PageWalk {
+            limit,
+            claimed: self
+                .pages_counted
+                .get()
+                .copied()
+                .filter(|&n| n <= limit)
+                .unwrap_or(0),
+            ..PageWalk::default()
+        };
+        self.collect_all_pages(pages_ref, &mut HashMap::new(), &mut walk, None, 0)?;
+        // A sibling can name a leaf whose own Parent points to the
+        // rejected branch. Keep the same result in either traversal order.
+        if !walk.unconfirmed.is_empty() {
+            for slot in &mut walk.slots {
+                let owner = slot
+                    .as_ref()
+                    .and_then(|(_, leaf)| leaf.as_dict()?.get("Parent")?.as_reference());
+                if owner.is_some_and(|id| walk.unconfirmed.contains(&id)) {
+                    *slot = None;
+                    walk.leaves -= 1;
+                }
+            }
+        }
+        // Only actual bad kids can explain a shortfall. Never allocate
+        // slots from a count alone or discard a reachable trailing page.
+        let mut missing = walk.claimed.saturating_sub(walk.leaves);
+        let short = walk.linked && walk.slots.len() < walk.claimed;
+        let damaged = walk.recovered || walk.slots.len() > walk.leaves || short;
+        // Complete leaves and explicit holes win over stale child counts.
+        // Only use the proposed gaps if together they exactly explain
+        // the root's checked shortfall. Trailing gaps need no allocation.
+        let agreed = short && !walk.conflicting && walk.accounted() == walk.claimed;
+        let mut gaps = walk.gaps.into_iter().peekable();
+        let mut refs = Vec::new();
+        let mut pages = self.page_cache.lock_or_recover();
+        let mut index = 0;
+        for (at, slot) in walk.slots.into_iter().enumerate() {
+            if agreed {
+                while let Some((_, count)) = gaps.next_if(|&(pos, _)| pos == at) {
+                    let end = index + count;
+                    for i in index..end {
+                        pages.remove(&i);
+                    }
+                    refs.resize(end, None);
+                    missing -= count;
+                    index = end;
+                }
+            }
+            if let Some((id, page)) = slot {
+                pages.insert(index, page);
+                if damaged {
+                    refs.push(Some(id));
+                }
+            } else if missing > 0 {
+                pages.remove(&index);
+                refs.push(None);
+                missing -= 1;
+            } else {
+                continue;
+            }
+            index += 1;
+        }
+        if short && index < walk.claimed {
+            pages.retain(|&i, _| i < index || i >= walk.claimed);
+            if refs.is_empty() {
+                refs.push(None);
+            }
+        }
+        log::debug!("Populated page cache with {} pages", walk.leaves);
+        Ok(refs)
     }
 
-    /// Recursively walk the page tree and collect all pages into page_cache.
+    /// A raw high byte can be part of a valid name. Only interpret it
+    /// as a lost separator after /Pages when this one change explains
+    /// the entire linked tree, down to actual, reciprocally linked leaves.
+    fn confirms_branch(&self, branch: ObjectRef, pages: usize) -> Option<()> {
+        use crate::lexer::{token, Token};
+        // The normal parser tolerates stale offsets and repeated keys.
+        // This inference needs each field at its one live definition.
+        let live = |id: ObjectRef| {
+            let (mut rest, Token::DictStart) = token(self.page_node_data(id)?).ok()? else {
+                return None;
+            };
+            let mut dict = HashMap::new();
+            while let Ok((after, Token::Name(key))) = token(rest) {
+                let (next, value) = parse_object(after).ok()?;
+                if dict.insert(key, value).is_some() {
+                    return None;
+                }
+                rest = next;
+            }
+            let (tail, Token::DictEnd) = token(rest).ok()? else {
+                return None;
+            };
+            matches!(token(tail), Ok((_, Token::ObjEnd))).then_some(dict)
+        };
+        let catalog = live(self.trailer.as_dict()?.get("Root")?.as_reference()?)?;
+        if catalog.get("Type")?.as_name()? != "Catalog" || pages == 0 {
+            return None;
+        }
+        let root = catalog.get("Pages")?.as_reference()?;
+        let mut pending = vec![(root, None, 0)];
+        // Debit the stated size of each child once. A repeat, cycle or
+        // stale count cannot prove the identity of an otherwise unknown type.
+        let mut left = HashMap::<ObjectRef, usize>::new();
+        while let Some((id, parent, depth)) = pending.pop() {
+            if depth >= MAX_PAGE_DEPTH || left.contains_key(&id) {
+                return None;
+            }
+            let node = live(id)?;
+            if node.get("Parent") != parent.map(Object::Reference).as_ref()
+                || node.contains_key("Subtype")
+                || node.contains_key("FT")
+            {
+                return None;
+            }
+            let kind = node.get("Type")?.as_name()?;
+            let size = if kind == "Page" && parent.is_some() {
+                if node.contains_key("Kids") || node.contains_key("Count") {
+                    return None;
+                }
+                left.insert(id, 0);
+                1
+            } else {
+                if (id != branch && kind != "Pages")
+                    || parent == Some(branch)
+                    || node.contains_key("Contents")
+                {
+                    return None;
+                }
+                let kids = node.get("Kids")?.as_array()?;
+                let count = usize::try_from(node.get("Count")?.as_integer()?).ok()?;
+                if kids.is_empty()
+                    || kids.len() > count
+                    || pending.len().checked_add(kids.len())? > pages
+                {
+                    return None;
+                }
+                left.insert(id, count);
+                for kid in kids {
+                    pending.push((kid.as_reference()?, Some(id), depth + 1));
+                }
+                count
+            };
+            if let Some(owner) = parent {
+                let remaining = left.get_mut(&owner)?;
+                *remaining = remaining.checked_sub(size)?;
+            } else if size != pages {
+                return None;
+            }
+        }
+        (left.contains_key(&branch) && left.values().all(|&n| n == 0)).then_some(())
+    }
+
+    /// A bounded view at the exact object named by the active reference.
+    fn page_node_data(&self, id: ObjectRef) -> Option<&[u8]> {
+        use crate::xref::XRefEntryType;
+        let entry = self.xref.get(id.id)?;
+        if !entry.in_use
+            || entry.entry_type != XRefEntryType::Uncompressed
+            || entry.generation != id.gen
+        {
+            return None;
+        }
+        const MAX: usize = 64 << 10;
+        let at = self.object_offsets.partition_point(|&x| x <= entry.offset);
+        let size = self
+            .object_offsets
+            .get(at)
+            .and_then(|x| usize::try_from(x - entry.offset).ok())
+            .unwrap_or(MAX);
+        let (number, generation, data) =
+            object_header(self.bytes_at(entry.offset, size.min(MAX))?)?;
+        if number.parse::<u32>().ok()? != id.id || generation.parse::<u16>().ok()? != id.gen {
+            return None;
+        }
+        Some(data)
+    }
+
+    /// Check a malformed Type token only at the exact object named by
+    /// the tree. A lenient bare name and a valid slash-prefixed one can
+    /// otherwise look identical. Never search strings, nested dictionaries
+    /// or older object definitions for a marker.
+    fn damaged_page_node(
+        &self,
+        id: ObjectRef,
+        node: &Object,
+        walk: &mut PageWalk,
+    ) -> Option<Object> {
+        use crate::lexer::{skip_ws, token, Token};
+        if self.is_encrypted() {
+            return None;
+        }
+        let data = self.page_node_data(id)?;
+        let (mut rest, Token::DictStart) = token(data).ok()? else {
+            return None;
+        };
+        let unparsed = matches!(node, Object::Null);
+        while let Ok((after, Token::Name(key))) = token(rest) {
+            let raw = if key == "Type" {
+                skip_ws(after)
+            } else if unparsed && key.starts_with("Type") {
+                // In a compact dictionary, losing the slash can join
+                // the key to its value. Only try this where the original
+                // dictionary could not be parsed at all.
+                skip_ws(rest).strip_prefix(b"/Type")?
+            } else {
+                rest = parse_object(after).ok()?.0;
+                continue;
+            };
+            // Require the literal key and name, one non-ASCII byte,
+            // then the next outer key. Escaped names are intentional.
+            if let Some([bad, next @ ..]) = raw.strip_prefix(b"/Pages") {
+                if !bad.is_ascii()
+                    && next.starts_with(b"/")
+                    && skip_ws(rest).strip_prefix(b"/Type") == Some(after)
+                {
+                    let Object::Dictionary(dict) = node else {
+                        return None;
+                    };
+                    // A second candidate already contradicts the single
+                    // repair. Perform the bounded proof at most once.
+                    if !walk.unconfirmed.is_empty()
+                        || self.confirms_branch(id, walk.claimed).is_none()
+                    {
+                        walk.unconfirmed.insert(id);
+                        return None;
+                    }
+                    let mut fixed = dict.clone();
+                    fixed.insert("Type".into(), Object::Name("Pages".into()));
+                    return Some(Object::Dictionary(fixed));
+                }
+            }
+            // One damaged byte in a reserved name, or a broken delimiter
+            // before the whole name. A different printable PDF name is
+            // authoritative, even if it differs by only one letter.
+            for expected in [b"/Pages".as_slice(), b"/Page"] {
+                let pos = data.len() - raw.len();
+                let mut copy;
+                if unparsed && raw.starts_with(&expected[1..]) {
+                    copy = data.to_vec();
+                    copy.insert(pos, b'/');
+                } else {
+                    let Some(bytes) = raw.get(..expected.len()) else {
+                        continue;
+                    };
+                    let mut differences = bytes
+                        .iter()
+                        .zip(expected)
+                        .enumerate()
+                        .filter(|(_, (a, b))| a != b);
+                    let Some((i, (&old, &new))) = differences.next() else {
+                        continue;
+                    };
+                    let invalid = if i == 0 {
+                        token(raw).is_err()
+                    } else {
+                        !old.is_ascii()
+                    };
+                    if differences.next().is_some() || !invalid {
+                        continue;
+                    }
+                    copy = data.to_vec();
+                    copy[pos + i] = new;
+                }
+                let (tail, object) = parse_object(&copy).ok()?;
+                if matches!(token(tail), Ok((_, Token::ObjEnd)))
+                    && matches!(&object, Object::Dictionary(d) if d.get("Type")?.as_name()?.as_bytes()==&expected[1..])
+                {
+                    return Some(object);
+                }
+            }
+            return None;
+        }
+        None
+    }
+
+    /// Collect the real pages and potential gaps before publishing their positions.
     fn collect_all_pages(
         &self,
         node_ref: ObjectRef,
-        page_index: &mut usize,
         inherited: &mut HashMap<String, Object>,
-        visited: &mut HashSet<ObjectRef>,
+        walk: &mut PageWalk,
+        parent: Option<(ObjectRef, bool)>,
         depth: usize,
     ) -> Result<()> {
         if depth >= MAX_PAGE_DEPTH {
             return Err(Error::RecursionLimitExceeded(MAX_PAGE_DEPTH as u32));
         }
-        if !visited.insert(node_ref) {
+        if let Some(&leaf) = walk.seen.get(&node_ref) {
+            if leaf {
+                walk.missing();
+            }
             return Err(Error::CircularReference(node_ref));
         }
 
-        let node = self.load_object(node_ref)?;
+        walk.seen.insert(node_ref, true);
+        let mut node = self.load_object(node_ref).inspect_err(|_| walk.missing())?;
+        let suspect = match &node {
+            Object::Null => true,
+            Object::Dictionary(d) => d
+                .get("Type")
+                .and_then(Object::as_name)
+                .is_some_and(|name| !matches!(name, "Page" | "Pages")),
+            _ => false,
+        };
+        let mut repaired = false;
+        if let Some(found) = suspect
+            .then(|| self.damaged_page_node(node_ref, &node, walk))
+            .flatten()
+        {
+            node = found;
+            repaired = true;
+        }
         let node_dict = match node.as_dict() {
             Some(d) => d,
-            None => return Ok(()), // Skip non-dict nodes gracefully
+            None => {
+                if depth > 0 {
+                    walk.missing();
+                }
+                return Ok(());
+            }
         };
 
-        let node_type = node_dict
-            .get("Type")
-            .and_then(|obj| obj.as_name())
-            .unwrap_or("");
+        // A list can itself be an indirect object. Visit a shared array
+        // once, just as for a directly referenced subtree.
+        let indirect = match node_dict.get("Kids") {
+            Some(Object::Reference(id)) if !walk.seen.contains_key(id) => {
+                let found = self
+                    .shared_object(*id)
+                    .ok()
+                    .filter(|o| o.as_array().is_some());
+                if found.is_some() {
+                    walk.seen.insert(*id, false);
+                    walk.recovered = true;
+                }
+                found
+            }
+            _ => None,
+        };
+        let kids = indirect
+            .as_deref()
+            .or_else(|| node_dict.get("Kids"))
+            .and_then(Object::as_array);
+        let count = || {
+            node_dict
+                .get("Count")
+                .and_then(Object::as_integer)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        let kind = node_dict.get("Type");
+        let cut = self.cut_page_branch() == Some(node_ref)
+            || (!repaired && self.cut_page_dictionary(node_ref));
+        if depth == 0 {
+            walk.linked = kids.is_some() || cut;
+            walk.conflicting = count() != walk.claimed;
+        }
+        let mut node_type = kind.and_then(Object::as_name).unwrap_or("");
+        let infer = repaired || matches!(kind, None | Some(Object::Null));
+        // A partial leaf can establish a position. Its contents may
+        // still be hidden. A branch can prove membership via its kids.
+        if cut && node_type != "Pages" && !(infer && kids.is_some()) {
+            walk.missing();
+            return Ok(());
+        }
+        let confirm = cut || parent.is_some_and(|(_, required)| required);
+        if infer || confirm {
+            // A missing type needs a reciprocal tree link. For a
+            // recovered branch, check each child on the same walk.
+            let belongs = parent.is_none_or(|(id, _)| {
+                node_dict.get("Parent").and_then(Object::as_reference) == Some(id)
+            });
+            if !belongs
+                || !matches!(node, Object::Dictionary(_))
+                || node_dict.contains_key("Subtype")
+                || node_dict.contains_key("FT")
+            {
+                node_type = "";
+            } else if infer {
+                let leaf = match node_dict.get("Contents") {
+                    Some(Object::Reference(_)) => true,
+                    Some(Object::Array(items)) => {
+                        !items.is_empty() && items.iter().all(|v| v.as_reference().is_some())
+                    }
+                    None => !repaired && untyped_page(node_dict),
+                    _ => false,
+                };
+                node_type = if !node_dict.contains_key("Kids")
+                    && parent.is_some()
+                    && leaf
+                    && (!repaired || node_type == "Page")
+                {
+                    "Page"
+                } else if kids.is_some_and(|kids| !kids.is_empty())
+                    && count() > 0
+                    && !node_dict.contains_key("Contents")
+                    && (!repaired || node_type == "Pages")
+                {
+                    "Pages"
+                } else {
+                    ""
+                };
+                walk.recovered |= !node_type.is_empty();
+            }
+        };
+        let before = walk.accounted();
 
         match node_type {
             "Page" => {
                 // Apply inherited attributes
                 let mut page_dict = node_dict.clone();
+                if infer {
+                    page_dict.insert("Type".into(), Object::Name("Page".into()));
+                }
                 for attr_name in &["Resources", "MediaBox", "CropBox", "Rotate"] {
                     if !page_dict.contains_key(*attr_name) {
                         if let Some(inherited_value) = inherited.get(*attr_name) {
                             log::debug!(
                                 "Page {} inheriting {}: {:?}",
-                                *page_index,
+                                walk.slots.len(),
                                 attr_name,
                                 inherited_value
                             );
@@ -4810,7 +5369,7 @@ impl PdfDocument {
                 }
                 log::debug!(
                     "Collected page {}, keys: {:?}",
-                    *page_index,
+                    walk.slots.len(),
                     page_dict.keys()
                 );
                 if let Some(contents) = page_dict.get("Contents") {
@@ -4819,12 +5378,18 @@ impl PdfDocument {
                 if let Some(rotate) = page_dict.get("Rotate") {
                     log::debug!("  -> /Rotate: {:?}", rotate);
                 }
-                self.page_cache
-                    .lock_or_recover()
-                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict.into())));
-                *page_index += 1;
+                walk.slots.push(Some((
+                    node_ref,
+                    Arc::new(Object::Dictionary(page_dict.into())),
+                )));
+                walk.leaves += 1;
             }
             "Pages" => {
+                walk.seen.insert(node_ref, false);
+                if cut {
+                    let _ = self.cut_branch.set(node_ref);
+                    walk.recovered = true;
+                }
                 // Save inherited state so siblings don't see each other's overrides
                 let saved = inherited.clone();
 
@@ -4843,14 +5408,17 @@ impl PdfDocument {
                     }
                 }
 
-                if let Some(kids) = node_dict.get("Kids").and_then(|obj| obj.as_array()) {
+                if let Some(kids) = kids {
                     for kid in kids {
+                        if walk.leaves >= walk.limit {
+                            break;
+                        }
                         if let Some(kid_ref) = kid.as_reference() {
                             if let Err(e) = self.collect_all_pages(
                                 kid_ref,
-                                page_index,
                                 inherited,
-                                visited,
+                                walk,
+                                Some((node_ref, infer || confirm)),
                                 depth + 1,
                             ) {
                                 log::warn!(
@@ -4858,13 +5426,19 @@ impl PdfDocument {
                                     e
                                 );
                             }
+                        } else {
+                            walk.missing();
                         }
                     }
                 }
 
                 *inherited = saved;
             }
-            _ => {} // Unknown node type, skip
+            _ if depth > 0 && !node_dict.contains_key("Kids") => walk.missing(),
+            _ => {}
+        }
+        if depth > 0 && (kids.is_some() || node_type == "Pages") {
+            walk.branch(before, count());
         }
 
         Ok(())
@@ -4909,14 +5483,7 @@ impl PdfDocument {
             };
             match dict.get("Type") {
                 Some(kind) if kind.as_name() == Some("Page") => pages.push(page),
-                // Also /Type that is an unresolvable reference (Null)
-                None | Some(Object::Null)
-                    if dict.contains_key("MediaBox")
-                        || dict.contains_key("Contents")
-                        || (dict.contains_key("Resources") && dict.contains_key("Parent")) =>
-                {
-                    others.push(page);
-                }
+                _ if untyped_page(dict) => others.push(page),
                 _ => {}
             }
         }
@@ -10263,10 +10830,7 @@ impl PdfDocument {
         ordered: &mut Vec<crate::pipeline::OrderedTextSpan>,
         frame: Option<ReadingFrame>,
     ) {
-        let page = self
-            .get_page_ref(page_index)
-            .and_then(|id| self.load_object(id));
-        let page = page.ok();
+        let page = self.annotation_page(page_index).ok();
         let annots = page.as_ref().and_then(|page| page.as_dict()?.get("Annots"));
         let links = annots.map_or_else(Vec::new, |annots| self.web_links(annots));
         // Modified by DocTwill: one reader of the links for both ways to read a page.
@@ -22364,7 +22928,7 @@ pub(crate) mod tree_tests {
         };
         // One page after the other, and all at once
         check(&doc);
-        doc.populate_page_cache().unwrap();
+        doc.populate_page_cache(usize::MAX).unwrap();
         check(&doc);
     }
 
@@ -23067,7 +23631,7 @@ pub(crate) mod tree_tests {
         // Visit the pages out of order before and after the full tree walk.
         for populated in [false, true] {
             if populated {
-                doc.populate_page_cache().unwrap();
+                doc.populate_page_cache(usize::MAX).unwrap();
             }
             let note = |i| doc.get_annotations(i).unwrap().remove(0).contents.unwrap();
             assert_eq!(note(2), "last");
@@ -23116,6 +23680,193 @@ pub(crate) mod tree_tests {
             let full = !pdf.extract_paths(0).unwrap().is_empty();
             assert_eq!(full, expected, "{stream}");
             assert_eq!(pdf.has_painted_path(0).unwrap(), full, "{stream}");
+        }
+    }
+
+    /// Moving one leaf without updating the two child counts leaves the
+    /// root count correct. The actual page identities live in the kids.
+    fn stale_subtree_counts(declared: usize) -> PdfDocument {
+        let kids = |ids: std::ops::Range<usize>| {
+            ids.map(|i| format!("{} 0 R ", i + 5)).collect::<String>()
+        };
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!("<</Type/Pages/Count {declared}/Kids[3 0 R 4 0 R]>>"),
+            format!(
+                "<</Type/Pages/Parent 2 0 R/Count 63/Kids[{}]>>",
+                kids(0..64)
+            ),
+            format!(
+                "<</Type/Pages/Parent 2 0 R/Count 9/Kids[{}]>>",
+                kids(64..72)
+            ),
+        ];
+        objects.extend((0..72).map(|i| {
+            let parent = if i < 64 { 3 } else { 4 };
+            format!("<</Type/Page/Parent {parent} 0 R/Ordinal {i}>>")
+        }));
+        from_objects(&objects)
+    }
+
+    #[test]
+    fn full_reads_keep_one_page_index_and_small_requests_stay_lazy() {
+        let doc = stale_subtree_counts(72);
+        let count = doc.page_count().unwrap();
+        assert_eq!(count, 72);
+        doc.prepare_page_index(PAGE_CACHE_THRESHOLD);
+        assert!(doc.page_cache.lock_or_recover().is_empty());
+        doc.page(7).unwrap();
+        assert_eq!(doc.page_cache.lock_or_recover().len(), 1);
+        doc.prepare_page_index(count);
+        let first = doc.page(0).unwrap();
+        for i in 0..count {
+            assert_eq!(
+                doc.page(i).unwrap().as_dict().unwrap()["Ordinal"].as_integer(),
+                Some(i as i64)
+            );
+        }
+        doc.prepare_page_index(count);
+        assert!(Arc::ptr_eq(&first, &doc.page(0).unwrap()));
+        assert_eq!(doc.page_cache.lock_or_recover().len(), count);
+    }
+
+    #[test]
+    fn an_understated_root_does_not_cache_unrequested_leaves() {
+        let doc = stale_subtree_counts(65);
+        let requested = doc.page_count().unwrap();
+        assert_eq!(requested, 65);
+        doc.prepare_page_index(requested);
+        let cache = doc.page_cache.lock_or_recover();
+        assert_eq!(cache.len(), requested);
+        assert!(cache.keys().all(|&i| i < requested));
+    }
+
+    #[test]
+    fn concurrent_cache_misses_wait_for_the_whole_page_walk() {
+        let doc = stale_subtree_counts(72);
+        for page in 0..PAGE_CACHE_THRESHOLD {
+            doc.page(page).unwrap();
+        }
+        let start = std::sync::Barrier::new(4);
+        let read = |page: usize| {
+            start.wait();
+            let found = doc.page(page).unwrap();
+            assert_eq!(
+                found.as_dict().unwrap()["Ordinal"].as_integer(),
+                Some(page as i64)
+            );
+        };
+        std::thread::scope(|scope| {
+            for i in 64..68 {
+                let worker = &read;
+                scope.spawn(move || worker(i));
+            }
+        });
+        assert_eq!(
+            doc.page(63).unwrap().as_dict().unwrap()["Ordinal"].as_integer(),
+            Some(63)
+        );
+    }
+
+    #[test]
+    fn missing_leaf_slots_keep_tags_and_annotations_on_their_own_pages() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>".into(),
+            "<</Type/Pages/Count 5/Kids[3 0 R null 4 0 R 4 0 R 6 0 R]/MediaBox[0 0 70 80]>>".into(),
+            "<</Type/Page/Parent 2 0 R/Ordinal 0>>".into(),
+            "<</Type/Page/Parent 2 0 R/Ordinal 2>>".into(),
+            "<</Type/Page/Ordinal 99>>".into(),
+            "<</Type/Page/Parent 2 0 R/Ordinal 4>>".into(),
+            "<</Type/StructTreeRoot/K[<</S/P/Pg 4 0 R/K 1>>]>>".into(),
+        ]);
+        doc.prepare_page_index(doc.page_count().unwrap());
+        for _ in 0..2 {
+            for index in [1, 3] {
+                assert!(doc.page(index).is_err(), "substituted page {index}");
+                assert!(doc.get_page_ref(index).is_err());
+            }
+            for (index, id) in [(0, 3), (2, 4), (4, 6)] {
+                let page = doc.page(index).unwrap();
+                assert_eq!(
+                    page.as_dict().unwrap()["Ordinal"].as_integer(),
+                    Some(index as i64)
+                );
+                assert_eq!(doc.get_page_ref(index).unwrap(), ObjectRef::new(id, 0));
+                assert_eq!(doc.get_page_media_box(index).unwrap(), (0., 0., 70., 80.));
+            }
+        }
+        let tree = doc.structure_tree().unwrap().unwrap();
+        assert_eq!(tree.root_elements[0].page, Some(2));
+        assert!(doc.scanned_pages.get().is_none());
+    }
+
+    #[test]
+    fn referenced_branches_and_leaves_keep_their_destinations() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R/Outlines 7 0 R/Threads[9 0 R]/StructTreeRoot 11 0 R>>"
+                .into(),
+            "<</Type/Pages/Count 3/Kids[3 0 R 6 0 R]/MediaBox[0 0 70 80]>>".into(),
+            "<</Parent 2 0 R/Count 2/Kids[4 0 R 5 0 R]>>".into(),
+            "<</Type qPage/Parent 3 0 R/Contents 12 0 R>>".into(),
+            "<</Type/Page/Parent 3 0 R>>".into(),
+            "<</Type/Page/Parent 2 0 R>>".into(),
+            "<</First 8 0 R>>".into(),
+            "<</Title(First section)/Dest[4 0 R /Fit]>>".into(),
+            "<</F 10 0 R>>".into(),
+            "<</P 5 0 R/R[10 20 50 60]/N 10 0 R>>".into(),
+            "<</Type/StructTreeRoot/K[<</S/P/Pg 5 0 R/K 1>>]>>".into(),
+            "<</Length 3>>\nstream\nq Q\nendstream".into(),
+        ]);
+        doc.prepare_page_index(doc.page_count().unwrap());
+        for i in 0..3 {
+            assert_eq!(
+                doc.get_page_ref(i).unwrap(),
+                ObjectRef::new(i as u32 + 4, 0)
+            );
+            assert_eq!(doc.get_page_media_box(i).unwrap(), (0., 0., 70., 80.));
+        }
+        assert_eq!(doc.bookmarks(2)[0].page, 0);
+        assert_eq!(doc.cached_article_threads()[0].beads[0].page_index, 1);
+        assert_eq!(
+            doc.structure_tree().unwrap().unwrap().root_elements[0].page,
+            Some(1)
+        );
+        assert!(doc.scanned_pages.get().is_none());
+    }
+
+    #[test]
+    fn destinations_and_article_threads_keep_their_page_after_a_gap() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R/Outlines 6 0 R/Threads[8 0 R]>>".into(),
+            "<</Type/Pages/Count 4/Kids[3 0 R null 4 0 R 5 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R>>".into(),
+            "<</Type/Page/Parent 2 0 R>>".into(),
+            "<</Type/Page/Parent 2 0 R>>".into(),
+            "<</First 7 0 R>>".into(),
+            "<</Title(Second section)/Dest[4 0 R /Fit]>>".into(),
+            "<</F 9 0 R>>".into(),
+            "<</P 5 0 R/R[10 20 50 60]/N 9 0 R>>".into(),
+        ]);
+        doc.prepare_page_index(doc.page_count().unwrap());
+        let bookmark = doc.bookmarks(2)[0].page;
+        let bead = doc.cached_article_threads()[0].beads[0].page_index;
+        assert_eq!((bookmark, bead), (2, 3));
+    }
+
+    #[test]
+    fn an_unavailable_kids_array_can_still_recover_pages_by_scanning() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 2>>".into(),
+            "<</Type/Page/Parent 2 0 R/Ordinal 7>>".into(),
+            "<</Type/Page/Parent 2 0 R/Ordinal 8>>".into(),
+        ]);
+        doc.prepare_page_index(doc.page_count().unwrap());
+        for i in 0..2 {
+            assert_eq!(
+                doc.page(i).unwrap().as_dict().unwrap()["Ordinal"].as_integer(),
+                Some(7 + i as i64)
+            );
         }
     }
 
@@ -23210,7 +23961,7 @@ pub(crate) mod tree_tests {
                 assert_eq!(doc.get_page_count_by_scanning().unwrap(), 1);
                 assert!(doc.get_page_ref(0).is_err());
                 assert!(doc.all_page_refs().is_err());
-                doc.populate_page_cache().unwrap();
+                doc.populate_page_cache(usize::MAX).unwrap();
                 assert!(doc
                     .get_page_from_tree(ObjectRef::new(2, 0), 0, &mut 0, &mut HashMap::new())
                     .is_err());

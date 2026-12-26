@@ -18,6 +18,13 @@ pub(super) struct Annotations(Vec<Option<Object>>);
 
 impl Annotations {
     pub fn of(pdf: &PdfDocument) -> Self {
+        if let Some(slots) = pdf.partial_page_index() {
+            let pages = slots.iter().enumerate().map(|(i, id)| {
+                id.as_ref()?;
+                pdf.page(i).ok()?.as_dict()?.get("Annots").cloned()
+            });
+            return Self(pages.collect());
+        }
         let (mut seen, mut pages) = (HashSet::new(), Vec::new());
         let mut stack: Vec<_> = page_tree(pdf).into_iter().collect();
         while let Some(id) = stack.pop() {

@@ -54,8 +54,7 @@ impl PdfDocument {
             let first = reader.behind(catalog.get("Outlines")?, |top| {
                 top.as_dict()?.get("First")?.as_reference()
             })?;
-            let pages = self.all_page_refs().ok()?.into_iter().enumerate();
-            reader.pages = pages.map(|(at, page)| (page, at)).collect();
+            reader.pages = self.all_page_refs().ok()?;
             Some(reader.bookmarks(catalog, first, most))
         };
         read().unwrap_or_default()

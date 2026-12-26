@@ -90,13 +90,7 @@ pub fn parse_article_threads(doc: &PdfDocument) -> Vec<ArticleThread> {
     };
 
     // Map page ObjectRef -> 0-based page index for resolving each bead's /P.
-    let page_index: HashMap<ObjectRef, usize> = doc
-        .all_page_refs()
-        .unwrap_or_default()
-        .into_iter()
-        .enumerate()
-        .map(|(i, r)| (r, i))
-        .collect();
+    let page_index = doc.all_page_refs().unwrap_or_default();
 
     let mut threads = Vec::new();
     for thread_ref in threads_arr {

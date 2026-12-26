@@ -549,28 +549,33 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
     // Read only until "trailer" or "startxref" instead of the entire remaining file.
     // For linearized PDFs, the first xref may be near byte 0, and read_to_end would
     // load the entire file (e.g., 375MB) just to parse an 8-entry xref table.
-    let (lines, raw) = read_until_trailer(reader).map_err(|e| {
+    let (raw, after_trailer) = read_until_trailer(reader).map_err(|e| {
         log::error!("Failed to read xref lines: {}", e);
         Error::InvalidXref
     })?;
 
-    log::debug!("parse_traditional_xref: Read {} lines", lines.len());
+    if log::log_enabled!(log::Level::Debug) {
+        log::debug!(
+            "parse_traditional_xref: Read {} lines",
+            lines_of(&raw).count()
+        );
+    }
 
     let mut xref = CrossRefTable::new();
-    let mut line_idx = 0;
+    // A malformed subsection can fail long before the end of the buffer.
+    // Decode only the lines we actually consume, borrowing valid UTF-8.
+    let mut lines = lines_of(&raw).map(xref_text).peekable();
 
     // Find "xref" keyword, skipping leading whitespace and stray data lines
     // Some PDFs have garbage bytes or comments before the xref keyword
     let mut skipped_lines = 0;
     const MAX_SKIP_LINES: usize = 10;
-    while line_idx < lines.len() {
-        let trimmed = lines[line_idx].trim();
+    for line in lines.by_ref() {
+        let trimmed = line.trim();
         if trimmed.is_empty() {
-            line_idx += 1;
             continue; // Skip empty lines (don't count toward limit)
         }
         if trimmed.starts_with("xref") {
-            line_idx += 1;
             break; // Found xref keyword
         }
         // Tolerate a few unexpected lines before xref
@@ -579,13 +584,11 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
             return Err(Error::InvalidXref);
         }
         log::debug!("Skipping unexpected line before xref: {:?}", trimmed);
-        line_idx += 1;
     }
 
     // Parse subsections
-    while line_idx < lines.len() {
-        let trimmed = lines[line_idx].trim();
-        line_idx += 1;
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
 
         // End of xref table
         if trimmed.starts_with("trailer") {
@@ -598,13 +601,13 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
         }
 
         // Parse subsection header: "start_obj count"
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() != 2 {
+        let mut parts = trimmed.split_whitespace();
+        let (Some(start), Some(count), None) = (parts.next(), parts.next(), parts.next()) else {
             continue; // Skip malformed lines
-        }
+        };
 
-        let start_obj: u32 = parts[0].parse().map_err(|_| Error::InvalidXref)?;
-        let count: u32 = parts[1].parse().map_err(|_| Error::InvalidXref)?;
+        let start_obj: u32 = start.parse().map_err(|_| Error::InvalidXref)?;
+        let count: u32 = count.parse().map_err(|_| Error::InvalidXref)?;
 
         // Validate reasonable count to prevent memory exhaustion
         if count > 1_000_000 {
@@ -618,34 +621,31 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
         let mut entries: Vec<XRefEntry> = Vec::new();
         let mut free_head = false;
         let mut i = 0;
-        while i < count && line_idx < lines.len() {
-            let trimmed = lines[line_idx].trim();
-            line_idx += 1;
+        while i < count {
+            // Leave an early trailer for the outer loop.
+            let Some(line) = lines.next_if(|line| !line.trim_start().starts_with("trailer")) else {
+                if lines.peek().is_some() {
+                    log::warn!(
+                        "Expected {} entries but only found {} before trailer",
+                        count,
+                        i
+                    );
+                }
+                break;
+            };
+            let trimmed = line.trim();
 
             // Skip empty lines (don't increment counter)
             if trimmed.is_empty() {
                 continue;
             }
 
-            // Check if we've hit the trailer (end of xref)
-            if trimmed.starts_with("trailer") {
-                // We expected more entries but hit trailer early
-                log::warn!(
-                    "Expected {} entries but only found {} before trailer",
-                    count,
-                    i
-                );
-                line_idx -= 1; // Back up so outer loop can process trailer
-                break;
-            }
-
             // Parse entry: "nnnnnnnnnn ggggg f/n"
             // Be flexible with whitespace and format
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-
-            // Try to handle various malformed formats
-            if parts.len() < 3 {
-                // Try to parse with different separators or formats
+            let mut parts = trimmed.split_whitespace();
+            let (Some(offset), Some(generation), Some(type_flag)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
                 log::warn!(
                     "Malformed xref entry (too few parts) at index {}: {:?}",
                     i,
@@ -657,21 +657,21 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
                 entries.push(XRefEntry::free(0, 65535));
                 i += 1;
                 continue;
-            }
+            };
 
             // Allow extra parts (some PDFs have trailing data)
-            if parts.len() > 3 {
+            if parts.next().is_some() {
                 log::debug!(
                     "XRef entry has {} parts (expected 3): {:?}",
-                    parts.len(),
+                    4 + parts.count(),
                     trimmed
                 );
             }
 
-            let offset: u64 = match parts[0].parse() {
+            let offset: u64 = match offset.parse() {
                 Ok(v) => v,
                 Err(_) => {
-                    log::warn!("Failed to parse offset at index {}: {:?}", i, parts[0]);
+                    log::warn!("Failed to parse offset at index {}: {:?}", i, offset);
                     // Add free entry to maintain numbering
                     entries.push(XRefEntry::free(0, 65535));
                     i += 1;
@@ -679,22 +679,27 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
                 }
             };
 
-            let generation: u16 = match parts[1].parse() {
+            let generation: u16 = match generation.parse() {
                 Ok(v) => v,
                 Err(_) => {
-                    log::warn!("Failed to parse generation at index {}: {:?}", i, parts[1]);
+                    log::warn!(
+                        "Failed to parse generation at index {}: {:?}",
+                        i,
+                        generation
+                    );
                     // Add free entry to maintain numbering
                     entries.push(XRefEntry::free(0, 65535));
                     i += 1;
                     continue;
                 }
             };
-
-            let type_flag = parts[2];
 
             // Validate type flag - be flexible with case and truncation
-            let type_flag_normalized = type_flag.to_lowercase();
-            let type_char = type_flag_normalized.chars().next().unwrap_or('?');
+            let type_char = type_flag
+                .chars()
+                .flat_map(char::to_lowercase)
+                .next()
+                .unwrap_or('?');
 
             let in_use = match type_char {
                 'n' => true,
@@ -729,8 +734,8 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
     // from the file's bytes, as every object is: its strings, the /ID above
     // all, may hold any byte, and the text of the lines above replaces those
     // that are not UTF-8, which changes the key of an encrypted file.
-    if let Some(at) = find_bytes(&raw, b"trailer") {
-        let after = &raw[at + 7..];
+    if let Some(at) = after_trailer {
+        let after = &raw[at..];
         // The dictionary starts on the keyword's line or on the next one.
         let eol = after.iter().position(|b| matches!(b, b'\r' | b'\n'));
         for line in [Some(after), eol.map(|i| &after[i..])]
@@ -1145,10 +1150,23 @@ fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEXT_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SEARCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn xref_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    #[cfg(test)]
+    TEXT_BYTES.set(TEXT_BYTES.get() + bytes.len());
+    String::from_utf8_lossy(bytes)
+}
+
 /// Split a string into lines, handling all PDF line ending styles (LF, CRLF, CR).
 ///
 /// Standard .lines() only handles LF and CRLF, but some PDFs use
 /// standalone CR (Mac-style line endings). This function handles all three.
+#[cfg(test)]
 fn split_lines(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current_line = String::new();
@@ -1193,18 +1211,14 @@ fn split_lines(text: &str) -> Vec<String> {
     lines
 }
 
-/// Read a line from a BufReader, handling all PDF line ending styles (LF, CRLF, CR).
-///
-/// Standard BufReader::read_line() only handles LF and CRLF, but some PDFs use
-/// standalone CR (Mac-style line endings). This function handles all three by
-/// reading the entire buffer and splitting manually.
-/// Read the xref table and trailer from reader, bounded by finding "trailer" + dict.
+/// Read the xref and trailer bytes, retaining the position just after the
+/// first raw "trailer" marker, even if its dictionary is incomplete.
 ///
 /// This avoids `read_to_end` which would read the entire remaining file for
 /// linearized PDFs where the first xref is near byte 0. Instead, we read in
 /// chunks and search for the "trailer" keyword in raw bytes, which correctly
 /// handles all line ending styles (CR, LF, CRLF).
-fn read_until_trailer<R: Read + Seek>(reader: &mut R) -> std::io::Result<(Vec<String>, Vec<u8>)> {
+fn read_until_trailer<R: Read + Seek>(reader: &mut R) -> std::io::Result<(Vec<u8>, Option<usize>)> {
     // Read in chunks until we find "trailer" keyword followed by a dict,
     // followed by "startxref" or ">>" closing the dict.
     // Most xref tables are <1MB. We cap at 32MB to prevent runaway reads.
@@ -1213,7 +1227,8 @@ fn read_until_trailer<R: Read + Seek>(reader: &mut R) -> std::io::Result<(Vec<St
 
     let mut data = Vec::with_capacity(CHUNK_SIZE);
     let mut total_read = 0usize;
-    let mut found_end = false;
+    let mut after_trailer = None;
+    let mut after_dict = None;
 
     loop {
         let prev_len = data.len();
@@ -1226,21 +1241,19 @@ fn read_until_trailer<R: Read + Seek>(reader: &mut R) -> std::io::Result<(Vec<St
             break; // EOF
         }
 
-        // Search for the end of the trailer section: look for ">>" after "trailer"
-        // then "startxref" or "%%EOF"
-        if let Some(trailer_pos) = find_bytes(&data, b"trailer") {
-            // Find the closing ">>" of the trailer dict after "trailer"
-            let after_trailer = &data[trailer_pos + 7..];
-            if let Some(dict_end) = find_bytes(after_trailer, b">>") {
-                // Check if we also have "startxref" after ">>"
-                let after_dict = &after_trailer[dict_end + 2..];
-                if find_bytes(after_dict, b"startxref").is_some() || after_dict.len() > 20 {
-                    found_end = true;
-                    // Truncate to just past the trailer dict + a bit more
-                    let end_pos = trailer_pos + 7 + dict_end + 2 + 50.min(after_dict.len());
-                    data.truncate(end_pos);
-                    break;
-                }
+        // A new match can start in the previous chunk only if it spans the
+        // boundary. Keep the first match for each marker across short reads.
+        let marker_end = |from: usize, marker: &[u8]| {
+            let start = from.max(prev_len.saturating_sub(marker.len() - 1));
+            find_bytes(&data[start..], marker).map(|pos| start + pos + marker.len())
+        };
+        after_trailer = after_trailer.or_else(|| marker_end(0, b"trailer"));
+        after_dict = after_dict.or_else(|| marker_end(after_trailer?, b">>"));
+        if let Some(end) = after_dict {
+            let tail = &data[end..];
+            if tail.len() > 20 || find_bytes(tail, b"startxref").is_some() {
+                data.truncate(end + 50.min(tail.len()));
+                return Ok((data, after_trailer));
             }
         }
 
@@ -1249,29 +1262,102 @@ fn read_until_trailer<R: Read + Seek>(reader: &mut R) -> std::io::Result<(Vec<St
         }
     }
 
-    if !found_end {
-        // Fallback: if we didn't find trailer end in 32MB, use what we have
-        log::warn!(
-            "Could not find trailer end marker within {}MB of xref",
-            total_read / (1024 * 1024)
-        );
-    }
-
-    // Split into lines handling CR, LF, and CRLF. The table is ASCII; the
-    // bytes stay for the trailer, whose strings need not be.
-    let lines = split_lines(&String::from_utf8_lossy(&data));
-    Ok((lines, data))
+    log::warn!(
+        "Could not find trailer end marker within {}MB of xref",
+        total_read / (1024 * 1024)
+    );
+    Ok((data, after_trailer))
 }
 
 /// Find the position of a byte pattern in a byte slice.
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+    #[cfg(test)]
+    SEARCH_BYTES.set(SEARCH_BYTES.get() + haystack.len());
+    memmem::find(haystack, needle)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn invalid_subsection_only_decodes_the_prefix() {
+        let header = b"xref\r\nbad 42\r";
+        let mut data = header.to_vec();
+        data.extend(b"0000000010 00000 n \n".repeat(8192));
+        data.extend_from_slice(b"trailer\n<< /Size 3 >>\nstartxref\n0\n%%EOF");
+        TEXT_BYTES.set(0);
+        let result = parse_traditional_xref(&mut Cursor::new(data), 0);
+        assert!(matches!(result, Err(Error::InvalidXref)));
+        let bytes = TEXT_BYTES.get();
+        assert!(
+            bytes <= header.len(),
+            "decoded {bytes} bytes before rejecting the header"
+        );
+    }
+
+    #[test]
+    fn trailer_search_does_not_rescan_earlier_chunks() {
+        let mut data = b"xref\n0 1\n0000000000 65535 f\n%".to_vec();
+        data.resize(2 * 1024 * 1024 - 3, b'x');
+        data.extend_from_slice(b"\ntrailer\r<< /Size 1 >>\nstartxref\n0\n%%EOF");
+        SEARCH_BYTES.set(0);
+        let table = parse_traditional_xref(&mut Cursor::new(&data), 0).unwrap();
+        assert_eq!(table.get(0), Some(&XRefEntry::free(0, 65535)));
+        assert_eq!(table.trailer().unwrap()["Size"].as_integer(), Some(1));
+        let bytes = SEARCH_BYTES.get();
+        assert!(
+            bytes <= data.len() * 2,
+            "searched {bytes} bytes for {} input bytes",
+            data.len()
+        );
+    }
+
+    #[test]
+    fn mixed_lines_keep_bad_slots_and_raw_trailer_bytes() {
+        let data = [
+            &b"\xff\r\nxref\r% note\nignored three fields\r\n"[..],
+            "\u{2003}+7\u{a0}7\r\n\n12\u{2003}7 Nextra more fields\r".as_bytes(),
+            b"short\nbad 3 n\r\n4 99999 n\n2 12 \xff\r3 9 Free\n",
+            b"  trailer\r\n<< /Note (\x80\xff) >>\nstartxref\n0\n%%EOF",
+        ]
+        .concat();
+        let table = parse_traditional_xref(&mut Cursor::new(data), 0).unwrap();
+        assert_eq!(table.len(), 6);
+        assert_eq!(table.get(7), Some(&XRefEntry::uncompressed(12, 7)));
+        for n in 8..=10 {
+            assert_eq!(table.get(n), Some(&XRefEntry::free(0, 65535)));
+        }
+        assert_eq!(table.get(11), Some(&XRefEntry::free(2, 12)));
+        assert_eq!(table.get(12), Some(&XRefEntry::free(3, 9)));
+        assert_eq!(
+            table.trailer().unwrap()["Note"].as_string(),
+            Some(&b"\x80\xff"[..])
+        );
+    }
+
+    #[test]
+    fn trailer_boundaries_keep_the_first_close_and_the_same_tail() {
+        let tail = b"\ntrailer\n<< /A << /Size 1 >> >>\nstartxref\n0\n%%EOF\n";
+        for split in 1..tail.len() {
+            let mut data = vec![b' '; 256 * 1024 - split];
+            let before = data.len();
+            data.extend_from_slice(tail);
+            data.extend_from_slice(&[b'x'; 100]);
+            let mut reader = Cursor::new(&data);
+            let (raw, after_trailer) = read_until_trailer(&mut reader).unwrap();
+            let end = before + b"\ntrailer\n<< /A << /Size 1 >>".len();
+            let stop = if split >= b"\ntrailer\n<< /A << /Size 1 >> >>\nstartxref".len() {
+                before + split
+            } else {
+                data.len()
+            };
+            assert_eq!(reader.position(), stop as u64);
+            assert_eq!(raw, data[..stop.min(end + 50)]);
+            assert_eq!(after_trailer, Some(before + b"\ntrailer".len()));
+        }
+    }
 
     #[test]
     fn the_offset_has_a_line_of_its_own() {
