@@ -451,6 +451,45 @@ def test_the_columns_of_a_page_have_their_own_titles(tmp_path):
     assert headings(path) == ["Study population", "Method of work", "What we found"]
 
 
+@pytest.mark.parametrize("size", [9.5, 11])
+@pytest.mark.parametrize("gap", [17, 26])
+def test_aligned_bold_titles_stay_in_their_own_columns(tmp_path, size, gap):
+    path = tmp_path / "aligned.pdf"
+    page = canvas(path, size=(600, 800))
+    titles = [["Safety precautions", "Metal shavings"], ["Materials issued", "Routine visits"]]
+    expected = []
+    for col, side in enumerate(["West", "East"]):
+        x, y = 60 + col * (230 + gap), 740
+        for part in range(3):
+            start = f"{side}{part}"
+            expected.append(start)
+            words = f"{start} division received all the written comments. " + " ".join(BODY * 2)
+            lines = [""]
+            for word in words.split():
+                if page.stringWidth(f"{lines[-1]} {word}".strip(), "Helvetica", 9.5) > 230:
+                    if len(lines) == 6:
+                        break
+                    lines.append("")
+                lines[-1] = f"{lines[-1]} {word}".strip()
+            lines[-1] = " ".join(lines[-1].split()[:3]) + "."
+            page.setFont("Helvetica", 9.5)
+            for line in lines:
+                page.drawString(x, y, line)
+                y -= 12
+            if part < 2:
+                y -= 12
+                page.setFont("Helvetica-Bold", size)
+                page.drawString(x, y, titles[col][part])
+                expected.append(titles[col][part])
+                y -= 23
+    page.save()
+    assert headings(path) == titles[0] + titles[1]
+    doc = doctwill.load(path)
+    assert all(doc.content.count(word) == 1 for word in expected)
+    assert sorted(expected, key=doc.content.index) == expected
+    assert not doc.tables
+
+
 def test_a_running_head_and_a_bold_page_have_no_headings(tmp_path):
     path = tmp_path / "running.pdf"
     page = canvas(path)
