@@ -1107,6 +1107,53 @@ impl MarkdownOutputConverter {
         }
     }
 
+    /// Two short calls in the same display face can stand closer than
+    /// separate paragraphs. Each must be complete, and one a question
+    /// or an exclamation. A longer group may be a verse.
+    fn separate_calls(spans: &[&OrderedTextSpan], places: &mut [Option<Place>], body: f32) {
+        let short = |text: &str| {
+            let text = text.trim();
+            text.starts_with(char::is_uppercase)
+                && text.ends_with(['.', '!', '?'])
+                && (2..=7).contains(&text.split_whitespace().count())
+        };
+        for (i, pair) in spans.windows(2).enumerate() {
+            let (a, b) = (&pair[0].span, &pair[1].span);
+            let em = a.font_size;
+            if em < 1.45 * body
+                || (em - b.font_size).abs() > 0.1 * em
+                || (a.bbox.x - b.bbox.x).abs() > 0.5 * em
+                || !(0.8..1.6).contains(&((a.bbox.y - b.bbox.y) / em))
+                || !heavy(a)
+                || !heavy(b)
+                || !short(&a.text)
+                || !short(&b.text)
+                || ![a, b]
+                    .iter()
+                    .any(|s| s.text.trim_end().ends_with(['?', '!']))
+                || pair.iter().any(|s| s.struct_role.is_some())
+                || places[i].is_none()
+            {
+                continue;
+            }
+            let same = |line: &TextSpan, j: usize| {
+                spans.get(j).is_some_and(|s| {
+                    (line.bbox.y - s.span.bbox.y).abs() < 1.8 * em
+                        && (s.span.font_size - em).abs() < 0.1 * em
+                        && !s.span.text.trim().is_empty()
+                })
+            };
+            if i > 0 && same(a, i - 1) || same(b, i + 2) {
+                continue;
+            }
+            if let Some(place) = &mut places[i + 1] {
+                place.turn = Turn::Entry;
+                place.on = false;
+                place.second = false;
+            }
+        }
+    }
+
     /// Modified by DocTwill: the end of the lines that go on from each other from the run `at` on.
     /// The writer can end the lines of a title anywhere, so there a short line ends nothing.
     fn end_of_lines(
@@ -1184,6 +1231,7 @@ impl MarkdownOutputConverter {
         if lines < 2 || level == 0 {
             return None;
         }
+
         let text = words(spans, places, runs);
         let bare = paragraphs::mostly_caseless(&text);
         let most = match level {
@@ -1601,7 +1649,11 @@ impl MarkdownOutputConverter {
             !config.output.include_artifacts && artifact
                 || footnote_plan.definition_spans.contains(&i)
         };
-        let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
+        let mut places =
+            paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
+        if config.output.detect_headings {
+            Self::separate_calls(&sorted, &mut places, base_font_size);
+        }
         let programs = super::programs::Programs::of(&sorted, &places, &self.program_fonts);
         let of_program = |idx: usize| programs.has(idx);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
@@ -2476,8 +2528,10 @@ impl MarkdownOutputConverter {
                 }
             }
 
-            // Blanks before a title do not tell what its line is.
-            if within && current_line.trim().is_empty() {
+            // A blank before a title may have opened its line without
+            // a level. The first visible run can be the one that
+            // established the heading in this iteration.
+            if (within || span_heading_level.is_some()) && current_line.trim().is_empty() {
                 current_heading_level = span_heading_level;
             }
 

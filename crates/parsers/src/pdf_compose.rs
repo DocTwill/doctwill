@@ -3548,6 +3548,152 @@ fn chosen(
     }
 }
 
+/// A rejected reading may still recognize a title. Take only its level,
+/// and only when the same complete line and the start of the paragraph
+/// below it are intact in both readings, with a peer in the same type.
+fn agreed_levels(view: &str, parts: &[Part]) -> Option<String> {
+    if parts.len() > 512 || !view.contains("# ") {
+        return None;
+    }
+    let known: HashSet<_> = view
+        .lines()
+        .filter_map(|s| Some(&s[super::depth(s)? + 1..]))
+        .collect();
+    let heights: Vec<_> = parts
+        .iter()
+        .filter_map(|p| match &p.body {
+            Body::Heading(text, _) if known.contains(text.as_str()) => Some(p.rect.height),
+            _ => None,
+        })
+        .collect();
+    if heights.is_empty() {
+        return None;
+    }
+    let mut levels = HashMap::new();
+    for pair in parts.windows(2) {
+        let (Body::Heading(name, level @ 1..=3), Body::Text(body)) = (&pair[0].body, &pair[1].body)
+        else {
+            continue;
+        };
+        let (a, b) = (pair[0].rect, pair[1].rect);
+        let em = a.height;
+        let drop = a.y - b.y - b.height;
+        if known.contains(name.as_str())
+            || !name.starts_with(char::is_uppercase)
+            || !heads(name)
+            || !title(name, true)
+            || body.split_whitespace().nth(5).is_none()
+            || (a.x - b.x).abs() > em
+            || !(-0.25 * em..3. * em).contains(&drop)
+            || !heights.iter().any(|h| (h - em).abs() < 0.1 * em)
+        {
+            continue;
+        }
+        levels.insert(name.as_str(), (*level, body));
+    }
+    if levels.is_empty() {
+        return None;
+    }
+    let mut changed = false;
+    let mut blocks = view.split("\n\n").peekable();
+    let mut out = String::with_capacity(view.len());
+    while let Some(block) = blocks.next() {
+        if let Some(&(level, body)) = levels.get(block)
+            && blocks.peek().is_some_and(|s| {
+                s.split_whitespace()
+                    .take(6)
+                    .eq(body.split_whitespace().take(6))
+            })
+        {
+            out.push_str(&"#".repeat(level.into()));
+            out.push(' ');
+            changed = true;
+        }
+        out.push_str(block);
+        if blocks.peek().is_some() {
+            out.push_str("\n\n");
+        }
+    }
+    changed.then_some(out)
+}
+
+/// The first view knows the exact extent of a title. When a reading
+/// with better rows changes that extent, keep the rows and recover the
+/// title from its own printed area.
+fn keep_titles(view: &str, parts: Vec<Part>, spans: &[TextSpan]) -> Vec<Part> {
+    if parts.len() > 512 || spans.len() > 2048 || !view.contains("# ") {
+        return parts;
+    }
+    let mut known = HashMap::new();
+    let mut blocks = view.split("\n\n").peekable();
+    while let Some(block) = blocks.next() {
+        if let Some(level) = super::depth(block) {
+            let text = &block[level + 1..];
+            if text.len() <= 200 && heads(text) {
+                known.insert(text, (level as u8, blocks.peek().copied()));
+            }
+        }
+    }
+    if known.is_empty() {
+        return parts;
+    }
+    let beside = |text: &str, rect: Rect| {
+        let (name, side) = text.strip_prefix("**")?.split_once("** ")?;
+        let &(level, note) = known.get(name)?;
+        if side != note?.trim() || side.len() > 48 {
+            return None;
+        }
+        let printed = |word: &str| {
+            spans.iter().find(|s| {
+                s.rotation_degrees == 0.
+                    && (s.bbox.y - rect.y).abs() < 0.3 * rect.height
+                    && s.text.trim() == word
+            })
+        };
+        let (a, b) = (printed(name)?, printed(side)?);
+        if a.bbox.right() + 3. * a.font_size > b.bbox.x || b.font_size >= 0.95 * a.font_size {
+            return None;
+        }
+        let heading = Part {
+            rect: a.bbox,
+            body: Body::Heading(name.to_owned(), level),
+        };
+        let side = Part {
+            rect: b.bbox,
+            body: Body::Text(side.to_owned()),
+        };
+        Some([heading, side])
+    };
+    let mut out: Vec<Part> = Vec::with_capacity(parts.len());
+    for part in parts {
+        if let Body::Text(text) = &part.body
+            && let Some(pair) = beside(text, part.rect)
+        {
+            out.extend(pair);
+            continue;
+        }
+        // A lowercase continuation in the same type can start a new
+        // painted block even where the view already kept the title whole.
+        if let Body::Heading(tail, _) = &part.body
+            && tail.starts_with(char::is_lowercase)
+            && let Some(last) = out.last_mut()
+            && let Body::Heading(first, _) = &last.body
+            && (last.rect.x - part.rect.x).abs() < last.rect.height
+            && (last.rect.height - part.rect.height).abs() < 0.1 * last.rect.height
+            && (0.8..1.8).contains(&((last.rect.y - part.rect.y) / last.rect.height))
+        {
+            let text = format!("{first} {tail}");
+            if let Some(&(level, _)) = known.get(text.as_str()) {
+                last.rect = last.rect.union(&part.rect);
+                last.body = Body::Heading(text, level);
+                continue;
+            }
+        }
+        out.push(part);
+    }
+    out
+}
+
 /// The first view puts a title or name over each of two columns of prose. A
 /// second reading can join both titles on their common baseline, then count
 /// that join as a repair of a broken line. Check both title and body before
@@ -3697,11 +3843,12 @@ fn weigh(
         Some(Better::View(titled, Better::Page(parts).tables()))
     };
     if kept.broken() {
+        let levels = (!tagged).then(|| agreed_levels(view, &parts)).flatten();
         // A label in the margin can be a field of the whole table that the view has elsewhere.
         let lines = || Reading::by_line(spans, ctx, &plain, &kept.breaks);
         let pieces = stays.then(lines).flatten().map(|page| uncut(page.parts));
         let parts = parts.into_iter().chain(pieces.into_iter().flatten());
-        return tables(parts.collect(), None);
+        return tables(parts.collect(), levels);
     }
     let parts = grow::add(parts, view);
     if !tagged && kept.mended > 0 && joined_titles(view, &parts, evidence.body) {
@@ -3812,6 +3959,7 @@ fn weigh(
         && keeps_values(values, &before, &text, &after)
         && keeps_numbers(&before, &after);
     match keeps {
+        true if !tagged => Some(Better::Page(keep_titles(view, parts, spans))),
         true => Some(Better::Page(parts)),
         false => tables(parts, None),
     }
