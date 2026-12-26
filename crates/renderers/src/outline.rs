@@ -104,6 +104,8 @@ pub enum Item<'a> {
         entries: Vec<Entry<'a>>,
     },
     Table(Grid<'a>),
+    Quote(Vec<Item<'a>>),
+    Rule,
     Code {
         language: Cow<'a, str>,
         text: Cow<'a, str>,
@@ -139,6 +141,8 @@ impl Item<'_> {
                 entries: entries.into_iter().map(Entry::owned).collect(),
             },
             Item::Table(grid) => Item::Table(grid.owned()),
+            Item::Quote(items) => Item::Quote(items.into_iter().map(Item::owned).collect()),
+            Item::Rule => Item::Rule,
             Item::Code {
                 language,
                 text,
@@ -270,9 +274,23 @@ pub fn marks(format: Format) -> Marks {
 pub fn walk<'a>(
     doc: &'a Document,
     inside: bool,
+    emit: impl FnMut(Part<'a>) -> Result<()>,
+) -> Result<()> {
+    collect(doc, inside, false, emit)
+}
+
+pub(crate) fn page<'a>(doc: &'a Document, emit: impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
+    collect(doc, true, true, emit)
+}
+
+fn collect<'a>(
+    doc: &'a Document,
+    inside: bool,
+    page: bool,
     mut emit: impl FnMut(Part<'a>) -> Result<()>,
 ) -> Result<()> {
     let mut walker = Walker::new(doc);
+    walker.page = page;
     let mut starts: Vec<(usize, usize)> = doc
         .tables
         .iter()
@@ -307,6 +325,7 @@ pub fn walk<'a>(
 
 struct Walker<'a> {
     doc: &'a Document,
+    page: bool,
     marks: Marks,
     formulas: HashMap<(&'a str, &'a str), &'a str>,
     place: Place<'a>,
@@ -376,6 +395,7 @@ impl<'a> Walker<'a> {
         Self {
             doc,
             marks: marks(doc.metadata.format),
+            page: false,
             formulas,
             place: Place::Document,
             items: Vec::new(),
@@ -480,6 +500,13 @@ impl<'a> Walker<'a> {
                 None if code => Marks::Markdown,
                 None => self.marks,
             };
+            if self.page
+                && marks == Marks::Person
+                && let Some(grid) = self.raw_table(&content[run.start..run.end])
+            {
+                self.push(Item::Table(grid));
+                return;
+            }
             let definitions = self.definitions.as_ref();
             let spans = match at_margin(content, run.start, run.end) {
                 Some(text) => inline::owned(spans(&text, marks, definitions)),
@@ -746,6 +773,129 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Rebuild a simple Markdown HTML table as native rows. Attribute
+    /// strings and other tags never go to the output writer. The two
+    /// numeric spans are bounded and the contents use normal inline
+    /// parsing, including the usual URL checks.
+    fn raw_table(&self, text: &'a str) -> Option<Grid<'a>> {
+        let (_, body) = table_tag(text.trim(), "table")?;
+        let mut rest = body.trim_start();
+        let mut rows = Vec::new();
+        let mut columns = 0;
+        loop {
+            if let Some((_, after)) = table_tag(rest, "/table") {
+                if !after.trim().is_empty() {
+                    return None;
+                }
+                break;
+            }
+            let sections = ["thead", "/thead", "tbody", "/tbody", "tfoot", "/tfoot"];
+            if let Some((_, after)) = sections.iter().find_map(|tag| table_tag(rest, tag)) {
+                rest = after.trim_start();
+                continue;
+            }
+            rest = table_tag(rest, "tr")?.1.trim_start();
+            let mut cells = Vec::new();
+            let mut header = true;
+            let mut column = 1;
+            while table_tag(rest, "/tr").is_none() {
+                let (attrs, content, end) = if let Some((attrs, body)) = table_tag(rest, "th") {
+                    (attrs, body, "/th")
+                } else {
+                    header = false;
+                    let (attrs, body) = table_tag(rest, "td")?;
+                    (attrs, body, "/td")
+                };
+                let (body, tail) = table_body(content, end)?;
+                let rowspan = cell_extent(attrs, "rowspan");
+                let colspan = cell_extent(attrs, "colspan");
+                cells.push(Cell {
+                    column,
+                    rowspan,
+                    colspan,
+                    address: None,
+                    formula: None,
+                    spans: self.spans(body.trim()),
+                    items: Vec::new(),
+                });
+                column = column.checked_add(colspan)?;
+                rest = tail.trim_start();
+            }
+            if cells.is_empty() {
+                return None;
+            }
+            rest = table_tag(rest, "/tr")?.1.trim_start();
+            columns = columns.max(column - 1);
+            rows.push(Row {
+                number: None,
+                header,
+                cells,
+            });
+        }
+        (!rows.is_empty()).then_some(Grid {
+            range: None,
+            columns,
+            object: None,
+            rows,
+        })
+    }
+
+    /// Consecutive quoted lines form one block. Within it a blank line
+    /// parts paragraphs, and adjacent list markers share a list.
+    fn quote(&mut self, text: &'a str, joined: bool, broken: bool) {
+        let mut item = if let Some((number, offset)) = list_marker(text, true) {
+            let entry = Entry {
+                number,
+                spans: self.spans(&text[offset..]),
+                below: Vec::new(),
+            };
+            Item::List {
+                ordered: entry.number.is_some(),
+                entries: vec![entry],
+            }
+        } else if rule(text) {
+            Item::Rule
+        } else {
+            Item::Paragraph {
+                role: Role::Plain,
+                spans: self.spans(text),
+                object: None,
+            }
+        };
+        let previous = match self
+            .lists
+            .last_mut()
+            .and_then(|list| list.entries.last_mut())
+        {
+            Some(entry) => entry.below.last_mut(),
+            None => self.items.last_mut(),
+        };
+        if joined && let Some(Item::Quote(items)) = previous {
+            match (items.last_mut(), &mut item) {
+                (
+                    Some(Item::List { ordered, entries }),
+                    Item::List {
+                        ordered: next,
+                        entries: more,
+                    },
+                ) if ordered == next => entries.append(more),
+                (Some(Item::Paragraph { spans, .. }), Item::Paragraph { spans: more, .. })
+                    if !spans.is_empty() && !more.is_empty() =>
+                {
+                    spans.push(if broken {
+                        Span::Break
+                    } else {
+                        Span::Text(" ".into())
+                    });
+                    spans.append(more);
+                }
+                _ => items.push(item),
+            }
+        } else {
+            self.push(Item::Quote(vec![item]));
+        }
+    }
+
     /// One line of a text block: a list entry, a quote, a row of a pipe table,
     /// or part of a paragraph. `start..end` is the line without its line break.
     fn line(&mut self, start: usize, end: usize, object: Option<Object<'a>>) {
@@ -807,6 +957,10 @@ impl<'a> Walker<'a> {
             if let Some(rest) = trimmed.strip_prefix('>') {
                 self.within(self.column(start));
                 let body = rest.trim();
+                if self.page {
+                    self.quote(body, joined, broken);
+                    return;
+                }
                 self.push(Item::Paragraph {
                     role: Role::Quote,
                     spans: self.spans(body),
@@ -816,6 +970,9 @@ impl<'a> Walker<'a> {
             }
             if rule(trimmed) {
                 self.within(self.column(start));
+                if self.page {
+                    self.push(Item::Rule);
+                }
                 return;
             }
             // Four columns further in than the words of its item it is code.
@@ -1572,6 +1729,74 @@ fn html_cells(mut rest: &str) -> Vec<(usize, usize, &str)> {
         rest = after;
     }
     cells
+}
+
+/// Consume one structural tag. Attribute text is never copied to
+/// the output. Quotes may enclose a greater-than sign.
+fn table_tag<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let text = text.strip_prefix('<')?;
+    if !text.get(..name.len())?.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let rest = &text[name.len()..];
+    if let Some(tail) = rest.strip_prefix('>') {
+        return Some(("", tail));
+    }
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut quote = None;
+    for (i, b) in rest.bytes().take(4096).enumerate() {
+        if let Some(mark) = quote {
+            if b == mark {
+                quote = None;
+            }
+        } else if b == b'>' {
+            return Some((&rest[..i], &rest[i + 1..]));
+        } else if b == b'<' {
+            return None;
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        }
+    }
+    None
+}
+
+/// The beginning of the next cell or the end of the row may
+/// stand for an omitted cell end tag.
+fn table_body<'a>(input: &'a str, end: &str) -> Option<(&'a str, &'a str)> {
+    for (at, _) in input.match_indices('<') {
+        let rest = &input[at..];
+        if let Some((_, tail)) = table_tag(rest, end) {
+            return Some((&input[..at], tail));
+        }
+        if ["th", "td", "/tr"]
+            .iter()
+            .any(|tag| table_tag(rest, tag).is_some())
+        {
+            return Some((&input[..at], rest));
+        }
+        if ["table", "/table", "tr", "/td", "/th"]
+            .iter()
+            .any(|tag| table_tag(rest, tag).is_some())
+        {
+            return None;
+        }
+    }
+    None
+}
+
+/// Only column and row counts have a meaning in a rebuilt grid.
+fn cell_extent(attrs: &str, key: &str) -> usize {
+    for field in attrs.split_ascii_whitespace() {
+        if let Some((name, value)) = field.split_once('=')
+            && name.eq_ignore_ascii_case(key)
+        {
+            let digits = value.trim_matches(['\'', '"']);
+            return digits.parse::<usize>().unwrap_or(1).clamp(1, 1000);
+        }
+    }
+    1
 }
 
 fn attribute(attributes: &str, name: &str) -> usize {
