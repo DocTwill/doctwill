@@ -1469,7 +1469,8 @@ impl Reader<'_> {
         // escapes and their fallbacks. Never open a field, flow or other state without a place
         // on the stack to close it.
         if self.flat.depth > 0 && !matches!(word, "bin" | "u") {
-            self.flat.control(word, number != Some(0), starred);
+            let theme = first && matches!(word, "themedata" | "colorschememapping");
+            self.flat.control(word, number != Some(0), starred || theme);
             if matches!(word, "par" | "sect" | "page")
                 && self.state.place == Place::Body
                 && self.flat.skip.is_none()
@@ -1557,6 +1558,12 @@ impl Reader<'_> {
                 return Ok(());
             }
             self.enter(Part::RecoveredTable);
+        }
+        // A transfer can lose the optional-destination marker of the
+        // theme. Its named group still contains encoded package data.
+        if (first || starred) && matches!(word, "themedata" | "colorschememapping") {
+            self.state.place = Place::Skip;
+            return Ok(());
         }
         if self.destination(word) {
             return Ok(());

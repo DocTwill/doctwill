@@ -59,9 +59,20 @@ pub(super) struct Notes {
     counts: [usize; 3],
     /// Stands for a reference and for the end of a note.
     stand: Option<char>,
+    /// Early Word's automatic references already delimit individual notes.
+    old: Vec<State>,
 }
 
 impl Notes {
+    pub fn old(stand: u8, old: Vec<State>) -> Self {
+        Self {
+            counts: [old.len(), 0, 0],
+            stand: Some(stand.into()),
+            old,
+            ..Self::default()
+        }
+    }
+
     /// `None` for a file without notes, or with a text that cannot be read.
     pub fn read(doc: &[u8], table: &[u8]) -> Option<Self> {
         if KINDS.iter().all(|kind| long(doc, kind.0 + 4) == Some(0)) {
@@ -217,6 +228,9 @@ impl Notes {
         let mut found = [0; 4];
         for element in ir.sections.iter_mut().flat_map(|s| &mut s.elements) {
             let kind = kind_of(element).unwrap_or(3);
+            if !self.old.is_empty() && kind == 0 {
+                found[0] += 1;
+            }
             contents(std::slice::from_mut(element), &mut |content| {
                 for item in content {
                     if let InlineContent::Text(span) = item {
@@ -230,21 +244,32 @@ impl Notes {
                 *count = 0;
             }
         }
-        let shown = self.references.iter().filter(|r| r.state == State::Shown);
+        let later = self
+            .references
+            .iter()
+            .filter(|note| note.state == State::Shown)
+            .map(|note| (note.kind, note.index, note.mark.as_ref()));
+        let earlier = self
+            .old
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| **state == State::Shown)
+            .map(|(index, _)| (0, index, None));
+        let shown = later.chain(earlier);
         let whole = shown.clone().count() == found[3];
-        let mut references = shown.map(|note| {
-            if !whole || self.counts[note.kind] == 0 {
+        let mut references = shown.map(|(kind, index, mark)| {
+            if !whole || self.counts[kind] == 0 {
                 return None;
             }
-            let id = note.index as u32;
-            if let Some(mark) = &note.mark {
-                marks.shown[note.kind].insert(id, mark.clone());
+            let id = index as u32;
+            if let Some(mark) = mark {
+                marks.shown[kind].insert(id, mark.clone());
             }
             let reference = FootnoteRef {
                 note_id: id,
                 marker: None,
             };
-            Some(match note.kind {
+            Some(match kind {
                 0 => InlineContent::FootnoteRef(reference),
                 1 => InlineContent::EndnoteRef(reference),
                 _ => InlineContent::CommentRef(CommentAnchor { comment_id: id }),
@@ -259,8 +284,18 @@ impl Notes {
                     }
                 });
             }
-            for (kind, &count) in self.counts.iter().enumerate() {
-                divide(&mut section.elements, stand, kind, count, whole);
+            if !self.old.is_empty() {
+                if self.counts[0] > 0 && whole {
+                    for element in &mut section.elements {
+                        if let Element::Footnote(note) = element {
+                            note.marker = None;
+                        }
+                    }
+                }
+            } else {
+                for (kind, &count) in self.counts.iter().enumerate() {
+                    divide(&mut section.elements, stand, kind, count, whole);
+                }
             }
         }
         marks
@@ -276,7 +311,8 @@ impl Notes {
             _ => None,
         });
         let gone: HashMap<_, _> = gone.collect();
-        if gone.is_empty() {
+        let old = self.old.iter().any(|state| *state != State::Shown);
+        if gone.is_empty() && !old {
             return (hidden, false);
         }
         for section in &mut ir.sections {
@@ -287,13 +323,26 @@ impl Notes {
                     return true;
                 };
                 let told = self.counts[kind] > 0;
+                if old && kind == 0 {
+                    // An omitted note can shift every following ID. If
+                    // any reference is hidden, never guess its body.
+                    if !told {
+                        return false;
+                    }
+                    let state = self.old.get(note.id as usize).copied();
+                    hidden[0] += usize::from(state == Some(State::Hidden));
+                    return state == Some(State::Shown);
+                }
                 let count = gone.get(&(kind, note.id as usize)).filter(|_| told);
                 hidden[usize::from(kind == COMMENTS)] += count.unwrap_or(&0);
                 count.is_none()
             });
         }
         let mixed = |r: &Reference| r.state == State::Hidden && self.counts[r.kind] == 0;
-        (hidden, self.references.iter().any(mixed))
+        (
+            hidden,
+            old && self.counts[0] == 0 || self.references.iter().any(mixed),
+        )
     }
 }
 

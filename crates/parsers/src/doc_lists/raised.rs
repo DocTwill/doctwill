@@ -382,6 +382,26 @@ fn look_at(runs: &[(Range<usize>, Look)], run: &mut usize, at: usize) -> Look {
 }
 
 impl Raised {
+    /// Direct vertical alignment from an old Word line, before matching
+    /// it against the paragraphs the shared reader actually retained.
+    pub fn old_line(&mut self, line: &mut Vec<(u16, Option<bool>)>, width: usize, body: bool) {
+        let mut units = line
+            .drain(..)
+            .map(|(unit, raised)| {
+                let unit = if width == 1 { letter(unit as u8) } else { unit };
+                let script = raised.map(|up| if up { Script::Raised } else { Script::Lowered });
+                (
+                    unit,
+                    Look {
+                        script,
+                        ..Look::default()
+                    },
+                )
+            })
+            .collect();
+        self.add(&mut units, None, body, Vec::new());
+    }
+
     /// `doc` is the stream that the shared reader gets: hidden text has left it, and other
     /// characters stand in for the signs of symbol fonts and for the references to notes, for which
     /// it is `stand`.

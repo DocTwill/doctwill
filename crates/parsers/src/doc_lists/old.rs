@@ -439,12 +439,89 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     Some(withheld)
 }
 
+/// Early Word keeps the footnote text immediately after the body. Only
+/// automatic, specially marked references and a matching set of note
+/// starts have a stable correspondence. Fast saves can reuse their bytes.
+pub(super) fn references(doc: &mut [u8]) -> Option<super::notes::Notes> {
+    if flat(doc) || long(doc, 0x38)? == 0 || word(doc, 10)? & 4 != 0 {
+        return None;
+    }
+    let (pieces, body) = text(doc)?;
+    let [piece] = pieces.as_slice() else {
+        return None;
+    };
+    let end = body.checked_add(long(doc, 0x38)? as usize)?;
+    if piece.at < 0x194 || piece.len < end || piece.len > doc.len() {
+        return None;
+    }
+    let first = piece.at;
+    let width = piece.width;
+    let mut source = super::records::Text::default();
+    source.pieces = pieces;
+    if source.unit(doc, body)? != 2 {
+        return None;
+    }
+    let stand = *super::symbols::free(doc, &source)?.first()?;
+    let macintosh = macintosh(doc)?;
+    let read = |list: &[u8]| {
+        let mut props = Props::default();
+        let rest = each(list, macintosh, |code, value| props.set(code, value));
+        props.lost = !rest.is_empty();
+        props
+    };
+    let chars = runs(doc, &CHARACTERS, read)?;
+    let styles = styles(part(doc, 0x60)?, false, |list| Some(read(list)))?;
+    let paragraphs = paragraphs(doc, macintosh, |_, _, _| ())?;
+    // Keep one visibility state per reference. It is bounded by
+    // the input itself and must survive a small text-output limit.
+    // Two note starts need a paragraph end between them.
+    let maximum = (end - body).div_ceil(2);
+    let mut references = Vec::new();
+    let mut notes = 0;
+    let marker = |unit: &[u8]| matches!(unit, [2] | [2, 0]);
+    let raw = doc.get(first..)?.get(..end.checked_mul(width)?)?;
+    for (cp, unit) in raw.chunks_exact(width).enumerate() {
+        if !marker(unit) {
+            continue;
+        }
+        let at = first + cp * width;
+        let style = paragraphs.at(at as u32).style.unwrap_or_default();
+        let style = styles.get(usize::from(style)).copied().unwrap_or_default();
+        let props = chars
+            .at(at as u32)
+            .resolve(Props::default(), style, &styles);
+        if props.lost || !props.special() {
+            return None;
+        }
+        if cp < body {
+            if references.len() >= maximum {
+                return None;
+            }
+            references.push(props.state());
+        } else if cp == body || source.unit(doc, cp - 1)? == 13 {
+            notes += 1;
+        } else {
+            return None;
+        }
+    }
+    if notes == 0 || notes != references.len() {
+        return None;
+    }
+    let body = &mut doc[first..first + body * width];
+    let slots = body.chunks_exact_mut(width).filter(|unit| marker(unit));
+    for (slot, &state) in slots.zip(&references) {
+        slot[0] = if state == State::Shown { stand } else { 31 };
+    }
+    Some(super::notes::Notes::old(stand, references))
+}
+
 /// What the styles say about each line of the body that shows text, and whether it is the first one
 /// of its paragraph. What is hidden must have left the text. Puts the numbers and bullets in front of
 /// the paragraphs into `marks`.
 pub(super) fn said(
     doc: &mut [u8],
-    marks: &mut Marks,
+    marks: &mut Vec<Marks>,
+    raised: &mut super::raised::Raised,
     available: &mut usize,
 ) -> Option<Vec<(Props, bool)>> {
     let flat = flat(doc);
@@ -468,11 +545,46 @@ pub(super) fn said(
     })?;
     let body = long(doc, 0x34)? as usize;
     let pieces = pieces(doc, read)?;
-    let mut found = Marks::new(&looks, &styles);
+    let foot = body.checked_add(long(doc, 0x38)? as usize)?;
+    let margin = foot.checked_add(long(doc, 0x3c)? as usize)?;
+    let independent = long(doc, 0x4c)? == 0 && long(doc, 0x50)? == 0;
+    let mut scripts = (!flat
+        && (memchr::memmem::find(doc, &[104, 1]).is_some()
+            || memchr::memmem::find(doc, &[104, 2]).is_some()))
+    .then(|| runs(doc, &CHARACTERS, read))
+    .flatten()
+    .filter(|runs| {
+        runs.0.iter().any(|(_, _, props)| props.script().is_some())
+            || styles.iter().any(|style| style.script().is_some())
+    });
+    let mut line = Vec::new();
+    let mut room = *available;
+    let mut found: Vec<Marks> = Vec::new();
     let mut said = Vec::new();
     let (mut visible, mut first) = (false, true);
     walk(doc, width, &pieces, |doc, sign| {
         if !matches!(sign.unit, BREAK | END) {
+            // A single vertical shift in a large document must not
+            // require an unbounded map of all the other lines.
+            if scripts.is_some() {
+                let cost = if line.is_empty() { 256 } else { 32 };
+                if let Some(left) = room.checked_sub(cost) {
+                    room = left;
+                } else {
+                    line.clear();
+                    scripts = None;
+                    *raised = Default::default();
+                }
+            }
+            if let Some(chars) = &scripts {
+                let props = chars.at(sign.at as u32);
+                let style = paragraphs.at(sign.at as u32).style.unwrap_or_default();
+                let style = styles.get(usize::from(style)).copied().unwrap_or_default();
+                line.push((
+                    sign.unit,
+                    props.resolve(*sign.piece, style, &styles).script(),
+                ));
+            }
             visible = visible || !blank(sign.unit, width);
             return;
         }
@@ -482,7 +594,15 @@ pub(super) fn said(
             doc[sign.at] == 12 && limit.is_some_and(|limit| limit as usize > sign.at + width);
         let ends = sign.unit == END && !inside;
         let seen = std::mem::take(&mut visible);
-        if sign.count < body {
+        if !line.is_empty() {
+            raised.old_line(&mut line, width, sign.count < body);
+        }
+        if sign.count < margin {
+            let part = usize::from(sign.count >= body) + usize::from(sign.count >= foot);
+            while found.len() <= part {
+                found.push(Marks::new(&looks, &styles));
+            }
+            let story = &mut found[part];
             let mut props = *sign.piece;
             let style = props.style.or(own.style).unwrap_or_default();
             let style = styles.get(usize::from(style)).copied().unwrap_or_default();
@@ -490,18 +610,28 @@ pub(super) fn said(
             props.depth = props.depth.or(own.depth);
             props.location = props.location.or(own.location);
             props.table = own.table;
+            props.row_end = own.row_end;
             props.inherit(style);
+            if part == 2 && !independent {
+                story.skipped |= props.depth.is_some_and(|d| d != 0);
+                return;
+            }
             if seen {
-                found.line(first);
-                said.push((props, first));
+                story.line(first);
+                if part == 0 {
+                    said.push((props, first));
+                }
                 first = false;
             }
             if ends {
-                found.end(&looks, &props, &style, available);
+                story.end(&looks, &props, &style, available, doc[sign.at] == 7);
             }
         }
         first |= ends;
     })?;
+    for story in &mut found {
+        story.end_table();
+    }
     *marks = found;
     Some(said)
 }
@@ -527,6 +657,7 @@ fn paragraphs(doc: &[u8], macintosh: bool, more: impl Fn(&mut Props, u8, &[u8]))
                 // Whether it stands in the middle
                 5 => props.set(code, value),
                 24 => props.table = value != [0],
+                25 if !flat => props.row_end = value != [0],
                 // Word 2 has other properties with these numbers.
                 _ if !flat => more(&mut props, code, value),
                 _ => {}

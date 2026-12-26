@@ -34,6 +34,9 @@ struct Look {
     spaced: bool,
     /// Headings count anew in each section.
     restarts: bool,
+    /// ANLD fNumber1 and fNumberAcross.
+    once: bool,
+    across: bool,
     /// The letters in front of the number and those behind it.
     letters: [u8; 32],
     sizes: [u8; 2],
@@ -63,6 +66,8 @@ impl Look {
             start: word(record, 10)?,
             above: record[3] & 4 != 0,
             spaced: record[4] & 2 != 0,
+            once: record[16] != 0,
+            across: record[17] != 0,
             restarts: record[18] != 0,
             letters,
             sizes: [record[1], record[2]],
@@ -124,6 +129,12 @@ struct Count {
     own: bool,
 }
 
+#[derive(Default)]
+struct Track {
+    count: Option<Count>,
+    waiting: Option<usize>,
+}
+
 /// The marks of the paragraphs of a file, counted in their order.
 #[derive(Default)]
 pub(super) struct Marks {
@@ -134,6 +145,9 @@ pub(super) struct Marks {
     open: Option<[usize; 2]>,
     /// The number before.
     last: Option<Count>,
+    tracks: Vec<Track>,
+    column: usize,
+    numbered: bool,
     /// The last look and number of each level of headings, and the looks that the styles give to them.
     levels: [Option<(Look, u32)>; 9],
     styles: [Option<Look>; 9],
@@ -162,10 +176,96 @@ impl Marks {
         self.open.get_or_insert(place);
     }
 
-    /// The end of a paragraph with these properties, of which `style` gave some.
-    pub fn end(&mut self, looks: &Looks, props: &Props, style: &Props, available: &mut usize) {
+    /// End a list that only named an isolated cell. A single marker may
+    /// belong to a field, so keep the omission notice until a second
+    /// matching item confirms the direction and the series.
+    fn end_track(&mut self, i: usize) {
+        if let Some(track) = self.tracks.get_mut(i) {
+            track.count = None;
+            if let Some(place) = track.waiting.take() {
+                self.items[place].1.clear();
+                self.skipped = true;
+            }
+        }
+    }
+
+    pub fn end_table(&mut self) {
+        for i in 0..self.tracks.len() {
+            self.end_track(i);
+        }
+        self.tracks.clear();
+        self.column = 0;
+        self.numbered = false;
+    }
+
+    /// The end of a paragraph with these properties, of which the style
+    /// gave some. Table rows have their own end mark, after the last cell.
+    pub fn end(
+        &mut self,
+        looks: &Looks,
+        props: &Props,
+        style: &Props,
+        available: &mut usize,
+        cell_end: bool,
+    ) {
         let place = self.open.take();
-        let mark = self.next(looks, props, style);
+        let mut waiting = None;
+        let mark = if props.table {
+            self.last = None;
+            if props.row_end {
+                self.column = 0;
+                self.numbered = false;
+                return;
+            }
+            let column = self.column;
+            let numbered = self.numbered;
+            if cell_end {
+                self.column += 1;
+                self.numbered = false;
+            }
+            if column >= super::rows::OLD_CELLS {
+                self.skipped |= props.depth == Some(NUMBER);
+                return;
+            }
+            if props.depth == Some(NUMBER)
+                && let Some(look) = looks.get(props.location)
+            {
+                if numbered && look.once {
+                    return;
+                }
+                self.numbered = !cell_end;
+                // One track in reading order, or one for each column.
+                let lane = if look.across { 0 } else { column + 1 };
+                if lane >= self.tracks.len() {
+                    self.tracks.resize_with(lane + 1, Track::default);
+                }
+                let continues = self.tracks[lane]
+                    .count
+                    .as_ref()
+                    .is_some_and(|last| last.look.like(look));
+                if continues {
+                    self.tracks[lane].waiting = None;
+                } else {
+                    self.end_track(lane);
+                    waiting = Some(lane);
+                }
+                self.last = self.tracks[lane].count.take();
+                let mark = self.next(looks, props, style);
+                self.tracks[lane].count = self.last.take();
+                mark
+            } else {
+                if props.depth != Some(PAUSE) {
+                    self.end_track(0);
+                    self.end_track(column + 1);
+                }
+                self.next(looks, props, style)
+            }
+        } else {
+            if !self.tracks.is_empty() || self.column > 0 {
+                self.end_table();
+            }
+            self.next(looks, props, style)
+        };
         self.skipped |= mark == Some(None);
         let Some((place, label)) = place.zip(mark.flatten()) else {
             return;
@@ -173,6 +273,9 @@ impl Marks {
         match available.checked_sub(label.len() + size_of::<([usize; 2], String)>()) {
             Some(left) => {
                 *available = left;
+                if let Some(lane) = waiting {
+                    self.tracks[lane].waiting = Some(self.items.len());
+                }
                 self.items.push((place, label));
             }
             None => {
@@ -200,8 +303,7 @@ impl Marks {
         let label = match depth {
             NUMBER => {
                 let look = looks.get(props.location);
-                // In a table the numbers go down or across.
-                let Some(look) = look.filter(|_| !props.table) else {
+                let Some(look) = look else {
                     return Some(None);
                 };
                 let start = look.start.into();
@@ -274,7 +376,10 @@ impl Marks {
     /// line where the file has no table.
     pub fn story(self, paragraphs: usize) -> Story {
         let way = usize::from(self.counts[0] != paragraphs);
-        let items = self.items.into_iter();
+        let items = self
+            .items
+            .into_iter()
+            .filter(|(_, label)| !label.is_empty());
         Story {
             items: items.map(|(place, label)| (place[way], label)).collect(),
             count: self.counts[way],

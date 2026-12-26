@@ -19,7 +19,7 @@ const NEAR: i32 = 4;
 /// It puts tables that lie deeper than this one into the last of these levels.
 const DEPTH: usize = 15;
 /// The most cells that it takes in a row of Word 6 and 95.
-const OLD_CELLS: usize = 63;
+pub(super) const OLD_CELLS: usize = 63;
 
 type Colour = [u8; 3];
 
