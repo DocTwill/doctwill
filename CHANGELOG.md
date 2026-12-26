@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Separate PDF amounts printed inside currency blanks at readout, without changing the layout of tables or the headings of other pages. [#346](https://github.com/DocTwill/doctwill/issues/346)
 - PowerPoint drawings with embedded PDFs keep text across split rectangular clips and adjoining bands. A clipped symbol elsewhere in the drawing can also leave the text readable when every character has its own visible outline. [#233](https://github.com/DocTwill/doctwill/issues/233)
 - PDF contents pages keep page numbers beside their titles when a chart, caption, paragraph or margin note interrupts the columns. The titles determine reading direction on bilingual pages. [#72](https://github.com/DocTwill/doctwill/issues/72)
 - Keep author affiliations, short abstracts and the columns below them together on PDF title pages, with narrow side notes last. [#125](https://github.com/DocTwill/doctwill/issues/125)
