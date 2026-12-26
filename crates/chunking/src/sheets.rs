@@ -232,6 +232,7 @@ impl Apart {
         };
         let top = first(doc, at) && Look::read(doc, table).several > 1;
         let (mut next, mut left) = (start, ALL);
+        let mut sources = Vec::new();
         for small in doc.tables[..at].iter().rev() {
             if small.end_block != next || !same_area(&small.source, &table.source) {
                 break;
@@ -250,6 +251,7 @@ impl Apart {
             if further {
                 apart.outer += over.titles.len();
             }
+            sources.splice(..0, over.sources);
             apart.titles.splice(..0, over.titles);
             apart.from = apart.from.min(over.from);
             apart.single &= over.single;
@@ -257,6 +259,16 @@ impl Apart {
             next = small.start_block;
             if !(top && over.single) {
                 break;
+            }
+        }
+        if top && apart.single {
+            let count = sign_off(&apart.titles);
+            if count > 0 {
+                // Retain the signature lines as source rows. They can
+                // share a small table with the title, or stand apart.
+                apart.blocks.start = apart.blocks.start.max(sources[count - 1] + 1);
+                apart.outer = apart.outer.saturating_sub(count);
+                apart.titles.drain(..count);
             }
         }
         apart
@@ -286,9 +298,92 @@ fn gap(doc: &Document, block: usize) -> usize {
     rows.map_or(0, |(above, below)| below.saturating_sub(above + 1))
 }
 
+/// A sign-off has both a status and an attribution or date. The same
+/// words in a report title, or a date below a title, are not sufficient.
+fn sign_off(titles: &[String]) -> usize {
+    let [first, second, ..] = titles else {
+        return 0;
+    };
+    let first = first.trim_end_matches([':', '：', ' ']).to_lowercase();
+    let mut words = first.split_whitespace();
+    let Some(status) = words.next() else { return 0 };
+    let approvals = [
+        "approved",
+        "authorised",
+        "authorized",
+        "reviewed",
+        "verified",
+        "signed",
+        "certified",
+        "checked",
+        "approuvé",
+        "aprobado",
+        "aprovado",
+        "genehmigt",
+        "freigegeben",
+        "утверждаю",
+        "утверждено",
+        "核准",
+        "批准",
+        "承認",
+        "決裁",
+    ];
+    if !approvals.contains(&status) {
+        return 0;
+    }
+    let by = |word: &str| matches!(word, "by" | "von" | "par" | "por" | "pelo" | "per");
+    let named = match words.next() {
+        None => false,
+        Some(word) if by(word) && words.next().is_some() => true,
+        Some(_) => return 0,
+    };
+    let signed = |line: &str| {
+        let mut words = line.split_whitespace();
+        words.next().is_some_and(|word| by(&word.to_lowercase())) && words.next().is_some()
+            || line.split_whitespace().any(|word| {
+                let mut name = word.chars();
+                name.next().is_some_and(char::is_uppercase) && name.as_str() == "."
+            })
+    };
+    let date = |line: &str| {
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else {
+            return false;
+        };
+        let first = if first.eq_ignore_ascii_case("on") {
+            words.next().unwrap_or_default()
+        } else {
+            first
+        };
+        let mut parts = first.split(['-', '.', '/']).filter(|n| !n.is_empty());
+        let number = |n: &str| n.len() <= 4 && n.bytes().all(|c| c.is_ascii_digit());
+        if !parts.next().is_some_and(number) {
+            return false;
+        }
+        if parts.next().is_some_and(number) {
+            return words.next().is_none();
+        }
+        first.len() <= 2
+            && words
+                .next()
+                .is_some_and(|month| month.chars().all(char::is_alphabetic))
+            && words.next().is_none_or(number)
+            && words.next().is_none()
+    };
+    if signed(second) || named && date(second) {
+        return if titles.get(2).is_some_and(|line| date(line)) {
+            3
+        } else {
+            2
+        };
+    }
+    0
+}
+
 /// What a small table says over some columns.
 struct Over {
     titles: Vec<String>,
+    sources: Vec<usize>,
     /// The titles give the text from this block on in full.
     shown: usize,
     /// Whether each row has one text alone.
@@ -310,6 +405,7 @@ impl Over {
             first < under.end && last >= under.start
         };
         let mut titles = Vec::new();
+        let mut sources = Vec::new();
         let (mut shown, mut single, mut bytes) = (small.start_block, true, 0);
         let mut from = usize::MAX;
         let mut rows = Rows::new(small);
@@ -336,11 +432,15 @@ impl Over {
             if !whole {
                 shown = i + 1;
             }
-            titles.extend(Some(text).filter(|text| !text.is_empty()));
+            if !text.is_empty() {
+                sources.push(i);
+                titles.push(text);
+            }
         }
         single &= bytes <= BYTES;
         (single || small.rows <= FEW).then_some(Self {
             titles,
+            sources,
             shown,
             single,
             from,
