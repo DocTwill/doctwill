@@ -422,7 +422,7 @@ The same agent is in the crate behind the feature `hosted-ocr`. Without it the c
 
 ~~~toml
 [dependencies]
-doctwill = { version = "0.5.0", features = ["hosted-ocr"] }
+doctwill = { version = "0.6.0", features = ["hosted-ocr"] }
 serde_json = "1"
 ~~~
 

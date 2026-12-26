@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (27 December 2026)
+
+This release improves page citations in damaged PDFs, reading order in multi-column documents and the text recovered from Office files. Python can now build cited search chunks from a document loaded with `retain_input=True`. Worksheet passages can include link destinations in `model_text`.
+
+**Check how your indexer handles partial files.** Of 29,944 PDFs in a comparison with 0.5.0, 3,170 changed from `ok` to `partial`. All returned chunks. Most warned of possible text drawn as outlines. [Migration notes](docs/migration.md#changes-since-050)
+
+### Measurements and limits
+
+- Across 103,831 files in ten formats, both versions had the same 48 load errors and 48 conversion errors. Search units changed in 6,077 files. On 77,021 files with word references, mean word F1 changed by less than 0.003 percentage points for both load and ingest.
+- On a separate sample of 1,280 files, median paired CPU time increased 0.77% for load, 0.83% for ingest and 0.72% for conversion to chunks. Each file ran three times per build on the same CPU core with alternating order.
+- In a separate test of the PDF recovery change against its immediate parent, 14,647 deliberately damaged copies took 6.56% less CPU time at the paired median. Six more returned a document. Two previously nonempty results became empty with warnings because the damaged page tree no longer identified the text reliably.
+
+### Changes by issue
 
 - Decode CCITT-compressed PDF scans with one lookup per symbol. When checking text beneath a high-resolution scan, convert only the sampled pixels to grayscale.
 - Rebuild damaged PDF cross-references without copying the remaining file for every object. Parallel reads use the same page order even when a section declares the wrong number of pages. [#135](https://github.com/DocTwill/doctwill/issues/135)

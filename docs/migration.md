@@ -1,5 +1,17 @@
 # Migrating to DocTwill
 
+## Changes since 0.5.0
+
+**Check your status filter before reindexing.** A PDF with readable text can also draw letters as outlines. In that case `ingest()` may return `partial` with chunks and an OCR warning. Keep the usable chunks if your application permits partial results. Check the warnings and `unread_pages` before deciding whether to run OCR. An OCR warning does not start an OCR request.
+
+In a comparison of 29,944 PDFs, 3,170 moved from `ok` to `partial`. All returned chunks and 2,660 kept the same indexed text. If you filter for `ok` alone, you will drop those documents.
+
+- **Existing indexes.** Reingest affected PDFs, slide decks, Word files and workbooks to pick up corrected passages and citations. Replace each file's old passages and source offsets together. Across ten formats, search units changed in 6,077 of 103,831 files.
+- **Worksheet links.** Keep using the original text for indexing and offsets. For display with destinations, use `packet.model_text` or `chunk.get("model_text", chunk["text"])` on converted chunks. Strict schemas should allow the optional `model_text` field and `packet_link_refs` in metadata. Treat addresses as untrusted file content. [Worksheet links](ingestion.md)
+- **Saved input.** To call `doc.search_chunks()` after loading a file, use `doctwill.load(path, retain_input=True)`. The document keeps the original bytes in memory until released, including private content. The default still releases the input. [Search chunks from a document](loaders.md#search-chunks-from-a-document)
+
+[Changes and measured trade-offs in 0.6.0](../CHANGELOG.md#060-27-december-2026)
+
 ## Changes since 0.4.1
 
 Rebuild your index if it holds workbooks: passages or search units change in three of four Excel files with macros, in one of four without, and in XLS files with formulas. In Word, PowerPoint and PDF files they change in 3 of 100 or fewer. In code, look at these points:
