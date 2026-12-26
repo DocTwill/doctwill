@@ -12,6 +12,67 @@ use doctwill_core::Merge;
 const ROWS: usize = 4;
 const LENGTH: usize = 240;
 
+/// A number followed by caption punctuation is stronger evidence than
+/// a sentence that refers to a table by its number.
+pub(super) fn numbered(text: &str) -> bool {
+    let text = text.trim_matches('*');
+    text.len() <= 256
+        && !text.contains('\n')
+        && table_label(text).is_some_and(|n| {
+            let rest = text[n..].trim_start();
+            rest.starts_with(['.', ':', '：', '–', '—']) && rest.contains(char::is_alphabetic)
+        })
+}
+
+/// Put a numbered caption immediately before the one table it names.
+/// Two tables side by side can have their captions printed together,
+/// or both captions can be printed after all of the rows.
+pub(super) fn position(parts: &mut Vec<super::compose::Part>) {
+    use super::compose::{Body, Part};
+    let table = |p: &Part| matches!(p.body, Body::Region(_) | Body::Table(..));
+    let caption = |p: &Part| p.text().is_some_and(numbered);
+    if parts.len() > 256 || !parts.iter().any(table) {
+        return;
+    }
+    let mut pairs = vec![];
+    for (at, title) in parts.iter().enumerate().filter(|(_, p)| caption(p)) {
+        let rect = title.rect;
+        let em = rect.height;
+        let fits = |p: &Part| {
+            let b = p.rect;
+            table(p)
+                && (-0.15 * em..2.8 * em).contains(&(rect.y - b.bottom()))
+                && rect.x >= b.x - em
+                && rect.right() <= b.right() + em
+        };
+        let mut found = (0..parts.len()).filter(|&i| fits(&parts[i]));
+        let Some(index) = found.next().filter(|_| found.next().is_none()) else {
+            continue;
+        };
+        let passing = at.min(index) + 1..at.max(index);
+        if at < index && parts[passing].iter().any(|p| !caption(p) && !table(p)) {
+            continue;
+        }
+        pairs.push((at, index));
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    let mut order: Vec<_> = (0..parts.len()).map(|n| 2 * n + 1).collect();
+    let mut moved = false;
+    for &(i, table) in &pairs {
+        if i + 1 != table && pairs.iter().filter(|(_, t)| *t == table).count() == 1 {
+            order[i] = 2 * table;
+            moved = true;
+        }
+    }
+    if moved {
+        let mut tagged: Vec<_> = order.into_iter().zip(std::mem::take(parts)).collect();
+        tagged.sort_unstable_by_key(|(at, _)| *at);
+        parts.extend(tagged.into_iter().map(|(_, part)| part));
+    }
+}
+
 /// The title of a pipe table, and the table from the names of its columns on.
 pub(super) fn split(table: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = table.lines().collect();

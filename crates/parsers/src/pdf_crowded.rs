@@ -117,6 +117,7 @@ struct Lines {
 pub(super) struct Printed<'a> {
     spans: &'a [TextSpan],
     lines: OnceCell<Lines>,
+    bands: &'a [crate::pdf_sheet::Area],
 }
 
 /// A row of a table on the page: its line, and the words of its first cells, by their columns.
@@ -653,6 +654,85 @@ impl<'a> Printed<'a> {
         Some((prefix, cut))
     }
 
+    /// The entire head may have one background, including a title above
+    /// the column names. The title can be split across cells of its own.
+    /// Require a single printed run centered on the full strip.
+    pub fn strip(&self, rows: &mut Vec<Vec<String>>, merges: &mut Vec<Merge>) -> Option<String> {
+        let first = rows.first()?;
+        let count = first.len();
+        if self.bands.is_empty()
+            || rows.len() < 5
+            || !(4..=COLUMNS).contains(&count)
+            || !first.first()?.is_empty()
+            || !first.last()?.is_empty()
+            || rows.iter().any(|r| r.len() != count)
+            || rows[1].iter().any(|s| !s.contains(char::is_alphabetic))
+            || merges.iter().any(|m| m.row != 1 || m.rowspan != 1)
+            || !rows[2..].iter().all(|r| {
+                r[0].contains(char::is_alphabetic)
+                    && r[1..].iter().all(|s| Shown::of(s) == Shown::Number)
+            })
+        {
+            return None;
+        }
+        let title = first
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_matches('*'))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.len() > 240
+            || title.split_whitespace().count() < 3
+            || !title.contains(char::is_alphabetic)
+            || title.contains(char::is_numeric)
+        {
+            return None;
+        }
+        let mut exact = self.spans.iter().filter(|s| s.text.trim() == title);
+        let span = exact.next()?;
+        if span.mcid.is_some() || span.is_invisible || exact.next().is_some() {
+            return None;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let placed = lines.rows(&spelled(&rows[..3]));
+        let names = placed.get(1)?.as_ref()?;
+        let header = &lines.lines[names.line];
+        let below = &lines.lines[placed.get(2)?.as_ref()?.line];
+        let (left, right) = (header.words.first()?, header.words.last()?);
+        let em = left.em;
+        if names.cells.len() != count || !(0.7 * em..2.5 * em).contains(&(span.bbox.y - header.y)) {
+            return None;
+        }
+        let centered = self.bands.iter().any(|b| {
+            b.x0 <= left.x0
+                && b.x1 >= right.x1
+                && b.y0 < header.y
+                && b.y0 > below.y + 0.4 * em
+                && b.y1 > span.bbox.y
+                && b.y1 < span.bbox.y + 2.0 * span.font_size
+                && (b.x0 + b.x1 - 2. * span.bbox.center().x).abs() < em
+        });
+        if !centered {
+            return None;
+        }
+        rows.remove(0);
+        merges.clear();
+        // A pipe table may already have Markdown emphasis on the names.
+        // Only remove the markers that were absent on the printed line.
+        for name in &mut rows[0] {
+            if let Some(plain) = name.strip_prefix("**").and_then(|s| s.strip_suffix("**"))
+                && self.spans.iter().any(|s| {
+                    !s.is_invisible
+                        && (s.bbox.y - header.y).abs() < 0.25 * em
+                        && s.text.trim() == plain
+                })
+            {
+                *name = plain.to_string();
+            }
+        }
+        Some(title)
+    }
+
     /// A title on the same baseline as period names can occupy a column
     /// that is empty in every other row. It must center on the whole
     /// table, with the row labels entirely to its left.
@@ -1006,7 +1086,16 @@ impl<'a> Printed<'a> {
 
     pub fn of(spans: &'a [TextSpan]) -> Self {
         let lines = OnceCell::new();
-        Self { spans, lines }
+        Self {
+            spans,
+            lines,
+            bands: &[],
+        }
+    }
+
+    pub fn with_bands(mut self, bands: &'a [crate::pdf_sheet::Area]) -> Self {
+        self.bands = bands;
+        self
     }
 
     /// Gives each column its own text where the rows of a table have two in one cell. Whether there
@@ -1117,11 +1206,12 @@ impl<'a> Printed<'a> {
         let mut extra = Vec::new();
         for (n, part) in parts.iter_mut().enumerate() {
             if let Body::Table(rows, merges) = &mut part.body {
+                let strip = self.strip(rows, merges);
                 self.sparse(rows, merges);
                 self.part(rows, merges);
                 self.wrapped(rows, merges);
                 if merges.is_empty()
-                    && let Some(title) = self.centered(rows)
+                    && let Some(title) = strip.or_else(|| self.centered(rows))
                 {
                     extra.push((
                         n,

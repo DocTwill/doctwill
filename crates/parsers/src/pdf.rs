@@ -615,7 +615,7 @@ fn page_text(
     let md = titled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
-    let printed = crowded::Printed::of(spans);
+    let printed = crowded::Printed::of(spans).with_bands(known.boxes);
     let tables = (paint_rows, &mut merged, &known, &printed);
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
@@ -801,7 +801,7 @@ fn outside_page(
     let pages = || pages;
     let known = gaps::Page::new(&view, &pages, drawn).placed(&spans);
     let mut positions = Positions::new(&spans, clean_key);
-    let printed = crowded::Printed::of(&spans);
+    let printed = crowded::Printed::of(&spans).with_bands(drawn);
     let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
     for piece in pieces {
         let first = out.doc.blocks.len();
@@ -889,6 +889,7 @@ fn painted_page(
     if margins {
         compose::across_page(&mut parts);
     }
+    titled::position(&mut parts);
     let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
     let source = Source::Page { page };
     for part in parts {
@@ -2530,7 +2531,8 @@ fn write<'p>(
                     }
                 }
             }
-            let printed = crowded::Printed::of(&spans);
+            let printed =
+                crowded::Printed::of(&spans).with_bands(sheet.as_deref().map_or(&[], Sheet::boxes));
             for region in &mut regions {
                 printed.drawn(&mut region.fields, &mut region.merges);
             }

@@ -305,9 +305,16 @@ def test_the_weekdays_of_a_calendar_stay_one_row_above_its_days(tmp_path):
             44 + 162 * n, 118, [30] * 5, [week], 18
         )
     doc = doctwill.load(page(tmp_path / "calendar.pdf", content))
-    lines = [" ".join(line.replace("|", " ").split()) for line in doc.content.splitlines()]
-    want = [" ".join(week * 3), *(" ".join(row).replace("  ", " ") for row in rows)]
-    assert [line for line in lines if line in want] == want, doc.content
+    # The months span several weekdays. Read the rendered rows as
+    # cells so the HTML spans participate in the same order check.
+    from test_pdf_paint import rows as fields_of
+
+    expected = [names, week * 3, *[[c for c in row if c] for row in rows]]
+    assert fields_of(doc.content) == expected, doc.content
+    (calendar,) = doc.tables
+    assert calendar["header_rows"] == [1, 2]
+    assert calendar["headers"] == [f"{month} / {day}" for month in names for day in week]
+    assert [(span["column"], span["colspan"]) for span in calendar["merges"]] == [(1, 5), (6, 5), (11, 5)]
 
 
 def test_names_beside_an_empty_corner_leave_the_table_whole(tmp_path):
