@@ -15,7 +15,7 @@ use crate::office_cut::{Crop, Cut, both};
 use crate::ppt_hidden::{
     COLOR_SCHEME, Covered, Page, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole, worded,
 };
-use crate::ppt_tables::read_i32;
+use crate::ppt_tables::{read_i32, read_u32};
 use bytes::Bytes;
 use doctwill_core::Builder;
 use office_oxide::{
@@ -1391,6 +1391,54 @@ fn walk(stream: &[u8]) -> Shapes {
     walk_with_pictures(stream, &mut Stored::default(), None)
 }
 
+/// Several master IDs in a damaged directory can resolve to one and
+/// the same stored master. The shared reader revisits all its shapes
+/// for every ID. Use the first ID only when all mappings are unambiguous
+/// and no entry supplies a separate outline.
+fn master_aliases(
+    entries: &[(u32, u32)],
+    place: impl Fn(u32) -> Option<usize>,
+) -> HashMap<u32, u32> {
+    let (mut names, mut original, mut aliases) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for &(pid, id) in entries {
+        let Some(offset) = place(pid) else {
+            return HashMap::new();
+        };
+        if id == 0
+            || names
+                .insert(id, offset)
+                .is_some_and(|before| before != offset)
+        {
+            return HashMap::new();
+        }
+        let first = *original.entry(offset).or_insert(id);
+        if first != id {
+            aliases.insert(id, first);
+        }
+    }
+    aliases
+}
+
+/// Record the location of a reference for the existing private reader
+/// copy. No record is moved, and every visibility flag stays in place.
+fn point_to_master(covered: &mut Covered, aliases: &HashMap<u32, u32>, body: &[u8], base: usize) {
+    if aliases.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    while let Some((_, _, kind, atom, end)) = record(body, at) {
+        if kind == SLIDE_ATOM {
+            if atom.len() >= 22
+                && let Some(first) = read_u32(atom, 12).and_then(|id| aliases.get(&id)).copied()
+            {
+                covered.masters.push((base + at + 8 + 12, first));
+            }
+            return;
+        }
+        at = end;
+    }
+}
+
 fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&[u8]>) -> Shapes {
     let mut shapes = Shapes {
         drawing_complete: true,
@@ -1409,6 +1457,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
         // The slides, and whether the outline has a text of each.
         let mut live_slides: Vec<(u32, bool)> = Vec::new();
         let mut live_masters: Vec<(u32, u32)> = Vec::new();
+        let mut separate = false;
         let mut live_notes: Vec<u32> = Vec::new();
 
         // Walk DocumentContainer for DrawingGroup->BStoreContainer and SlideListWithText lists.
@@ -1419,6 +1468,10 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                     BSTORE => parse_bstore(&mut shapes, cbody, stored),
                     SLIDE_LIST_WITH_TEXT => {
                         for (_, _, rkind, rbody) in records(cbody) {
+                            separate |= cinst == 1
+                                && (rkind != SLIDE_PERSIST_ATOM
+                                    || rbody.len() != 20
+                                    || rbody.get(8..12) != Some(&[0; 4]));
                             if matches!(rkind, TEXT_CHARS | TEXT_BYTES)
                                 && cinst == 0
                                 && let Some((_, outline)) = live_slides.last_mut()
@@ -1471,6 +1524,46 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
         let size = atom.and_then(|atom| Some([read_i32(atom.3, 0)?, read_i32(atom.3, 4)?]));
         let size = size.filter(|size| size.iter().all(|side| *side > 0));
 
+        let aliases = if chain_ok
+            && !cut
+            && !separate
+            && live_masters.len() > 1
+            && parts.len() == named
+            && named < live_slides.len() + live_masters.len() + live_notes.len()
+            && current_user.is_some_and(|user| {
+                user.get(12..16) != Some(&ENCRYPTED.to_le_bytes())
+                    && current_user_edit_offset(user)
+                        .and_then(|at| user_edit_at(stream, at))
+                        .is_some()
+            })
+            && parts
+                .iter()
+                .all(|&(from, to)| to <= doc_off || from >= doc_off + 8 + doc_body.len())
+        {
+            // A title master has the same record type as a slide.
+            // Do not recycle a live slide or notes page as a master.
+            let mut occupied = HashSet::from([doc_off]);
+            let mut pages = live_slides
+                .iter()
+                .map(|&(pid, _)| (pid, SLIDE))
+                .chain(live_notes.iter().map(|&pid| (pid, NOTES)));
+            let complete = pages.all(|(pid,kind)| {
+                matches!(part(pid), Some((at,(0xF,found,_,false))) if found == kind && occupied.insert(at))
+            });
+            if complete {
+                master_aliases(&live_masters, |pid| match part(pid)? {
+                    (at, (0xF, MAIN_MASTER | SLIDE, _, false)) if !occupied.contains(&at) => {
+                        Some(at)
+                    }
+                    _ => None,
+                })
+            } else {
+                HashMap::new()
+            }
+        } else {
+            HashMap::new()
+        };
+        let master = |id| aliases.get(&id).copied().unwrap_or(id);
         let mut live_offsets = HashSet::new();
         live_offsets.insert(doc_off);
         // The masters whose shapes a slide shows, and those whose background.
@@ -1494,10 +1587,11 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
             shapes.fills.push(Vec::new());
             let idx = shapes.slides.len() - 1;
             let hides = slide_hidden(sbody).then_some(SLIDE_HIDES);
-            let ground = slide_master_ref(sbody, MASTER_BACKGROUND);
+            point_to_master(&mut shapes.covered, &aliases, sbody, off + 8);
+            let ground = slide_master_ref(sbody, MASTER_BACKGROUND).map(master);
             shapes.ground = ground.is_none();
             if hides.is_none() {
-                active_masters.extend(slide_master_ref(sbody, MASTER_OBJECTS));
+                active_masters.extend(slide_master_ref(sbody, MASTER_OBJECTS).map(master));
                 grounds.extend(ground);
             }
             walk_container(
@@ -1531,7 +1625,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                     if let Some(&off) = persist.get(&pid)
                         && let Some((_, _, mbody, _)) = named_record(stream, off)
                     {
-                        followed.extend(slide_master_ref(mbody, what));
+                        followed.extend(slide_master_ref(mbody, what).map(master));
                     }
                 }
                 if followed.len() == before {
@@ -1550,6 +1644,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                 continue;
             }
             shapes.drawing_complete &= !cut;
+            point_to_master(&mut shapes.covered, &aliases, mbody, off + 8);
             let active = active_masters.contains(&sid);
             shapes.ground =
                 grounds.contains(&sid) && slide_master_ref(mbody, MASTER_BACKGROUND).is_none();
@@ -1659,6 +1754,17 @@ fn unit(units: &mut usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_master_offsets_and_logical_ids_must_agree() {
+        let names = [(1, 10), (2, 11), (3, 12), (4, 13)];
+        let single = master_aliases(&names, |pid| Some((pid / 3) as usize));
+        assert_eq!(single.get(&11), Some(&10));
+        assert_eq!(single.get(&13), Some(&12));
+        assert_eq!(single.len(), 2);
+        assert!(master_aliases(&[(1, 10), (1, 11), (2, 10)], |pid| Some(pid as usize)).is_empty());
+        assert!(master_aliases(&names, |pid| (pid < 4).then_some(1)).is_empty());
+    }
 
     fn header(kind: u16, length: usize, instance: u16, version: u16) -> Vec<u8> {
         let mut out = (version | instance << 4).to_le_bytes().to_vec();

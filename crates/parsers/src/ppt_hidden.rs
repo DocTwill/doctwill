@@ -193,6 +193,8 @@ pub(crate) enum Place {
 #[derive(Default)]
 pub(crate) struct Covered {
     records: Vec<Range<usize>>,
+    /// References to another ID for the identical master.
+    pub(crate) masters: Vec<(usize, u32)>,
     /// TextHeaderAtoms on notes pages that need a different type in the copy for the reader.
     notes: Vec<(usize, u32)>,
     /// Stars in notes that stand for the date, slide number, header or footer.
@@ -400,9 +402,8 @@ pub(crate) fn conceal(
     if covered.complete && (hides || !covered.spoken) {
         covered.records.extend(covered.scheme.take());
     }
-    if deck.encrypted()
-        || covered.records.is_empty() && covered.notes.is_empty() && covered.fields.is_empty()
-    {
+    let notes = !covered.notes.is_empty() || !covered.fields.is_empty();
+    if deck.encrypted() || covered.records.is_empty() && !notes && covered.masters.is_empty() {
         return true;
     }
     let fixed: HashSet<_> = covered.fixed.into_values().collect();
@@ -413,8 +414,8 @@ pub(crate) fn conceal(
     }
     // An older slide may show what the last save hides.
     let told = covered.complete || covered.shapes.is_empty();
-    for (at, kind) in covered.notes {
-        deck.main[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+    for (at, value) in covered.notes.into_iter().chain(covered.masters) {
+        deck.main[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     for at in covered.fields {
         deck.main[at] = b' ';
@@ -431,7 +432,7 @@ pub(crate) fn conceal(
         out.field("incomplete", true);
         out.warn("Left out the text: the file is damaged and hides some of it.".into());
         return false;
-    } else {
+    } else if notes {
         out.field("incomplete", true);
         out.warn("Some text boxes on notes pages could not be read.".into());
     }
