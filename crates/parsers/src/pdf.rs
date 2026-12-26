@@ -1116,7 +1116,7 @@ impl<'p> View<'p> {
         let (mut spans, side, rest) = pdf.page_layout(i).map_err(invalid)?;
         let (drawings, mut raised) = (rest.drawings, rest.raised);
         if let Some(runs) = &mut raised {
-            super::pdf_raised::leave_framed(pdf, i, runs);
+            super::pdf_raised::leave_framed(pdf, i, &spans, runs);
         }
         let crossed = side.iter().any(|s| !s.is_stamp());
         let slanted = doctwill_pdf::layout::slanted_lines(side);

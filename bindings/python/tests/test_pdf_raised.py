@@ -359,6 +359,35 @@ def test_the_notes_of_a_scan_count_up(tmp_path, numbers):
     assert marks == [numbers[0] + 1 == numbers[1]] * 4, shown
 
 
+@pytest.mark.parametrize("mark", [4, 15])
+@pytest.mark.parametrize("matching", [True, False])
+def test_one_raised_number_in_a_scan_can_have_a_matching_note(tmp_path, mark, matching):
+    lines = [
+        runs(72, 700, body(b"As the previous measurements have shown"), up(str(mark).encode())),
+        runs(72, 682, body(b"the new seal was stronger and more reliable.")),
+        runs(72, 80, (b"%d Observations of the trial." % (mark if matching else 9), 9, 0)),
+    ]
+    layer = scan(612, 792) + b"q 3 Tr\n" + b"\n".join(lines) + b"\nQ"
+    text = read(tmp_path, layer)
+    assert (f"shown<sup>{mark}</sup>" in text) == matching
+    assert text.count("Observations of the trial.") == 1
+
+
+@pytest.mark.parametrize("ticks", [[], [40, 30, 20, 10], [40, 30, 10, 20]])
+def test_a_scale_number_next_to_an_axis_is_not_a_footnote(tmp_path, ticks):
+    page = [runs(72, 720, body(b"Sample distribution and mean estimates."))]
+    if ticks:
+        page.append(b"132 580 m 132 700 l S")
+        for i, value in enumerate(ticks):
+            page.append(runs(112, 663 - 24 * i, (b"%d" % value, 7, 0)))
+    else:
+        page.append(runs(112, 663, (b"40", 7, 0)))
+    page.append(runs(132, 660, body(b"Spring samples")))
+    text = read(tmp_path, *page)
+    assert ("<sup>40</sup>" in text) != (ticks == [40, 30, 20, 10])
+    assert text.count("40") == text.count("Spring samples") == 1
+
+
 def ring(x, y, r):
     """A circle of four curves."""
     k = 0.5523 * r
@@ -739,6 +768,24 @@ def test_a_price_keeps_its_small_sign_of_money(tmp_path, price, words):
         runs(72, 620, body(b"In stores of the town from the first of May")),
     )
     assert words in text.replace("*", ""), text
+
+
+@pytest.mark.parametrize("whole", [b"43.", b"27,", b"110."])
+@pytest.mark.parametrize("point", [False, True], ids=["point-on-line", "raised-point"])
+def test_two_raised_digits_in_an_isolated_decimal_amount(tmp_path, whole, point):
+    digits = whole[-1:] + b"95" if point else b"95"
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Replacement pads")),
+        runs(72, 660, (whole[:-1] if point else whole, 24, 0), (digits, 16, 8)),
+        runs(72, 620, body(b"Sold in sets of four.")),
+    )
+    assert whole.decode() + "95" in text
+
+
+def test_two_raised_digits_after_a_number_in_a_sentence_still_mark_a_note(tmp_path):
+    text = read(tmp_path, runs(72, 660, body(b"The observed count was 43."), up(b"95")))
+    assert "43.<sup>95</sup>" in text
 
 
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):

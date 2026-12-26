@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The PDF reader keeps raised cents and confirmed axis values plain, and recognizes a lone raised number in a scan when its note is present. [#126](https://github.com/DocTwill/doctwill/issues/126)
 - A single short PDF note with a raised number at the margin can start its own paragraph even at normal line spacing. [#124](https://github.com/DocTwill/doctwill/issues/124)
 - PDF printouts keep two-part names separated by a single typewriter space together, and aligned time intervals and large poster labels stay in their rows. [#143](https://github.com/DocTwill/doctwill/issues/143)
 - PDF tables keep numbered captions with their own rows, lift centered titles from full-width header strips and retain column names above dotted leaders. [#138](https://github.com/DocTwill/doctwill/issues/138)
