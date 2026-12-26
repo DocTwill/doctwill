@@ -77,6 +77,7 @@ impl Tables {
         {
             printed.part(&mut rows, &mut Vec::new());
         }
+        let sparse = shape.is_none() && printed.sparse(&mut rows, &mut Vec::new());
         let caption = ordinary.then(|| printed.centered(&mut rows)).flatten();
         if let Some(title) = &caption {
             out.prose(title, Kind::Caption, Source::Page { page }, None)?;
@@ -86,6 +87,7 @@ impl Tables {
             doctwill_renderers::grid(out, first, vec![], Source::Page { page })?;
         }
         let (mut merges, header) = if let Some((mut merges, header)) = shape {
+            printed.sparse(&mut rows, &mut merges);
             printed.part(&mut rows, &mut merges);
             (merges, header)
         } else {
@@ -93,6 +95,7 @@ impl Tables {
             let wrapped = printed.wrapped(&mut rows, &merges);
             if !printed.paired(&mut rows, &mut merges)
                 && !wrapped
+                && !sparse
                 && prefix.is_none()
                 && caption.is_none()
             {
