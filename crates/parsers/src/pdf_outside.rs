@@ -15,6 +15,211 @@ use doctwill_core::quietly;
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 use std::{borrow::Cow, collections::HashMap};
 
+/// A small table may draw only its horizontal rules or the outside
+/// border. When the page turns a neighboring list into a wide cell,
+/// use the drawn extent to read the table and notes independently.
+pub(super) fn instructions(
+    spans: &[TextSpan],
+    ctx: &super::compose::Context,
+    reading: Option<&super::compose::Better>,
+) -> Option<Vec<super::compose::Part>> {
+    use super::compose::{self, Better, Body, Part};
+    use crate::pdf_sheet::Area;
+    let mark = |s: &TextSpan| {
+        s.text
+            .trim_start()
+            .starts_with(|c| compose::bullet(c) || matches!(c, '-' | '–' | '—'))
+    };
+    if !(8..=128).contains(&spans.len())
+        || !(1..=64).contains(&ctx.boxes.len())
+        || ctx.view.is_some_and(|v| v.contains("]("))
+        || spans.iter().filter(|s| mark(s)).nth(1).is_none()
+    {
+        return None;
+    }
+    let frame = ctx.boxes.iter().copied().reduce(Area::join)?;
+    let em = spans.iter().map(|s| s.font_size).reduce(f32::max)?;
+    if em <= 0. || frame.width() < 4. * em || frame.height() < 1.5 * em {
+        return None;
+    }
+    let mut cells = Vec::new();
+    let mut notes = Vec::new();
+    let mut left = None;
+    for s in spans.iter().filter(|s| !s.text.trim().is_empty()) {
+        if s.rotation_degrees != 0.
+            || s.wmode != 0
+            || s.is_invisible
+            || s.text.contains(['\n', '|', '\t'])
+        {
+            return None;
+        }
+        let r = s.bbox;
+        if frame.x0 <= r.x && r.right() <= frame.x1 && (frame.y0..=frame.y1).contains(&r.y) {
+            cells.push(s);
+            continue;
+        }
+        let before = r.right() + 0.5 * em < frame.x0;
+        if !before && r.x < frame.x1 + 0.5 * em || *left.get_or_insert(before) != before {
+            return None;
+        }
+        notes.push(s.clone());
+    }
+    let count = notes.iter().filter(|s| mark(s)).count();
+    if count < 2
+        || !notes.iter().any(|s| s.font_weight.is_bold())
+        || !notes
+            .iter()
+            .any(|s| (frame.y0..=frame.y1).contains(&s.bbox.y))
+    {
+        return None;
+    }
+    let line = |a: &TextSpan, b: &TextSpan| (a.bbox.y - b.bbox.y).abs() < 0.25 * a.font_size;
+    cells.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut anchors = Vec::new();
+    for row in cells.chunk_by_mut(|a, b| line(a, b)) {
+        if !(2..=6).contains(&row.len()) {
+            return None;
+        }
+        row.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        if row
+            .windows(2)
+            .any(|w| w[0].bbox.right() + 0.5 * em > w[1].bbox.x)
+        {
+            return None;
+        }
+        if rows.is_empty() {
+            anchors.extend(row.iter().map(|s| s.bbox.x));
+        } else if anchors.len() != row.len()
+            || row
+                .iter()
+                .zip(&anchors)
+                .any(|(s, x)| (s.bbox.x - x).abs() > em)
+        {
+            return None;
+        }
+        rows.push(row.iter().map(|s| s.text.trim().to_owned()).collect());
+    }
+    if rows.len() < 2 || !rows[0].iter().all(|s| s.contains(char::is_alphabetic)) {
+        return None;
+    }
+    let items = |text: &str| {
+        text.lines()
+            .filter(|s| s.trim_start().starts_with("- "))
+            .count()
+    };
+    notes.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    for row in notes.chunk_by_mut(line) {
+        row.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+    }
+    for (i, s) in notes.iter_mut().enumerate() {
+        s.sequence = i;
+    }
+    // A table can also be added to the first view, whose items have
+    // already been grouped correctly. Leave that list intact.
+    let intact = reading.and_then(|reading| match reading {
+        Better::Page(parts) => Some((parts, compose::text_of(parts))),
+        Better::View(text, tables) => {
+            // Having a candidate grid is insufficient if the first
+            // reading cannot put it back over its printed fields.
+            let view = text.as_deref().or(ctx.view)?;
+            super::grow::place(view, tables, false).map(|(shown, _)| (tables, shown))
+        }
+    });
+    if let Some((parts, shown)) = intact
+        && parts
+            .iter()
+            .filter_map(Part::table)
+            .any(|table| table == rows)
+        && items(&shown) == count
+        && notes
+            .iter()
+            .filter(|s| s.font_weight.is_bold())
+            .all(|title| {
+                shown
+                    .lines()
+                    .any(|line| line.trim_matches(['#', '*', ' ']) == title.text.trim())
+            })
+        && clean_key(&shown).contains(&notes.iter().map(|s| clean_key(&s.text)).collect::<String>())
+    {
+        return None;
+    }
+    let separate = compose::Context {
+        view: None,
+        boxes: &[],
+        regions: &[],
+        ..*ctx
+    };
+    let (mut parts, _) = compose::read(&notes, &separate)?;
+    let text = compose::text_of(&parts);
+    if !parts.iter().any(|p| matches!(p.body, Body::Heading(..)))
+        || parts.iter().any(|p| p.text().is_none())
+        || items(&text) != count
+    {
+        return None;
+    }
+    let rect = Rect::from_points(frame.x0, frame.y0, frame.x1, frame.y1);
+    let table = Part {
+        rect,
+        body: Body::Table(rows, Vec::new()),
+    };
+    let at = if left? { parts.len() } else { 0 };
+    parts.insert(at, table);
+    let original: String = spans.iter().map(|s| s.text.as_str()).collect();
+    let letters = super::side_by_side::letters;
+    (letters(&original) == letters(&displayed(&compose::text_of(&parts)))).then_some(parts)
+}
+
+/// If the grid already has its own part, only the positions of the notes
+/// matter. An author can paint all section headings after their lists.
+pub(super) fn order_notes(parts: &mut [super::compose::Part], table: Rect) {
+    use super::compose::Body;
+    if !(5..=128).contains(&parts.len()) {
+        return;
+    }
+    let mut left = None;
+    let (mut headings, mut items) = (0, 0);
+    let mut last = f32::MAX;
+    let mut misplaced = false;
+    for p in parts.iter() {
+        match &p.body {
+            Body::Region(_) => continue,
+            Body::Heading(..) => {
+                headings += 1;
+                misplaced |= p.rect.y > last;
+            }
+            Body::Text(text) => {
+                // A second column of its own is not one set of notes.
+                if p.rect.y > last {
+                    return;
+                }
+                last = p.rect.y;
+                items += text
+                    .lines()
+                    .filter(|s| s.trim_start().starts_with("- "))
+                    .count()
+            }
+            Body::Table(..) => return,
+        }
+        let before = p.rect.right() < table.x;
+        if !before && p.rect.x <= table.right() || *left.get_or_insert(before) != before {
+            return;
+        }
+    }
+    if misplaced
+        && headings >= 2
+        && items >= 2
+        && let Some(left) = left
+    {
+        parts.sort_by(|a, b| {
+            let group = |p: &super::compose::Part| matches!(p.body, Body::Region(_)) == left;
+            group(a)
+                .cmp(&group(b))
+                .then_with(|| b.rect.y.total_cmp(&a.rect.y))
+        });
+    }
+}
+
 /// Some paragraphs of the page, one of its tables, or a line of its furniture.
 #[derive(Debug, PartialEq)]
 pub(super) enum Piece {
