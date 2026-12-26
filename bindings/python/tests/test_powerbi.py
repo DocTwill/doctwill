@@ -1231,3 +1231,62 @@ def test_a_partial_model_says_which_definitions_are_missing():
         "Power BI measures have no saved formula: Sales[Total].",
     ]
     assert "Withheld" not in str(doc.to_dict())
+
+
+def scripted_measure(program, other=""):
+    page = "<article>" + "Inventory and shipping. " * 160
+    html = f"{page}<script>{program}</script><footer>Capacity</footer></article>"
+    expression = '"' + html.replace('"', '""') + '"' + other
+    table = {"name": "Chart", "measures": [{"name": "Overview", "expression": expression}]}
+    return json.dumps({"model": {"tables": [table]}}).encode()
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "var pw=480; draw(pw);",
+        "var pw=320, ph=180; draw(pw, ph);",
+        "let pw = window.innerWidth; draw(pw);",
+        "const pw = document.documentElement.clientWidth; draw(pw);",
+    ],
+)
+def test_measures_keep_scripts_with_plain_width_declarations(program, tmp_path):
+    path = tmp_path / "screen.bim"
+    path.write_bytes(scripted_measure(program))
+    doc = doctwill.load(path)
+    assert program in doc.content and "<footer>Capacity" in doc.content
+    assert not any("credentials" in message for message in doc.warnings)
+    (result,) = doctwill.ingest(path)
+    text = " ".join(packet["text"] for packet in result.chunks)
+    assert program in text and "Inventory and shipping" in text
+
+
+@pytest.mark.parametrize("value", ["'u7Jf4g'", '"u7Jf4g"', "7159", "'451'"])
+def test_measures_with_a_possible_password_keep_the_rest_of_the_literal(value):
+    doc = doctwill.load_bytes("screen.bim", scripted_measure(f"let pw={value}; draw();"))
+    assert "Inventory and shipping" in doc.content and "draw();" in doc.content
+    assert value.strip("'\x22") not in str(doc.to_dict())
+    assert "[withheld]" in doc.content and any("credentials" in warning for warning in doc.warnings)
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "let pw='u7Jf' + '4g';",
+        "let pw=480; alert('pw=u7Jf4g');",
+        "let pw=480; var x = 'PIN: 7159';",
+        "var binding = {pw: 'u7Jf4g'};",
+    ],
+)
+def test_unknown_script_values_are_still_withheld(program):
+    doc = doctwill.load_bytes("screen.bim", scripted_measure(program))
+    assert "u7Jf" not in str(doc.to_dict()) and "7159" not in str(doc.to_dict())
+    assert any("credentials" in warning for warning in doc.warnings)
+
+
+def test_dimensions_do_not_exempt_another_credential_in_the_measure():
+    program = "var pw=480; draw(pw);"
+    data = scripted_measure(program, ' & IF([pw]="u7Jf4g","x","y")')
+    doc = doctwill.load_bytes("screen.bim", data)
+    assert "u7Jf4g" not in str(doc.to_dict())
+    assert any("credentials" in message for message in doc.warnings)

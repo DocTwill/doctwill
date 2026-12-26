@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Power BI keeps HTML around simple `pw` declarations in DAX literals. Short dimensions and browser width properties stay visible. Quoted values and possible passcodes stay withheld. [#188](https://github.com/DocTwill/doctwill/issues/188)
 - Word 97 paragraphs with thousands of formatting changes can keep their emphasis across links and tracked deletions. Large sets of simple hyperlinks regain their destinations when the visible results match unambiguously. [#171](https://github.com/DocTwill/doctwill/issues/171)
 - PDF financial rows printed as one run now separate labels from aligned amounts after dotted leaders, including among ordinarily printed rows. [#84](https://github.com/DocTwill/doctwill/issues/84)
 - Bold titles level with each other over two PDF columns stay above their own paragraphs, even at the size of the body text. [#92](https://github.com/DocTwill/doctwill/issues/92)
