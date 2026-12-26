@@ -3,6 +3,8 @@
 use super::*;
 use sight::{CORNERS, Sight, rectangle};
 
+mod grounds;
+
 /// Whether a record holds EMF+ records.
 pub(super) fn holds(k: u32, r: Record<'_>) -> bool {
     k == 70 && r.0.get(12..16) == Some(b"EMF+")
@@ -261,6 +263,7 @@ pub(super) struct Beside {
     dpi: f32,
     saved: HashMap<u32, (Sight, Transform, f32)>,
     figures: HashMap<u16, Figure>,
+    grounds: Option<grounds::Grounds>,
     /// A record could not be read, so what follows cannot be told.
     lost: bool,
 }
@@ -274,6 +277,7 @@ impl Beside {
             dpi: 96.,
             saved: HashMap::new(),
             figures: HashMap::new(),
+            grounds: None,
             lost: false,
         }
     }
@@ -298,8 +302,23 @@ impl Beside {
         self.clip = self.clip.combined(mode, area, hole);
     }
     fn step(&mut self, k: u16, flags: u16, r: Record<'_>, device: Transform) -> Result<()> {
+        let t = (self.world.post_scale(self.scale, self.scale)).post_concat(device);
+        if let Some(grounds) = &mut self.grounds
+            && grounds
+                .step(k, flags, r, t, &self.clip, &self.figures)
+                .is_err()
+        {
+            // Incomplete modern paint cannot establish contrast. Keep
+            // following the clip even when the paint is not understood.
+            self.grounds = None;
+        }
         match k {
-            0x4001 => self.dpi = (r.dword(8)? as f32).max(1.),
+            0x4001 => {
+                self.dpi = (r.dword(8)? as f32).max(1.);
+                if flags & 1 != 0 {
+                    self.grounds = Some(grounds::Grounds::default());
+                }
+            }
             0x4008 => {
                 let figure = match flags >> 8 {
                     3 => Figure::path(r, 0)?,
@@ -383,10 +402,13 @@ impl Drawing<'_> {
             let found = (|| {
                 let (k, flags) = (head.word(0)?, head.word(2)?);
                 let (n, size) = (head.dword(4)? as usize, head.dword(8)? as usize);
+                if n < 12 || !n.is_multiple_of(4) || n > rest.len() || size > n - 12 {
+                    return Err(short());
+                }
                 // Clips, whether or not they can be told.
                 self.doubt |= matches!(k, 0x4032..=0x4035);
                 beside.step(k, flags, Record(head.slice(12, size)?), device)?;
-                (n >= 12).then_some(n).ok_or_else(short)
+                Ok::<_, Error>(n)
             })();
             match found {
                 Ok(n) => rest = rest.get(n..).unwrap_or_default(),

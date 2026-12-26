@@ -38,7 +38,7 @@ fn turns(c: char) -> bool {
         || c >= '\u{10000}'
 }
 
-fn meet(a: Span, b: Span) -> Option<Span> {
+pub(super) fn meet(a: Span, b: Span) -> Option<Span> {
     let both = [
         a[0].max(b[0]),
         a[1].max(b[1]),
@@ -50,7 +50,7 @@ fn meet(a: Span, b: Span) -> Option<Span> {
 
 /// Whether the outer box holds the inner one, but for the rounding of device pixels. In a
 /// drawing whose letters are smaller than that, only a part of a letter may stick out.
-fn holds(outer: Span, inner: Span) -> bool {
+pub(super) fn holds(outer: Span, inner: Span) -> bool {
     let short = (inner[2] - inner[0]).min(inner[3] - inner[1]);
     let slack = (0.25 * short).min(0.75);
     inner[0] >= outer[0] - slack
@@ -456,6 +456,8 @@ struct Run {
     /// The areas painted before the run, and those painted once its letters stand.
     below: usize,
     above: usize,
+    /// A GetDC record makes this run part of the modern drawing too.
+    modern: Option<usize>,
 }
 
 /// The figure of a path bracket: the box around it, and its corners while it is one figure of
@@ -577,7 +579,14 @@ impl Scene {
         let mut pieces = Vec::new();
         for run in self.runs {
             // Looking at an area takes little, so a hostile file cannot keep this busy.
-            if visible(&run, &self.areas, self.dark, &mut budget) == Some(true) {
+            let contrast = self.dark
+                || (!run.grounded
+                    && run.ink.iter().all(|c| *c >= 60)
+                    && self.beside.as_ref().and_then(|beside| {
+                        let (whole, _) = run.body.cell()?;
+                        beside.contrast(whole, &run.piece.text, run.ink, run.modern, &mut budget)
+                    }) == Some(true));
+            if visible(&run, &self.areas, contrast, &mut budget) == Some(true) {
                 pieces.push(run.piece);
             } else {
                 hidden.push(run.piece.text);
@@ -1452,6 +1461,7 @@ impl Drawing<'_> {
         };
         let above = scene.areas.len();
         let large = body.size >= scene.least;
+        let modern = scene.beside.as_ref().and_then(plus::Beside::dc_position);
         let run = |span: Span, grounded: bool| Run {
             piece,
             body,
@@ -1460,6 +1470,7 @@ impl Drawing<'_> {
             grounded,
             below,
             above,
+            modern,
         };
         match (shown.filter(|_| fits && large), scene.bracket()) {
             (Some(span), Some(path)) => {
@@ -1513,6 +1524,7 @@ mod tests {
             grounded: false,
             below: before.len(),
             above: before.len(),
+            modern: None,
         };
         let areas: Vec<Area> = before.into_iter().chain(after).collect();
         visible(&run, &areas, false, &mut 1_000_000).unwrap()
