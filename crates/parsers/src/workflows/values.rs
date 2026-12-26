@@ -182,7 +182,19 @@ fn tells(text: &str) -> bool {
     // `The PIN 1234 is wrong`, but not a name such as `Pin12`.
     let numbered = OnceCell::new();
     let numbered = || {
-        *numbered.get_or_init(|| words().any(|word| long(word, 4) && digit(word) && !hints(word)))
+        *numbered.get_or_init(|| {
+            let mut previous: &str = "";
+            words().filter(|word| !word.is_empty()).any(|word| {
+                // A nearby page, room or year does not supply the PIN.
+                // Every other number is still checked, in either order.
+                let labeled = digits(word)
+                    && ["page", "room", "year"]
+                        .iter()
+                        .any(|kind| previous.eq_ignore_ascii_case(kind));
+                previous = word;
+                !labeled && long(word, 4) && digit(word) && !hints(word)
+            })
+        })
     };
     let odd = OnceCell::new();
     let odd = || *odd.get_or_init(|| words().any(|word| odd_case(word) && !hints(word)));
@@ -498,8 +510,38 @@ pub(super) fn clean(s: &str) -> bool {
         && !speaks(s, &compact)
         && !tells(s)
         && !words.any(|word| {
-            word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit())
+            word.len() >= 32
+                && word.is_ascii()
+                && word.bytes().any(|b| b.is_ascii_digit())
+                && !descriptive_file(word)
         })
+}
+
+/// A document ending and a readable stem distinguish a file name from
+/// an opaque key. A string of hex digits still looks like a key with
+/// any extension. Secret uses and local folders are filtered separately.
+fn descriptive_file(word: &str) -> bool {
+    let Some((stem, _)) = word.rsplit_once('.') else {
+        return false;
+    };
+    folders::document(word)
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_()".contains(&b))
+        && stem
+            .bytes()
+            .any(|b| b.is_ascii_alphabetic() && !b.is_ascii_hexdigit())
+        && stem.as_bytes().windows(4).any(|part| {
+            part.iter().all(u8::is_ascii_lowercase) || part.iter().all(u8::is_ascii_uppercase)
+        })
+}
+
+/// A camel-case test such as hasLo is distinct from an unbroken
+/// password name. This only applies to flags and bare conditions.
+pub(super) fn predicate(name: &str) -> bool {
+    name.strip_prefix("has").is_some_and(|word| {
+        matches!(word.as_bytes(), [b'A'..=b'Z', b'a'..=b'z']) && !holds(word, true)
+    })
 }
 
 /// A variable or a parameter whose name says that it holds something that nobody should read. Short

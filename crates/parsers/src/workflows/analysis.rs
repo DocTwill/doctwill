@@ -1878,9 +1878,14 @@ impl Line<'_> {
     }
     /// A variable, a list or a constant gets a value. Steps that nothing else names are left out.
     fn sets(&mut self, word: &lex::Token, text: String, uses: Vec<String>) {
+        self.sets_value(word, text, uses, false);
+    }
+
+    fn sets_value(&mut self, word: &lex::Token, text: String, uses: Vec<String>, boolean: bool) {
         let (name, key) = (word.raw, word.key.as_ref());
         let known = &self.state.places.values;
-        let hidden = values::private(key)
+        let flag = boolean && values::predicate(name);
+        let hidden = !flag && values::private(key)
             || known.secret(key)
             || known.private(name) && values::shows(&text);
         let (text, uses) = match hidden {
@@ -2936,7 +2941,8 @@ impl Line<'_> {
                     self.dynamic();
                 }
             } else {
-                self.sets(&t[0], text, uses);
+                let boolean = rhs.len() == 1 && matches!(rhs.key(0), "true" | "false");
+                self.sets_value(&t[0], text, uses, boolean);
                 if !known {
                     self.proc.untold.insert(self.number);
                 }

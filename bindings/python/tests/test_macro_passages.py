@@ -1109,3 +1109,44 @@ def test_two_counts_of_what_is_left_out_are_one_sentence(tmp_path, more, other):
     assert prepare["summary"].endswith(f" It has 3 more write steps{other}.")
     assert prepare["summary"].count(" It has ") == 1
     assert start["summary"].endswith(f" The called procedure has 4 write steps and {more + 2} other steps.")
+
+
+def macro_summary(code):
+    data = macro_book(project("Sub Check()\r\n" + code.replace("\n", "\r\n") + "\r\nEnd Sub"))
+    doc = doctwill.load_bytes("actions.xlsm", data, include_workflows=True)
+    return json.dumps(doc.metadata["workflows"]["procedures"], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("notice", ["PIN: see page 2035", "PIN reset in room 4281", "PIN policy year 2032"])
+def test_a_label_distinguishes_a_page_or_room_from_a_pin(notice):
+    assert notice in macro_summary(f'MsgBox "{notice}"')
+
+
+@pytest.mark.parametrize("extension", ["xlsx", "XLSM", "csv", "pdf"])
+def test_long_descriptive_filenames_are_preserved_without_directories(extension):
+    filename = f"Annual2027NorthernDistrictShipmentsReport9.{extension}"
+    summary = macro_summary(f'Workbooks.Open "C:\\Users\\Private\\{filename}"')
+    assert filename in summary and "Private" not in summary
+
+
+def test_a_camel_case_predicate_is_distinct_from_a_password_name():
+    summary = macro_summary('hasLo = True\nIf hasLo Then MsgBox "Ready"')
+    assert "hasLo" in summary and "true" in summary and "Ready" in summary
+    assert "a value that is not shown" not in summary
+
+
+@pytest.mark.parametrize(
+    "code, secret",
+    [
+        ('MsgBox "PIN: 4731. See page 2025"', "4731"),
+        ('MsgBox "PIN: see page 2035 for code 6528"', "6528"),
+        ('MsgBox "PIN: 4743 is the room code"', "4743"),
+        ('haslo = "HiddenValue"\nMsgBox haslo', "HiddenValue"),
+        ('hasLo = "HiddenValue"\nActiveSheet.Unprotect hasLo\nMsgBox hasLo', "HiddenValue"),
+        ('MsgBox "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d"', "1a2b3c4d"),
+        ('MsgBox "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d.xlsx"', "1a2b3c4d"),
+        ('MsgBox "Value2027NorthernDistrictShipmentsReport9.key"', "Value2027"),
+    ],
+)
+def test_labels_extensions_and_case_cannot_override_real_secret_use(code, secret):
+    assert secret not in macro_summary(code)
