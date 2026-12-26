@@ -609,6 +609,8 @@ fn page_text(
 ) -> Result<()> {
     let settled = apart::settle(md, &known);
     let md = settled.as_deref().unwrap_or(md);
+    let choices = form_lines::choices(md, spans);
+    let md = choices.as_deref().unwrap_or(md);
     let listed = form_lines::lists(md, spans);
     let md = listed.as_deref().unwrap_or(md);
     let titled = form_lines::title(md, spans);

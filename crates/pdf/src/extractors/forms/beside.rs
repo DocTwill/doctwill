@@ -479,7 +479,33 @@ impl Beside {
         };
         let first = level(false).max_by(|a, b| safe_float_cmp(a.1, b.1));
         let last = level(true).min_by(|a, b| safe_float_cmp(a.1, b.1));
+        // At a break in a longer question the text may come very close
+        // to a box. Its label is on the box's own level, unless the two
+        // lines that straddle the box actually form a label themselves.
+        let straddles = |a: &(usize, f32, f32, f32), left: bool| {
+            let own = &spans[a.0];
+            let em = own.font_size;
+            if !mark.apart || a.1.abs() < 0.2 * em {
+                return false;
+            }
+            near.iter().any(|&(i, off, before, after)| {
+                (after <= before) == left
+                    && before.max(after) <= LABEL * em
+                    && off * a.1 < 0.
+                    && off.abs() > 0.2 * em
+                    && (0.6 * em..1.6 * em).contains(&(off - a.1).abs())
+                    && (spans[i].bbox.x - own.bbox.x).abs() < 0.25 * em
+                    && (spans[i].font_size - em).abs() < 0.1 * em
+            })
+        };
+        let off = |n: &(usize, f32, f32, f32)| n.1.abs() / spans[n.0].font_size.max(1.);
         let label = match (first, last) {
+            (Some(first), Some(last)) if off(first) < 0.15 && off(last) > 0.25 => {
+                Some(if straddles(last, true) { last } else { first })
+            }
+            (Some(first), Some(last)) if off(last) < 0.15 && off(first) > 0.25 => {
+                Some(if straddles(first, false) { first } else { last })
+            }
             (Some(first), Some(last)) if first.3 > last.2 => Some(last),
             (Some(first), _) => Some(first),
             (None, last) => last,
@@ -696,6 +722,69 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
     let leads: Vec<bool> = spans.iter().map(|s| is_leader(&s.text)).collect();
     let rtl = |s: &TextSpan| s.text.chars().any(crate::text::bidi::rtl_letter);
     let rtl: Vec<bool> = spans.iter().map(rtl).collect();
+    // One small box can be aligned with the middle or the last of
+    // several lines. Follow a single label of aligned continuations,
+    // but never borrow lines belonging to another box of the column.
+    let endpoint = |index: usize, run: usize, side: usize| {
+        let sign = &signs[index];
+        let own = &spans[run];
+        let em = own.font_size;
+        if !own.text.contains(char::is_whitespace)
+            || own.mcid.is_some()
+            || own.rtl_place.is_some()
+            || !em.is_finite()
+            || em <= 0.
+        {
+            return None;
+        }
+        let y = own.bbox.y;
+        let low = y - 3.2 * em;
+        let high = y + 3.2 * em;
+        if boxes
+            .near(low, high)
+            .any(|k| k != index && (signs[k].bbox.x - sign.bbox.x).abs() < em)
+        {
+            return None;
+        }
+        let same = |&k: &usize| {
+            let s = &spans[k];
+            let gap = if side == 0 {
+                sign.bbox.x - s.bbox.right()
+            } else {
+                s.bbox.x - sign.bbox.right()
+            };
+            (low..=high).contains(&s.bbox.y)
+                && (s.bbox.x - own.bbox.x).abs() < 0.25 * em
+                && (s.font_size - em).abs() < 0.1 * em
+                && s.font_name == own.font_name
+                && s.mcid.is_none()
+                && !s.is_invisible
+                && s.rtl_place.is_none()
+                && !rtl[k]
+                && (-0.2 * em..LABEL * em).contains(&gap)
+        };
+        let mut lines: Vec<_> = words.near(low, high).filter(same).take(5).collect();
+        if !(3..=4).contains(&lines.len()) || !lines.contains(&run) {
+            return None;
+        }
+        lines.sort_by(|&a, &b| spans[b].bbox.y.total_cmp(&spans[a].bbox.y));
+        let first = &spans[lines[0]];
+        let step = first.bbox.y - spans[lines[1]].bbox.y;
+        if !(0.8 * em..1.6 * em).contains(&step)
+            || !first.text.trim_start().starts_with(char::is_uppercase)
+        {
+            return None;
+        }
+        if !lines.windows(2).all(|pair| {
+            let (a, b) = (&spans[pair[0]], &spans[pair[1]]);
+            (a.bbox.y - b.bbox.y - step).abs() < 0.2 * em
+                && !a.text.trim_end().ends_with(['.', ':', '?', '!'])
+                && b.text.trim_start().starts_with(char::is_lowercase)
+        }) {
+            return None;
+        }
+        Some(if side == 0 { *lines.last()? } else { lines[0] })
+    };
     let look = |(i, sign): (usize, &TextSpan)| {
         let mut sides = [None::<(usize, f32)>, None];
         let mut nearest = [f32::INFINITY; 2];
@@ -753,11 +842,35 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         {
             return [sides[0], None];
         }
+        // Locating the field has already accounted for the baseline
+        // of the box and for labels spanning it. Do not lose that
+        // information when measuring the horizontal gaps.
+        if let ([Some((a, _)), Some((b, _))], Some((target, follows))) = (sides, anchors[i]) {
+            let chosen = usize::from(follows);
+            let other = 1 - chosen;
+            let common = [a, b][chosen] == target && !rtl[a] && !rtl[b];
+            let apart = (spans[a].bbox.y - spans[b].bbox.y).abs() > 0.25 * sign.font_size;
+            if common
+                && apart
+                && !alone
+                && leaders.is_empty()
+                && sides[chosen].is_some_and(|(_, gap)| gap <= LABEL * sign.font_size)
+            {
+                sides[other] = None;
+            }
+        }
         let label = |side: Option<(usize, f32)>, far: f32| {
             side.filter(|&(j, gap)| !alone && gap <= far * sign.font_size && !rtl[j])
         };
         let far = sides[0].map_or(LABEL, |(j, _)| reach(&spans[j].text));
-        [label(sides[0], far), label(sides[1], LABEL)]
+        let mut found = [label(sides[0], far), label(sides[1], LABEL)];
+        if leaders.is_empty() && found[0].is_some() != found[1].is_some() {
+            let side = usize::from(found[1].is_some());
+            if let Some((run, _)) = &mut found[side] {
+                *run = endpoint(i, *run, side).unwrap_or(*run);
+            }
+        }
+        found
     };
     let sides: Vec<_> = signs.iter().enumerate().map(look).collect();
     let clear = |sides: &[Option<(usize, f32)>; 2]| match *sides {
