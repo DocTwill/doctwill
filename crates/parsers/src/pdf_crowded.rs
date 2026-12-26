@@ -589,6 +589,70 @@ fn spelled(rows: &[Vec<String>]) -> Vec<Vec<(usize, Vec<String>)>> {
 }
 
 impl<'a> Printed<'a> {
+    /// A two-column list of descriptions followed by a wider table with
+    /// its own dates. Different column sets alone can be tiers of one
+    /// header. Require a break in the printed row spacing as well.
+    pub fn descriptions(&self, rows: &mut Vec<Vec<String>>) -> Option<(Vec<Vec<String>>, f32)> {
+        if rows.len() < 5 || !(3..=COLUMNS).contains(&rows[0].len()) {
+            return None;
+        }
+        let filled = |r: &[String]| {
+            r.iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_empty())
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let leading = filled(&rows[0]);
+        let words = |s: &str| s.contains(char::is_alphabetic) && !s.ends_with(['.', '!', '?']);
+        if leading.len() != 2 || leading[0] != 0 || !leading.iter().all(|&i| words(&rows[0][i])) {
+            return None;
+        }
+        let labels =
+            |r: &&Vec<String>| filled(r) == leading && leading.iter().all(|&i| words(&r[i]));
+        let at = rows.iter().take_while(labels).count();
+        if at < 2 || at + 2 >= rows.len() {
+            return None;
+        }
+        let names = filled(&rows[at]);
+        if names.len() < 3
+            || names[0] != 0
+            || !words(&rows[at][0])
+            || !super::several::years(names[1..].iter().map(|&i| rows[at][i].as_str()))
+        {
+            return None;
+        }
+        let data = |r: &Vec<String>| {
+            filled(r) == names
+                && words(&r[0])
+                && names[1..]
+                    .iter()
+                    .all(|&i| matches!(Shown::of(&r[i]), Shown::Number | Shown::Nothing))
+        };
+        if !rows[at + 1..].iter().all(data) {
+            return None;
+        }
+        let lines = self.lines.get_or_init(|| Lines::of(self.spans));
+        let placed = lines.rows(&spelled(&rows[..at + 3]));
+        let line = |i: usize| {
+            let row = placed.get(i)?.as_ref()?;
+            let expected = if i < at { leading.len() } else { names.len() };
+            (row.cells.len() == expected).then_some(&lines.lines[row.line])
+        };
+        let (above, last, header, first) = (line(at - 2)?, line(at - 1)?, line(at)?, line(at + 1)?);
+        let gap = last.y - header.y;
+        let pitch = (above.y - last.y).max(header.y - first.y);
+        if gap < 1.25 * pitch || gap > 3. * pitch || pitch <= 0. {
+            return None;
+        }
+        let cut = (last.y + header.y) * 0.5;
+        let mut prefix: Vec<_> = rows.drain(..at).collect();
+        for row in prefix.iter_mut().chain(rows) {
+            row.retain(|s| !s.is_empty());
+        }
+        Some((prefix, cut))
+    }
+
     /// A short lowercase continuation can finish a heading, or a label
     /// alongside two amounts. A group title usually has more room above it.
     pub fn wrapped(&self, rows: &mut Vec<Vec<String>>, merges: &[Merge]) -> bool {
@@ -862,12 +926,40 @@ impl<'a> Printed<'a> {
     }
 
     /// The same for the tables of a page that was read as it is painted.
-    pub fn parts(&self, parts: &mut [Part]) {
-        for part in parts {
+    pub fn parts(&self, parts: &mut Vec<Part>) {
+        let mut extra = Vec::new();
+        for (n, part) in parts.iter_mut().enumerate() {
             if let Body::Table(rows, merges) = &mut part.body {
                 self.part(rows, merges);
                 self.wrapped(rows, merges);
+                if merges.is_empty()
+                    && let Some((prefix, cut)) = self.descriptions(rows)
+                {
+                    let mut rect = part.rect;
+                    if cut > rect.y && cut < rect.y + rect.height {
+                        let top = rect.y + rect.height;
+                        part.rect.height = cut - rect.y;
+                        rect.y = cut;
+                        rect.height = top - cut;
+                    }
+                    extra.push((
+                        n,
+                        Part {
+                            rect,
+                            body: Body::Table(prefix, vec![]),
+                        },
+                    ));
+                }
                 self.paired(rows, merges);
+            }
+        }
+        if !extra.is_empty() {
+            let mut extra = extra.into_iter().peekable();
+            for (i, part) in std::mem::take(parts).into_iter().enumerate() {
+                if let Some((_, before)) = extra.next_if(|(n, _)| *n == i) {
+                    parts.push(before);
+                }
+                parts.push(part);
             }
         }
     }

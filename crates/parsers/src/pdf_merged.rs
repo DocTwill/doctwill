@@ -57,13 +57,23 @@ impl Tables {
         let Some(mut rows) = rows else {
             return Ok(false);
         };
-        let (mut merges, header) = if let Some((mut merges, header)) = self.take(&rows) {
+        let shape = self.take(&rows);
+        // A table recovered from the text can already have a shape,
+        // but no declared spans or header rows.
+        let ordinary = shape
+            .as_ref()
+            .is_none_or(|(merges, header)| merges.is_empty() && *header == 0);
+        let prefix = ordinary.then(|| printed.descriptions(&mut rows)).flatten();
+        if let Some((first, _)) = &prefix {
+            doctwill_renderers::grid(out, first, vec![], Source::Page { page })?;
+        }
+        let (mut merges, header) = if let Some((mut merges, header)) = shape {
             printed.part(&mut rows, &mut merges);
             (merges, header)
         } else {
             let mut merges = vec![];
             let wrapped = printed.wrapped(&mut rows, &merges);
-            if !printed.paired(&mut rows, &mut merges) && !wrapped {
+            if !printed.paired(&mut rows, &mut merges) && !wrapped && prefix.is_none() {
                 return Ok(false);
             }
             (merges, 0)
