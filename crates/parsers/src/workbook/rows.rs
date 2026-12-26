@@ -329,6 +329,8 @@ struct Under {
     asked: Option<usize>,
     /// Whether that line holds amounts beside its label.
     record: bool,
+    second: Option<usize>,
+    forward: Option<bool>,
 }
 
 /// What the passages of one table have in common.
@@ -833,6 +835,13 @@ impl<'a> Frame<'a> {
         let lines = table.lines.iter().enumerate().skip(table.body);
         lines
             .map(|(at, line)| {
+                let paired = under.second.is_some();
+                if let Some(second) = under.second {
+                    under.forward = self.pair_continues(second, line, under.forward);
+                    if under.forward.is_none() {
+                        under.second = None;
+                    }
+                }
                 let before = under;
                 if self.opens(at) {
                     under = Under {
@@ -843,6 +852,11 @@ impl<'a> Frame<'a> {
                     let labelled = cell_at(line, table.columns[0]).is_some();
                     if labelled {
                         under.label = Some(at);
+                        under.second = self.pair_row(line, 0).then_some(at);
+                        under.forward = None;
+                    } else if paired && self.pair_row(line, 1) {
+                        under.second = Some(at);
+                        under.forward = None;
                     }
                     if labelled || self.asks(under, line) {
                         under.asked = Some(at);
@@ -852,6 +866,36 @@ impl<'a> Frame<'a> {
                 before
             })
             .collect()
+    }
+
+    fn pair_row(&self, line: &Line<'_>, first: usize) -> bool {
+        let table = self.table;
+        !table.headers().is_empty()
+            && table.columns.len() >= 4
+            && line.cells.len() >= 4 - first
+            && line.cells[2 - first].column == table.columns[2]
+            && line.cells[..2 - first]
+                .iter()
+                .enumerate()
+                .all(|(offset, cell)| {
+                    cell.column == table.columns[first + offset]
+                        && cell.kind == Kind::Text
+                        && table.sheet.merge(cell).is_none()
+                })
+    }
+
+    fn pair_continues(&self, at: usize, line: &Line<'_>, forward: Option<bool>) -> Option<bool> {
+        let first = &self.table.lines[at];
+        let column = self.table.columns[2];
+        if line.cells.len() < 2 || line.cells[0].column != column {
+            return None;
+        }
+        doctwill_core::titles::series_step(
+            self.table.sheet.plain(cell_at(first, column)?),
+            self.table.sheet.plain(&line.cells[0]),
+            line.row.saturating_sub(first.row) as usize,
+            forward,
+        )
     }
 
     /// Whether the label above a line is merged down to it, and stands in it.
@@ -1261,6 +1305,11 @@ impl<'a> Frame<'a> {
             .filter(|_| cell_at(line, table.columns[0]).is_none());
         let label = label.map(|label| {
             let cells = first(label);
+            if let Some(second) = under.second
+                && let Some(cell) = cell_at(&table.lines[second], table.columns[1])
+            {
+                return [cells, std::slice::from_ref(cell)];
+            }
             let shows = self.labelled(under, line)
                 && flat(table.sheet.plain(&cells[0])).len() <= REPEAT
                 && !self.is_loose(at);

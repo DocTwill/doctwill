@@ -869,6 +869,31 @@ fn word_cell(text: &str) -> bool {
             .all(|c| c.is_alphabetic() || " -'’".contains(c))
 }
 
+/// Independent evidence that an otherwise unlabeled row continues the
+/// same series. Amounts and totals alone are not such evidence. Accept a
+/// sequence of years or an explicitly numbered sequence such as Q1, Q2.
+#[doc(hidden)]
+pub fn series_step(first: &str, next: &str, steps: usize, forward: Option<bool>) -> Option<bool> {
+    fn key(value: &str) -> Option<(&str, usize)> {
+        let value = value.trim();
+        if value.len() > 48 {
+            return None;
+        }
+        let stem = value.trim_end_matches(|c: char| c.is_ascii_digit());
+        let number = value[stem.len()..].parse().ok()?;
+        let regular = match stem {
+            "" => crate::Shown::of(value) == crate::Shown::Year,
+            prefix => prefix.contains(char::is_alphabetic) && !prefix.contains(char::is_numeric),
+        };
+        regular.then_some((stem, number))
+    }
+    let (a, first) = key(first)?;
+    let (b, next) = key(next)?;
+    let up = next > first;
+    (steps > 0 && a == b && first.abs_diff(next) == steps && forward.is_none_or(|way| up == way))
+        .then_some(up)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

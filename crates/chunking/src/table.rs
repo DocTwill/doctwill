@@ -1035,6 +1035,10 @@ struct Filler<'a> {
     numbered: Vec<(Cell<'static>, bool)>,
     subtotals: Option<Subtotals>,
     opening: Option<Row<'a>>,
+    /// A second label may begin a new series under the same outer one.
+    subgroup: Option<Row<'a>>,
+    paired: bool,
+    forward: Option<bool>,
     /// Whether that row holds amounts beside its label, once somebody asks.
     record: OnceCell<bool>,
     /// So many titles as wide as the table end with the last row.
@@ -1152,6 +1156,9 @@ impl<'a> Filler<'a> {
                 None
             },
             opening: None,
+            subgroup: None,
+            paired: false,
+            forward: None,
             record: OnceCell::new(),
             run: 0,
             area: 0,
@@ -1651,6 +1658,20 @@ impl<'a> Filler<'a> {
             self.groups[g].open = Some(open);
         }
         let run = mem::take(&mut self.run);
+        let changed = level.is_none() && self.paired && self.pair_row(&row, 1);
+        if level.is_some() {
+            self.subgroup = None;
+            self.paired = self.pair_row(&row, 0);
+            self.forward = None;
+        } else if changed {
+            self.forward = None;
+        } else {
+            self.forward = self.pair_continues(&row);
+            self.paired = self.forward.is_some();
+            if !self.paired {
+                self.subgroup = None;
+            }
+        }
         let numbered = number.is_some();
         match section {
             Some(pair) if numbered => {
@@ -1666,6 +1687,7 @@ impl<'a> Filler<'a> {
                 (self.section, self.opening) = (None, None);
             }
             Some((cell, false)) => (self.section, self.opening) = (Some(cell), None),
+            None if changed => self.subgroup = Some(row),
             None if level.is_some() => (self.opening, self.record) = (Some(row), OnceCell::new()),
             None => {}
         }
@@ -1711,6 +1733,43 @@ impl<'a> Filler<'a> {
         let above = self.titles[1].size + group.names.size;
         let fits = above + moved + size <= self.room.size + 1;
         (fits && moved <= self.room.size / 4).then(|| (mark.level, open.split(mark)))
+    }
+
+    /// Each leading label must be a short, separate text. A key and a
+    /// value must follow it in the same physical positions on every row.
+    fn pair_row(&self, row: &Row, first: usize) -> bool {
+        self.names.len() >= 4
+            && row.cells.len() >= 4
+            && self.groups.len() == 1
+            && row.cells[..first].iter().all(|cell| !cell.filled())
+            && row.cells[first..2]
+                .iter()
+                .enumerate()
+                .all(|(offset, cell)| {
+                    cell.row == row.number
+                        && cell.column == first + offset
+                        && cell.right == cell.column
+                        && cell.bottom == row.number
+                        && !cell.long
+                        && Shown::of(cell.words()) == Shown::Text
+                })
+            && row.cells[2].column == 2
+            && row.cells[2].row == row.number
+            && row.cells[2].filled()
+            && row.cells[3..].iter().any(Cell::filled)
+    }
+
+    fn pair_continues(&self, row: &Row) -> Option<bool> {
+        if !self.paired || !self.pair_row(row, 2) {
+            return None;
+        }
+        let opening = self.subgroup.as_ref().or(self.opening.as_ref())?;
+        doctwill_core::titles::series_step(
+            opening.cells[2].words(),
+            row.cells[2].words(),
+            row.number.saturating_sub(opening.number),
+            self.forward,
+        )
     }
 
     /// Whether a row goes on with the last one that has a label at the left. A row of amounts without a
@@ -1962,6 +2021,23 @@ impl<'a> Filler<'a> {
             Some(_) => return self.over(g, Level::Section, row.number),
             None => self.over(g, Level::Row, row.number),
         };
+        if self.pair_continues(row).is_some()
+            && let Some(opening) = &self.opening
+        {
+            let a = &opening.cells[0];
+            let b = &self.subgroup.as_ref().unwrap_or(opening).cells[1];
+            let text = self.markdown(
+                row.number,
+                &[&a.with(a.words()), &b.with(b.words())],
+                &self.groups[g].columns,
+                self.grid.signs,
+            );
+            let label = self.label(&format!("{} {}", a.words(), b.words()), &text);
+            if label.size <= self.room.size / 4 {
+                labels.push(label);
+                return labels;
+            }
+        }
         let Some(opening) = self.opening.as_ref().filter(|_| more) else {
             return labels;
         };
@@ -2174,6 +2250,8 @@ impl<'a> Filler<'a> {
         (self.names, self.titles, self.labels) = Default::default();
         self.whole = None;
         self.possible = None;
+        self.subgroup = None;
+        self.paired = false;
         self.numbered.clear();
         self.subtotals = None;
         (self.over, self.section, self.opening) = Default::default();
