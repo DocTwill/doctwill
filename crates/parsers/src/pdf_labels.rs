@@ -1,5 +1,100 @@
 //! The labels of a form and the values beside them, where the page paints the one column after the other.
+use super::compose::{Body, Part};
 use super::paint::{Cell, Group, Piece, Row};
+use doctwill_pdf::layout::TextSpan;
+
+/// Two independent forms can be painted as two columns of labels
+/// followed by two columns of values. A continuation in one then sits
+/// beside a new name in the other. Establish the baselines of each
+/// form separately, leaving an ordinary grid alone.
+pub(super) fn forms(spans: &[TextSpan], view: &str) -> Option<Vec<Part>> {
+    if !(12..=256).contains(&spans.len())
+        || view.contains("](")
+        || !view.contains([':', '：'])
+        || spans
+            .iter()
+            .any(|s| s.is_invisible || s.wmode != 0 || s.rotation_degrees != 0.)
+    {
+        return None;
+    }
+    let mut runs: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    runs.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+    let em = runs.first()?.font_size;
+    let same = |a: &&TextSpan, b: &&TextSpan| b.bbox.x - a.bbox.x < 0.35 * em;
+    let mut groups: Vec<_> = runs.chunk_by_mut(same).collect();
+    if groups.len() != 4 || groups.iter().any(|g| g.len() < 3) {
+        return None;
+    }
+    let mut right = f32::MIN;
+    for column in &mut groups {
+        let x = column[0].bbox.x;
+        if x - right < em
+            || column.iter().any(|s| {
+                s.bbox.x - x > 0.5 * em
+                    || (s.font_size - em).abs() > 0.15 * em
+                    || s.text.contains(['\n', '|', '\t'])
+            })
+        {
+            return None;
+        }
+        right = column.iter().map(|s| s.bbox.right()).reduce(f32::max)?;
+        column.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    }
+    let label = |s: &TextSpan| s.text.trim_end().ends_with([':', '：']);
+    let form = |name: &[&TextSpan], values: &[&TextSpan]| {
+        if name.len() >= values.len()
+            || !name
+                .iter()
+                .all(|s| label(s) && s.text.contains(char::is_alphabetic))
+            || values.iter().any(|s| label(s))
+        {
+            return None;
+        }
+        let shift = values[0].bbox.y - name[0].bbox.y;
+        if shift.abs() > 0.55 * em {
+            return None;
+        }
+        let mut rows = Vec::new();
+        let mut rest = values;
+        for (i, field) in name.iter().enumerate() {
+            let y = field.bbox.y + shift;
+            let edge = name
+                .get(i + 1)
+                .map_or(f32::MIN, |s| s.bbox.y + shift + 0.25 * em);
+            let n = rest.partition_point(|s| s.bbox.y > edge);
+            let (lines, more) = rest.split_at(n);
+            if (lines.first()?.bbox.y - y).abs() > 0.25 * em
+                || lines.len() > 5
+                || lines
+                    .windows(2)
+                    .any(|w| !(0.75..2.0).contains(&((w[0].bbox.y - w[1].bbox.y) / em)))
+            {
+                return None;
+            }
+            let value = lines
+                .iter()
+                .map(|s| s.text.trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            rows.push(vec![field.text.trim().to_owned(), value]);
+            rest = more;
+        }
+        let rect = name
+            .iter()
+            .chain(values)
+            .map(|s| s.bbox)
+            .reduce(|a, b| a.union(&b))?;
+        Some(Part {
+            rect,
+            body: Body::Table(rows, Vec::new()),
+        })
+    };
+    let parts = vec![form(groups[0], groups[1])?, form(groups[2], groups[3])?];
+    let rendered = super::compose::displayed(view);
+    let original: String = spans.iter().map(|s| s.text.as_str()).collect();
+    let letters = super::side_by_side::letters;
+    (letters(&rendered) == letters(&original)).then_some(parts)
+}
 
 /// A label ends in a colon.
 pub(super) fn named(p: &Piece) -> bool {

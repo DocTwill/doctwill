@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep each label with all lines of its value when two PDF forms stand side by side. [#110](https://github.com/DocTwill/doctwill/issues/110)
 - PDF forms retain the state of drawn checkboxes at the right edge of resolved Hebrew, Arabic and Persian labels. [#79](https://github.com/DocTwill/doctwill/issues/79)
 - Keep short PDF verses on separate lines and align agenda times with their complete topics. [#115](https://github.com/DocTwill/doctwill/issues/115)
 - Keep PDF headings after leading blanks and recognize two short calls in large bold type without exposing layout controls. [#178](https://github.com/DocTwill/doctwill/issues/178)

@@ -2,6 +2,7 @@
 
 import doctwill
 import pytest
+from test_pdf_order import key, page, t
 from test_pdf_paint import canvas
 
 VALUES = [
@@ -35,6 +36,50 @@ def form(path, step, labels, values):
             page.drawString(x, 238 - 18 * n, text)
     page.save()
     return doctwill.load(path).content.replace("**", "")
+
+
+def panels(tmp_path, forms, draw, gap, shift):
+    """Two forms with the same label positions but a different pitch from line to line."""
+    painted = []
+    for i, rows in enumerate(forms):
+        x, y = 48 + i * 274, 81 + (7 * i if draw == "rows" else 0)
+        lines = []
+        for label, values in rows:
+            name = t(x, y, label, 10, b"F2")
+            value = b"".join(t(x + gap, y + shift + j * 12, line, 10) for j, line in enumerate(values))
+            lines.append((name, value))
+            y += 13 + 12 * (len(values) - 1)
+        painted.append(lines)
+    if draw == "rows":
+        data = b"".join(a + b for row in zip(*painted, strict=True) for a, b in row)
+    else:
+        data = b"".join(pair[k] for k in range(2) for form in painted for pair in form)
+    return doctwill.load(page(tmp_path / "forms.pdf", data))
+
+
+@pytest.mark.parametrize("draw", ["rows", "columns"])
+@pytest.mark.parametrize("gap", [82, 123])
+@pytest.mark.parametrize("shift", [0, 3, 5])
+def test_every_label_keeps_all_lines_of_its_own_form(tmp_path, draw, gap, shift):
+    forms = [
+        [
+            ("Address:", ["42 Cherry Street", "Oakfield"]),
+            ("Hours:", ["Monday to Friday", "9 am until noon"]),
+            ("Telephone:", ["555 0110"]),
+            ("Contact:", ["Martha Lane", "Operations unit"]),
+        ],
+        [
+            ("Office:", ["South Annex", "Sutton"]),
+            ("Received:", ["14 December", "11 am"]),
+            ("Serial:", ["BS 4422"]),
+            ("Manager:", ["Jack Page", "Service team"]),
+        ],
+    ]
+    doc = panels(tmp_path, forms, draw, gap, shift)
+    for form in forms:
+        for name, lines in form:
+            assert key(doc.content).count(key(" ".join([name, *lines]))) == 1
+    assert [(table["rows"], table["columns"]) for table in doc.tables] == [(4, 2), (4, 2)]
 
 
 @pytest.mark.parametrize("step", [13, 18])
