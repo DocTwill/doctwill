@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep titles drawn together before or after the paragraphs of a PDF page above their own stories, even across a wide gap. [#111](https://github.com/DocTwill/doctwill/issues/111)
 - Respect word positions in Hebrew and Arabic scan layers, join narrow Arabic glyph pieces and recover named vowel marks from private character codes. [#128](https://github.com/DocTwill/doctwill/issues/128)
 - Put short i after its full consonant cluster in visually ordered Hindi, Punjabi and Gujarati PDF text. Close measured padding before attached vowels. [#127](https://github.com/DocTwill/doctwill/issues/127)
 - Keep the chart title in workbook search units when the list of series names would crowd it out. [#350](https://github.com/DocTwill/doctwill/issues/350)
