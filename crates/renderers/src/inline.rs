@@ -37,6 +37,11 @@ pub enum Span<'a> {
         raised: bool,
         text: Vec<Span<'a>>,
     },
+    /// A balanced, attribute-free phrase in a Markdown source.
+    Tag {
+        name: &'static str,
+        text: Vec<Span<'a>>,
+    },
     Break,
 }
 
@@ -162,6 +167,10 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
                 raised,
                 text: owned(text),
             },
+            Span::Tag { name, text } => Span::Tag {
+                name,
+                text: owned(text),
+            },
             Span::Break => Span::Break,
         })
         .collect()
@@ -207,6 +216,11 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
                     out.push_str(href);
                     out.push(')');
                 }
+            }
+            Span::Tag { name, text } => {
+                out.push_str(&format!("<{name}>"));
+                flat(text, out);
+                out.push_str(&format!("</{name}>"));
             }
             Span::Image { alt, .. } => out.push_str(alt),
             Span::Break => out.push('\n'),
@@ -286,6 +300,7 @@ struct Link<'a> {
 #[derive(Default)]
 struct Index<'a> {
     links: Vec<Link<'a>>,
+    tags: HashMap<usize, (&'static str, usize)>,
     /// Starts of `</sup>` and `</sub>`.
     raised: Vec<usize>,
     lowered: Vec<usize>,
@@ -297,6 +312,7 @@ impl<'a> Index<'a> {
     fn new(text: &'a str, cell: bool, definitions: Option<&Definitions<'a>>) -> Self {
         let bytes = text.as_bytes();
         let mut index = Self::default();
+        let mut open = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
             i += match bytes[i] {
@@ -308,6 +324,15 @@ impl<'a> Index<'a> {
                     length
                 }
                 b'<' => {
+                    if !cell && let Some((name, closing)) = phrase_tag(&text[i..]) {
+                        if !closing {
+                            open.push((i, name));
+                        } else if let Some((start, same)) = open.pop()
+                            && same == name
+                        {
+                            index.tags.insert(start, (name, i));
+                        }
+                    }
                     match script(&bytes[i..], true) {
                         Some(true) => index.raised.push(i),
                         Some(false) => index.lowered.push(i),
@@ -653,6 +678,17 @@ impl<'a> Parser<'a, '_> {
                         add(&mut out, Span::Script { raised, text });
                         at = close + 6;
                         plain_from = at;
+                    } else if comments
+                        && depth < DEPTH
+                        && phrase_tag(rest).is_some_and(|(_, close)| !close)
+                        && let Some(&(name, close)) = self.index().tags.get(&at)
+                        && close + name.len() + 3 <= end
+                    {
+                        flush(&mut out, plain_from, at);
+                        let text = self.run(at + name.len() + 2, close, depth + 1);
+                        add(&mut out, Span::Tag { name, text });
+                        at = close + name.len() + 3;
+                        plain_from = at;
                     } else if let Some(close) = autolink(rest) {
                         flush(&mut out, plain_from, at);
                         let href = Cow::Borrowed(&rest[1..close]);
@@ -787,6 +823,29 @@ fn utf8_len(first: u8) -> usize {
         0xf0.. => 4,
         _ => 1,
     }
+}
+
+/// Attribute-free phrases in Markdown. The writer receives only a
+/// fixed name and ordinary parsed spans, never an input tag or URL.
+fn phrase_tag(text: &str) -> Option<(&'static str, bool)> {
+    let text = text.strip_prefix('<')?;
+    let close = text.starts_with('/');
+    let text = text.strip_prefix('/').unwrap_or(text);
+    let len = text
+        .bytes()
+        .take(7)
+        .take_while(u8::is_ascii_alphabetic)
+        .count();
+    if text.as_bytes().get(len) != Some(&b'>') {
+        return None;
+    }
+    const NAMES: &[&str] = &[
+        "kbd", "samp", "var", "mark", "small", "abbr", "u", "b", "i", "s", "del", "strong", "em",
+    ];
+    let name = NAMES
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(&text[..len]))?;
+    Some((name, close))
 }
 
 /// `<sup>`, `<sub>` (or with `closing`, `</sup>`, `</sub>`) at the start of

@@ -498,6 +498,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
         }
         Item::List { ordered, entries } => xml_list(w, *ordered, entries),
         Item::Table(grid) => xml_table(w, grid),
+        Item::Quote(_) | Item::Rule => {}
         Item::Code {
             language,
             text,
@@ -662,6 +663,11 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 xml_spans(w, text, cell);
                 w.raw(if *raised { "</sup>" } else { "</sub>" });
             }
+            Span::Tag { name, text } => {
+                w.text(&format!("<{name}>"));
+                xml_spans(w, text, cell);
+                w.text(&format!("</{name}>"));
+            }
             Span::Break => w.raw(XML_BREAK),
         }
     }
@@ -704,7 +710,7 @@ fn html(doc: &Document, limit: usize) -> Result<String> {
         }
         w.raw("</aside>\n");
     }
-    outline::walk(doc, true, |part| html_part(&mut w, &part))?;
+    outline::page(doc, |part| html_part(&mut w, &part))?;
     if !doc.readings.is_empty() {
         // What OCR was given; the elements read from a picture name it in data-reading.
         w.raw("<aside class=\"readings\">\n<ol start=\"0\">\n");
@@ -798,6 +804,16 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
         }
         Item::List { ordered, entries } => html_list(w, *ordered, entries),
         Item::Table(grid) => html_table(w, grid),
+        Item::Rule => w.raw("<hr>\n"),
+        Item::Quote(items) => {
+            w.raw("<blockquote>");
+            for item in items {
+                if !matches!(item, Item::Paragraph { spans, .. } if spans.is_empty()) {
+                    html_item(w, item);
+                }
+            }
+            w.raw("</blockquote>\n");
+        }
         Item::Code { text, .. } => {
             w.raw("<pre><code>");
             w.text(text);
@@ -931,6 +947,11 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 html_spans(w, text, cell);
                 w.raw(if *raised { "</sup>" } else { "</sub>" });
             }
+            Span::Tag { name, text } => {
+                w.raw(&format!("<{name}>"));
+                html_spans(w, text, cell);
+                w.raw(&format!("</{name}>"));
+            }
             Span::Break => w.raw(BREAK),
         }
     }
@@ -948,6 +969,7 @@ fn text_part(w: &mut Writer, part: &Part<'_>) -> Result<()> {
 
 fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
     match item {
+        Item::Quote(_) | Item::Rule => {}
         // A picture that nobody described has no words.
         Item::Figure { spans, .. } if spans.is_empty() => (),
         Item::Heading { spans, .. }

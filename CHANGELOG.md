@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- HTML conversion of Markdown now renders simple tables and safe inline tags. Quoted lines and their lists share one block, and horizontal rules survive conversion from Markdown, web pages and Word. [#40](https://github.com/DocTwill/doctwill/issues/40)
 - Read a tagged PDF leader represented by one dot as a tab, and keep the rows of a word table under the contents together. [#78](https://github.com/DocTwill/doctwill/issues/78)
 - Keep each label with all lines of its value when two PDF forms stand side by side. [#110](https://github.com/DocTwill/doctwill/issues/110)
 - PDF forms retain the state of drawn checkboxes at the right edge of resolved Hebrew, Arabic and Persian labels. [#79](https://github.com/DocTwill/doctwill/issues/79)
