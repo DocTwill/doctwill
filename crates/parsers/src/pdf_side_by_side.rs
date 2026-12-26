@@ -295,6 +295,104 @@ fn panels(spans: &[TextSpan], view: &str) -> Option<(Vec<TextSpan>, String)> {
     (key(view) != wanted).then_some((order, wanted))
 }
 
+/// Short lists or lines below separate titles lack paragraph wraps.
+/// The first pass can put both titles in front, or a later pass may
+/// join them. Require a separate left edge and a clear gutter for
+/// every column and account for all the text, including the preamble.
+fn lists(spans: &[TextSpan], view: &str) -> Option<(Vec<TextSpan>, String)> {
+    if !(6..=160).contains(&spans.len())
+        || view.contains(['|', '\t'])
+        || view.contains("<table")
+        || spans
+            .iter()
+            .any(|s| s.rotation_degrees != 0. || s.wmode != 0 || s.is_invisible)
+    {
+        return None;
+    }
+    let mut runs: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    runs.sort_by(|a, b| {
+        b.bbox
+            .y
+            .total_cmp(&a.bbox.y)
+            .then(a.bbox.x.total_cmp(&b.bbox.x))
+    });
+    let first = runs
+        .windows(2)
+        .take(5)
+        .position(|w| (w[0].bbox.y - w[1].bbox.y).abs() < 0.25 * w[0].font_size)?;
+    let (above, runs) = runs.split_at_mut(first);
+    let em = runs[0].font_size;
+    let n = runs
+        .iter()
+        .take_while(|r| runs[0].bbox.y - r.bbox.y < 0.3 * em)
+        .count();
+    if !(2..=4).contains(&n) || runs.len() < 3 * n {
+        return None;
+    }
+    let (heads, body) = runs.split_at_mut(n);
+    heads.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+    let mut columns = vec![Vec::new(); n];
+    for &s in body.iter() {
+        let i = heads
+            .partition_point(|h| h.bbox.x <= s.bbox.x + 0.6 * em)
+            .checked_sub(1)?;
+        let h = heads[i];
+        let separated =
+            h.font_weight.is_bold() && !s.font_weight.is_bold() || h.font_size >= 1.2 * s.font_size;
+        if !separated
+            || (h.bbox.x - s.bbox.x).abs() > 0.6 * em
+            || !s.text.contains(char::is_alphabetic)
+            || s.text.len() > 240
+            || s.text.contains(['\n', '\r'])
+            || s.text.trim_end().ends_with([':', '：'])
+        {
+            return None;
+        }
+        columns[i].push(s);
+    }
+    let mut order = Vec::with_capacity(spans.len());
+    order.extend(above.iter().copied().cloned());
+    let mut edge = f32::MIN;
+    for (&h, lines) in heads.iter().zip(columns) {
+        if lines.len() < 2
+            || h.bbox.x < edge + 1.5 * em
+            || !h.text.contains(char::is_alphabetic)
+            || h.text.len() > 160
+            || h.text.trim_end().ends_with([':', '：'])
+        {
+            return None;
+        }
+        let size = lines[0].font_size;
+        if !(0.75..=7.).contains(&((h.bbox.y - lines[0].bbox.y) / size))
+            || lines
+                .windows(2)
+                .any(|w| !(0.75..=2.5).contains(&((w[0].bbox.y - w[1].bbox.y) / size)))
+        {
+            return None;
+        }
+        let marked = |s: &&TextSpan| s.text.trim_start().starts_with(|c| may_mark(c) || c == '-');
+        let line = |s: &&TextSpan| {
+            s.text
+                .split_whitespace()
+                .filter(|w| w.contains(char::is_alphabetic))
+                .nth(1)
+                .is_some()
+                && !s.text.trim_end().ends_with(['.', '!', '?'])
+        };
+        if !(lines.iter().all(marked) || lines.len() >= 3 && lines.iter().all(line)) {
+            return None;
+        }
+        edge = lines
+            .iter()
+            .map(|s| s.bbox.right())
+            .fold(h.bbox.right(), f32::max);
+        order.push(h.clone());
+        order.extend(lines.into_iter().cloned());
+    }
+    let wanted = order.iter().map(|s| key(&s.text)).collect();
+    Some((order, wanted))
+}
+
 /// The last line on the left may be an author's note in the body type.
 /// Restore only an interrupted column wrap and move the exact printed note
 /// after the paragraph it interrupted. A list after a full stop stays put.
@@ -373,13 +471,27 @@ pub(super) fn recover(
     spans: &[TextSpan],
     view: &str,
     painted: Option<&str>,
+    first: bool,
 ) -> Option<String> {
-    if painted.is_none()
+    // A prior reflow can preserve the words but place every title
+    // before both lists. Only a complete list layout may supersede it.
+    let lists = lists(spans, view);
+    if !first && lists.is_none() {
+        return None;
+    }
+    if first
+        && painted.is_none()
         && let Some(text) = note(spans, view)
     {
         return Some(text);
     }
-    let (text, wanted) = match panels(spans, view) {
+    if let Some((_, wanted)) = &lists
+        && key(view) == *wanted
+        && painted.is_some_and(|s| key(s) != *wanted)
+    {
+        return Some(view.to_owned());
+    }
+    let (text, wanted) = match lists.or_else(|| panels(spans, view)) {
         Some((runs, wanted)) => {
             let text =
                 quietly(|| pdf.ordered_markdown(page, &Default::default(), runs, (&[], false)))

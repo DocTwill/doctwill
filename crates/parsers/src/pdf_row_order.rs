@@ -1195,7 +1195,25 @@ fn beyond<'a>(
             row.cells.extend(rows[piece].cells.iter().cloned());
             row.digits |= rows[piece].digits;
         }
-        let near = (0.45..=2.5).contains(&((row.y - y).abs() / em));
+        // On a loosely spaced table the totals may have exactly
+        // the pitch of the rows above. A label painted separately
+        // still belongs to its numbers when every column lines up.
+        let gap = (row.y - y).abs();
+        let same_pitch = !up
+            && pieces.len() > 1
+            && own.len() >= 3
+            && row.cells.len() == own[own.len() - 1].cells.len()
+            && row.cells.len() >= 2
+            && (2.5..=4.).contains(&(gap / em))
+            && own.windows(2).rev().take(2).all(|w| {
+                (w[0].y - w[1].y - gap).abs() <= 0.25 * em
+                    && w[1].cells.len() == row.cells.len()
+                    && w[1].cells.iter().zip(&row.cells).all(|(a, b)| {
+                        (a.ink.0 - b.ink.0).abs() <= 0.5 * em
+                            || (a.ink.1 - b.ink.1).abs() <= 0.5 * em
+                    })
+            });
+        let near = (0.45..=2.5).contains(&(gap / em)) || same_pitch;
         let clash = |pair: &[Cell]| pair[0].ink.1 > pair[1].ink.0;
         if !near || row.cells.windows(2).any(clash) || pieces.iter().any(|&piece| taken[piece]) {
             break;
