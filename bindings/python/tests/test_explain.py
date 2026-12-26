@@ -304,3 +304,157 @@ def test_the_same_text_at_two_source_positions_is_not_a_duplicate():
     _, data = docx(words, ("Table 5: Readings", CAPTION), [["Day", "Max"], ["Monday", "35"]], words)
     text = doctwill.convert(data, to="explain")
     assert text.count(words) == 2 and text.count("Table 5: Readings") == 1
+
+
+def charge_sheet(path, *, entries=None, hidden=(), first=1, offset=0, merged_title=False, merged_label=False):
+    """A filled table followed by calculations without row labels."""
+    import xlsxwriter
+    from xlsxwriter.utility import xl_col_to_name
+
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet("Loads")
+        if merged_title:
+            sheet.merge_range(first - 2, offset, first - 2, offset + 4, "Route charges")
+        x, y, z = (xl_col_to_name(offset + i) for i in (1, 2, 3))
+        sheet.write_row(first - 1, offset, ["Stop", "Units", "Minutes", "Extra", "Delivery fee"])
+        if merged_label:
+            sheet.merge_range(first, offset, first + 1, offset, "Twin stops")
+        for number in range(first + 1, first + 9):
+            if merged_label and number <= first + 2:
+                sheet.write_row(number - 1, offset + 1, [number, 8, 4])
+            else:
+                sheet.write_row(number - 1, offset, [f"Stop {number}", number, 8, 4])
+            sheet.write_formula(
+                number - 1, offset + 4, f"={x}{number}*{y}{number}+{z}{number}", None, number * 8 + 4
+            )
+        if entries is None:
+            entries = [0] * 15
+        for number, fee in enumerate(entries, first + 9):
+            if fee is None:
+                continue
+            sheet.write_formula(number - 1, offset + 4, f"={x}{number}*{y}{number}+{z}{number}", None, fee)
+            if number in hidden:
+                sheet.set_row(number - 1, None, None, {"hidden": True})
+
+
+def calculation_sheet(path, *, start=1, total=5, title="Tariffs", single=False):
+    """A set of distinct, disjoint formula ranges in a single table."""
+    import xlsxwriter
+    from xlsxwriter.utility import xl_col_to_name
+
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet(title)
+        headers = [f"{label} {i + 1}" for i in range(total) for label in ("Boxes", "Rate")]
+        sheet.write_row(start - 1, 0, headers)
+        for number in range(start + 1, start + 7):
+            for j in range(total):
+                sheet.write(number - 1, 2 * j, number)
+                if single and j == 1 and number > start + 1:
+                    sheet.write(number - 1, 2 * j + 1, number + 20)
+                    continue
+                x = xl_col_to_name(2 * j)
+                sheet.write_formula(number - 1, 2 * j + 1, f"={x}{number}+{j + 3}", None, number + j + 3)
+
+
+def test_explain_compacts_consecutive_visible_rows_only_in_the_short_reading(tmp_path):
+    path = tmp_path / "deliveries.xlsx"
+    charge_sheet(path)
+    text = doctwill.convert(path, to="explain")
+    assert text.splitlines().count("rows 10-24: Delivery fee: 0") == 1
+    assert text.count("Delivery fee: 0") == 1
+    assert "Stop 9" in text
+    chunks = doctwill.convert(path, to="chunks")
+    (item,) = doctwill.ingest(path)
+    for packets in [chunks, item.chunks]:
+        body = "\n".join(packet["text"] for packet in packets)
+        assert body.splitlines().count("Delivery fee: 0") == 15
+        assert "rows 10-24:" not in body
+
+
+def test_explain_numbers_individual_unlabelled_rows_in_a_shifted_table(tmp_path):
+    path = tmp_path / "shifted.xlsx"
+    charge_sheet(path, first=20, offset=2, entries=[6, 9, 1, 1, 1, 5])
+    text = doctwill.convert(path, to="explain")
+    assert "row 29: Delivery fee: 6" in text
+    assert "row 30: Delivery fee: 9" in text
+    assert "rows 31-33: Delivery fee: 1" in text
+    assert "row 34: Delivery fee: 5" in text
+    assert "row 28: Stop 28" not in text
+
+
+def test_explain_breaks_a_run_at_empty_and_hidden_rows(tmp_path):
+    path = tmp_path / "gaps.xlsx"
+    charge_sheet(path, entries=[0, 0, 0, None, 0, 0, 0, 971234, 0, 0, 0], hidden=[17])
+    text = doctwill.convert(path, to="explain")
+    assert "971234" not in text
+    # The blank row starts a separate one-column block without a header.
+    assert "rows 10-12: Delivery fee: 0" in text
+    assert "rows 14-16: 0" in text and "rows 18-20: 0" in text
+    assert "rows 10-20" not in text and "rows 14-20" not in text
+
+
+@pytest.mark.parametrize(
+    ("settings", "location"),
+    [
+        ({}, "Tariffs, B2:B7,D2:D7,F2:F7,H2:H7,J2:J7"),
+        ({"single": True}, "Tariffs, B2:B7,D2,F2:F7,H2:H7,J2:J7"),
+        ({"total": 16}, "Tariffs, B2:AF7"),
+        ({"title": "Quarterly tariffs", "start": 10003}, "Quarterly tariffs, B10004:J10009"),
+        (
+            {"title": "分區運價表", "total": 12},
+            "分區運價表, B2:B7,D2:D7,F2:F7,H2:H7,J2:J7,L2:L7,N2:N7,P2:P7,R2:R7,T2:T7,V2:V7,X2:X7",
+        ),
+    ],
+)
+def test_explain_keeps_every_formula_location_or_uses_its_enclosing_range(tmp_path, settings, location):
+    path = tmp_path / "fees.xlsx"
+    calculation_sheet(path, **settings)
+    text = doctwill.convert(path, to="explain")
+    assert location + "\n" in text
+    assert len(location) <= 80 and not any(line.endswith("…") for line in text.splitlines())
+
+
+def test_explain_a_merged_title_does_not_hide_the_row_numbers_below_it(tmp_path):
+    path = tmp_path / "routes.xlsx"
+    charge_sheet(path, first=2, merged_title=True)
+    text = doctwill.convert(path, to="explain")
+    assert "Route charges" in text
+    assert text.splitlines().count("rows 11-25: Delivery fee: 0") == 1
+
+
+def test_explain_a_merged_first_column_is_an_inherited_label(tmp_path):
+    import xlsxwriter
+
+    path = tmp_path / "centres.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        s = book.add_worksheet("Routes")
+        s.write_row("A1", ["Region", "Position", "Stops"])
+        s.merge_range("A2:A4", "North")
+        for row in range(2, 5):
+            s.write_row(row - 1, 1, [f"Site {row}", 10 + row])
+    text = doctwill.convert(path, to="explain")
+    assert all(f"Site {row}" in text for row in range(2, 5))
+    assert "row 3:" not in text and "row 4:" not in text
+
+
+def test_explain_a_merged_label_stops_before_the_unlabelled_rows(tmp_path):
+    path = tmp_path / "shared.xlsx"
+    charge_sheet(path, entries=[8, 8, 8, 9], merged_label=True)
+    text = doctwill.convert(path, to="explain")
+    assert "Twin stops" in text and "row 3:" not in text
+    assert "rows 10-12: Delivery fee: 8" in text and "row 13: Delivery fee: 9" in text
+
+
+def test_explain_repeated_full_rows_stop_at_a_changed_value(tmp_path):
+    import xlsxwriter
+
+    path = tmp_path / "stops.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        s = book.add_worksheet("Service")
+        s.write_row("A1", ["Name", "Stops"])
+        for row, visits in enumerate([8, 8, 14, 8], 1):
+            s.write_row(row, 0, ["South", visits])
+    text = doctwill.convert(path, to="explain")
+    assert "rows 2-3: South: 8" in text
+    assert "South: 14" in text and text.count("South: 8") == 2
+    assert "rows 2-5:" not in text

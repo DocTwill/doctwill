@@ -991,3 +991,22 @@ def test_excel_2_formula_notice_and_explanation_in_both_commands(command, progra
         shown = reader(path, "--explain")
         assert shown.code == 0 and "D1: =B1*C1" in shown.text and "50" in shown.text
         assert not shown.err
+
+
+@pytest.mark.parametrize("tool", ["command", "program"])
+@pytest.mark.parametrize("case", ["repeated", "ranges", "large"])
+def test_explain_marks_workbook_rows_and_finishes_citations_on_both_commands(request, tmp_path, tool, case):
+    from test_explain import calculation_sheet, charge_sheet
+
+    reader = request.getfixturevalue(tool)
+    path = tmp_path / "dispatch.xlsx"
+    if case == "repeated":
+        charge_sheet(path)
+        expected = "rows 10-24: Delivery fee: 0"
+    else:
+        calculation_sheet(path, total=16 if case == "large" else 5)
+        expected = "Tariffs, B2:AF7" if case == "large" else "Tariffs, B2:B7,D2:D7,F2:F7,H2:H7,J2:J7"
+    result = reader(path, "--explain")
+    assert result.code == 0 and not result.err
+    assert result.text == doctwill.convert(path, to="explain")
+    assert result.text.count(expected + "\n") == 1
