@@ -315,7 +315,138 @@ fn detect(
     ))
 }
 
-fn regions(items: &[&TextSpan], md: &str, limit: usize, by_rows: &dyn Fn() -> bool) -> Vec<Region> {
+/// Several tables can share one printed line of column names. Each must
+/// independently account for complete, aligned rows underneath that line.
+/// Equal heights throughout are ambiguous with one wide table.
+fn neighbors(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Vec<Region>)> {
+    let head = &rows[start - 1];
+    if !(6..=32).contains(&head.cells.len()) {
+        return None;
+    }
+    // A label followed by a run of periods, or the same measures repeated
+    // beside different labels. Other lines of words give no boundary.
+    let named = |c: &Cell| c.text.contains(char::is_alphabetic);
+    let width = head.cells.len();
+    let mut starts: Vec<_> = if head.cells.iter().all(named) {
+        let repeated = |&size: &usize| {
+            width.is_multiple_of(size)
+                && head.cells.chunks_exact(size).skip(1).all(|group| {
+                    group[0].text != head.cells[0].text
+                        && group[1..]
+                            .iter()
+                            .zip(&head.cells[1..size])
+                            .all(|(a, b)| a.text == b.text)
+                })
+        };
+        let size = (3..=width / 2).find(repeated)?;
+        (0..width).step_by(size).collect()
+    } else {
+        head.cells
+            .iter()
+            .enumerate()
+            .filter_map(|(k, c)| named(c).then_some(k))
+            .collect()
+    };
+    if starts.first() != Some(&0) || starts.len() < 2 {
+        return None;
+    }
+    starts.push(width);
+    let mut end = start;
+    let mut out = Vec::new();
+    let mut rhythm: Option<Vec<f32>> = None;
+    let mut independent = false;
+    let mut cells = 0;
+    for pair in starts.windows(2) {
+        let names = &head.cells[pair[0]..pair[1]];
+        if names.len() < 3
+            || !(names.iter().all(named)
+                || several::years(names[1..].iter().map(|c| c.text.as_str())))
+        {
+            return None;
+        }
+        let left = if pair[0] == 0 {
+            f32::MIN
+        } else {
+            (head.cells[pair[0] - 1].bbox.right() + names[0].bbox.left()) * 0.5
+        };
+        let right = head.cells.get(pair[1]).map_or(f32::MAX, |next| {
+            (names.last().unwrap().bbox.right() + next.bbox.left()) * 0.5
+        });
+        let mut fields = vec![names.iter().map(|c| c.text.clone()).collect::<Vec<_>>()];
+        let mut bbox = names.iter().map(|c| c.bbox).reduce(|a, b| a.union(&b))?;
+        if bbox.left() <= left || bbox.right() >= right {
+            return None;
+        }
+        let mut baselines = vec![];
+        let mut last = head.y;
+        for (i, row) in rows.iter().enumerate().skip(start) {
+            let em = row.em.max(head.em);
+            let max = if baselines.is_empty() { 5.0 } else { 3.3 };
+            if row.y < last - max * em {
+                break;
+            }
+            let here: Vec<_> = row
+                .cells
+                .iter()
+                .filter(|c| (left..right).contains(&c.bbox.center().x))
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let data = here.len() == names.len()
+                && here[0].text.contains(char::is_alphabetic)
+                && here[1..].iter().all(|c| c.numeric())
+                && here.iter().zip(names).all(|(c, h)| {
+                    c.aligned(h, 0.6 * em) && c.bbox.left() > left && c.bbox.right() < right
+                });
+            if !data {
+                // A partial turn of the same table would leave values outside.
+                if here.len() > 1 && here[1..].iter().any(|c| c.numeric()) {
+                    return None;
+                }
+                break;
+            }
+            let y = here[0].bbox.y;
+            if last - y < 0.65 * em {
+                return None;
+            }
+            baselines.push(y);
+            last = y;
+            end = end.max(i + 1);
+            for cell in &here {
+                bbox = bbox.union(&cell.bbox);
+            }
+            fields.push(here.iter().map(|c| c.text.clone()).collect());
+        }
+        cells += fields.len() * names.len();
+        if baselines.len() < 3 || cells > limit {
+            return None;
+        }
+        if let Some(other) = &rhythm {
+            independent |= other.len() != baselines.len()
+                || other
+                    .iter()
+                    .zip(&baselines)
+                    .any(|(a, b)| (a - b).abs() > 0.35 * head.em);
+        }
+        rhythm = Some(baselines);
+        out.push(Region {
+            column_rules: vec![],
+            bbox,
+            fields,
+            merges: vec![],
+        });
+    }
+    independent.then_some((end, out))
+}
+
+/// Each region and whether it is one of multiple tables sharing a header line.
+fn regions(
+    items: &[&TextSpan],
+    md: &str,
+    limit: usize,
+    by_rows: &dyn Fn() -> bool,
+) -> Vec<(Region, bool)> {
     if !(12..=5000).contains(&items.len())
         || md.contains("](")
         || md.contains("<table")
@@ -332,11 +463,47 @@ fn regions(items: &[&TextSpan], md: &str, limit: usize, by_rows: &dyn Fn() -> bo
         .chunk_by(|a, b| (a.bbox.y - b.bbox.y).abs() < a.font_size.clamp(6., 18.) * 0.18)
         .map(Row::new)
         .collect::<Vec<_>>();
+    // The text outside a region is filtered by the center of each
+    // printed run. A separate note above or below either neighbor can
+    // have its center inside that table, even between its columns.
+    // Require the cells to account for exactly the text being removed.
+    let placed = std::cell::LazyCell::new(|| {
+        items
+            .iter()
+            .map(|s| (super::pdf::paint::centre(s), s.text.as_str()))
+            .collect::<Vec<_>>()
+    });
+    let complete = |r: &Region| {
+        let ink = |c: &char| !c.is_whitespace();
+        let shown = placed
+            .iter()
+            .filter(|(p, _)| r.bbox.contains_point(p))
+            .flat_map(|(_, s)| s.chars())
+            .filter(ink);
+        r.fields
+            .iter()
+            .flatten()
+            .flat_map(|s| s.chars())
+            .filter(ink)
+            .eq(shown)
+    };
     let mut result = Vec::new();
     let mut i = 1;
+    let visible = !items.iter().any(|s| s.is_invisible || s.wmode != 0);
+    let mut checks = 32;
     while i < rows.len() {
-        if let Some((end, region)) = detect(&rows, i, limit, by_rows) {
-            result.push(region);
+        let wider = visible && checks > 0 && rows[i - 1].cells.len() >= 6;
+        if wider {
+            checks -= 1;
+        }
+        if wider
+            && let Some((end, tables)) = neighbors(&rows, i, limit)
+            && tables.iter().all(complete)
+        {
+            result.extend(tables.into_iter().map(|r| (r, true)));
+            i = end + 1;
+        } else if let Some((end, region)) = detect(&rows, i, limit, by_rows) {
+            result.push((region, false));
             i = end + 1;
         } else {
             i += 1;
@@ -357,10 +524,12 @@ pub fn supplement(
     limit: usize,
     by_rows: &dyn Fn() -> bool,
 ) {
-    for larger in regions(items, md, limit, by_rows) {
+    for (larger, shared) in regions(items, md, limit, by_rows) {
         // If the original representation already kept each ordinary
         // data row intact, keep its prose, headings and reading order.
-        if regions_out.is_empty()
+        // Matching each row as a substring cannot tell two tables apart.
+        if !shared
+            && regions_out.is_empty()
             && larger.merges.is_empty()
             && md.contains('|')
             && larger
@@ -430,7 +599,7 @@ mod tests {
         }
         let items: Vec<_> = spans.iter().collect();
         let tables = regions(&items, "", 1000, &|| by_rows);
-        tables.iter().map(|table| table.fields.len()).collect()
+        tables.iter().map(|(table, _)| table.fields.len()).collect()
     }
 
     const AMOUNTS: [[&str; 3]; 3] = [
