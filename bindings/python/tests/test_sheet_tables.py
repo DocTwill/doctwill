@@ -1365,3 +1365,254 @@ def test_matching_edges_alone_do_not_make_a_sparse_form_a_continuation(tmp_path,
         for e in c["evidence"]
         if e.get("table", "").startswith("A7:")
     )
+
+
+def continuation_book(path, rows):
+    def macros(workbook, sheet):
+        if path.suffix == ".xlsm":
+            import io
+
+            from test_macro_passages import project
+
+            workbook.add_vba_project(io.BytesIO(project("Sub Show()\r\nEnd Sub")), is_stream=True)
+
+    return book(path, rows, then=macros)
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm", "xls", "ods"])
+def test_one_data_row_can_confirm_detached_names_across_a_title(tmp_path, kind):
+    names = ["District", "Filed", "Paid"]
+    path = tmp_path / f"requests.{kind}"
+    rows = {
+        1: names,
+        3: ["(a) Current"],
+        5: ["Port", 1240, 380],
+        7: ["(b) Deferred"],
+        9: ["Pier", 218, 99],
+    }
+    if kind == "xls":
+        from test_framed_rows import xls
+
+        values = [rows.get(n, []) for n in range(1, 10)]
+        xls(path, [row + [None] * (3 - len(row)) for row in values], [[], [], []], ())
+        doc = doctwill.load(path)
+    else:
+        doc = (ods if kind == "ods" else continuation_book)(path, rows)
+    first, title, current, later, deferred = doc.tables
+    assert first["headers"] == names
+    assert "header_table" not in title and "header_table" not in later
+    for table in current, deferred:
+        assert table["header_table"] == 0 and table["headers"] == names and table["header_rows"] == []
+    (item,) = doctwill.ingest(path)
+    text = "\n".join(c["text"] for c in item.chunks)
+    for label, value in (("Current", "Port"), ("Deferred", "Pier")):
+        section = text.split(label, 1)[1].split(value, 1)[0]
+        assert "District | Filed | Paid" in section
+    assert text.count("Port | 1240 | 380") == text.count("Pier | 218 | 99") == 1
+
+
+@pytest.mark.parametrize(
+    ("names", "values"),
+    [
+        (["District", "Filed"], ["Branch", 13]),
+        (["District", "Filed", "Paid"], ["Branch", None, 13]),
+        (["District", "Filed", "Paid"], ["Branch", "approved", 13]),
+        (["District", "Filed", "Paid"], ["Branch", 2025, 2026]),
+        (["District:", "Filed:", "Paid:"], ["Branch", 8, 13]),
+        (["District", "Filed", "Paid", "Fee"], ["Branch", 8, 13]),
+    ],
+)
+def test_one_row_cannot_borrow_ambiguous_or_incomplete_names(tmp_path, names, values):
+    path = tmp_path / "form.xlsx"
+    doc = book(path, {1: names, 3: ["Details"], 5: values})
+    assert "header_table" not in doc.tables[-1]
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm"])
+def test_adjacent_sparse_continuations_can_confirm_the_missing_middle_columns(tmp_path, kind):
+    rows = {
+        1: ["Station", "Base", "Peak"],
+        2: ["East", 4, 8],
+        3: ["West", 5, 10],
+        8: ["North", None, 25],
+        13: ["South", None, 27],
+    }
+    path = tmp_path / f"readings.{kind}"
+    doc = continuation_book(path, rows)
+    assert [t.get("header_table") for t in doc.tables] == [None, 0, 0]
+    (result,) = doctwill.ingest(path)
+    cells = {cell["cell"]: cell for p in result.chunks for cell in p.get("data", {}).get("cells", [])}
+    assert [cells[key].get("field") for key in ("C8", "C13")] == ["Peak", "Peak"]
+    refs = {e["table"]: e.get("header_rows") for p in result.chunks for e in p["evidence"] if "table" in e}
+    assert refs["A8:C8"] == refs["A13:C13"] == [1]
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm"])
+def test_repeated_form_keys_do_not_supply_evidence_for_a_sparse_continuation(tmp_path, kind):
+    rows = {
+        1: ["Station", "Base", "Peak"],
+        2: ["East", 4, 8],
+        3: ["West", 5, 10],
+        8: ["Cost:", None, 25],
+        13: ["Rate:", None, 27],
+    }
+    path = tmp_path / f"form.{kind}"
+    continuation_book(path, rows)
+    (result,) = doctwill.ingest(path)
+    for packet in result.chunks:
+        for cell in packet.get("data", {}).get("cells", []):
+            if cell["cell"] in ("C8", "C13"):
+                assert cell.get("field") != "Peak"
+
+
+@pytest.mark.parametrize("offset", [0, 9])
+@pytest.mark.parametrize("tall", [False, True])
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_separated_rows_confirm_two_plain_column_names(tmp_path, offset, tall, wide, backwards):
+    rows = {1: ["Station", "Tons"], 2: ["Mill", 17], 8: ["Dock", 24]}
+    if tall:
+        rows[3] = ["Gate", 11]
+    if wide:
+        rows[9] = ["Bridge", 16]
+    rows = {i + offset: (row[::-1] if backwards else row) for i, row in rows.items()}
+    path = tmp_path / "sites.xlsx"
+    doc = book(path, rows)
+    assert doc.tables[-1].get("header_table") == 0
+    (item,) = doctwill.ingest(path)
+    table = doc.tables[-1]["range"]
+    evidence = [e for p in item.chunks for e in p["evidence"] if e.get("table") == table]
+    assert evidence and all(e.get("header_rows") == [1 + offset] for e in evidence)
+    address = ("A" if backwards else "B") + str(8 + offset)
+    cells = [c for p in item.chunks for c in p.get("data", {}).get("cells", []) if c["cell"] == address]
+    assert cells and all(c.get("field") == "Tons" for c in cells)
+
+
+@pytest.mark.parametrize("extra", [1, 2, 4])
+@pytest.mark.parametrize("offset", [0, 7])
+def test_one_sparse_row_after_several_matching_data_rows(tmp_path, extra, offset):
+    headings = ["Station", *[f"Trial {i}" for i in range(extra)], "Peak"]
+    rows = {
+        1: headings,
+        2: ["Port 21", *range(11, 11 + extra), 38],
+        3: ["Port 22", *range(12, 12 + extra), 41],
+        9: ["Port 23", *[None] * extra, 32],
+    }
+    path = tmp_path / "seasons.xlsx"
+    doc = book(path, {r + offset: v for r, v in rows.items()})
+    assert doc.tables[-1]["headers"] == headings
+    (indexed,) = doctwill.ingest(path)
+    addr = writer.utility.xl_rowcol_to_cell(8 + offset, extra + 1)
+    cell = next(c for p in indexed.chunks for c in p.get("data", {}).get("cells", []) if c["cell"] == addr)
+    assert cell.get("field") == "Peak"
+    assert any(
+        e.get("table") == doc.tables[-1]["range"] and e.get("header_rows") == [1 + offset]
+        for p in indexed.chunks
+        for e in p["evidence"]
+    )
+
+
+@pytest.mark.parametrize("label", ["Units:", "Office：", "North"])
+def test_a_field_or_repeated_key_is_no_independent_continuation(tmp_path, label):
+    path = tmp_path / "filled.xlsx"
+    rows = {1: ["Office", "Rate"], 2: ["North", 15], 7: [label, 19]}
+    book(path, rows)
+    (item,) = doctwill.ingest(path)
+    assert not any(
+        e.get("table") == "A7:B7" and e.get("header_rows") for p in item.chunks for e in p["evidence"]
+    )
+
+
+@pytest.mark.parametrize("label", ["Port 22", "Port 24", "Cost 23", "Separate", "Port: 23"])
+def test_an_independent_sparse_field_keeps_its_own_label(tmp_path, label):
+    path = tmp_path / "seasons.xlsx"
+    book(
+        path,
+        {1: ["Station", "Low", "Peak"], 2: ["Port 21", 11, 38], 3: ["Port 22", 12, 41], 9: [label, None, 32]},
+    )
+    (indexed,) = doctwill.ingest(path)
+    assert not any(
+        e.get("table") == "A9:C9" and e.get("header_rows") == [1]
+        for p in indexed.chunks
+        for e in p["evidence"]
+    )
+
+
+@pytest.mark.parametrize("value", [2026, "Pending", dt.date(2026, 4, 24)])
+def test_one_sparse_line_with_another_kind_of_value_keeps_its_own_meaning(tmp_path, value):
+    path = tmp_path / "choices.xlsx"
+    rows = {1: ["Office", "Low", "High"], 2: ["North", 15, 18], 3: ["West", 12, 16], 7: ["East", None, value]}
+    book(path, rows)
+    (item,) = doctwill.ingest(path)
+    assert not any(
+        e.get("table") == "A7:C7" and e.get("header_rows") == [1] for p in item.chunks for e in p["evidence"]
+    )
+
+
+@pytest.mark.parametrize("side_at", [1, 4])
+@pytest.mark.parametrize("backwards", [True, False])
+@pytest.mark.parametrize("width", [2, 3])
+def test_a_second_table_to_the_side_does_not_separate_the_earlier_pair(tmp_path, side_at, backwards, width):
+    def side(_book, sheet):
+        for i, line in enumerate([["City", "Totals", "Change"], ["Valley", 298, 33], ["Town", 77, 5]]):
+            sheet.write_row(side_at + i - 1, 6, line[:width])
+
+    path = tmp_path / "several.xlsx"
+    rows = {1: ["Station", "Tons"], 2: ["Mill", 17], 8: ["Dock", 24]}
+    doc = book(path, {r: (v[::-1] if backwards else v) for r, v in rows.items()}, then=side)
+    target = next(t for t in doc.tables if t["range"] == "A8:B8")
+    assert doc.tables[target["header_table"]]["range"] == "A1:B2"
+    (result,) = doctwill.ingest(path)
+    evidence = [e for p in result.chunks for e in p["evidence"] if e.get("table") == "A8:B8"]
+    assert evidence and all(e.get("header_rows") == [1] for e in evidence)
+    where = "A8" if backwards else "B8"
+    assert any(
+        c["cell"] == where and c.get("field") == "Tons"
+        for p in result.chunks
+        for c in p.get("data", {}).get("cells", [])
+    )
+
+
+@pytest.mark.parametrize(
+    "key,value", [("Phone:", 41798), ("Phone：", 712), ("Office", dt.date(2025, 9, 15)), ("Mill", 72)]
+)
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_second_field_or_a_date_cannot_confirm_a_detached_pair(tmp_path, key, value, backwards):
+    path = tmp_path / "fields.xlsx"
+    rows = {1: ["Station", "Tons"], 2: ["Mill", 17], 8: ["Dock", 24], 9: [key, value]}
+    book(path, {r: (v[::-1] if backwards else v) for r, v in rows.items()})
+    (result,) = doctwill.ingest(path)
+    assert not any(
+        e.get("header_rows") == [1] for p in result.chunks for e in p["evidence"] if e.get("table") == "A8:B9"
+    )
+    assert not any(
+        c["cell"] in {"A9", "B9"} and c.get("field") == "Tons"
+        for p in result.chunks
+        for c in p.get("data", {}).get("cells", [])
+    )
+
+
+@pytest.mark.parametrize("label", ["Trial 1", "Week 2", "Zone 4", "3 Trials", "Rate 29"])
+def test_a_number_in_a_column_heading_is_not_in_itself_a_date(tmp_path, label):
+    path = tmp_path / "trial.xlsx"
+    headings = ["Station", label, "Peak"]
+    doc = book(path, {1: headings, 3: ["(a) Harbour"], 5: ["Mill", 17, 26]})
+    assert doc.tables[-1].get("header_table") == 0
+    assert doc.tables[-1]["headers"] == headings
+    (result,) = doctwill.ingest(path)
+    assert any(
+        c["cell"] == "B5" and c.get("field") == label
+        for p in result.chunks
+        for c in p.get("data", {}).get("cells", [])
+    )
+
+
+@pytest.mark.parametrize("label", ["March 1", "31 March", "14 Feb.", "2025-08-14"])
+def test_a_reporting_date_does_not_name_a_single_measurement(tmp_path, label):
+    path = tmp_path / "trial.xlsx"
+    doc = book(path, {1: ["Stock", "as at", label], 3: ["(a) Harbour"], 5: ["Mill", 17, 26]})
+    assert "header_table" not in doc.tables[-1]
+    (result,) = doctwill.ingest(path)
+    assert not any(
+        e.get("header_rows") == [1] for p in result.chunks for e in p["evidence"] if e.get("table") == "A5:C5"
+    )

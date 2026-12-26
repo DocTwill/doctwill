@@ -2394,6 +2394,53 @@ impl Alone {
         Some(&self.names[at.ok()?].1)
     }
 
+    /// One labeled record can confirm a detached header when every
+    /// column lines up and multiple amounts support it independently.
+    /// A field-value pair, missing column, date or row of years cannot.
+    fn single_record(&self, columns: &[(u32, u8)]) -> bool {
+        // A single date beside a description of the report is
+        // a value of that description. Several dates can name columns.
+        let dates = self
+            .names
+            .iter()
+            .skip(1)
+            .filter(|(_, name)| {
+                let name = name.trim();
+                if matches!(
+                    doctwill_core::Shown::of(name),
+                    doctwill_core::Shown::Date | doctwill_core::Shown::Year
+                ) {
+                    return true;
+                }
+                let mut words = name.split_whitespace();
+                let (Some(a), Some(b)) = (words.next(), words.next()) else {
+                    return false;
+                };
+                let day = |s: &str| {
+                    s.trim_matches([',', '.'])
+                        .parse::<u32>()
+                        .is_ok_and(|d| (1..=31).contains(&d))
+                };
+                let month = |s: &str| s.trim_matches([',', '.']).parse::<chrono::Month>().is_ok();
+                let year = |s: &str| s.parse::<u16>().is_ok_and(|y| (1000..=9999).contains(&y));
+                ((day(a) && month(b)) || (month(a) && day(b)))
+                    && words.next().is_none_or(year)
+                    && words.next().is_none()
+            })
+            .take(2)
+            .count();
+        self.text
+            && dates != 1
+            && columns.len() >= 3
+            && columns.len() == self.names.len()
+            && columns[0].1 == TEXT
+            && columns[1..].iter().all(|&(_, kind)| kind == NUMBER)
+            && columns
+                .iter()
+                .zip(&self.names)
+                .all(|((column, _), (name, _))| column == name)
+    }
+
     /// Whether these are the names of a table with these columns. Each column of values has one, but the
     /// first one can hold the years or the numbers of the rows. Most of the names are for this table.
     fn name_all(&self, columns: &[(u32, u8)]) -> bool {
@@ -2484,13 +2531,13 @@ impl Names {
     /// The table whose header names the columns of one without, and the names. `rows` are the first and
     /// the last one of that table, `columns` says what each column holds, and `text` whether it begins
     /// with a text. Where the passage reader skips blank columns, two complete data rows
-    /// must confirm that the remaining columns recur together.
+    /// or the original full table must independently confirm the remaining columns.
     pub fn over(
         &mut self,
         rows: [u32; 2],
         columns: &[(u32, u8)],
         text: impl Fn(u32) -> bool,
-        repeats: impl FnOnce() -> bool,
+        repeats: impl FnOnce(usize) -> bool,
     ) -> Option<(usize, Vec<String>)> {
         self.seen += columns.len();
         let values = || columns.iter().filter(|(_, kinds)| kinds & VALUES != 0);
@@ -2504,7 +2551,9 @@ impl Names {
         let headed = values().filter(|(column, _)| text(*column)).count() * 2 > values().count();
         // Two lines of a label and its value look like names above a single row.
         let near = |line: &Alone| {
-            rows[0] < rows[1] && rows[0].saturating_sub(line.row) <= NEAR && line.name_all(columns)
+            (rows[0] < rows[1] || line.single_record(columns))
+                && rows[0].saturating_sub(line.row) <= NEAR
+                && line.name_all(columns)
         };
         if let Some(line) = alone.filter(|line| !headed && near(line)) {
             let names: Vec<_> = columns
@@ -2548,7 +2597,7 @@ impl Names {
                 && (right - left) as usize + 1 == width
                 && known(&left).is_some_and(|name| name.first)
                 && known(&right).is_some_and(|name| name.last)
-                && repeats();
+                && repeats(table);
             if !(columns.len() == width || spans)
                 || columns.iter().any(|(column, _)| known(column).is_none())
             {
@@ -2604,12 +2653,18 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
     }
 }
 
-/// Names the columns of the table that was written last, where only a header above it does.
-fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
+/// Use the same physical row and column observations for the document
+/// and the passage reader. The latter can split a table differently.
+fn inherited(
+    band: &Band,
+    region: &Region,
+    names: &mut Names,
+    at: usize,
+    headers: &[String],
+    rows: &[usize],
+) -> Option<(usize, Vec<String>)> {
     let [first, last] = [region.rows.start, region.rows.end - 1].map(|at| band.rows[at]);
     let band = region.own.as_deref().unwrap_or(band);
-    let at = out.doc.tables.len() - 1;
-    let table = &out.doc.tables[at];
     // Column kinds describe cells below the head. A title on its own has none, so keep its
     // actual kind when deciding whether a line of names can reach past it.
     let kinds = |c| {
@@ -2620,26 +2675,19 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
         }
     };
     let columns: Vec<_> = region.columns().map(|c| (c, kinds(c))).collect();
-    let own = columns.iter().zip(&table.headers);
+    let own = columns.iter().zip(headers);
     let own = own.map(|(&(c, kinds), name)| (c, kinds, &**name));
     // A header that names none of the values is the title of a group, such as `A. | Income`.
-    if !table.header_rows.is_empty() && names.add(at, own) {
-        return;
+    if !rows.is_empty() && names.add(at, own) {
+        return None;
     }
     let text = |c| (band.head.as_ref()).is_some_and(|head| head.kind(c) & TEXT != 0);
-    if let Some((from, found)) = names.over([first, last], &columns, text, || false) {
-        let Some(mut table) = out.doc.tables.pop() else {
-            return;
-        };
-        let last = std::mem::take(&mut table.header_rows).last().copied();
-        doctwill_renderers::mark_headings(&mut out.doc, &table, 1..=last.unwrap_or(0));
-        table.headers = found;
-        table.header_table = Some(from);
-        out.doc.tables.push(table);
-    } else if table.header_rows.last() == Some(&region.rows.len())
+    let result = names.over([first, last], &columns, text, |_| false);
+    if result.is_none()
+        && rows.last() == Some(&region.rows.len())
         && columns.iter().all(|(_, kinds)| kinds & !LABELS == 0)
     {
-        let own = columns.iter().zip(&table.headers);
+        let own = columns.iter().zip(headers);
         let own = own.map(|(&(c, _), name)| (c, &**name));
         let own = own.filter(|(_, name)| !name.trim().is_empty());
         if own.clone().all(|(_, name)| !name.trim_end().ends_with(':')) && own.clone().count() > 1 {
@@ -2649,6 +2697,131 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
             names.alone(at, last, words, own);
         }
     }
+    result
+}
+
+/// Names the columns of the table that was written last, where only a header above it does.
+fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
+    let at = out.doc.tables.len() - 1;
+    let table = &out.doc.tables[at];
+    if let Some((from, found)) =
+        inherited(band, region, names, at, &table.headers, &table.header_rows)
+    {
+        let Some(mut table) = out.doc.tables.pop() else {
+            return;
+        };
+        let last = std::mem::take(&mut table.header_rows).last().copied();
+        doctwill_renderers::mark_headings(&mut out.doc, &table, 1..=last.unwrap_or(0));
+        table.headers = found;
+        table.header_table = Some(from);
+        out.doc.tables.push(table);
+    }
+}
+
+/// Merges in the visible coordinates of each table.
+fn merged(band: &Band, regions: &[Region]) -> Vec<Vec<Merge>> {
+    let mut merges: Vec<Vec<Merge>> = regions.iter().map(|_| Vec::new()).collect();
+    // The tables in each column where a merged range starts, from the top.
+    let starts = band.spans.iter().map(|span| (span.start.1, Vec::new()));
+    let mut having: BTreeMap<u32, Vec<usize>> = starts.collect();
+    for (i, region) in regions.iter().enumerate() {
+        let columns = having.range_mut(region.left..=region.right);
+        columns.for_each(|(_, tables)| tables.push(i));
+    }
+    for span in &band.spans {
+        let ((top, left), (bottom, right)) = (span.start, span.end);
+        let Ok(at) = band.rows.binary_search(&top) else {
+            continue;
+        };
+        let tables = &having[&left];
+        let below = tables.partition_point(|&i| regions[i].rows.end <= at);
+        let Some(&i) = (tables.get(below)).filter(|&&i| regions[i].rows.contains(&at)) else {
+            continue;
+        };
+        let region = &regions[i];
+        let (rows, start) = (&band.rows[region.rows.clone()], at - region.rows.start);
+        let rowspan = rows.partition_point(|&row| row <= bottom) - start;
+        let colspan = region.index(right.min(region.right) + 1) - region.index(left);
+        if rowspan > 1 || colspan > 1 {
+            merges[i].push(Merge {
+                row: start + 1,
+                column: region.index(left) + 1,
+                rowspan,
+                colspan,
+            });
+        }
+    }
+    merges
+}
+
+/// A physical continuation proved by the original worksheet boundaries.
+/// Coordinates are zero based and point only to visible sheet cells.
+pub(crate) struct Continuation {
+    pub source: [u32; 4],
+    pub rows: Vec<u32>,
+    pub fields: Vec<(u32, String)>,
+}
+
+/// Index only confirmed links, never the entire contents of a second
+/// worksheet. A limit here leaves the normal passage decisions in place.
+pub(crate) fn continuations<'a>(
+    bands: &[Band],
+    shown: impl Fn(u32, u32) -> &'a str,
+) -> HashMap<[u32; 4], Continuation> {
+    use doctwill_renderers::Header;
+    let mut result = HashMap::new();
+    if bands.is_empty() || bands.len() == 1 && bands[0].regions().len() < 2 {
+        return result;
+    }
+    let mut remaining = 1_000_000usize;
+    let mut names = Names::default();
+    let mut origins = Vec::<([u32; 4], Vec<u32>)>::new();
+    for band in bands {
+        let regions = band.tables(0);
+        if regions.len() > remaining {
+            break;
+        }
+        let merges = merged(band, &regions);
+        for (region, merges) in regions.iter().zip(merges) {
+            let rows = &band.rows[region.rows()];
+            let work = region.width().saturating_mul(rows.len().min(Header::ROWS));
+            if work > remaining || origins.len() >= 65_536 {
+                return result;
+            }
+            remaining -= work;
+            let mut header = Header::default();
+            for &r in rows.iter().take(Header::ROWS) {
+                header.row(region.columns().map(|c| shown(r, c)));
+            }
+            let (fields, indices) = header.read(&merges, 0, None);
+            let area = [rows[0], rows[rows.len() - 1], region.left, region.right];
+            let found = inherited(band, region, &mut names, origins.len(), &fields, &indices);
+            if let Some((from, fields)) = found {
+                let (source, head) = &origins[from];
+                if source[1] < area[0]
+                    && source[2..] == area[2..]
+                    && fields.len() >= 2
+                    && !head.is_empty()
+                    && fields
+                        .iter()
+                        .all(|s| !s.trim().is_empty() && !s.trim_end().ends_with([':', '：']))
+                    && fields.iter().collect::<HashSet<_>>().len() == fields.len()
+                {
+                    let fields = region.columns().zip(fields).collect();
+                    result.insert(
+                        area,
+                        Continuation {
+                            source: *source,
+                            rows: head.clone(),
+                            fields,
+                        },
+                    );
+                }
+            }
+            origins.push((area, indices.iter().map(|&n| rows[n - 1]).collect()));
+        }
+    }
+    result
 }
 
 impl<'a> Writer<'a> {
@@ -2657,37 +2830,7 @@ impl<'a> Writer<'a> {
         if regions.is_empty() {
             return Err(invalid("worksheet table without rows"));
         }
-        let mut merges: Vec<Vec<Merge>> = regions.iter().map(|_| Vec::new()).collect();
-        // The tables in each column where a merged range starts, from the top.
-        let starts = band.spans.iter().map(|span| (span.start.1, Vec::new()));
-        let mut having: BTreeMap<u32, Vec<usize>> = starts.collect();
-        for (i, region) in regions.iter().enumerate() {
-            let columns = having.range_mut(region.left..=region.right);
-            columns.for_each(|(_, tables)| tables.push(i));
-        }
-        for span in &band.spans {
-            let ((top, left), (bottom, right)) = (span.start, span.end);
-            let Ok(at) = band.rows.binary_search(&top) else {
-                continue;
-            };
-            let tables = &having[&left];
-            let below = tables.partition_point(|&i| regions[i].rows.end <= at);
-            let Some(&i) = (tables.get(below)).filter(|&&i| regions[i].rows.contains(&at)) else {
-                continue;
-            };
-            let region = &regions[i];
-            let (rows, start) = (&band.rows[region.rows.clone()], at - region.rows.start);
-            let rowspan = rows.partition_point(|&row| row <= bottom) - start;
-            let colspan = region.index(right.min(region.right) + 1) - region.index(left);
-            if rowspan > 1 || colspan > 1 {
-                merges[i].push(Merge {
-                    row: start + 1,
-                    column: region.index(left) + 1,
-                    rowspan,
-                    colspan,
-                });
-            }
-        }
+        let merges = merged(band, &regions);
         let side: Vec<_> = regions[1..].iter().map(|_| out.beside()).collect();
         let grids = (regions.iter().zip(merges).enumerate()).map(|(i, (region, merges))| {
             let out = i.checked_sub(1).map_or(out, |i| &side[i]);
@@ -3115,7 +3258,7 @@ mod tests {
             let mut names = Names::default();
             let header = columns.iter().map(|&(column, kinds)| (column, kinds, name));
             assert!(names.add(0, header));
-            let mut parts = (0..most).map(|_| names.over([1, 2], &columns, |_| false, || false));
+            let mut parts = (0..most).map(|_| names.over([1, 2], &columns, |_| false, |_| false));
             parts.by_ref().take_while(Option::is_some).count()
         };
         assert_eq!(repeats("Net weight of the goods", 10_000), 10_000);
@@ -3131,19 +3274,36 @@ mod tests {
             // A title between the two changes nothing.
             assert!(
                 names
-                    .over([4, 4], &[(0, TEXT)], |_| false, || false)
+                    .over([4, 4], &[(0, TEXT)], |_| false, |_| false)
                     .is_none()
             );
             names
-                .over(rows, columns, |_| false, || false)
+                .over(rows, columns, |_| false, |_| false)
                 .map(|(table, names)| (table, names.join(" ")))
         };
         let named = Some((4, "Group Theft Fraud".to_owned()));
         let columns = [(0, TEXT), (1, NUMBER), (2, NUMBER)];
         assert_eq!(found(&columns, [6, 8], true), named);
-        // Too far below, a single row, and a column of values without a name
+        // One complete row with a label and two amounts confirms
+        // all three names even when a title separates them.
+        assert_eq!(found(&columns, [6, 6], true), named);
+        assert_eq!(found(&columns, [6, 6], false), None);
+        // A field and a value, a gap, or a partly filled row do not.
+        for row in [
+            &columns[..2],
+            &columns[1..],
+            &[(0, TEXT), (2, NUMBER)],
+            &[(0, TEXT), (1, NUMBER), (2, 0)],
+            &[(0, TEXT), (1, 0), (2, NUMBER)],
+            &[(0, TEXT), (1, NUMBER), (2, TEXT)],
+            &[(0, TEXT), (1, DATE), (2, NUMBER)],
+            &[(0, TEXT), (1, NUMBER), (3, NUMBER)],
+        ] {
+            assert_eq!(found(row, [6, 6], true), None, "{row:?}");
+        }
+        // Too far below, and a column of values without a name.
         assert_eq!(found(&columns, [7, 9], true), None);
-        assert_eq!(found(&columns, [6, 6], true), None);
+        assert_eq!(found(&columns, [7, 7], true), None);
         assert_eq!(
             found(&[(0, TEXT), (1, NUMBER), (3, NUMBER)], [6, 8], true),
             None
@@ -3152,6 +3312,7 @@ mod tests {
         let years = [(0, TEXT), (1, YEAR), (2, YEAR)];
         assert_eq!(found(&years, [6, 8], false), None);
         assert_eq!(found(&years, [6, 8], true), named);
+        assert_eq!(found(&years, [6, 6], true), None);
     }
 
     #[test]

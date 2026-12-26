@@ -396,10 +396,95 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
     found.extend(waiting);
     reader.continued_pairs(&mut found);
     pass_names(&mut found);
+    reader.physical_headers(&mut found);
     reader.pass_title(&mut found);
     reader.pass_cards(&mut found);
     reader.pass_labels(&mut found);
     found
+}
+
+/// Where a continuation omits every middle value, the original
+/// header can still be established by two complete rows. Match
+/// the label and value columns by position and keep forms separate.
+fn sparse_after_table(above: &Table<'_>, here: &Table<'_>) -> bool {
+    let [line] = here.lines.as_slice() else {
+        return false;
+    };
+    let [label, value] = line.cells else {
+        return false;
+    };
+    if above.header.is_empty()
+        || above.columns.len() < 3
+        || above.columns[0] != label.column
+        || above.columns.last() != Some(&value.column)
+        || label.kind != Kind::Text
+        || value.kind != Kind::Number
+        || is_year(value)
+        || !here.merges.is_empty()
+    {
+        return false;
+    }
+    // Position alone also fits a separate field and its value.
+    // An advancing label independently establishes the continuation.
+    fn serial(s: &str) -> Option<(&str, u32)> {
+        let s = s.trim();
+        let prefix = s.trim_end_matches(|c: char| c.is_ascii_digit());
+        if !prefix.contains(char::is_alphabetic) || prefix.trim_end().ends_with([':', '：']) {
+            return None;
+        }
+        Some((prefix, s[prefix.len()..].parse().ok()?))
+    }
+    let Some((prefix, number)) = serial(here.sheet.plain(label)) else {
+        return false;
+    };
+    let [.., first, last] = &above.lines[above.body..] else {
+        return false;
+    };
+    [first, last].into_iter().zip([2, 1]).all(|(line, step)| {
+        let cells = line.cells;
+        cells.len() == above.columns.len()
+            && cells[0].kind == Kind::Text
+            && cells
+                .last()
+                .is_some_and(|c| c.kind == Kind::Number && !is_year(c))
+            && serial(above.sheet.plain(&cells[0]))
+                .is_some_and(|(start, n)| start == prefix && n.checked_add(step) == Some(number))
+    })
+}
+
+/// Two adjacent single-record sections can supply the same evidence as
+/// two complete sparse rows in one section. The shared header check
+/// independently requires the exact physical left and right boundaries.
+fn sparse_peers(tables: &[Table<'_>], at: usize) -> bool {
+    let here = &tables[at];
+    let eligible = |table: &Table<'_>| {
+        let [line] = table.lines.as_slice() else {
+            return false;
+        };
+        let [label, value] = line.cells else {
+            return false;
+        };
+        table.header.is_empty()
+            && table.columns.len() == 2
+            && value.column > label.column + 1
+            && label.kind == Kind::Text
+            && value.kind == Kind::Number
+            && !is_year(value)
+            && !table.sheet.plain(label).trim_end().ends_with([':', '：'])
+    };
+    if !eligible(here) {
+        return false;
+    }
+    let label = here.sheet.plain(&here.lines[0].cells[0]);
+    [at.checked_sub(1), Some(at + 1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| tables.get(i))
+        .any(|other| {
+            eligible(other)
+                && here.columns == other.columns
+                && other.sheet.plain(&other.lines[0].cells[0]) != label
+        })
 }
 
 /// Names the columns of the tables that only a header further up does, by the rules for `load()`.
@@ -459,7 +544,7 @@ fn pass_names(tables: &mut [Table<'_>]) {
             kinds = table.kinds(body);
         }
         let rows = [0, table.lines.len() - 1].map(|line| table.lines[line].row);
-        let repeats = || {
+        let repeats = |from: usize| {
             // Do not replace a local header or read a form as a continuation just
             // because its outer columns happen to line up with a wider table.
             let complete = |line: &&Line<'_>| {
@@ -473,7 +558,9 @@ fn pass_names(tables: &mut [Table<'_>]) {
             };
             table.header.is_empty()
                 && head.is_some_and(|line| !header_like(line))
-                && body.iter().take(SAMPLE).filter(complete).nth(1).is_some()
+                && (body.iter().take(SAMPLE).filter(complete).nth(1).is_some()
+                    || sparse_peers(tables, at)
+                    || sparse_after_table(&tables[from], table))
         };
         let mut found = names.over(rows, &kinds, text, repeats);
         if let Some(line) = table.only_names() {
@@ -507,13 +594,185 @@ impl<'a> Reader<'a, '_> {
         self.book.look(cell)
     }
 
+    /// Project the physical table's names only on an unnamed passage
+    /// covering the same range. No second parse or copy of the body.
+    fn physical_headers(&self, tables: &mut [Table<'a>]) {
+        if self.sheet.continuations.is_empty() {
+            return;
+        }
+        let area = |t: &Table<'_>| {
+            [
+                t.lines[0].row,
+                t.lines[t.lines.len() - 1].row,
+                t.columns[0],
+                t.columns[t.columns.len() - 1],
+            ]
+        };
+        let positions: HashMap<_, _> = tables
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.columns.len() >= 2)
+            .map(|(i, t)| (area(t), i))
+            .collect();
+        for at in 0..tables.len() {
+            let table = &tables[at];
+            if table.columns.len() < 2 || !table.header.is_empty() || !table.above.is_empty() {
+                continue;
+            }
+            let Some(link) = self.sheet.continuations.get(&area(table)) else {
+                continue;
+            };
+            let body = &table.lines[table.body..];
+            let records: Vec<_> = body
+                .iter()
+                .take(SAMPLE)
+                .copied()
+                .filter(|line| line.cells.len() >= 2)
+                .collect();
+            if records.is_empty()
+                || records.iter().any(|line| {
+                    self.sheet
+                        .plain(&line.cells[0])
+                        .trim_end()
+                        .ends_with([':', '：'])
+                })
+            {
+                continue;
+            }
+            let confirmed = records.iter().filter(|r| !header_like(r)).count();
+            if confirmed == 0
+                || confirmed == 1
+                    && !records.iter().any(|r| {
+                        r.cells
+                            .iter()
+                            .filter(|c| c.kind == Kind::Number && !is_year(c))
+                            .nth(1)
+                            .is_some()
+                    })
+            {
+                continue;
+            }
+            let [_, _, left, right] = link.source;
+            let above: Vec<_> = link
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, &row)| Line {
+                    at: i as u32,
+                    row,
+                    cells: self.sheet.row(row, left, right),
+                })
+                .collect();
+            if above.iter().any(|r| r.cells.is_empty()) {
+                continue;
+            }
+            // Two-column forms and lists need evidence on both sides.
+            if link.fields.len() == 2 {
+                let Some(&from) = positions.get(&link.source).filter(|&&i| i < at) else {
+                    continue;
+                };
+                let origin = &tables[from];
+                let [head] = above.as_slice() else {
+                    continue;
+                };
+                let earlier: Vec<_> = origin
+                    .lines
+                    .iter()
+                    .filter(|l| l.row > head.row && l.cells.len() >= 2)
+                    .take(SAMPLE)
+                    .copied()
+                    .collect();
+                if !self.matching_pairs(head, &earlier, &records) {
+                    continue;
+                }
+            }
+            let mut fields = link.fields.iter().peekable();
+            let projected = table
+                .columns
+                .iter()
+                .map(|&column| {
+                    while fields.peek().is_some_and(|(c, _)| *c < column) {
+                        fields.next();
+                    }
+                    fields
+                        .next()
+                        .filter(|(c, _)| *c == column)
+                        .map(|(_, s)| s.clone())
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(fields) = projected {
+                let table = &mut tables[at];
+                table.above = above;
+                table.set_names(fields);
+            }
+        }
+    }
+
+    fn matching_pairs(&self, head: &Line<'_>, rows: &[Line<'_>], later: &[Line<'_>]) -> bool {
+        let words = |cell: &Cell| {
+            let name = self.sheet.plain(cell).trim();
+            cell.kind == Kind::Text
+                && name.contains(char::is_alphabetic)
+                && !name.ends_with([':', '：'])
+        };
+        let numbers = |column: usize, lines: &[Line<'_>]| {
+            !lines.is_empty()
+                && lines.iter().take(SAMPLE).all(|line| {
+                    line.cells.len() == 2
+                        && line.cells[column].kind == Kind::Number
+                        && words(&line.cells[1 - column])
+                })
+        };
+        head.cells.len() == 2
+            && head.cells.iter().all(words)
+            && (0..2).any(|i| {
+                if !numbers(i, rows) || !numbers(i, later) {
+                    return false;
+                }
+                if rows.len() >= 2 && later.len() >= 2 {
+                    return true;
+                }
+                let word = |l: &Line<'_>| self.sheet.plain(&l.cells[1 - i]).trim();
+                rows.iter().take(SAMPLE).all(|row| {
+                    later
+                        .iter()
+                        .take(SAMPLE)
+                        .all(|next| word(row) != word(next))
+                })
+            })
+    }
+
     /// Two plain columns can be a list of fields. A second group of the same kind without
-    /// its own names is evidence for a table: at least two rows on each side have a number
-    /// in the same column, and the sheet reader finds a line of names over them.
+    /// its own names is evidence for a table. Each side needs a value in the
+    /// same column and the sheet reader must confirm the names. A single
+    /// row with the same key as the first group cannot confirm anything.
     fn continued_pairs(&self, tables: &mut [Table<'a>]) {
-        for at in 1..tables.len() {
+        // Keep only the most recent disjoint pairs. A table beside one
+        // does not interrupt it. A table reaching into either column does.
+        let mut pairs = BTreeMap::<u32, (u32, usize)>::new();
+        for at in 0..tables.len() {
             let (above, below) = tables.split_at_mut(at);
-            let (first, next) = (&mut above[at - 1], &below[0]);
+            let next = &below[0];
+            let (Some(&left), Some(&right)) = (next.columns.first(), next.columns.last()) else {
+                continue;
+            };
+            let mut previous = None;
+            while let Some((&start, &(end, owner))) = pairs.range(..=right).next_back()
+                && end >= left
+            {
+                pairs.remove(&start);
+                if (start, end) == (left, right) {
+                    previous = Some(owner);
+                }
+            }
+            if next.columns.len() != 2 {
+                continue;
+            }
+            pairs.insert(left, (right, at));
+            let Some(from) = previous else {
+                continue;
+            };
+            let first = &mut above[from];
             if first.columns.len() != 2
                 || first.columns != next.columns
                 || !first.header.is_empty()
@@ -525,24 +784,7 @@ impl<'a> Reader<'a, '_> {
             let [head, rows @ ..] = &first.lines[first.body..] else {
                 continue;
             };
-            let words = |cell: &Cell| {
-                let name = self.sheet.plain(cell).trim();
-                cell.kind == Kind::Text
-                    && name.contains(char::is_alphabetic)
-                    && !name.ends_with([':', '：'])
-            };
-            let numbers = |column: usize, rows: &[Line<'_>]| {
-                rows.len() >= 2
-                    && rows.iter().take(SAMPLE).all(|line| {
-                        line.cells.len() == 2
-                            && line.cells[column].kind == Kind::Number
-                            && words(&line.cells[1 - column])
-                    })
-            };
-            if head.cells.len() != 2
-                || !head.cells.iter().all(words)
-                || !(0..2).any(|i| numbers(i, rows) && numbers(i, &next.lines[next.body..]))
-            {
+            if !self.matching_pairs(head, rows, &next.lines[next.body..]) {
                 continue;
             }
             let (header, merges) = self.as_loaded(first, first.body);
