@@ -63,6 +63,92 @@ impl Part {
     }
 }
 
+/// A wide table separates the text above from columns below. When nothing
+/// stands beside the table, the lower columns give no evidence for reading
+/// the introduction in paint order.
+pub(super) fn across_page(parts: &mut [Part]) {
+    if !(5..=128).contains(&parts.len()) {
+        return;
+    }
+    let mut tables = parts
+        .iter()
+        .filter(|p| matches!(p.body, Body::Table(..) | Body::Region(_)));
+    let Some(table) = tables.next() else {
+        return;
+    };
+    if tables.next().is_some()
+        || table
+            .table()
+            .is_none_or(|rows| rows.len() < 3 || rows[0].len() < 3)
+    {
+        return;
+    }
+    let rect = table.rect;
+    let mut above = Vec::new();
+    let mut below = Vec::new();
+    let mut misplaced = false;
+    let mut last = 0;
+    let band = |p: &Part| {
+        if matches!(p.body, Body::Table(..)) {
+            1
+        } else if p.rect.y >= rect.bottom() - 1. {
+            0
+        } else {
+            2
+        }
+    };
+    for p in parts.iter() {
+        let b = p.rect;
+        if b.x < rect.x - 0.12 * rect.width || b.right() > rect.right() + 0.12 * rect.width {
+            return;
+        }
+        let rank = band(p);
+        misplaced |= rank < last;
+        last = rank;
+        match rank {
+            0 => above.push(p),
+            1 => (),
+            _ if b.bottom() <= rect.y + 1. => below.push(p),
+            _ => return,
+        }
+    }
+    if !misplaced
+        || above.len() < 2
+        || below.len() < 2
+        || !above.iter().any(|p| matches!(p.body, Body::Heading(..)))
+    {
+        return;
+    }
+    // An independent column above the table also has its own order.
+    above.sort_by(|a, b| b.rect.bottom().total_cmp(&a.rect.bottom()));
+    if above
+        .windows(2)
+        .any(|p| p[1].rect.bottom() > p[0].rect.y + 1.)
+    {
+        return;
+    }
+    let parallel = below.iter().any(|a| {
+        below.iter().any(|b| {
+            let (a, b) = (a.rect, b.rect);
+            let common = a.bottom().min(b.bottom()) - a.y.max(b.y);
+            a.right() < b.x && common > 0.5 * a.height.min(b.height)
+        })
+    });
+    if !parallel {
+        return;
+    }
+    // Keep all columns below the table in their original relative order.
+    parts.sort_by(|a, b| {
+        band(a).cmp(&band(b)).then_with(|| {
+            if band(a) == 0 {
+                b.rect.bottom().total_cmp(&a.rect.bottom())
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
+}
+
 /// Addresses of a page, and the areas which lead to them.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Links {

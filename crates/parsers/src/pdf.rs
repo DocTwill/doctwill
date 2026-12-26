@@ -879,6 +879,10 @@ fn painted_page(
     use compose::Body;
     // A page with ruled tables has always kept its margins.
     let margins = regions.is_empty();
+    let mut parts = parts;
+    if margins {
+        compose::across_page(&mut parts);
+    }
     let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
     let source = Source::Page { page };
     for part in parts {
