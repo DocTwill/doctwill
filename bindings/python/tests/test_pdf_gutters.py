@@ -197,6 +197,85 @@ def test_a_vertical_line_in_the_margin_leaves_the_columns(tmp_path):
     assert margin in key(text), text
 
 
+@pytest.mark.parametrize("gap", [1, 3, 5])
+@pytest.mark.parametrize("drawing", ["one-show", "separate", "spaces", "frame"])
+def test_a_recurring_gap_in_a_display_quotation_does_not_cut_the_lines(tmp_path, gap, drawing):
+    rows = [
+        ("We had never", "seen the rain"),
+        ("fall so hard", "in early June"),
+        ("that the old", "water channel"),
+        ("could barely", "drain it all."),
+    ]
+    content = t(60, 76, "The following message came from our local reporter.", 11)
+    size = 10 if drawing == "frame" else 16
+    if drawing == "frame":
+        content += b"48 480 470 180 re S\n"
+    for i, (first, last) in enumerate(rows):
+        top = 160 + i * (13 if size == 10 else 21)
+        if drawing == "one-show":
+            content += b"BT /F1 16 Tf 72 %d Td [(%s) %d (%s)] TJ ET\n" % (
+                H - top,
+                first.encode(),
+                -1000 * gap,
+                last.encode(),
+            )
+        elif drawing == "spaces":
+            content += t(72, top, first + " " * (2 * gap) + last, size)
+        else:
+            content += t(72, top, first, size) + t(72 + size * (6 + gap), top, last, size)
+    content += t(60, 385, "The council considered it at its next regular meeting.", 11)
+    doc = doctwill.load(page(tmp_path / "quotation.pdf", content))
+    expected = " ".join(word for row in rows for word in row)
+    assert " ".join(doc.content.split()).count(expected) == 1
+    assert "The council considered it at its next regular meeting." in doc.content
+    assert not doc.tables
+
+
+def test_two_short_columns_keep_their_own_sentences(tmp_path):
+    left = ["We work in", "the morning", "and go home", "at midday."]
+    right = ["They arrive", "by bicycle", "and stay", "until dark."]
+    runs = t(60, 76, "Report from the district office", 11)
+    for i, (a, b) in enumerate(zip(left, right, strict=True)):
+        runs += t(72, 160 + i * 21, a, 16) + t(216, 160 + i * 21, b, 16)
+    runs += t(60, 385, "The following week the teams switched places.", 11)
+    doc = doctwill.load(page(tmp_path / "columns.pdf", runs))
+    assert order(left, right) in key(doc.content)
+
+
+def test_an_unbroken_sentence_can_still_run_over_two_columns(tmp_path):
+    left = ["The harbour", "opened early", "on weekdays", "during the"]
+    right = ["first summer", "and the fish", "arrived at", "first light."]
+    runs = b"".join(
+        t(72, 120 + 13 * i, a, 10) + t(163, 120 + 13 * i, b, 10)
+        for i, (a, b) in enumerate(zip(left, right, strict=True))
+    )
+    doc = doctwill.load(page(tmp_path / "paragraph.pdf", runs))
+    assert order(left, right) == key(doc.content)
+
+
+@pytest.mark.parametrize("down", [False, True])
+@pytest.mark.parametrize("right_edge", [167, 187])
+def test_a_framed_inset_respects_the_direction_of_the_runs(tmp_path, down, right_edge):
+    left = ["The harbour", "opened early", "on weekdays", "during the"]
+    right = ["first summer", "and the fish", "arrived at", "first light."]
+    across = [
+        ("The river was", "once a small"),
+        ("thread which", "ran between"),
+        ("two villages", "before the"),
+        ("workers dug", "a new canal."),
+    ]
+    lines = list(zip(left, right, strict=True)) if down else across
+    runs = [
+        (t(72, 160 + 13 * i, a, 10), t(right_edge, 160 + 13 * i, b, 10)) for i, (a, b) in enumerate(lines)
+    ]
+    if down:
+        data = b"".join(a for a, b in runs) + b"".join(b for a, b in runs)
+    else:
+        data = b"".join(a + b for a, b in runs)
+    doc = doctwill.load(page(tmp_path / "inset.pdf", b"48 480 470 180 re S\n" + data))
+    assert key(doc.content) == (order(left, right) if down else order(*across))
+
+
 def test_the_words_of_a_drawing_stay_out_of_the_text_beside_it(tmp_path):
     text, pick = prose(2, 18, 36)[0], random.Random(4)
     rows = [(90 + 11 * n, 60, line) for n, line in enumerate(text)]
