@@ -2724,7 +2724,7 @@ fn compose_as<'a>(
     plain: &Plain,
     index: bool,
 ) -> Option<(Vec<Part>, Evidence)> {
-    let pieces = paint::pieces_over(spans, ctx.blanks, plain.ordered)?;
+    let pieces = grow::leaders(paint::pieces_over(spans, ctx.blanks, plain.ordered)?);
     let mut headings = HashMap::new();
     for line in ctx.view.unwrap_or("").lines() {
         let title = line.trim_start_matches('#');

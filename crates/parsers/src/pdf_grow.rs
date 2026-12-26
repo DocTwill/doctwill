@@ -127,6 +127,103 @@ fn end(line: &Piece) -> Option<f32> {
     Some(line.parted(last, words)?.0.x1)
 }
 
+/// Some writers paint a whole financial row in one text run. A leader and
+/// one number can be a contents entry. Two or more separate amounts that
+/// recur on aligned rows establish the fields.
+pub(super) fn leaders<'a>(pieces: Vec<Piece<'a>>) -> Vec<Piece<'a>> {
+    let split = |p: &Piece<'a>| {
+        if !p.level() {
+            return None;
+        }
+        let leader = p.bits.iter().enumerate().find_map(|(i, b)| {
+            let start = LEADERS.iter().filter_map(|dots| b.text.find(dots)).min()?;
+            Some((i, start))
+        })?;
+        // Bound per-word allocations on long runs of repeated punctuation.
+        if p.bits.iter().map(|b| b.text.len()).sum::<usize>() > 4096 {
+            return None;
+        }
+        let (bit, byte) = behind(p)?;
+        if leader >= (bit, byte) {
+            return None;
+        }
+        let (label, rest) = p.parted(bit, byte)?;
+        // Remove only a leader. A period before it may be part of the label.
+        let (label, dots) = label.parted(leader.0, leader.1)?;
+        if !dots
+            .text()
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '.' | '_' | '…'))
+        {
+            return None;
+        }
+        let text = label.text();
+        if !text.contains(char::is_alphabetic) || Shown::of(&rest.text()) != Shown::Text {
+            return None;
+        }
+        let amounts = rest.words()?;
+        if !(2..=32).contains(&amounts.len())
+            || amounts
+                .iter()
+                .any(|a| Shown::of(&a.text()) != Shown::Number)
+        {
+            return None;
+        }
+        let mut row = vec![label];
+        row.extend(amounts);
+        Some(row)
+    };
+    let found: Vec<_> = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| Some((i, split(p)?)))
+        .collect();
+    if found.len() < 2 {
+        return pieces;
+    }
+    let mut take = vec![false; found.len()];
+    let mut any = false;
+    for (i, pair) in found.windows(2).enumerate() {
+        let (a, b) = (&pair[0].1, &pair[1].1);
+        let em = a[0].em.min(b[0].em);
+        let near = (0.65 * em..5. * em).contains(&(a[0].y - b[0].y));
+        let aligned = |(a, b): (&Piece, &Piece)| {
+            (a.x0 - b.x0).abs() < 0.45 * em || (a.x1 - b.x1).abs() < 0.45 * em
+        };
+        // After a shared first edge, columns can drift by the extra
+        // digit or two of an amount in front of them.
+        let same = |(a, b): (&Piece, &Piece)| {
+            let overlap = a.x1.min(b.x1) - a.x0.max(b.x0);
+            aligned((a, b)) || overlap > 0.5 * (a.x1 - a.x0).min(b.x1 - b.x0)
+        };
+        if near
+            && a.len() == b.len()
+            && a[..2].iter().zip(b).all(aligned)
+            && a[2..].iter().zip(&b[2..]).all(same)
+        {
+            take[i] = true;
+            take[i + 1] = true;
+            any = true;
+        }
+    }
+    if !any {
+        return pieces;
+    }
+    let mut rows = found
+        .into_iter()
+        .zip(take)
+        .filter_map(|(item, keep)| keep.then_some(item))
+        .peekable();
+    let mut result = Vec::with_capacity(pieces.len());
+    for (i, p) in pieces.into_iter().enumerate() {
+        match rows.next_if(|(at, _)| *at == i) {
+            Some((_, fields)) => result.extend(fields),
+            None => result.push(p),
+        }
+    }
+    result
+}
+
 /// Makes the label, with its dots, and the values of a row fields of their own: a leader that is a
 /// field joins the label before it, and a value painted with the dots leaves them. The label then
 /// ends with its words, so that dots which run up to the values leave room between the columns. A
