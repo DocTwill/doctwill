@@ -36,6 +36,7 @@ pub(super) type Placed = (TextSpan, Option<(usize, bool)>);
 /// What is to be shown at a place of the page.
 pub(super) struct Mark {
     pub place: Rect,
+    pub answer: bool,
     pub words: Words,
     pub content: Option<(McidScope, u32)>,
     pub side: Side,
@@ -49,7 +50,11 @@ pub(super) struct Mark {
 
 impl Mark {
     fn font(&self) -> String {
-        let name = self.note.map_or(FIELD_FONT, |_| NOTE_FONT);
+        let name = if self.answer {
+            super::ANSWER_FONT
+        } else {
+            self.note.map_or(FIELD_FONT, |_| NOTE_FONT)
+        };
         name.to_owned()
     }
 }
@@ -800,6 +805,108 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         }
     }
     left
+}
+
+/// A column of printed check boxes may be painted in a single pass,
+/// after all their questions. Match only a lone box and a single nearby
+/// label on each line. A row of table cells gives several candidates.
+pub(super) fn printed_choices(spans: &mut Vec<TextSpan>) {
+    let state = |s: &TextSpan| matches!(s.text.trim(), "☐" | "☒" | "☑");
+    if spans.len() > 20_000 || spans.iter().filter(|s| state(s)).nth(1).is_none() {
+        return;
+    }
+    let mut order: Vec<_> = (0..spans.len())
+        .filter(|&i| !spans[i].text.trim().is_empty())
+        .collect();
+    order.sort_by(|&a, &b| spans[a].bbox.y.total_cmp(&spans[b].bbox.y));
+    let plain = |s: &TextSpan| {
+        !super::is_field(s)
+            && s.mcid.is_none()
+            && !s.is_invisible
+            && !s.mirrored
+            && s.artifact_type.is_none()
+            && s.wmode == 0
+            && s.rotation_degrees == 0.
+            && s.rtl_place.is_none()
+    };
+    let candidate = |line: &[usize]| {
+        let &[a, b] = line else {
+            return None;
+        };
+        let (sign, word) = if state(&spans[a]) { (a, b) } else { (b, a) };
+        let (s, w) = (&spans[sign], &spans[word]);
+        if !state(s)
+            || !plain(s)
+            || !plain(w)
+            || !w.text.contains(char::is_alphabetic)
+            || w.text.chars().any(crate::text::bidi::rtl_letter)
+        {
+            return None;
+        }
+        let before = s.bbox.x < w.bbox.x;
+        let gap = if before {
+            w.bbox.x - s.bbox.right()
+        } else {
+            s.bbox.x - w.bbox.right()
+        };
+        let reach = if !before && w.text.split_whitespace().nth(2).is_some() {
+            10.0
+        } else {
+            LABEL
+        };
+        (-0.1 * w.font_size..reach * w.font_size)
+            .contains(&gap)
+            .then_some((sign, word, before))
+    };
+    let lines = order
+        .chunk_by(|&a, &b| (spans[a].bbox.y - spans[b].bbox.y).abs() < 0.25 * spans[a].font_size);
+    let paired: Vec<_> = lines.filter_map(candidate).collect();
+    // Both edges repeat, with the labels in one pass and the signs in another.
+    let mut found = Vec::new();
+    for group in paired.chunk_by(|&(a, b, left), &(c, d, next)| {
+        let near = 0.3 * spans[b].font_size;
+        left == next
+            && (spans[a].bbox.x - spans[c].bbox.x).abs() < near
+            && (spans[b].bbox.x - spans[d].bbox.x).abs() < near
+    }) {
+        if group.len() < 2 {
+            continue;
+        }
+        // A trailing answer column may stand farther away. Require
+        // several questions and an explicit checked answer then.
+        let wide = group
+            .iter()
+            .any(|&(s, w, _)| spans[s].bbox.x - spans[w].bbox.right() > LABEL * spans[w].font_size);
+        if wide && (group.len() < 3 || group.iter().all(|&(s, _, _)| spans[s].text.trim() == "☐"))
+        {
+            continue;
+        }
+        let last = group
+            .iter()
+            .map(|&(_, i, _)| spans[i].sequence)
+            .max()
+            .unwrap_or_default();
+        if group.iter().all(|&(j, _, _)| spans[j].sequence > last) {
+            found.extend_from_slice(group);
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut remove = vec![false; spans.len()];
+    for (sign, word, first) in found {
+        let mut mark = std::mem::take(&mut spans[sign]);
+        mark.text = if mark.text.trim() == "☐" {
+            "☐"
+        } else {
+            "☒"
+        }
+        .to_string();
+        put(&mut spans[word], &mark, first);
+        remove[sign] = true;
+    }
+    let mut remove = remove.into_iter();
+    spans.retain(|_| !remove.next().unwrap_or(false));
 }
 
 /// Put a sign before or behind the words of a run. The blanks painted between the two become one.

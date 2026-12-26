@@ -62,6 +62,8 @@ pub const TICKED: char = '☒';
 pub const EMPTY: char = '☐';
 /// The name of the font of what a field shows.
 pub(crate) const FIELD_FONT: &str = "FormField";
+/// A displayed answer a user can change on this page alone.
+const ANSWER_FONT: &str = "FormAnswer";
 /// The same for words that somebody typed onto a page that has no field there.
 const NOTE_FONT: &str = "TypedNote";
 /// The marked content of a field: a number above those that a file gives, and its object.
@@ -246,7 +248,12 @@ fn part_lines(marks: &mut [Mark], line_of: impl Fn(&Mark) -> Option<f32>) {
 
 /// Whether a run is what a field shows, or words that somebody typed onto the page.
 pub fn is_field(run: &TextSpan) -> bool {
-    run.font_name == FIELD_FONT || is_note(run)
+    run.font_name == FIELD_FONT || is_answer(run) || is_note(run)
+}
+
+/// Whether a displayed value is an independent editable answer.
+pub fn is_answer(run: &TextSpan) -> bool {
+    run.font_name == ANSWER_FONT
 }
 
 /// Whether a run is words that somebody typed onto a page that has no field there.
@@ -298,6 +305,58 @@ fn is_point(c: char) -> bool {
     matches!(c, '❏' | '❐' | '❑' | '❒')
 }
 
+/// A row of choices following a question distinguishes the empty
+/// shadow-box glyphs from ordinary list bullets.
+fn inline_choices(spans: &mut [TextSpan]) {
+    if spans.len() > 20_000 {
+        return;
+    }
+    let mut order: Vec<_> = (0..spans.len())
+        .filter(|&i| {
+            let s = &spans[i];
+            !s.is_invisible
+                && s.mcid.is_none()
+                && !s.mirrored
+                && s.wmode == 0
+                && s.rotation_degrees == 0.
+                && !s.text.trim().is_empty()
+        })
+        .collect();
+    order.sort_by(|&a, &b| spans[a].bbox.y.total_cmp(&spans[b].bbox.y));
+    let mut selected = Vec::new();
+    for line in order
+        .chunk_by_mut(|&a, &b| (spans[a].bbox.y - spans[b].bbox.y).abs() < 0.3 * spans[a].font_size)
+    {
+        line.sort_by(|&a, &b| spans[a].bbox.x.total_cmp(&spans[b].bbox.x));
+        let Some(start) = line
+            .iter()
+            .position(|&i| spans[i].text.trim_end().ends_with(['?', '？', ':', '：']))
+        else {
+            continue;
+        };
+        let mut choices = vec![];
+        for pair in line[start + 1..].windows(2) {
+            let (point, word) = (&spans[pair[0]], &spans[pair[1]]);
+            let gap = word.bbox.x - point.bbox.right();
+            if point.text.trim().chars().count() == 1
+                && point.text.contains(is_point)
+                && word.text.contains(char::is_alphabetic)
+                && word.text.split_whitespace().count() <= 4
+                && !word.text.ends_with(['.', '?', '!'])
+                && (-0.3 * point.font_size..2. * point.font_size).contains(&gap)
+            {
+                choices.push(pair[0]);
+            }
+        }
+        if choices.len() >= 2 {
+            selected.extend(choices);
+        }
+    }
+    for i in selected {
+        spans[i].text = EMPTY.to_string();
+    }
+}
+
 /// Whether a word is a box to tick and nothing else.
 pub(crate) fn is_lone_box(word: &str) -> bool {
     // Nearly every word is longer or a letter of one byte.
@@ -339,6 +398,7 @@ pub(crate) fn field_content(widget: ObjectRef) -> Option<u32> {
 /// A field as a viewer shows it.
 struct Field {
     place: Rect,
+    answer: bool,
     /// Its marked content, if a structure tree can name it.
     content: Option<u32>,
     shows: Shows,
@@ -396,6 +456,7 @@ impl PdfDocument {
         let typed = fields.iter().filter_map(|field| field.note).collect();
         self.add_drawn_boxes(page, spans, &mut fields);
         if fields.is_empty() {
+            beside::printed_choices(spans);
             return typed;
         }
         one_of_two(&mut fields);
@@ -409,6 +470,7 @@ impl PdfDocument {
         let mut marks = Vec::new();
         for Field {
             place,
+            answer,
             content,
             shows,
             note,
@@ -452,6 +514,7 @@ impl PdfDocument {
             };
             marks.push(Mark {
                 place,
+                answer,
                 words,
                 content,
                 side,
@@ -483,6 +546,7 @@ impl PdfDocument {
         runs.extend(join_labels(spans, signs));
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
+        beside::printed_choices(spans);
         typed
     }
 
@@ -504,6 +568,8 @@ impl PdfDocument {
             for run in spans.iter_mut().filter(|run| run.text.contains(is_point)) {
                 run.text = run.text.replace(is_point, "□");
             }
+        } else {
+            inline_choices(spans);
         }
     }
 
@@ -546,6 +612,7 @@ impl PdfDocument {
                 };
                 fields.push(Field {
                     place,
+                    answer: false,
                     content: None,
                     shows: Shows::Button(square.marked),
                     note: None,
@@ -713,6 +780,27 @@ impl PdfDocument {
         }
     }
 
+    /// The same text can occur every time in a field that is
+    /// nevertheless filled separately on each page.
+    fn independent(&self, widget: &Dict) -> bool {
+        let free = |v: &Object| matches!(v.as_name(), Some("Tx" | "Ch"));
+        if !self.at_field_entry(widget, "FT", free).unwrap_or(false) {
+            return false;
+        }
+        let flags = self.at_field_entry(widget, "Ff", Object::as_integer);
+        if flags.flatten().unwrap_or(0) as u32 & field_flags::READ_ONLY != 0 {
+            return false;
+        }
+        // Multiple widgets of one field share an answer.
+        widget.contains_key("T")
+            || widget.contains_key("V")
+            || !self
+                .at_field_entry(widget, "Kids", |o| {
+                    o.as_array().is_some_and(|a| a.len() > 1)
+                })
+                .unwrap_or(false)
+    }
+
     /// What the fields in the margins of a page show, for the search for its running lines.
     pub(crate) fn fields_in_margins(
         &self,
@@ -720,6 +808,9 @@ impl PdfDocument {
         in_margin: impl Fn(&Rect) -> bool,
     ) -> Vec<TextSpan> {
         let run = |field: Field| {
+            if field.answer {
+                return None;
+            }
             let Shows::Words(words) = field.shows else {
                 return None;
             };
@@ -880,6 +971,7 @@ impl PdfDocument {
                 let words = words.into_iter();
                 let field = |(place, words)| Field {
                     place,
+                    answer: false,
                     content: None,
                     shows: Shows::Words(words),
                     note: Some(number),
@@ -903,8 +995,10 @@ impl PdfDocument {
                     }
                 }
             }
+            let shows = shows?;
             Some(vec![Field {
-                shows: shows?,
+                answer: matches!(shows, Shows::Words(_)) && self.independent(widget),
+                shows,
                 content: id.and_then(field_content),
                 place,
                 note: None,

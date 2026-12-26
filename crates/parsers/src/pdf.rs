@@ -19,7 +19,7 @@ use doctwill_core::{Builder, Error, Kind, Limits, Math, Result, Source, invalid,
 use doctwill_pdf::{
     PdfDocument, QuickMap, Traces,
     elements::PathContent,
-    extractors::images::PdfImageHandle,
+    extractors::{forms::is_answer, images::PdfImageHandle},
     geometry::Rect,
     layout::TextSpan,
     rendering::{PageRenderer, RenderOptions},
@@ -762,6 +762,11 @@ fn paragraphs(
         };
         if let Some(rect) = location
             && paragraph.chars().count() < 140
+            && margin(rect.y, height)
+            && !positions
+                .matched
+                .iter()
+                .any(|&i| is_answer(positions.spans[i]))
             && furniture(
                 title.trim(),
                 rect,
@@ -925,13 +930,20 @@ fn painted_page(
     parts: Vec<compose::Part>,
     regions: Vec<ruled::Region>,
     tracker: &mut continuation::Tracker,
-    (page, height): (usize, f32),
+    (page, height, spans): (usize, f32, &[TextSpan]),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
     use compose::Body;
     // A page with ruled tables has always kept its margins.
     let margins = regions.is_empty();
+    let answers = LazyCell::new(|| spans.iter().filter(|s| is_answer(s)).collect::<Vec<_>>());
+    let answer = |text: &str, rect: Rect| {
+        margin(rect.y, height)
+            && answers
+                .iter()
+                .any(|s| rect.contains_point(&s.bbox.center()) && text.contains(s.text.trim()))
+    };
     let mut parts = parts;
     if margins {
         compose::across_page(&mut parts);
@@ -949,7 +961,10 @@ fn painted_page(
                     Some(rest) if rest.trim().is_empty() => continue,
                     Some(rest) => rest,
                 };
-                if margins && furniture(&text, rect, false, (page, height), &mut desk.seen) {
+                if margins
+                    && !answer(&text, rect)
+                    && furniture(&text, rect, false, (page, height), &mut desk.seen)
+                {
                     desk.aside(rect.y > height * 0.5, &text);
                     continue;
                 }
@@ -962,7 +977,10 @@ fn painted_page(
                     Some(rest) if rest.trim().is_empty() => continue,
                     Some(rest) => rest,
                 };
-                if margins && furniture(&text, rect, true, (page, height), &mut desk.seen) {
+                if margins
+                    && !answer(&text, rect)
+                    && furniture(&text, rect, true, (page, height), &mut desk.seen)
+                {
                     desk.aside(rect.y > height * 0.5, &text);
                     continue;
                 }
@@ -2689,7 +2707,7 @@ fn write<'p>(
                         parts,
                         vec![],
                         &mut tracker,
-                        (page, height),
+                        (page, height, &spans),
                         &mut desk,
                         &mut boxes,
                     )?;
@@ -2726,7 +2744,7 @@ fn write<'p>(
                     parts,
                     regions,
                     &mut tracker,
-                    (page, height),
+                    (page, height, &spans),
                     &mut desk,
                     &mut boxes,
                 )?;
