@@ -241,6 +241,9 @@ struct Torn {
     /// The sheets of a booklet hold them, see [`sheet`], and the text of the first one does not go on
     /// with the next one.
     folded: bool,
+    /// The second part was located by printed number, so the paragraph
+    /// before it in the file need not end with our hyphen.
+    printed: bool,
 }
 
 impl Torn {
@@ -271,8 +274,8 @@ impl Torn {
         // Behind notes the first part is no word by itself either. The notes can end inside a
         // word too, but the text above them ends first, and goes on first.
         let is_shown = match self.between {
-            0 => right == 0,
-            1..=FEW => {
+            0 if !self.printed => right == 0,
+            0..=FEW => {
                 let claim = claims.get(&self.rest.start);
                 let is_first = claim.is_some_and(|c| c.first == self.hyphen.start && !c.beside);
                 self.first.is_none() && right <= 1 && alone.of(&self.left) == 0 && is_first
@@ -308,6 +311,259 @@ fn sheet(rows: &[Row]) -> Option<(u32, u32)> {
     let lowest = rows.iter().min_by(|a, b| a.y.total_cmp(&b.y));
     let highest = rows.iter().max_by(|a, b| a.y.total_cmp(&b.y));
     lowest.and_then(two).or_else(|| highest.and_then(two))
+}
+
+/// The first and last words of each printed page, with a little
+/// context to distinguish them from other blocks on the same sheet.
+struct Leaf {
+    number: u32,
+    top: String,
+    foot: String,
+}
+
+fn leaves(rows: &[Row]) -> Option<[Leaf; 2]> {
+    let (left, right) = sheet(rows)?;
+    let numbers = [rows.first()?, rows.last()?].into_iter().find(|row| {
+        matches!(&row.spans[..], [a, b] if a.text.trim().parse() == Ok(left) && b.text.trim().parse() == Ok(right))
+    })?;
+    let cut = (numbers.spans[0].bbox.right() + numbers.spans[1].bbox.x) * 0.5;
+    let body = rows.iter().filter(|row| !std::ptr::eq(*row, numbers));
+    if body
+        .clone()
+        .flat_map(|r| &r.spans)
+        .any(|s| s.bbox.x < cut && s.bbox.right() > cut)
+    {
+        return None;
+    }
+    let leaf = |number, right| {
+        let mut lines = body.clone().filter_map(|row| {
+            let split = row.spans.partition_point(|s| s.bbox.x < cut);
+            let line = if right {
+                &row.spans[split..]
+            } else {
+                &row.spans[..split]
+            };
+            (!line.is_empty()).then_some(line)
+        });
+        let start = lines.next()?.first()?.text.trim();
+        lines.next()?;
+        let end = lines.next_back()?.last()?.text.trim();
+        let top = start
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut foot = end.split_whitespace().rev().take(2).collect::<Vec<_>>();
+        foot.reverse();
+        let foot = foot.join(" ");
+        (top.len().max(foot.len()) <= MAX_CHAIN).then_some(Leaf { number, top, foot })
+    };
+    Some([leaf(left, false)?, leaf(right, true)?])
+}
+
+/// The column reader can already have joined a broken word over
+/// the fold. Separate just that boundary when another sheet confirms
+/// the number pair. Neither the body nor the printed numbers move.
+pub(super) fn unfold(
+    pdf: &doctwill_pdf::PdfDocument,
+    i: usize,
+    spans: &[TextSpan],
+    view: &str,
+) -> Option<String> {
+    if !(8..=MAX_ROWS).contains(&spans.len())
+        || !view.contains(HYPHENS)
+        || view.contains(['|', '\t'])
+        || view.contains("<table")
+        || spans
+            .iter()
+            .filter(|s| s.text.trim().len() <= 4 && s.text.trim().parse::<u32>().is_ok())
+            .nth(1)
+            .is_none()
+    {
+        return None;
+    }
+    let [a, b] = leaves(&rows(spans))?;
+    if !a.foot.ends_with(HYPHENS) || !b.top.starts_with(char::is_lowercase) {
+        return None;
+    }
+    let (before, after) = view.split_once(&a.foot)?;
+    let right = after.trim_start();
+    if !right.starts_with(&b.top) || after.contains(&a.foot) || after.starts_with("\n\n") {
+        return None;
+    }
+    let band = pdf.band_runs()?;
+    let mut near = i.saturating_sub(FEW)..band.len().min(i + 1 + FEW);
+    let same = |j: usize| {
+        let mut numbers = band[j].iter().filter_map(|(place, word)| {
+            (word.len() <= 4).then_some((place, word.parse::<u32>().ok()?))
+        });
+        let (Some((x, m)), Some((y, n)), None) = (numbers.next(), numbers.next(), numbers.next())
+        else {
+            return false;
+        };
+        (x.y - y.y).abs() < x.height && m.abs_diff(n) > 1 && m + n == a.number + b.number
+    };
+    near.any(|j| j != i && same(j))
+        .then(|| format!("{before}{}\n\n{right}", a.foot))
+}
+
+/// An image's recognized words may not share a baseline. Advance from
+/// the starts at one margin, following the horizontal space between
+/// words. Refuse a broken chain or two plausible rows for one word.
+/// These are already accepted text-layer runs. No hidden text is read
+/// through a second path.
+pub(super) fn scan(spans: &[TextSpan]) -> Option<Vec<TextSpan>> {
+    if !(3..=1024).contains(&spans.len()) || !spans[0].is_invisible {
+        return None;
+    }
+    let em = spans[0].font_size;
+    if !em.is_finite()
+        || em <= 0.
+        || spans.iter().any(|s| {
+            !s.is_invisible
+                || s.wmode != 0
+                || s.rotation_degrees != 0.
+                || s.mcid.is_some()
+                || s.artifact_type.is_some()
+                || s.text_rise != 0.
+                || s.font_name != spans[0].font_name
+                || !s.font_size.is_finite()
+                || (s.font_size - em).abs() > 0.1 * em
+                || s.text.trim().is_empty()
+                || s.text.len() > 1024
+                || !s.bbox.x.is_finite()
+                || !s.bbox.y.is_finite()
+                || !s.bbox.right().is_finite()
+                || s.bbox.width <= 0.
+                || s.rtl_place.is_some()
+        })
+    {
+        return None;
+    }
+    let mut runs: Vec<_> = spans.iter().collect();
+    runs.sort_by(|a, b| {
+        a.bbox
+            .x
+            .total_cmp(&b.bbox.x)
+            .then(b.bbox.y.total_cmp(&a.bbox.y))
+    });
+    let left = runs[0].bbox.x;
+    let first = runs.partition_point(|s| s.bbox.x - left < 0.3 * em);
+    if !(3..=128).contains(&first) {
+        return None;
+    }
+    let mut rows: Vec<_> = runs[..first].iter().map(|&s| vec![s]).collect();
+    rows.sort_by(|a, b| b[0].bbox.y.total_cmp(&a[0].bbox.y));
+    let same = |a: &&TextSpan, b: &&TextSpan| (a.bbox.x - b.bbox.x).abs() < 0.1 * em;
+    for group in runs[first..].chunk_by_mut(same) {
+        if group.last()?.bbox.x - group[0].bbox.x > 0.2 * em {
+            return None;
+        }
+        group.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+        let mut places = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let prev = row.last()?;
+            let gap = (group[0].bbox.x - prev.bbox.right()) / em;
+            let blank =
+                prev.text.ends_with(char::is_whitespace) || group[0].text.starts_with(HYPHENS);
+            if (-0.1..0.65).contains(&gap) {
+                places.push((i, (gap - if blank { 0. } else { 0.3 }).abs()));
+            }
+        }
+        // Where lines end above one another, their continuations must
+        // keep that order, even if one is closer to its neighbour.
+        let mut from = 0;
+        for (n, &s) in group.iter().enumerate() {
+            let through = places.len().checked_sub(group.len() - n)?;
+            let mut best = None;
+            let mut nearest = f32::INFINITY;
+            let mut other = f32::INFINITY;
+            for (j, &(i, dx)) in places[from..=through].iter().enumerate() {
+                let dy = (s.bbox.y - rows[i][0].bbox.y).abs() / em;
+                if dy >= 0.85 {
+                    continue;
+                }
+                let distance = dx + 0.1 * dy;
+                if distance < nearest {
+                    other = nearest;
+                    nearest = distance;
+                    best = Some((i, from + j + 1));
+                } else {
+                    other = other.min(distance);
+                }
+            }
+            if other - nearest < 0.01 {
+                return None;
+            }
+            let (i, next) = best?;
+            rows[i].push(s);
+            from = next;
+        }
+    }
+    let mut aligned = Vec::with_capacity(spans.len());
+    let mut upper = None;
+    let mut changed = false;
+    let mut spaces = false;
+    for row in rows {
+        let low = row.iter().map(|s| s.bbox.y).reduce(f32::min)?;
+        let high = row.iter().map(|s| s.bbox.y).reduce(f32::max)?;
+        let y = (low + high) * 0.5;
+        if high - low > 0.85 * em || upper.is_some_and(|u| !(0.65..2.).contains(&((u - y) / em))) {
+            return None;
+        }
+        upper = Some(y);
+        changed |= high - low > 0.1 * em;
+        let mut words = 0;
+        for s in row {
+            let mut run = s.clone();
+            run.bbox.y = y;
+            spaces |= scan_spaces(&mut run);
+            words += run
+                .text
+                .split_whitespace()
+                .filter(|w| w.contains(char::is_alphabetic))
+                .count();
+            aligned.push(run);
+        }
+        if words < 4 {
+            return None;
+        }
+    }
+    let divided = aligned.first()?.text.trim().starts_with(char::is_lowercase)
+        || aligned.last()?.text.trim().ends_with(HYPHENS);
+    (changed || spaces && divided).then_some(aligned)
+}
+
+/// On one baseline the word runs can already be one run, though
+/// the glyph origins still show where the pen left a space.
+fn scan_spaces(run: &mut TextSpan) -> bool {
+    let count = run.char_x_offsets.len();
+    if count < 2
+        || run.char_widths.len() != count
+        || run.text.chars().count() != count
+        || run.bbox.width - run.char_widths.iter().sum::<f32>() < 0.2 * run.font_size
+    {
+        return false;
+    }
+    let mut add = Vec::new();
+    let mut previous = ' ';
+    for (i, (at, c)) in run.text.char_indices().enumerate() {
+        if previous.is_alphabetic() && c.is_alphabetic() {
+            let x = run.char_x_offsets[i - 1] + run.char_widths[i - 1];
+            let gap = run.char_x_offsets[i] - x;
+            if (0.2..0.65).contains(&(gap / run.font_size)) {
+                add.push((i, at, x, gap));
+            }
+        }
+        previous = c;
+    }
+    let changed = !add.is_empty();
+    for (i, at, x, gap) in add.into_iter().rev() {
+        run.text.insert(at, ' ');
+        run.char_widths.insert(i, gap);
+        run.char_x_offsets.insert(i, x);
+    }
+    changed
 }
 
 /// Two words of which the first one ends as another word behind the second one.
@@ -754,6 +1010,7 @@ pub(super) struct Wrapped {
     marks: HashSet<u64>,
     /// The page numbers of sheets, see [`sheet`], and how often each sum of them comes.
     sheets: HashMap<usize, (u32, u32)>,
+    leaves: HashMap<usize, [Leaf; 2]>,
     sums: HashMap<u32, u32>,
     /// Words with hyphens inside a line, in lower case, and how often.
     compounds: BTreeMap<String, u32>,
@@ -794,6 +1051,9 @@ impl Wrapped {
             return;
         }
         if let Some((a, b)) = sheet(&rows).filter(|_| !self.sheets.contains_key(&page)) {
+            if let Some(pair) = leaves(&rows) {
+                self.leaves.insert(page, pair);
+            }
             self.sheets.insert(page, (a, b));
             *self.sums.entry(a + b).or_default() += 1;
         }
@@ -1164,6 +1424,57 @@ impl Wrapped {
         self.inside[0] == 0 && self.inside[1] > 0
     }
 
+    /// A booklet need not be stored in reading order. Use the actual
+    /// ends of its two columns and the next printed number in the same
+    /// imposition. A missing or repeated number has no successor.
+    fn continuations(&self, doc: &Document) -> HashMap<usize, Option<usize>> {
+        let mut starts = HashMap::new();
+        let mut ends = HashMap::new();
+        if self.leaves.is_empty() {
+            return HashMap::new();
+        }
+        let mut counts = HashMap::new();
+        for &(a, b) in self.sheets.values() {
+            for number in [a, b] {
+                *counts.entry((a + b, number)).or_insert(0usize) += 1;
+            }
+        }
+        for (i, block) in doc.blocks.iter().enumerate() {
+            let Source::Page { page } = block.source else {
+                continue;
+            };
+            let Some(pair) = self.leaves.get(&page) else {
+                continue;
+            };
+            let sum = pair[0].number + pair[1].number;
+            if block.kind != Kind::Text || self.sums.get(&sum).is_none_or(|&n| n < 2) {
+                continue;
+            }
+            let Some(text) = doc.content.get(block.start..block.end) else {
+                continue;
+            };
+            let text = text.trim_matches(['*', '_']);
+            for leaf in pair {
+                let unique = counts.get(&(sum, leaf.number)) == Some(&1);
+                if unique && leaf.top.starts_with(char::is_lowercase) && text.starts_with(&leaf.top)
+                {
+                    starts
+                        .entry((sum, leaf.number))
+                        .and_modify(|at| *at = None)
+                        .or_insert(Some(i));
+                }
+                if leaf.foot.ends_with(HYPHENS) && text.ends_with(&leaf.foot) {
+                    ends.entry(i)
+                        .and_modify(|n| *n = None)
+                        .or_insert(unique.then_some((sum, leaf.number + 1)));
+                }
+            }
+        }
+        ends.into_iter()
+            .map(|(i, n)| (i, n.and_then(|n| starts.get(&n).copied().flatten())))
+            .collect()
+    }
+
     /// The words that the end of a text divides, as at the foot of a column or of a page. The
     /// next text in small letters can hold the second part.
     fn torn(&self, doc: &Document) -> Vec<Torn> {
@@ -1183,6 +1494,7 @@ impl Wrapped {
             }
         };
         let marks = ['*', '_'];
+        let folded_next = self.continuations(doc);
         let mut out = Vec::new();
         for (i, block) in doc.blocks.iter().enumerate() {
             let Some(text) = doc.content.get(block.start..block.end) else {
@@ -1205,7 +1517,13 @@ impl Wrapped {
             let hyphen = block.start + from..block.start + to;
             let is_open = self.open.contains(&pair);
             // The pictures of a page stand behind its text, and tell nothing about what goes on.
-            let after = doc.blocks[i + 1..].iter();
+            let next_leaf = folded_next.get(&i);
+            let after = match next_leaf {
+                Some(Some(j)) => &doc.blocks[*j..=*j],
+                Some(None) => continue,
+                None => &doc.blocks[i + 1..],
+            };
+            let after = after.iter();
             let after = after.filter(|b| b.kind != Kind::Image);
             let far = if out.len() < MOST_FAR { FAR } else { BETWEEN };
             let (mut small, mut texts) = (0, 0);
@@ -1255,8 +1573,11 @@ impl Wrapped {
                 let at = next.end - words.len();
                 out.push(Torn {
                     below: self.marks.contains(&below),
-                    turned: pages == 1 && is_open && self.starts.contains(&right),
-                    folded: folded(&block.source, &next.source, is_last),
+                    turned: (pages == 1 || next_leaf.is_some())
+                        && is_open
+                        && self.starts.contains(&right),
+                    folded: next_leaf.is_none() && folded(&block.source, &next.source, is_last),
+                    printed: next_leaf.is_some(),
                     left: pair.clone(),
                     right,
                     hyphen: hyphen.clone(),
@@ -1266,7 +1587,7 @@ impl Wrapped {
                         .map(|(blank, _)| block.start + blank..hyphen.end),
                     between,
                     small: small - 1,
-                    beside: pages == 0,
+                    beside: next_leaf.is_none() && pages == 0,
                     alike: second[open] == text[body.len()..],
                 });
             }

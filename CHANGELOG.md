@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Join words across printed booklet pages at the correct page number and keep uneven scan lines together at a page break. [#142](https://github.com/DocTwill/doctwill/issues/142)
 - Keep independent PDF lists beneath their own headings and attach late row labels to totals with the same column spacing and row pitch. [#140](https://github.com/DocTwill/doctwill/issues/140)
 - Keep short PDF quotations in line order when repeated wide spaces look like a column break. [#109](https://github.com/DocTwill/doctwill/issues/109)
 - OpenDocument slides now support section headings. PowerPoint and OpenDocument use list placement and formatting together, with checks for typed list numbers, code, chart labels and names on acknowledgement slides. [#24](https://github.com/DocTwill/doctwill/issues/24)

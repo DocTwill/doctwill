@@ -687,3 +687,153 @@ def test_a_run_that_changes_its_style_at_the_end_of_a_line_ends_there(tmp_path):
     )
     assert "know by heart**" in text, text
     assert "**and nobody" not in text, text
+
+
+def printed_sheets(path, numbers, *, rule, heading=False):
+    """The two stories continue on opposite halves of a different sheet."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(940, 700), invariant=1
+    )
+    for pair in numbers:
+        if rule:
+            canvas.line(470, 54, 470, 650)
+        for column, number in enumerate(pair):
+            lines = [
+                f"Book page {number} records the discussions of the committee.",
+                "The meeting on the previous day considered a larger project",
+                "to expand the supply of books for libraries in the region.",
+                "All the members voted in favour of the revised budget.",
+                *[f"The delegates from section {number} discussed proposal {i}." for i in range(12)],
+                "The proceedings were approved by the committee.",
+            ]
+            if number == 12:
+                lines[-1] = "At the next session we will consider the decompo-"
+            if number == 13:
+                lines[0] = "sition of the soft materials after prolonged exposure."
+            if number == 24:
+                lines[-1] = "We should remember to follow the necessary precau-"
+            if number == 25:
+                lines[0] = "tions before returning the truck to the maintenance garage."
+            canvas.setFont("Times-Roman", 11)
+            for at, line in enumerate(lines):
+                canvas.drawString(55 + 460 * column, 610 - 20 * at, line)
+            canvas.setFont("Times-Roman", 9)
+            canvas.drawString(880 if column else 48, 672 if heading else 32, str(number))
+        canvas.showPage()
+    canvas.save()
+    return doctwill.load(path)
+
+
+@pytest.mark.parametrize("rule", [False, True])
+@pytest.mark.parametrize("heading", [False, True])
+@pytest.mark.parametrize(
+    "numbers", [[(12, 25), (24, 13)], [(24, 13), (12, 25)], [(25, 12), (23, 14), (13, 24)]]
+)
+def test_printed_pages_join_words_on_the_sheet_with_the_next_number(tmp_path, numbers, rule, heading):
+    doc = printed_sheets(tmp_path / "fold.pdf", numbers, rule=rule, heading=heading)
+    raw = doc.content.encode()
+    for number, word, tail in [
+        (12, "the decomposition", "of the soft materials"),
+        (24, "necessary precautions", "before returning the truck"),
+    ]:
+        page = next(i for i, pair in enumerate(numbers, 1) if number in pair)
+        texts = [raw[b["start"] : b["end"]].decode() for b in doc.blocks if b["source"].get("page") == page]
+        assert sum(text.count(word) for text in texts) == 1, texts
+        assert doc.content.count(word) == doc.content.count(tail) == 1
+        assert all(text.strip() == text and text for text in texts)
+    assert "decompo-" not in doc.content and "precau-" not in doc.content
+    assert doc.content.count("discussed proposal") == 24 * len(numbers)
+
+
+def test_printed_pages_with_a_missing_leaf_do_not_join_across_the_fold(tmp_path):
+    doc = printed_sheets(tmp_path / "gap.pdf", [(12, 25), (22, 15)], rule=False)
+    assert "decompo-" in doc.content and "sition" not in doc.content
+    assert "decompotions" not in doc.content and "decompo-tions" not in doc.content
+    assert "tions before returning" in doc.content
+
+
+def uneven_scan(path, kind, shift, step, separate, continuation):
+    """One hidden text run for each word over the image of a page."""
+    from test_pdf_characters import scan, stream, write
+    from test_pdf_order import FONTS, t
+
+    pages = [
+        [
+            "The public report included the maintenance routine.",
+            "A large amount of work was carried out during the year.",
+            "Three teams of local operators investigated the decompo-",
+        ],
+        [
+            f"{continuation} of chemical products following the long storm.",
+            "The office will publish the next report in two months.",
+            "The system was inspected by three operators.",
+        ],
+    ]
+    data = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+        **FONTS,
+    }
+    for n, lines in enumerate(pages):
+        labels = []
+        for i, line in enumerate(lines):
+            x = 72
+            for j, word in enumerate(line.split()):
+                y = 92 + step * i
+                if kind == "alternate":
+                    y += shift if j % 2 else -shift
+                if kind == "tip" and word in ("decompo-", continuation):
+                    y += shift
+                if kind == "rise":
+                    y += shift * (j % 4) / 2
+                if kind == "tight" and j % 2:
+                    y += shift if i % 2 == 0 else -shift
+                if kind == "hyphen" and word.endswith("-"):
+                    labels.append((y, x, t(x, y, word[:-1], 10)))
+                    end = x + 5 * (len(word) - 1)
+                    labels.append((y + shift, end, t(end, y + shift, "-", 10)))
+                else:
+                    labels.append((y, x, t(x, y, word + ("" if separate else " "), 10)))
+                x += 5 * len(word) + (3 if separate else 5)
+        ops = scan(612, 792) + b"q 3 Tr\n" + b"".join(v for _, _, v in sorted(labels)) + b"Q\n"
+        data[3 + n] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>" % (7 + n)
+        )
+        data[7 + n] = stream(ops)
+    return doctwill.load(write(path, data)), " ".join(line for page in pages for line in page)
+
+
+@pytest.mark.parametrize("separate", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "shift", "step"),
+    [("tip", 3.2, 11), ("alternate", -3.2, 11), ("rise", -4, 13), ("hyphen", -4, 11), ("tight", -4, 11)],
+)
+def test_uneven_scan_lines_keep_a_word_divided_by_a_page_turn(tmp_path, kind, shift, step, separate):
+    doc, original = uneven_scan(tmp_path / "scan.pdf", kind, shift, step, separate, "sition")
+    assert " ".join(doc.content.split()) == original.replace("decompo- sition", "decomposition")
+    raw = doc.content.encode()
+    assert any(
+        b["source"].get("page") == 1 and b"decomposition" in raw[b["start"] : b["end"]] for b in doc.blocks
+    )
+
+
+@pytest.mark.parametrize("shift", [0, 3.2])
+def test_uneven_scan_lines_keep_the_capital_at_a_new_page_separate(tmp_path, shift):
+    doc, _ = uneven_scan(tmp_path / "new.pdf", "tip", shift, 13, False, "Samples")
+    assert "decompo-" in doc.content and "Samples of chemical" in doc.content
+    assert "decompo-Samples" not in doc.content
+
+
+def test_printed_pages_with_repeated_numbers_leave_an_ambiguous_turn_open(tmp_path):
+    numbers = [(12, 25), (24, 13), (13, 24)]
+    doc = printed_sheets(tmp_path / "duplicate.pdf", numbers, rule=True)
+    assert "decomposition" not in doc.content and "precautions" not in doc.content
+    assert doc.content.count("decompo-") == 1 and doc.content.count("precau-") == 2
+    assert doc.content.count("sition of the soft") == 2
+    assert doc.content.count("tions before returning") == 1
+
+
+def test_uneven_scan_lines_do_not_take_a_word_used_independently(tmp_path):
+    doc, original = uneven_scan(tmp_path / "independent.pdf", "alternate", 3.2, 13, False, "report")
+    assert " ".join(doc.content.split()) == original
