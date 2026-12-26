@@ -62,6 +62,7 @@ pub(super) fn withhold(ir: &mut DocumentIR, file: &Joined<Bytes>, even: bool) ->
         file,
         signs: None,
         in_table: false,
+        edges: [false; 2],
         found: 0,
         said: DefaultHasher::new(),
     };
@@ -94,6 +95,7 @@ struct Look<'a> {
     /// What the parts of the file tell, once somebody asked.
     signs: Option<Signs>,
     in_table: bool,
+    edges: [bool; 2],
     found: usize,
     /// The words that were left out, to know a head or foot again.
     said: DefaultHasher,
@@ -112,13 +114,23 @@ impl Look<'_> {
                 }
                 Element::List(list) => self.list(list, under),
                 Element::Table(table) => {
-                    let outer = self.in_table;
+                    let (outer, edges) = (self.in_table, self.edges);
                     self.in_table = true;
-                    for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
-                        let ground = Under::Unknown.with(cell.background_color);
-                        self.elements(&mut cell.content, ground);
+                    let height = table.rows.len();
+                    for (at, row) in table.rows.iter_mut().enumerate() {
+                        let header = row.is_header || row.repeat_as_header;
+                        for cell in &mut row.cells {
+                            // Nested cells could inherit a band on the outer row.
+                            let uncertain = outer || cell.row_span > 1;
+                            self.edges = [
+                                uncertain || at == 0 || header,
+                                uncertain || at + 1 == height,
+                            ];
+                            let ground = Under::Unknown.with(cell.background_color);
+                            self.elements(&mut cell.content, ground);
+                        }
                     }
-                    self.in_table = outer;
+                    (self.in_table, self.edges) = (outer, edges);
                 }
                 Element::TextBox(text) => self.elements(&mut text.content, Under::Unknown),
                 Element::Footnote(note) | Element::Endnote(note) => {
@@ -190,9 +202,15 @@ impl Look<'_> {
         };
         let ground = fill.unwrap_or(WHITE);
         alike(colour, ground) && {
-            let table = self.in_table;
+            let (table, edges) = (self.in_table, self.edges);
             let signs = self.signs();
-            signs.prove(fill.is_none(), item, table) && signs.sunk(colour, ground)
+            let band = table
+                && signs
+                    .edges
+                    .iter()
+                    .zip(edges)
+                    .any(|(&drawn, here)| drawn && (here || signs.conditional));
+            !band && signs.prove(fill.is_none(), item, table) && signs.sunk(colour, ground)
         }
     }
 
@@ -220,6 +238,10 @@ struct Signs {
     filled: bool,
     /// A table style can paint the letters of a cell or the whole line behind them.
     table_drawn: bool,
+    /// Color or effects restricted to the first or last row.
+    edges: [bool; 2],
+    /// A cell explicitly selects conditional formats, independent of row position.
+    conditional: bool,
     table_named: Paint,
     /// A fill in a table style cannot lie under even a displaced line if there are no tables.
     table_filled: bool,
@@ -402,7 +424,8 @@ impl Signs {
     fn prove(&self, paper: bool, item: bool, table: bool) -> bool {
         let covered = self.laid && paper || self.banded && self.item_band && item;
         let in_cells = self.table_drawn || self.outdated(self.table_named);
-        let filled = self.filled || self.tables && (self.table_filled || in_cells);
+        let filled = self.filled
+            || self.tables && (self.table_filled || in_cells || self.edges.contains(&true));
         !(self.drawn
             || self.outdated(self.named)
             || self.moved && filled
@@ -464,6 +487,7 @@ impl Signs {
         // letters: the usual look of all text, what a table gives to its text, and the letters of headings.
         let (mut usual, mut letters) = (false, false);
         let (mut table, mut cell) = (false, false);
+        let mut edge = None;
         let (mut numbered, mut styled) = (false, false);
         for rest in tags {
             if let Some(end) = rest.strip_prefix('/') {
@@ -472,7 +496,11 @@ impl Signs {
                         "group" => groups = groups.saturating_sub(1),
                         "rPr" => run = None,
                         "pPr" => paragraph = false,
-                        "style" => table = false,
+                        "style" => {
+                            table = false;
+                            edge = None;
+                        }
+                        "tblStylePr" => edge = None,
                         "tcPr" | "tblPr" | "tblPrEx" => cell = false,
                         _ => {}
                     }
@@ -496,6 +524,14 @@ impl Signs {
                 }
                 "framePr" => self.moved = true,
                 "tbl" => self.tables = true,
+                "cnfStyle" => self.conditional = true,
+                "tblStylePr" if table && !empty => {
+                    edge = match of("type") {
+                        Some("firstRow") => Some(0),
+                        Some("lastRow") => Some(1),
+                        _ => None,
+                    };
+                }
                 "tcPr" | "tblPr" | "tblPrEx" => cell = !empty,
                 "tblpPr" => self.moved |= !body,
                 // Below zero, the text can begin on the head of the page.
@@ -539,9 +575,20 @@ impl Signs {
                 "textFill" | "glow" | "props3d" => self.drawn = true,
                 "outline" | "shadow" | "emboss" | "imprint" | "effect" => {
                     let kind = of("val");
-                    self.drawn |= run.is_some() && is_on(kind) && kind != Some("none");
+                    let effect = run.is_some() && is_on(kind) && kind != Some("none");
+                    if let Some(at) = edge {
+                        self.edges[at] |= effect;
+                    } else {
+                        self.drawn |= effect;
+                    }
                 }
                 "color" if run.is_some() => {
+                    if let Some(at) = edge
+                        && of("themeColor").is_some()
+                    {
+                        self.edges[at] = true;
+                        continue;
+                    }
                     let number = of("val").filter(|number| number.len() == 6);
                     let name = of("themeColor");
                     let [tint, shade] = [of("themeTint"), of("themeShade")];
@@ -577,7 +624,11 @@ impl Signs {
                     if let Some((lit, _)) = &mut run {
                         *lit = !matches!(of("val"), Some("white" | "none"));
                         if table {
-                            self.table_drawn |= *lit;
+                            if let Some(at) = edge {
+                                self.edges[at] |= *lit;
+                            } else {
+                                self.table_drawn |= *lit;
+                            }
                         } else {
                             self.drawn |= *lit && letters;
                         }
@@ -592,12 +643,21 @@ impl Signs {
                     let unknown = fill.is_none() && (name.is_some() || theme.is_some());
                     let in_table = table || cell;
                     if let (Some(fill), Some(theme)) = (fill, theme) {
-                        self.note(fill, theme, of("themeFillShade").is_some(), in_table);
+                        if let Some(at) = edge {
+                            self.edges[at] = true;
+                        } else {
+                            self.note(fill, theme, of("themeFillShade").is_some(), in_table);
+                        }
                     }
                     let filled = pattern || unknown || !fill.is_none_or(pale);
                     if in_table {
                         self.table_filled |= filled;
-                        self.table_drawn |= unknown || filled && (paragraph || run.is_some());
+                        let uncertain = unknown || filled && (paragraph || run.is_some());
+                        if let Some(at) = edge {
+                            self.edges[at] |= uncertain;
+                        } else {
+                            self.table_drawn |= uncertain;
+                        }
                         continue;
                     }
                     self.filled |= filled;
@@ -625,7 +685,13 @@ impl Signs {
             }
             self.item_band |= paragraph && numbered && styled;
             // The highlight lies on the shading, and the tree tells one of them.
-            self.drawn |= run == Some((true, true));
+            if run == Some((true, true)) {
+                if let Some(at) = edge {
+                    self.edges[at] = true;
+                } else {
+                    self.drawn = true;
+                }
+            }
         }
     }
 }
@@ -695,6 +761,8 @@ fn telling(name: &str) -> bool {
             | "background"
             | "framePr"
             | "tbl"
+            | "cnfStyle"
+            | "tblStylePr"
             | "tcPr"
             | "tblPr"
             | "tblPrEx"

@@ -154,13 +154,14 @@ struct End {
     end: u32,
     depth: usize,
     row: Option<Shape>,
+    uncertain_fill: bool,
 }
 
 impl End {
     /// Takes over a list of properties. Gives the place of more of them in the Data stream.
     fn read(&mut self, list: &[u8]) -> Option<u32> {
         let (mut inside, mut depth, mut more) = (self.depth > 0, self.depth, None);
-        each(list, |code, place| {
+        let read = each(list, |code, place| {
             let value = &list[place];
             match code {
                 0x2416 => inside = value[0] & 1 != 0,
@@ -168,8 +169,34 @@ impl End {
                 0x244c if value[0] & 1 != 0 => {
                     self.row.get_or_insert_default();
                 }
-                0xd608 => self.row = Some(Shape::read(value).unwrap_or_default()),
+                0xd608 => {
+                    self.row = Some(Shape::read(value).unwrap_or_default());
+                    // Horizontal merge flags can give one visible cell
+                    // several different raw backgrounds.
+                    let cells = value
+                        .first()
+                        .and_then(|&n| value.get(3 + 2 * usize::from(n)..));
+                    self.uncertain_fill |= cells.is_none_or(|cells| {
+                        cells
+                            .as_chunks::<20>()
+                            .0
+                            .iter()
+                            .any(|cell| cell[0] & 3 != 0)
+                    });
+                }
                 0xd609 | 0xd612 | 0xd616 | 0xd60c => {
+                    // Only clear or solid colors can prove invisibility.
+                    // The average used for a patterned heading cannot.
+                    self.uncertain_fill |= if code == 0xd609 {
+                        let (cells, rest) = value.as_chunks::<2>();
+                        !rest.is_empty() || cells.iter().any(|v| u16::from_le_bytes(*v) >> 10 > 1)
+                    } else {
+                        let (cells, rest) = value.as_chunks::<10>();
+                        !rest.is_empty()
+                            || cells
+                                .iter()
+                                .any(|v| word(v, 8).is_none_or(|pattern| pattern > 1))
+                    };
                     let Some(row) = &mut self.row else { return };
                     let fills = value.as_chunks().0.iter().map(shade);
                     match code {
@@ -182,9 +209,13 @@ impl End {
                     }
                 }
                 0x6645 | 0x6646 => more = long(value, 0),
+                0xd62d | 0xd62e | 0xd660 | 0xd670..=0xd672 | 0x7627 | 0x7628 | 0x5600 => {
+                    self.uncertain_fill = true;
+                }
                 _ => {}
             }
         });
+        self.uncertain_fill |= read.is_none();
         let inside = inside || self.row.is_some();
         self.depth = if inside { depth.clamp(1, DEPTH) } else { 0 };
         more
@@ -244,6 +275,57 @@ fn ends(doc: &[u8], table: &[u8], data: &[u8]) -> Option<Vec<End>> {
         }
     }
     Some(ends)
+}
+
+/// Paragraph marks whose cells explicitly have white backgrounds.
+/// Every mark, column and fill must agree within one text piece. Rows
+/// with partial, merged or nested cells supply no visibility evidence.
+pub(super) fn white_cells(doc: &[u8], table: &[u8], data: &[u8]) -> Option<Vec<u32>> {
+    let text = Text::read(doc, table)?;
+    if text.shares() || super::pale::styled(doc, table) {
+        return None;
+    }
+    let body = long(doc, 0x4c)? as usize;
+    let ends = ends(doc, table, data)?;
+    let mut cells = Vec::new();
+    let mut white = Vec::new();
+    for piece in text.pieces.iter().take_while(|piece| piece.cp < body) {
+        let stop = piece
+            .at
+            .checked_add(piece.len.min(body - piece.cp).checked_mul(piece.width)?)?;
+        let first = ends.partition_point(|end| end.end as usize <= piece.at);
+        cells.clear();
+        for end in ends[first..]
+            .iter()
+            .take_while(|end| end.end as usize <= stop)
+        {
+            let at = (end.end as usize).checked_sub(piece.width)?;
+            let mark = doc.get(at..end.end as usize)?;
+            if end.depth != 1 || (end.start as usize) < piece.at || !matches!(mark, [7] | [7, 0]) {
+                cells.clear();
+                continue;
+            }
+            let Some(row) = &end.row else {
+                cells.push(at as u32);
+                continue;
+            };
+            if !end.uncertain_fill
+                && row.whole()
+                && row.down.len() == cells.len()
+                && row.down.iter().all(|&merge| merge == 0)
+                && row.fills.len() == cells.len()
+            {
+                for (&place, &fill) in cells.iter().zip(&row.fills) {
+                    if fill == Some([255; 3]) {
+                        white.push(place);
+                    }
+                }
+            }
+            cells.clear();
+        }
+    }
+    white.sort_unstable();
+    Some(white)
 }
 
 /// The same of a file of Word 6 or 95.

@@ -77,7 +77,7 @@ fn shaded(shading: &[u8]) -> bool {
 }
 
 /// The same for the older form (Shd80), which holds numbers of colours.
-fn shaded_80(shading: u16) -> bool {
+pub(super) fn shaded_80(shading: u16) -> bool {
     let (pattern, back) = (shading >> 10, shading >> 5 & 31);
     shading != 0xffff && (pattern != 0 || back != 0 && back != u16::from(WHITE))
 }
@@ -96,7 +96,7 @@ fn cells(code: u16, value: &[u8]) -> bool {
 
 /// Whether letters stand out of lines of this height ([MS-DOC], LSPD): less than one line, or exactly less than
 /// twelve points. Zero states no height.
-fn tight(line: &[u8]) -> bool {
+pub(super) fn tight(line: &[u8]) -> bool {
     let height = word(line, 0).map_or(0, |height| height as i16);
     let exact = word(line, 2) == Some(0);
     height != 0
@@ -138,6 +138,14 @@ pub(super) fn may_hold(doc: &[u8], table: &[u8]) -> bool {
             .is_some_and(|clx| holds(clx) || memmem::find(clx, &PIECE.to_le_bytes()).is_some())
 }
 
+/// A table style can override a row fill.
+pub(super) fn styled(doc: &[u8], table: &[u8]) -> bool {
+    let styles = part(doc, table, 0xa2).unwrap_or_default();
+    STYLED
+        .iter()
+        .any(|code| memmem::find(styles, code).is_some())
+}
+
 /// Whether nothing but the paper and the fills that `all` its properties tell can lie under a text of the file.
 pub(super) fn bare<'a>(
     doc: &[u8],
@@ -145,11 +153,7 @@ pub(super) fn bare<'a>(
     all: impl Iterator<Item = &'a Props> + Clone,
 ) -> bool {
     let moved = |props: &Props| props.moved;
-    let filled = || {
-        let styles = part(doc, table, 0xa2).unwrap_or_default();
-        let styled = |code: &[u8; 2]| memmem::find(styles, code).is_some();
-        all.clone().any(|props| props.ground) || STYLED.iter().any(styled)
-    };
+    let filled = || all.clone().any(|props| props.ground) || styled(doc, table);
     let apart = all.clone().any(moved) || sections(doc, table).iter().any(moved);
     laid(doc, table) == Some(false) && !(apart && filled())
 }
