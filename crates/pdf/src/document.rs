@@ -4633,6 +4633,12 @@ impl PdfDocument {
         self.xref_reconstructed
     }
 
+    /// A trailer or compressed directory had to be read from its surviving prefix.
+    #[doc(hidden)]
+    pub fn incomplete_page_index(&self) -> bool {
+        self.xref.incomplete_index
+    }
+
     /// Get a page object by index (0-based).
     ///
     /// # Arguments

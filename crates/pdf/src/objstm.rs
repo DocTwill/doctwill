@@ -19,8 +19,8 @@ use std::collections::HashMap;
 
 /// Parse an object stream and extract all objects.
 ///
-/// This is a convenience method that calls `parse_object_stream_with_decryption`
-/// with no encryption parameters.
+/// For reconstruction without an authoritative index, require distinct,
+/// positive object numbers. In a normal file its table identifies the entry.
 ///
 /// # Arguments
 ///
@@ -30,7 +30,17 @@ use std::collections::HashMap;
 ///
 /// A HashMap mapping object numbers to their parsed objects.
 pub fn parse_object_stream(stream_obj: &Object) -> Result<HashMap<u32, Object>> {
-    parse_object_stream_with_decryption(stream_obj, None, 0, 0)
+    let unpacked = unpack(stream_obj, None, 0, 0)?;
+    let mut previous = 0;
+    for id in unpacked.numbers() {
+        if id <= previous {
+            return Err(Error::InvalidPdf(
+                "Ambiguous object stream directory".into(),
+            ));
+        }
+        previous = id;
+    }
+    Ok(unpacked.objects())
 }
 
 /// Modified by DocTwill: the unpacked data of an object stream. Each of its

@@ -92,6 +92,8 @@ impl XRefEntry {
 #[derive(Debug, Clone)]
 pub struct CrossRefTable {
     pub(crate) entries: crate::NumberMap<u32, XRefEntry>,
+    /// The trailer or packed page tree survived only in part.
+    pub(crate) incomplete_index: bool,
     /// Trailer dictionary (for xref streams, this is the stream dictionary)
     trailer: Option<Dict>,
 }
@@ -101,6 +103,7 @@ impl CrossRefTable {
     pub fn new() -> Self {
         Self {
             entries: Default::default(),
+            incomplete_index: false,
             trailer: None,
         }
     }
