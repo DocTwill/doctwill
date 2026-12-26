@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF tables keep numbered captions with their own rows, lift centered titles from full-width header strips and retain column names above dotted leaders. [#138](https://github.com/DocTwill/doctwill/issues/138)
 - PDF tables can use individually aligned column names to separate crowded values even when most rows leave those columns empty. [#136](https://github.com/DocTwill/doctwill/issues/136)
 - PDF forms keep aligned names and street addresses on separate lines and associate a centered date with its full two-line label. [#139](https://github.com/DocTwill/doctwill/issues/139)
 - A centered PDF form title above the first fields now appears before them, even if the form printed its title last. [#151](https://github.com/DocTwill/doctwill/issues/151)

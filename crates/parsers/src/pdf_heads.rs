@@ -123,7 +123,87 @@ pub(super) fn topped<'a>(groups: Vec<Group<'a>>, boxes: &[Area]) -> Vec<Group<'a
         }
         out.push(g);
     }
-    named(out, boxes, &mut rules, checks)
+    let mut out = named(out, boxes, &mut rules, checks);
+    for group in &mut out {
+        separate_tiers(group);
+    }
+    out
+}
+
+/// Some producers paint each heading and all its subheadings before
+/// moving right to the next group. Then the first name under every
+/// heading can look like a wrapped continuation of it. Repetition
+/// across the full width identifies two different levels of names.
+fn separate_tiers(group: &mut Group<'_>) {
+    let [first, body @ ..] = group.rows.as_slice() else {
+        return;
+    };
+    if group.head > 1 || body.len() < 2 || first.cells.len() < 4 {
+        return;
+    }
+    let cells = &first.cells;
+    let Some([top, lower]) = cells.first().map(|cell| cell.lines.as_slice()) else {
+        return;
+    };
+    let Some(width) = (1..cells.len()).find(|&i| cells[i].lines.len() == 2) else {
+        return;
+    };
+    let em = first.em();
+    if width < 2
+        || !cells.len().is_multiple_of(width)
+        || !(0.6 * em..APART * em).contains(&(top.y - lower.y))
+        || !body[..2].iter().all(|row| {
+            row.cells.len() == cells.len()
+                && row
+                    .cells
+                    .iter()
+                    .all(|cell| Shown::of(&cell_text(cell)) == Shown::Number)
+        })
+    {
+        return;
+    }
+    let mut titles = HashSet::new();
+    let mut names = Vec::with_capacity(width);
+    for (i, cell) in cells.iter().enumerate() {
+        let name = match cell.lines.as_slice() {
+            [title, name] if i % width == 0 => {
+                let word = title.text();
+                if (title.y - top.y).abs() > 0.25 * em
+                    || !word.contains(char::is_alphabetic)
+                    || !titles.insert(word)
+                {
+                    return;
+                }
+                name
+            }
+            [name] if i % width != 0 => name,
+            _ => return,
+        };
+        let word = name.text();
+        if (name.y - lower.y).abs() > 0.25 * em || !word.contains(char::is_alphabetic) {
+            return;
+        }
+        if i < width {
+            names.push(word);
+        } else if names[i % width] != word {
+            return;
+        }
+    }
+    if names.iter().all(|word| word == &names[0]) {
+        return;
+    }
+    let headings = group.rows[0]
+        .cells
+        .iter_mut()
+        .step_by(width)
+        .map(|cell| {
+            let top = cell.lines.remove(0);
+            *cell = Cell::of(std::mem::take(&mut cell.lines));
+            Cell::of(vec![top])
+        })
+        .collect();
+    group.rows.insert(0, Row { cells: headings });
+    group.head = 2;
 }
 
 /// The groups of a page, with the names of the columns above each table that begins with values.
@@ -392,6 +472,7 @@ impl Body<'_> {
             let title = self.titled(&line) || self.apart && line.texts.len() == 1;
             let proved = names
                 && (line.dated()
+                    || self.complete(&line)
                     || self.centred(&line, rules)
                     || !divided
                         && (self.lined(&line, rules)
@@ -409,6 +490,40 @@ impl Body<'_> {
             }
         }
         sure
+    }
+
+    /// A separately painted row of words can name all measured columns
+    /// even if no shading or short rule distinguishes the row.
+    fn complete(&self, line: &Line) -> bool {
+        let count = self.columns.len();
+        if !self.apart
+            || self.head != 0
+            || self.rows.len() < 3
+            || count < 3
+            || line.texts.len() != count
+        {
+            return false;
+        }
+        let measured = |r: &Line| {
+            r.words.len() == count && r.words[1..].iter().all(|v| Shown::of(v) == Shown::Number)
+        };
+        let named = |s: &String| {
+            s.contains(char::is_alphabetic)
+                && s.split_whitespace().count() <= 3
+                && !s.ends_with(['.', ':', '!', '?'])
+        };
+        if !self.rows[..3].iter().all(measured) || !line.words.iter().all(named) {
+            return false;
+        }
+        line.texts.iter().enumerate().all(|(i, t)| {
+            let c = &self.columns[i];
+            let near = 0.6 * t.em;
+            t.first == i
+                && t.last == i
+                && ((c.x0 - t.x0).abs() <= near
+                    || (c.x1 - t.x1).abs() <= near
+                    || (c.x0 + c.x1 - t.x0 - t.x1).abs() <= 2. * near)
+        })
     }
 
     fn frame(&self) -> (f32, f32) {

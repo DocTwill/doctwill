@@ -5,14 +5,14 @@ import pytest
 from test_pdf_paint import canvas, lines, rows
 
 
-def mixed(path, order, cols=8, grid=False):
+def mixed(path, order, cols=8, grid=False, *, headline=True):
     p = canvas(path)
     for token in order:
         if token == "a":
-            p.setFont("Helvetica-Bold", 15)
+            p.setFont("Helvetica-Bold" if headline else "Helvetica", 15 if headline else 10)
             p.drawString(57, 754, "Operational review")
         if token == "b":
-            p.setFont("Helvetica-Bold", 15)
+            p.setFont("Helvetica-Bold" if headline else "Helvetica", 15 if headline else 10)
             p.drawString(57, 736, "Annual expenditure")
         if token == "p":
             lines(

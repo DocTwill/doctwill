@@ -57,7 +57,17 @@ impl Tables {
         let Some(mut rows) = rows else {
             return Ok(false);
         };
-        let shape = self.take(&rows);
+        let mut shape = self.take(&rows);
+        let strip = match shape.as_mut() {
+            Some((merges, head)) => {
+                let title = printed.strip(&mut rows, merges);
+                if title.is_some() {
+                    *head = head.saturating_sub(1);
+                }
+                title
+            }
+            None => printed.strip(&mut rows, &mut Vec::new()),
+        };
         // A table recovered from the text can already have a shape,
         // but no declared spans or header rows.
         let ordinary = shape
@@ -78,7 +88,7 @@ impl Tables {
             printed.part(&mut rows, &mut Vec::new());
         }
         let sparse = shape.is_none() && printed.sparse(&mut rows, &mut Vec::new());
-        let caption = ordinary.then(|| printed.centered(&mut rows)).flatten();
+        let caption = strip.or_else(|| ordinary.then(|| printed.centered(&mut rows)).flatten());
         if let Some(title) = &caption {
             out.prose(title, Kind::Caption, Source::Page { page }, None)?;
         }

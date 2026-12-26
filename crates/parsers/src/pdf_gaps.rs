@@ -45,7 +45,7 @@ pub(super) struct Page<'a> {
     /// How many pages the file has.
     pages: &'a dyn Fn() -> usize,
     /// The lines and boxes that the page draws.
-    boxes: &'a [Area],
+    pub(super) boxes: &'a [Area],
     /// The words of the page, where their places are known.
     spans: Option<&'a [TextSpan]>,
     /// The numbers of pages that are painted apart from their titles.

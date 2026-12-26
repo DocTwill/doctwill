@@ -115,7 +115,9 @@ pub(super) fn across_page(parts: &mut [Part]) {
     if !misplaced
         || above.len() < 2
         || below.len() < 2
-        || !above.iter().any(|p| matches!(p.body, Body::Heading(..)))
+        || !above.iter().any(|p| {
+            matches!(p.body, Body::Heading(..)) || p.text().is_some_and(super::titled::numbered)
+        })
     {
         return;
     }
@@ -1774,10 +1776,13 @@ impl Composer<'_> {
     fn titles(&self, row: &Row) -> bool {
         let known = |c| self.headings.contains_key(&clean_key(&paint::cell_text(c)));
         let mut pairs = row.cells.windows(2);
-        self.evidence.paired
-            && (2..=4).contains(&row.cells.len())
+        (2..=4).contains(&row.cells.len())
             && pairs.all(|pair| pair[1].x0 - pair[0].x1 > 2.5 * row.em())
-            && row.cells.iter().all(known)
+            && (self.evidence.paired && row.cells.iter().all(known)
+                || row
+                    .cells
+                    .iter()
+                    .all(|cell| super::titled::numbered(&paint::cell_text(cell))))
     }
 
     fn text(&mut self, rows: &[Row]) {
