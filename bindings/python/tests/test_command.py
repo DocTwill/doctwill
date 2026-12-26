@@ -971,3 +971,19 @@ def test_the_formula_inventory_and_passages_of_an_old_workbook(command, program,
         assert result.code == 0, result.err
         text = "\n".join(json.loads(line)["text"] for line in result.text.splitlines())
         assert all(f"{cell}: {expr}" in text for cell, expr in expected.items())
+
+
+def test_excel_2_formula_notice_and_explanation_in_both_commands(command, program, tmp_path):
+    from test_excel2_formulas import expression, sheet
+
+    path = tmp_path / "original.xls"
+    path.write_bytes(sheet(expression()))
+    for reader in (command, program):
+        plain = reader(path)
+        assert plain.code == 0 and "formula in 1 cell" in plain.err
+        assert "--explain" in plain.err and "=B1*C1" not in plain.text
+        quiet = reader(path, "-q")
+        assert quiet.out == plain.out and not quiet.err
+        shown = reader(path, "--explain")
+        assert shown.code == 0 and "D1: =B1*C1" in shown.text and "50" in shown.text
+        assert not shown.err
