@@ -38,6 +38,8 @@ mod continuation;
 #[path = "pdf_row_order.rs"]
 mod row_order;
 
+#[path = "pdf_amounts.rs"]
+mod amounts;
 #[path = "pdf_apart.rs"]
 mod apart;
 #[path = "pdf_arrange.rs"]
@@ -2224,6 +2226,7 @@ fn write<'p>(
     let mut coded = Vec::new();
     let mut silent = WithoutText::default();
     let mut tracker = continuation::Tracker::default();
+    let mut amounts = amounts::Amounts::default();
     let mut words = super::pdf_divided::Divided::default();
     let mut raised = super::pdf_raised::Raised::default();
     let mut linked = super::pdf_linked::Linked::default();
@@ -2881,6 +2884,8 @@ fn write<'p>(
             }
             // The numbers of the furniture are still on the page.
             let shown = &out.doc.content[page_start..];
+            let checked = amounts.read(page, &spans, shown);
+            let shown = checked.as_ref();
             let missing = match desk.taken() {
                 kept if kept.is_empty() => values.missing(shown),
                 kept => values.missing(&format!("{shown}\n{kept}")),
@@ -3140,6 +3145,7 @@ fn write<'p>(
         session.options.math,
         out.limits.max_output_bytes,
     );
+    amounts.finish(&mut out.doc, out.limits.max_output_bytes);
     Ok(())
 }
 
