@@ -4,7 +4,7 @@ description: Read document files into Markdown, JSON or cited passages with the 
 license: MIT OR Apache-2.0
 compatibility: CPython 3.10 or newer on Linux, macOS or Windows. Works offline. Scans and images need Tesseract or a vision model.
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
   homepage: https://www.doctwill.com
 ---
 
