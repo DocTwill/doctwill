@@ -376,7 +376,9 @@ impl<'a> Teller<'a> {
                 || same_before(t, start) && ends(end)
         };
         let private = |at: usize| {
-            identifier(t.raw(at)) && (values.private(t.raw(at)) || values.secret(t.key(at)))
+            identifier(t.raw(at))
+                && (values.private(t.raw(at)) && !super::values::predicate(t.raw(at))
+                    || values.secret(t.key(at)))
         };
         !t.iter().any(shows) && (0..t.len()).filter(|&at| private(at)).all(alone)
     }
