@@ -251,13 +251,64 @@ pub(crate) fn command(code: &str) -> Option<Cow<'_, str>> {
     Some(withheld(code, values(code)?))
 }
 
+/// A DAX text may hold a whole HTML page. Limit the exception to a
+/// complete script declaration with a simple value and no other assignment
+/// that would require withholding the text. Complex expressions keep the
+/// conservative behavior of the regular literal check.
+fn script_values(text: &str, offset: usize) -> Option<Vec<Range<usize>>> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    if !text.contains('<') {
+        return None;
+    }
+    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<script(?:\s[^>]*)?>(.*?)</script\s*>").expect("script element")
+    });
+    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\b(?:var|let|const)\s+pw\s*=\s*(",
+            r"[0-9]+|window\.(?:innerWidth|outerWidth)|document\.(?:body|documentElement)\.clientWidth",
+            r#"|'[^'\\\n\r]*'|""[^"\\\n\r]*"")\s*(?:[,;]|$)"#,
+        )).expect("script declaration")
+    });
+    let mut unchecked = 0;
+    let mut hidden = Vec::new();
+    for script in SCRIPT.captures_iter(text) {
+        let body = script.get(1)?;
+        for declaration in DECLARATION.captures_iter(body.as_str()) {
+            let statement = declaration.get(0)?;
+            let before = body.as_str()[..statement.start()].trim_end();
+            if !before.is_empty() && !before.ends_with([';', '{', '}']) {
+                return None;
+            }
+            let start = body.start() + statement.start();
+            if tells(&text[unchecked..start]) {
+                return None;
+            }
+            unchecked = body.start() + statement.end();
+            let value = declaration.get(1)?;
+            let raw = value.as_str();
+            // A quoted number or four digits could be a passcode.
+            let quotes = match raw.as_bytes()[0] {
+                b'\'' => 1,
+                b'"' => 2,
+                b'0'..=b'9' if raw.len() >= 4 || raw.starts_with('0') => 0,
+                _ => continue,
+            };
+            let at = offset + body.start();
+            hidden.push(at + value.start() + quotes..at + value.end() - quotes);
+        }
+    }
+    (unchecked != 0 && !tells(&text[unchecked..])).then_some(hidden)
+}
+
 /// A formula in DAX. Where it names a password, its texts and longer numbers stay out: a variable can
 /// hold what another part of the formula compares.
 pub(crate) fn formula(code: &str) -> Cow<'_, str> {
     if !mentions(code) {
         return code.into();
     }
-    let (mut found, mut values) = (vec![], vec![]);
+    let (mut found, mut values, mut partial) = (vec![], vec![], vec![]);
     let (mut at, mut named) = (0, false);
     while at < code.len() {
         let rest = &code[at..];
@@ -281,7 +332,12 @@ pub(crate) fn formula(code: &str) -> Cow<'_, str> {
             let place = at + 1..at + 1 + text.len();
             // A new column has its name in quotes: `DATATABLE("PIN", STRING, {{"x7Kq"}})`
             named = named || text.len() <= NAME && !text.contains(' ') && kept(text);
-            if tells(text) {
+            if let Some(ranges) = script_values(text, place.start) {
+                // A DAX variable elsewhere can make the whole value
+                // sensitive. Do not overlap that range with a partial mask.
+                partial.extend(ranges);
+                values.push(place);
+            } else if tells(text) {
                 found.push(place);
             } else if text.chars().nth(2).is_some() {
                 values.push(place);
@@ -295,6 +351,8 @@ pub(crate) fn formula(code: &str) -> Cow<'_, str> {
     }
     if named {
         found.append(&mut values);
+    } else {
+        found.append(&mut partial);
     }
     withheld(code, found)
 }
