@@ -1253,7 +1253,11 @@ pub(crate) fn apply(
     // The texts of the masters stand together behind the slides.
     if let Some(section) = ir.sections.get_mut(deck.slides.len()) {
         let (mut found, mut marks) = (Vec::new(), Vec::new());
+        let mut seen = std::collections::HashSet::new();
         for master in live.list(1) {
+            if !seen.insert(master.place) {
+                continue;
+            }
             gather(master.body, &mut [], 64, &mut found);
             let styles = &*(styles.entry(master.id)).or_insert_with(|| master_styles(master.id));
             let own = found[marks.len()..].iter();
