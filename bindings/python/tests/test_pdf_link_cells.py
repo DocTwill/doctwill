@@ -125,3 +125,80 @@ def test_a_link_of_the_text_stays_one_link_beside_those_of_a_table(tmp_path, wor
     assert f"[Fees]({ADDRESS.format('fees')})" in text
     assert text.count(f"]({ADDRESS.format('words')})") == 1
     assert "\\[[" not in text and text.count("](") == 2
+
+
+def rows_of_links(path, *, center=False, plain=False, reverse=False):
+    p = canvas(str(path), pagesize=(612, 792), invariant=1)
+    p.setFont("Helvetica", 10)
+    edges = [72, 222, 322, 490]
+    y = 735
+    for x in edges:
+        p.line(x, y, x, y - 9 * 24)
+    for i in range(10):
+        p.line(edges[1] if i % 2 == 0 and 0 < i < 9 else edges[0], y - i * 24, edges[-1], y - i * 24)
+    for x, word in zip(edges, ["District", "Period", "Plan"]):
+        p.drawString(x + 6, y - 16, word)
+    links = []
+    for i in range(8):
+        top = y - 24 * (i + 1)
+        if i % 2 == 0:
+            p.drawString(
+                edges[0] + 6, top - (28 if center else 16), ["Red", "Blue", "Green", "Yellow"][i // 2]
+            )
+        p.drawString(edges[1] + 6, top - 16, str(2022 + i % 2))
+        p.drawString(edges[2] + 6, top - 16, "Retrieve")
+        if not plain or i != 3:
+            links.append((f"https://example.org/file/{i}", (edges[2] + 5, top - 18, edges[2] + 48, top - 7)))
+    for address, area in reversed(links) if reverse else links:
+        p.linkURL(address, area, relative=0, thickness=0)
+    p.save()
+    return doctwill.load(path, include_table_cells=True)
+
+
+@pytest.mark.parametrize("center", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_identical_links_in_row_spans_have_their_own_addresses(tmp_path, center, reverse):
+    doc = rows_of_links(tmp_path / "links.pdf", center=center, reverse=reverse)
+    assert doc.content.count('rowspan="2"') == 4
+    assert re.findall(r"\[Retrieve\]\(([^)]+)\)", doc.content) == [
+        f"https://example.org/file/{i}" for i in range(8)
+    ], doc.content
+    assert "](" not in str(doc.tables)
+    assert doctwill.load(tmp_path / "links.pdf").content == doc.content
+    raw = doc.content.encode()
+    links = [raw[b["start"] : b["end"]].decode() for b in doc.blocks if b["kind"] == "table_row"]
+    assert len(links) == 8
+    for i, line in enumerate(links):
+        assert line.count("](") == 1 and f"file/{i})" in line
+
+
+@pytest.mark.parametrize("center", [False, True])
+def test_a_plain_label_in_an_ambiguous_column_stays_unlinked(tmp_path, center):
+    doc = rows_of_links(tmp_path / "missing.pdf", center=center, plain=True)
+    assert doc.content.count("Retrieve") == 8
+    assert 'rowspan="2"' in doc.content
+    lines = [line for line in doc.content.splitlines() if "Retrieve" in line]
+    assert "](" not in lines[3]
+    for i, line in enumerate(lines):
+        if not center and i % 2 == 0:
+            assert f"file/{i})" in line
+        if "](" in line:
+            assert f"file/{i})" in line
+
+
+def test_unaligned_captions_outside_tables_keep_only_their_own_links(tmp_path):
+    page = canvas(str(tmp_path / "other.pdf"), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 10)
+    page.drawString(100, 700, "Retrieve")
+    page.drawString(200, 620, "Retrieve")
+    page.drawString(400, 540, "Retrieve")
+    page.linkURL("https://example.org/one", (99, 697, 147, 709))
+    page.linkURL("https://example.org/two", (199, 617, 245, 629))
+    page.save()
+    doc = doctwill.load(tmp_path / "other.pdf")
+    assert doc.content.count("Retrieve") == 3
+    assert re.findall(r"\[Retrieve\]\(([^)]+)\)", doc.content) == [
+        "https://example.org/one",
+        "https://example.org/two",
+    ]
+    assert doc.content.rstrip().endswith("Retrieve")

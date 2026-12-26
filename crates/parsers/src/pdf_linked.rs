@@ -44,6 +44,8 @@ pub type Run = (TextSpan, Option<Arc<str>>);
 
 /// Words of a line that lead to one address.
 struct Phrase {
+    x: f32,
+    em: f32,
     address: Arc<str>,
     words: String,
     /// Their letters in the text of the page, those of the part of the line that they stand in, and
@@ -117,6 +119,8 @@ impl Page {
                     last.words.push_str(&span.text);
                 }
                 _ => self.phrases.push(Phrase {
+                    x: b.x,
+                    em: span.font_size.abs().clamp(1., 200.),
                     address: address.clone(),
                     words: span.text.clone(),
                     at,
@@ -242,6 +246,131 @@ impl<'c> Text<'c> {
         let next = self.linked.get(next);
         next.is_some_and(|words| words.start < range.end)
     }
+}
+
+/// Repeated link captions beside a spanning cell lose their left-hand
+/// context on all but its first row. Accept a column only when its entire
+/// printed sequence matches the rows of one HTML table, including each
+/// neighboring value. A repeated caption without a link is ambiguous.
+fn column_links(
+    text: &Text,
+    blocks: &[&Block],
+    page: &Page,
+    links: &mut Places,
+    pending: &mut Vec<&Phrase>,
+) {
+    if page.phrases.len() < 2
+        || !blocks.iter().any(|b| {
+            b.kind == Kind::TableRow
+                && text
+                    .content
+                    .get(b.start..b.end)
+                    .is_some_and(|s| s.contains("rowspan="))
+        })
+    {
+        return;
+    }
+    let mut columns: HashMap<&str, Vec<&Phrase>> = HashMap::new();
+    for p in &page.phrases {
+        if p.part == p.at && p.line != p.at {
+            columns.entry(&page.text[p.at.clone()]).or_default().push(p);
+        }
+    }
+    columns.retain(|_, phrases| phrases.len() >= 2);
+    if columns.is_empty() {
+        return;
+    }
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for part in &page.parts {
+        let word = &page.text[part.clone()];
+        if columns.contains_key(word) {
+            *count.entry(word).or_default() += 1;
+        }
+    }
+    let mut work = 0;
+    let mut assigned = HashSet::new();
+    let found = &text.letters;
+    let mut by_word: Vec<_> = columns.into_iter().collect();
+    by_word.sort_unstable_by_key(|(_, p)| p[0].at.start);
+    'columns: for (word, phrases) in by_word {
+        if count.get(word) != Some(&phrases.len()) {
+            continue;
+        }
+        let first = phrases[0];
+        if phrases
+            .iter()
+            .any(|p| (p.x - first.x).abs() > LEVEL * p.em.min(first.em))
+            || phrases.windows(2).any(|w| w[0].line == w[1].line)
+        {
+            continue;
+        }
+        work += found.text.len();
+        if work > MAX_WORK {
+            break;
+        }
+        let mut targets = Vec::new();
+        for at in memchr::memmem::find_iter(found.text.as_bytes(), word.as_bytes()) {
+            work += PLACE;
+            if work > MAX_WORK {
+                break 'columns;
+            }
+            let target = at..at + word.len();
+            if whole(text.content, found, target.clone()) {
+                targets.push(target);
+            }
+        }
+        if targets.len() != phrases.len() {
+            continue;
+        }
+        let mut places = Vec::new();
+        let mut last = None;
+        let mut spans = false;
+        let matches = phrases.iter().zip(targets).all(|(phrase, target)| {
+            let position = found.places[target.start];
+            let block = blocks.partition_point(|b| b.end <= position);
+            let Some(row) = blocks.get(block).filter(|b| b.kind == Kind::TableRow) else {
+                return false;
+            };
+            if last.is_some_and(|n| n + 1 != block) {
+                return false;
+            }
+            last = Some(block);
+            let Some(raw) = text.content.get(row.start..row.end) else {
+                return false;
+            };
+            let wide = raw.contains("rowspan=");
+            spans |= wide;
+            if !raw.contains("<td") {
+                return false;
+            }
+            let start = found.places.partition_point(|i| *i < row.start);
+            let end = found.places.partition_point(|i| *i < row.end);
+            let output = found.text[start..end].trim_matches('\n');
+            let printed = &page.text[phrase.line.clone()];
+            let same = output == printed || wide && output.ends_with(printed);
+            if !same || end.checked_sub(target.end) != Some(phrase.line.end - phrase.at.end) {
+                return false;
+            }
+            let Some(place) = place(text, phrase, target) else {
+                return false;
+            };
+            if let Some(place) = place {
+                if links
+                    .get(&place.start)
+                    .is_some_and(|(_, a)| a != &phrase.address)
+                {
+                    return false;
+                }
+                places.push((place.start, (place.end, phrase.address.clone())));
+            }
+            true
+        });
+        if matches && spans {
+            links.extend(places);
+            assigned.extend(phrases.iter().map(|p| p.at.start));
+        }
+    }
+    pending.retain(|p| !assigned.contains(&p.at.start));
 }
 
 /// Find the words of these links of a page in a text. Returns those that it lacks.
@@ -427,6 +556,7 @@ impl Linked {
             {
                 if !phrases.is_empty() {
                     let text = Text::of(&doc.content, blocks);
+                    column_links(&text, blocks, own, &mut links, &mut phrases);
                     phrases = find(&text, own, phrases, &mut links);
                 }
             }
