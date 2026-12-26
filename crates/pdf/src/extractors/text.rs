@@ -250,6 +250,8 @@ use std::sync::{Arc, Weak};
 
 #[path = "drop_initial.rs"]
 mod drop_initial;
+#[path = "indic_order.rs"]
+mod indic_order;
 #[path = "large_signs.rs"]
 mod large_signs;
 #[path = "old_fonts.rs"]
@@ -5603,6 +5605,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // The words are whole now, and each run still knows its font.
+        indic_order::repair(&mut self.spans, &self.span_fonts);
         let runs = self.spans.iter_mut().chain(drawings.iter_mut().flatten());
         let coded = old_fonts::read(runs, &self.span_fonts);
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
