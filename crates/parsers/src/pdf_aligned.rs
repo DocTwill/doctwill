@@ -320,6 +320,22 @@ fn detect(
     ))
 }
 
+/// Every run excluded from the surrounding text by this rectangle
+/// must be present in the selected cells, in their physical order.
+fn covers_print<'a>(
+    bbox: &Rect,
+    placed: &[(doctwill_pdf::geometry::Point, &str)],
+    cells: impl Iterator<Item = &'a str>,
+) -> bool {
+    let ink = |c: &char| !c.is_whitespace();
+    let shown = placed
+        .iter()
+        .filter(|(p, _)| bbox.contains_point(p))
+        .flat_map(|(_, s)| s.chars())
+        .filter(ink);
+    cells.flat_map(str::chars).filter(ink).eq(shown)
+}
+
 /// Several tables can share one printed line of column names. Each must
 /// independently account for complete, aligned rows underneath that line.
 /// Equal heights throughout are ambiguous with one wide table.
@@ -532,6 +548,137 @@ fn displaced(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)
     ))
 }
 
+/// A repeated short connector between two time columns also supplies
+/// boundaries in an unruled timetable without headings.
+fn interval(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
+    let anchor = &rows[start];
+    if anchor.cells.len() != 4 {
+        return None;
+    }
+    let clock = |cell: &Cell| {
+        let mut text = cell.text.split_whitespace();
+        let Some(time) = text.next() else {
+            return false;
+        };
+        time.contains(':')
+            && doctwill_core::Shown::of(time) == doctwill_core::Shown::Date
+            && text
+                .next()
+                .is_none_or(|s| s.chars().count() <= 3 && s.chars().all(char::is_alphabetic))
+            && text.next().is_none()
+    };
+    let connector = &anchor.cells[2].text;
+    if connector.chars().count() > 4 || !connector.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    let member = |r: &Row| {
+        r.cells.len() == 4
+            && r.cells[0].text.contains(char::is_alphabetic)
+            && r.cells[2].text == *connector
+            && clock(&r.cells[1])
+            && clock(&r.cells[3])
+            && r.cells
+                .iter()
+                .zip(&anchor.cells)
+                .all(|(a, b)| a.aligned(b, 0.5 * anchor.em))
+    };
+    if !member(anchor) {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < rows.len() && rows[end - 1].near(&rows[end]) && member(&rows[end]) {
+        end += 1;
+    }
+    if end - start < 3 || (end - start) * 4 > limit {
+        return None;
+    }
+    let body = &rows[start..end];
+    let bbox = body
+        .iter()
+        .flat_map(|r| &r.cells)
+        .map(|c| c.bbox)
+        .reduce(|a, b| a.union(&b))?;
+    let fields = body
+        .iter()
+        .map(|r| r.cells.iter().map(|c| c.text.clone()).collect())
+        .collect();
+    Some((
+        end,
+        Region {
+            bbox,
+            fields,
+            column_rules: vec![],
+            merges: vec![],
+        },
+    ))
+}
+
+/// Display type beside smaller figures can give each record two different
+/// baselines. Match their centers and require the complete same column
+/// layout on three or more successive records.
+fn display(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
+    let pair = |i: usize| {
+        let (a, b) = (rows.get(i)?, rows.get(i + 1)?);
+        let (label, values) = if a.cells.len() == 1 { (a, b) } else { (b, a) };
+        if label.cells.len() != 1
+            || !(2..=24).contains(&values.cells.len())
+            || label.em < 1.4 * values.em
+            || !values.cells.iter().all(Cell::numeric)
+        {
+            return None;
+        }
+        let name = &label.cells[0];
+        if !name.text.contains(char::is_alphabetic)
+            || name.text.ends_with(['.', '?', ':'])
+            || name.bbox.right() + values.em > values.cells[0].bbox.left()
+            || (name.bbox.center().y - values.cells[0].bbox.center().y).abs() > 0.6 * values.em
+        {
+            return None;
+        }
+        Some((label, values))
+    };
+    let (first, base) = pair(start)?;
+    let width = base.cells.len() + 1;
+    let mut fields = Vec::new();
+    let mut bbox = first.cells[0].bbox;
+    let mut end = start;
+    let mut last = None::<f32>;
+    while let Some((label, values)) = pair(end) {
+        let same = values.cells.len() == base.cells.len()
+            && label.cells[0].aligned(&first.cells[0], 0.35 * first.em)
+            && values
+                .cells
+                .iter()
+                .zip(&base.cells)
+                .all(|(a, b)| a.aligned(b, 0.45 * base.em));
+        if !same
+            || last.is_some_and(|y| !(0.85 * first.em..3.5 * first.em).contains(&(y - label.y)))
+        {
+            break;
+        }
+        last = Some(label.y);
+        let mut row = vec![];
+        for cell in label.cells.iter().chain(&values.cells) {
+            row.push(cell.text.clone());
+            bbox = bbox.union(&cell.bbox);
+        }
+        fields.push(row);
+        end += 2;
+    }
+    if fields.len() < 3 || fields.len() * width > limit {
+        return None;
+    }
+    Some((
+        end,
+        Region {
+            bbox,
+            fields,
+            column_rules: vec![],
+            merges: vec![],
+        },
+    ))
+}
+
 /// Each region and whether an edge row or shared header requires the whole structure.
 fn regions(
     items: &[&TextSpan],
@@ -566,18 +713,11 @@ fn regions(
             .collect::<Vec<_>>()
     });
     let complete = |r: &Region| {
-        let ink = |c: &char| !c.is_whitespace();
-        let shown = placed
-            .iter()
-            .filter(|(p, _)| r.bbox.contains_point(p))
-            .flat_map(|(_, s)| s.chars())
-            .filter(ink);
-        r.fields
-            .iter()
-            .flatten()
-            .flat_map(|s| s.chars())
-            .filter(ink)
-            .eq(shown)
+        covers_print(
+            &r.bbox,
+            &placed,
+            r.fields.iter().flatten().map(String::as_str),
+        )
     };
     let mut result = Vec::new();
     let mut i = 1;
@@ -587,6 +727,23 @@ fn regions(
         && complete(&region)
     {
         result.push((region, true));
+        i = end + 1;
+    }
+    let printout = |i| {
+        let (end, region) = interval(&rows, i, limit).or_else(|| display(&rows, i, limit))?;
+        // Display labels can stand on a second baseline. Compare their
+        // physical rows before the labels and values trade places.
+        let cells = rows[i..end]
+            .iter()
+            .flat_map(|r| &r.cells)
+            .map(|c| c.text.as_str());
+        covers_print(&region.bbox, &placed, cells).then_some((end, region))
+    };
+    if visible
+        && i == 1
+        && let Some((end, region)) = printout(0)
+    {
+        result.push((region, false));
         i = end + 1;
     }
     let mut checks = 32;
@@ -604,6 +761,9 @@ fn regions(
         } else if let Some((end, region)) = detect(&rows, i, limit, by_rows)
             && complete(&region)
         {
+            result.push((region, false));
+            i = end + 1;
+        } else if visible && let Some((end, region)) = printout(i) {
             result.push((region, false));
             i = end + 1;
         } else if visible

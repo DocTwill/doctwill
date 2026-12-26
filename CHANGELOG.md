@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF printouts keep two-part names separated by a single typewriter space together, and aligned time intervals and large poster labels stay in their rows. [#143](https://github.com/DocTwill/doctwill/issues/143)
 - PDF tables keep numbered captions with their own rows, lift centered titles from full-width header strips and retain column names above dotted leaders. [#138](https://github.com/DocTwill/doctwill/issues/138)
 - PDF tables can use individually aligned column names to separate crowded values even when most rows leave those columns empty. [#136](https://github.com/DocTwill/doctwill/issues/136)
 - PDF forms keep aligned names and street addresses on separate lines and associate a centered date with its full two-line label. [#139](https://github.com/DocTwill/doctwill/issues/139)

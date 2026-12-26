@@ -88,6 +88,7 @@ impl Tables {
             printed.part(&mut rows, &mut Vec::new());
         }
         let sparse = shape.is_none() && printed.sparse(&mut rows, &mut Vec::new());
+        let compound = ordinary && printed.compound_names(&mut rows);
         let caption = strip.or_else(|| ordinary.then(|| printed.centered(&mut rows)).flatten());
         if let Some(title) = &caption {
             out.prose(title, Kind::Caption, Source::Page { page }, None)?;
@@ -105,6 +106,7 @@ impl Tables {
             let wrapped = printed.wrapped(&mut rows, &merges);
             if !printed.paired(&mut rows, &mut merges)
                 && !wrapped
+                && !compound
                 && !sparse
                 && prefix.is_none()
                 && caption.is_none()
