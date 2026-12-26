@@ -15,6 +15,7 @@ mod face;
 mod latex;
 mod near;
 mod signs;
+pub(crate) use signs::{mathabx, plain_sign};
 mod tree;
 mod type1;
 mod walk;

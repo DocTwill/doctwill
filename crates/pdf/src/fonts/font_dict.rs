@@ -600,7 +600,7 @@ pub struct FontInfo {
     /// Used by has_explicit_widths() and get_glyph_width() to distinguish
     /// a spec-default 1000 from an authored 1000 (F14/F15 fix).
     pub has_explicit_dw: bool,
-    /// Multi-character encoding map for compound glyph names (e.g. f_f → "ff")
+    /// Spellings of compound glyphs (e.g. f_f → "ff") and font-specific signs.
     /// Stores mappings from character code to multi-char strings
     pub multi_char_map: HashMap<u8, String>,
     /// CFF byte_code → glyph_id mapping for embedded CFF subset fonts.
@@ -1506,26 +1506,29 @@ impl FontInfo {
         // we always parse it — real-world PDF viewers (MuPDF, poppler, pdf.js) do the same.
         // The Symbolic flag only controls behavior when NO /Encoding is present.
         // Pre-parse font program encoding (needed for /Differences base encoding per PDF spec)
+        let signs = matches!(subtype.as_str(), "Type1" | "MMType1")
+            .then(|| crate::formulas::mathabx(&base_font))
+            .flatten();
         let mut program_strings = HashMap::new();
         let mut type1_low_slots = 0;
         let mut inherit_program = !font_dict.contains_key("Encoding");
-        let font_program_enc_cache: Option<HashMap<u8, char>> =
-            if let Some(font_data) = &embedded_font_data {
-                if subtype == "Type1" || subtype == "MMType1" {
-                    super::type1_encoding::parse_type1_encoding(
-                        font_data,
-                        &mut program_strings,
-                        &mut type1_low_slots,
-                    )
-                    .or_else(|| {
-                        super::cff_encoding::parse_cff_encoding(font_data, &mut program_strings)
-                    })
-                } else {
-                    super::cff_encoding::parse_cff_encoding(font_data, &mut program_strings)
-                }
+        let font_program_enc_cache: Option<HashMap<u8, char>> = if let Some(font_data) =
+            &embedded_font_data
+        {
+            if subtype == "Type1" || subtype == "MMType1" {
+                super::type1_encoding::with_signs(
+                    font_data,
+                    &mut program_strings,
+                    &mut type1_low_slots,
+                    signs,
+                )
+                .or_else(|| super::cff_encoding::with_signs(font_data, &mut program_strings, signs))
             } else {
-                None
-            };
+                super::cff_encoding::parse_cff_encoding(font_data, &mut program_strings)
+            }
+        } else {
+            None
+        };
         // A bare CFF program that lists a custom encoding but no charset names
         // its glyphs only by the ISOAdobe default of the absent entry. Without
         // an encoding and a ToUnicode map in the dictionary, its widths may
@@ -1721,6 +1724,16 @@ impl FontInfo {
             for (byte, text) in program_strings {
                 if !diff_glyph_names.contains_key(&byte) {
                     diff_multi_char_map.insert(byte, text);
+                }
+            }
+        }
+
+        // A named sign replaces the spelling of this glyph in the
+        // ordinary alphabet. A local Difference overrides the program.
+        if let Some(set) = signs {
+            for (&code, name) in &diff_glyph_names {
+                if let Some(sign) = crate::formulas::plain_sign(set, name) {
+                    diff_multi_char_map.insert(code, sign.to_string());
                 }
             }
         }
@@ -5257,6 +5270,15 @@ impl FontInfo {
             return None;
         };
         let type1 = matches!(self.subtype.as_str(), "Type1" | "MMType1");
+        // An automatically generated table often repeats the ordinary
+        // spelling of /p, /one, etc. A different Unicode value still wins.
+        if type1 && c == sign {
+            let plain = self.multi_char_map.get(&u8::try_from(code).ok()?)?;
+            let mut chars = plain.chars();
+            let value = chars.next()?;
+            return (chars.next().is_none() && crate::formulas::mathabx(&self.base_font).is_some())
+                .then_some(value);
+        }
         (type1 && c != sign && is_formula_sign(sign) && !can_stand_for(c, sign)).then_some(sign)
     }
 
@@ -6235,9 +6257,13 @@ pub(super) fn program_name(
     strings: &mut HashMap<u8, String>,
     byte: u8,
     name: &str,
+    signs: Option<&str>,
 ) {
     chars.remove(&byte);
     strings.remove(&byte);
+    if let Some(sign) = signs.and_then(|set| crate::formulas::plain_sign(set, name)) {
+        strings.insert(byte, sign.to_string());
+    }
     if let Some(text) = glyph_name_to_unicode_string(name) {
         let mut letters = text.chars();
         match (letters.next(), letters.next()) {

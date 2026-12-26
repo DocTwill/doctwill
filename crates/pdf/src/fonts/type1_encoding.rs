@@ -23,6 +23,15 @@ pub fn parse_type1_encoding(
     strings: &mut HashMap<u8, String>,
     low_slots: &mut u32,
 ) -> Option<HashMap<u8, char>> {
+    with_signs(font_data, strings, low_slots, None)
+}
+
+pub(super) fn with_signs(
+    font_data: &[u8],
+    strings: &mut HashMap<u8, String>,
+    low_slots: &mut u32,
+    signs: Option<&str>,
+) -> Option<HashMap<u8, char>> {
     // Find the /Encoding keyword in the clear text section.
     // The clear text section ends at "currentfile eexec" or at binary data.
     // We search within the first portion of the file (clear text is typically <10KB).
@@ -81,7 +90,7 @@ pub fn parse_type1_encoding(
                     *low_slots |= 1u32 << code;
                 }
             }
-            super::font_dict::program_name(&mut encoding_map, strings, code, &glyph_name);
+            super::font_dict::program_name(&mut encoding_map, strings, code, &glyph_name, signs);
             pos += consumed;
         }
 
