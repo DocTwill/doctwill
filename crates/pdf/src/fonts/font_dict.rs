@@ -981,8 +981,9 @@ fn tex_text_slots(
     Some(text)
 }
 
-/// Modified by DocTwill: whether the matrix of a bitmap font turns its glyphs over, as the sign of its
-/// determinant tells. The unit of such a Type 3 font is a pixel, not a thousandth of its size.
+/// Whether a Type 3 font turns its glyphs over. Bitmap fonts use pixel
+/// units. For smaller outline units require a vertical reflection on
+/// the font's own axes, with comparable scales in both directions.
 fn turns_over(doc: &PdfDocument, font_dict: &HashMap<String, Object>) -> bool {
     let resolve = |object: &Object| match object.as_reference() {
         Some(id) => doc.load_object(id).ok(),
@@ -998,7 +999,11 @@ fn turns_over(doc: &PdfDocument, font_dict: &HashMap<String, Object>) -> bool {
         let numbers = matrix.as_array()?.iter().take(4);
         numbers.map(number).collect::<Option<Vec<f64>>>()
     });
-    matches!(numbers.as_deref(), Some(&[a, b, c, d]) if a * d < b * c && a.abs() >= 0.01)
+    let Some(&[a, b, c, d]) = numbers.as_deref() else {
+        return false;
+    };
+    let upright_axes = a > 0. && b == 0. && c == 0. && (0.5..=2.).contains(&(-d / a));
+    a * d < b * c && (a.abs() >= 0.01 || upright_axes)
 }
 
 fn defined_simple_encoding(name: &str) -> bool {

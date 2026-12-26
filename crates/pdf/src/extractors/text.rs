@@ -2957,7 +2957,11 @@ fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
 /// fonts of TeX like that.
 fn glyph_matrix(state: &GraphicsState) -> Matrix {
     let mut matrix = state.text_matrix;
-    if state.font.as_ref().is_some_and(|font| font.turns_over) {
+    if state
+        .font
+        .as_ref()
+        .is_some_and(|font| font.turns_over && font.font_matrix_a.abs() >= 0.01)
+    {
         (matrix.c, matrix.d) = (-matrix.c, -matrix.d);
     }
     matrix
@@ -3856,11 +3860,12 @@ fn moves_for_mark(rest: &[TextElement], font: Option<&FontInfo>, space: f32) -> 
 /// stand at one pitch while their moves differ, as the widths of their glyphs
 /// do, are cells of a table, since letter spacing adds one amount to every
 /// advance (ISO 32000-1, 9.3.2) and leaves the moves alike; two digits apart
-/// are never joined,
+/// are joined only where blanks are drawn, as far apart as letters are,
 /// since two numbers must stay two; and letters of scripts that part no
 /// words with spaces, such as Han, Kana or Thai, stand apart for their cells,
-/// not as words. Codes are cut and read as the font says (ISO 32000-1, 9.4.3
-/// and 9.10).
+/// not as words. An array can hold one word alone. Its moves are letter
+/// spacing if they are alike and clearly less than a blank of the font. Codes
+/// are cut and read as the font says (ISO 32000-1, 9.4.3 and 9.10).
 fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32> {
     #[derive(Clone, Copy, PartialEq)]
     enum Glyph {
@@ -3880,6 +3885,9 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
     let mut moves: Vec<f32> = Vec::new();
     let mut pairs: Vec<(f32, f32, f32)> = Vec::new();
     let mut advance = 0.0f32;
+    // Moves to the right beside a sign, and between two digits.
+    let mut signs: Vec<f32> = Vec::new();
+    let mut digits: Vec<f32> = Vec::new();
     // Places between two glyphs that are no spaces.
     let mut places = 0usize;
     // Gaps across drawn spaces: their advance and the moves around them.
@@ -3920,12 +3928,15 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
                             spaces.push(gap);
                         } else {
                             places += 1;
-                            if gap > 0.0 && prev == Glyph::Digit && glyph == Glyph::Digit {
-                                return None;
-                            }
-                            if gap > 0.0 && prev != Glyph::Sign && glyph != Glyph::Sign {
-                                moves.push(gap);
-                                pairs.push((gap, advance, width));
+                            if gap > 0.0 {
+                                match (prev, glyph) {
+                                    (Glyph::Digit, Glyph::Digit) => digits.push(gap),
+                                    (Glyph::Sign, _) | (_, Glyph::Sign) => signs.push(gap),
+                                    _ => {
+                                        moves.push(gap);
+                                        pairs.push((gap, advance, width));
+                                    }
+                                }
                             }
                         }
                     }
@@ -3938,8 +3949,49 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
             TextElement::Offset(o) => pending += *o,
         }
     }
+    if spaces.is_empty() {
+        if !digits.is_empty() {
+            return None;
+        }
+        // One word alone with even tracking narrower than a blank of
+        // the font. Words of one letter each would stand further apart.
+        let open = || moves.iter().chain(&signs).copied();
+        let (least, most) = (
+            open().fold(f32::INFINITY, f32::min),
+            open().fold(0.0, f32::max),
+        );
+        let alike = most < 1.5 * least && 4 * open().count() >= 3 * places;
+        if moves.len() >= 3 && alike {
+            let bound = 0.75 * font.map_or(250.0, FontInfo::get_space_glyph_width);
+            if most < bound {
+                return Some(-bound);
+            }
+        }
+    }
+    // A number and its separators may share the tracking that the
+    // letters establish. A wider gap inside a number remains ambiguous.
+    let number = if digits.is_empty() {
+        0
+    } else {
+        digits.len() + signs.len()
+    };
+    let found = tracking_threshold(&moves, &pairs, &spaces, places - number)?;
+    if number > 0
+        && !digits
+            .iter()
+            .chain(&signs)
+            .all(|gap| tracked_move(*gap, found))
+    {
+        return None;
+    }
     // TJ subtracts its offsets from the pen position.
-    tracking_threshold(&moves, &pairs, &spaces, places).map(|distance| -distance)
+    Some(-found)
+}
+
+// The threshold is 1.75 times the usual advance added to each letter.
+// Keep the tolerance small enough to distinguish a row of separate cells.
+fn tracked_move(gap: f32, limit: f32) -> bool {
+    (1.75 * gap - limit).abs() < 0.15 * limit
 }
 
 /// A line written by positioning each letter has the same two gap
@@ -3999,18 +4051,20 @@ fn tracking_threshold(
 }
 
 /// Td moves from the *line* matrix (§9.4.2). Subtract each glyph's
-/// own advance (§9.4.4) to get the residual move, as for TJ. Require
-/// an actual word space because independent positions also set labels
-/// and columns. A gap without a space may be a separate cell.
+/// own advance (§9.4.4) to get the residual move, as for TJ.
+/// Independent positions also set labels and columns, and a gap without
+/// a drawn space may part two cells. Without one the gaps have to be
+/// those of letter spacing, see [`spaced_by_gaps`].
 fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
     let first = line.first()?;
-    if first.text.chars().nth(1).is_some() || !line.iter().any(|s| s.text == " ") {
+    if first.text.chars().nth(1).is_some() || line.len() < 4 {
         return None;
     }
     let mut moves = Vec::new();
     let mut pairs = Vec::new();
     let mut spaces = Vec::new();
     let mut places = 0;
+    let mut numbers = Vec::new();
     let mut previous: Option<&TextSpan> = None;
     let mut space = false;
     for s in line {
@@ -4041,7 +4095,7 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
                 && spaced_script(c)
                 && !crate::text::rtl_detector::is_rtl_text(c as u32)
         };
-        if !s.text.chars().all(part) {
+        if s.text.is_empty() || !s.text.chars().all(part) {
             return None;
         }
         // Digits, signs and two letters that kerning keeps together stand in a
@@ -4061,15 +4115,39 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
             } else if letter(s) && letter(p) {
                 moves.push(gap);
                 pairs.push((gap, p.bbox.width, s.bbox.width));
+            } else if [p, s].iter().all(|s| {
+                s.text.len() == 1 && s.text.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+            }) {
+                numbers.push(gap);
             }
         }
         previous = Some(s);
         space = false;
     }
     if spaces.is_empty() {
-        return None;
+        places -= spaced_by_gaps(&moves, first.font_size)?;
+    } else if !numbers.is_empty() {
+        let limit = tracking_threshold(&moves, &pairs, &spaces, places - numbers.len())?;
+        return numbers
+            .iter()
+            .all(|gap| tracked_move(*gap, limit))
+            .then_some(limit);
     }
     tracking_threshold(&moves, &pairs, &spaces, places)
+}
+
+/// How many words of a line end, if only its gaps tell it: letter spacing adds
+/// one amount to every advance, so the gaps inside the words are all alike, and
+/// those between two words are wider by a blank. Cells and labels stand at
+/// places of their own, and a narrow gap is kerning, which joins letters anyway.
+fn spaced_by_gaps(moves: &[f32], size: f32) -> Option<usize> {
+    let mut sorted = moves.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let usual = *sorted.get(sorted.len() / 2)?;
+    let (inner, outer) = sorted.split_at(sorted.partition_point(|m| *m <= 1.5 * usual));
+    let (least, most, next) = (inner.first()?, inner.last()?, outer.first()?);
+    let alike = inner.len() >= 6 && most - least <= 0.04 * size && usual >= 0.08 * size;
+    (alike && *next >= 2.0 * usual + 0.15 * size).then_some(outer.len())
 }
 
 #[derive(Clone, Copy)]
@@ -4084,6 +4162,9 @@ enum LineGap {
 /// The least gap between two words that are set one by one, in ems. A narrow
 /// justified line has gaps of 0.1.
 const LEAST_WORD_GAP: f32 = 0.08;
+
+/// The least width of a gutter between two columns, in points.
+const GUTTER: f32 = 15.0;
 
 /// Whether each word of a line is a run of its own and no blank is drawn, so
 /// that also a narrow gap parts two words. Most of these gaps, and more than
@@ -5582,6 +5663,25 @@ impl<'doc> TextExtractor<'doc> {
         // glyphs into a separate Y-band above the body, producing
         // output like `"1,2 ★ 3,4 5 / Chibueze, …"` instead of
         // `"Chibueze,1,2★ Caleb,3,4† …"`.
+        // Small-unit Type 3 fonts often paint whole paragraphs under a
+        // reflected text matrix. Keep the paragraph's original frame for
+        // layout. A lone sign or raised number needs the effective glyph
+        // orientation now, before deciding whether it is part of a word.
+        for s in &mut self.spans {
+            if s.mirrored
+                && s.rotation_degrees == 0.
+                && s.wmode == 0
+                && s.text.chars().nth(1).is_none()
+                && !s.text.contains(char::is_alphabetic)
+                && self
+                    .span_fonts
+                    .get(s.sequence)
+                    .and_then(|f| f.as_ref())
+                    .is_some_and(|font| font.turns_over && font.font_matrix_a.abs() < 0.01)
+            {
+                s.mirrored = false;
+            }
+        }
         scripts::open_lines(&mut self.spans, &self.spacing_after);
         large_signs::set(&mut self.spans);
         // The heights are lost with the snap.
@@ -6651,7 +6751,7 @@ impl<'doc> TextExtractor<'doc> {
                 // End of gap - record if significant
                 // Use 2% of page width OR absolute 15pt minimum (catches narrow column gutters)
                 let gap_width = (i - gap_start) as f32 * bin_width;
-                if gap_width > (page_width * 0.02).max(15.0) {
+                if gap_width > (page_width * 0.02).max(GUTTER) {
                     let gap_x = min_x + gap_start as f32 * bin_width;
                     gaps.push(gap_x);
                 }
@@ -6685,15 +6785,39 @@ impl<'doc> TextExtractor<'doc> {
     fn sort_spans_by_columns(&mut self, columns: &[(f32, f32)]) {
         // Assign each span to a column
         let mut column_spans: Vec<Vec<TextSpan>> = vec![vec![]; columns.len()];
+        // Modified by DocTwill: no column begins inside of a word. What stands nearer to the
+        // end of the one before it than its size, and than any gutter is wide, goes on with the
+        // same line, also where a page sets its letters one by one.
+        let mut before: Option<(usize, f32, f32)> = None;
 
         for span in self.spans.drain(..) {
             let span_center_x = span.bbox.x + span.bbox.width / 2.0;
+            let goes_on = |(col, line, end): &(usize, f32, f32)| {
+                *line == span.bbox.y
+                    && (0.0..span.font_size.min(GUTTER)).contains(&(span.bbox.x - end))
+                    && span.text.chars().count() == 1
+                    && column_spans[*col].last().is_some_and(|last| {
+                        last.text.chars().count() == 1
+                            && last.font_name == span.font_name
+                            && last.font_size == span.font_size
+                            && last.mcid == span.mcid
+                            && last.mcid_scope == span.mcid_scope
+                            && last.wmode == 0
+                            && span.wmode == 0
+                            && !last.mirrored
+                            && !span.mirrored
+                    })
+            };
 
             // Find which column this span belongs to
-            let col_idx = columns
-                .iter()
-                .position(|&(left, right)| span_center_x >= left && span_center_x <= right)
-                .unwrap_or(0); // Default to first column if not found
+            let col_idx = match before.filter(goes_on) {
+                Some((column, _, _)) => column,
+                None => columns
+                    .iter()
+                    .position(|&(left, right)| span_center_x >= left && span_center_x <= right)
+                    .unwrap_or(0), // Default to first column if not found
+            };
+            before = Some((col_idx, span.bbox.y, span.bbox.x + span.bbox.width));
 
             column_spans[col_idx].push(span);
         }
@@ -7404,6 +7528,10 @@ impl<'doc> TextExtractor<'doc> {
                         if k == j || spans[k + 1].bbox.x - end > fs {
                             if word_by_word(&spans[from..=k], fs) {
                                 out[from + 1..=k].fill(LineGap::Words(LEAST_WORD_GAP * fs));
+                            } else if k - from < j - i {
+                                if let Some(tracking) = positioned_tracking(&spans[from..=k]) {
+                                    out[from + 1..=k].fill(LineGap::TrackBelow(tracking));
+                                }
                             }
                             from = k + 1;
                         }
@@ -7927,12 +8055,18 @@ impl<'doc> TextExtractor<'doc> {
                 0.5
             };
 
-            let should_merge = (same_line
-                && is_same_font
-                && same_mcid
-                && (self.merging_config.severe_overlap_threshold_pt..merge_threshold_pt)
-                    .contains(&gap)
-                && !large_gap_indicates_column)
+            // Normal spaces in a tracked line can exceed the usual
+            // column threshold. The residual advances on both sides
+            // already establish spacing across this word boundary.
+            let tracked = matches!(line_thresholds[span_idx], LineGap::TrackBelow(limit)
+                if (limit..current.font_size.min(GUTTER)).contains(&gap));
+            let should_merge = (same_line && is_same_font && same_mcid && tracked)
+                || (same_line
+                    && is_same_font
+                    && same_mcid
+                    && (self.merging_config.severe_overlap_threshold_pt..merge_threshold_pt)
+                        .contains(&gap)
+                    && !large_gap_indicates_column)
                 || (same_line && has_split_boundary && same_mcid)
                 || (cross_font_word_glue && same_mcid)
                 || (small_caps_glue && same_mcid);
@@ -8123,6 +8257,12 @@ impl<'doc> TextExtractor<'doc> {
                     if let LineGap::TrackBelow(limit) = line_thresholds[span_idx] {
                         if gap < limit {
                             space_decision.insert_space = false;
+                        } else if tracked
+                            && !blank_alone
+                            && !current.text.ends_with(' ')
+                            && !span.text.starts_with(' ')
+                        {
+                            space_decision = SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
                         }
                     }
 
@@ -8227,7 +8367,8 @@ impl<'doc> TextExtractor<'doc> {
                 // Keep `char_widths` in POSITIONAL lockstep with the merged
                 // text. The downstream width-based splitters
                 // `is_column_spanning_decimal` and `char_widths_boundary_split`
-                // (document.rs) fire when `char_widths.len() < char_count`, and
+                // (document.rs) fire when
+                // `char_widths.len() < char_count`, and
                 // `TextSpan::to_chars` pairs each glyph's accurate
                 // `char_x_offsets` origin with `char_widths[i]` — so every
                 // width entry must sit at the same index as its char, not

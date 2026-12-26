@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDFs using reflected outline fonts keep upright signs and raised digits. Even spacing between individual letters or digits in a line with printed blanks no longer splits words and phone numbers. [#141](https://github.com/DocTwill/doctwill/issues/141)
 - PDF forms preserve leading zeros and read individually printed digits across a labeled strip of equal cells as one number. [#82](https://github.com/DocTwill/doctwill/issues/82)
 - For a PDF clipping with an image over the original article, the reader can recover text outside the clip when both the block and the individual runs align with visible ink. Covered and empty lines stay out. [#20](https://github.com/DocTwill/doctwill/issues/20)
 - PDF text hidden behind an opaque picture is left out when the picture shows no matching ink. The reader counts the hidden strings and preserves aligned scan text. [#19](https://github.com/DocTwill/doctwill/issues/19)

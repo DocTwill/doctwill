@@ -5,6 +5,8 @@ em after the other, and part its words further, by a space glyph or a wider
 move. Two groups of gaps in one line: the smaller one spaces letters.
 """
 
+import time
+
 import doctwill
 import pytest
 
@@ -85,6 +87,44 @@ def test_letters_spaced_by_moves_stay_words_parted_by_spaces(tmp_path, letters):
 def test_letters_spaced_by_moves_stay_words_parted_by_wider_moves(tmp_path):
     text = read(tmp_path, tracked(HEADING, 180, b" -1030"))
     assert "INTRODUCTION AND METHODS" in text, text
+
+
+@pytest.mark.parametrize("letters", [120, 160, 200])
+@pytest.mark.parametrize("word", [b"PROFILE", b"Wine-list", b"Ypres"])
+def test_a_word_alone_in_its_array_can_have_its_letters_set_apart(tmp_path, word, letters):
+    assert read(tmp_path, tracked([word], letters, b"")) == word.decode()
+
+
+@pytest.mark.parametrize(
+    ("array", "expected"),
+    [(b"(a)-250(b)-250(c)-250(d)", "a b c d"), (b"(1)-160(2)-160(3)-160(4)", "1 2 3 4")],
+)
+def test_letters_a_blank_apart_and_digits_alone_are_no_word(tmp_path, array, expected):
+    assert read(tmp_path, array) == expected
+
+
+@pytest.mark.parametrize("letters", [120, 180, 250])
+def test_a_number_and_its_separator_share_the_letter_spacing(tmp_path, letters):
+    words = [b"call", b"555-0134"]
+    assert read(tmp_path, tracked(words, letters, b"( )-%d" % letters)) == "call 555-0134"
+
+
+def test_values_spaced_differently_from_their_label_stay_apart(tmp_path):
+    data = tracked([b"Label"], 160, b"") + b"( )-160" + tracked([b"2345"], 400, b"")
+    assert "2345" not in read(tmp_path, data)
+
+
+@pytest.mark.parametrize("letters", [120, 180, 250])
+def test_digits_stay_together_in_a_line_that_draws_its_blanks(tmp_path, letters):
+    words = [b"Open", b"since", b"1994", b"in", b"Rome"]
+    assert read(tmp_path, tracked(words, letters, b"( )-%d" % letters)) == "Open since 1994 in Rome"
+
+
+def test_a_long_array_of_letters_set_apart_is_read_at_once(tmp_path):
+    start = time.process_time()
+    text = read(tmp_path, tracked([b"abcdefghij" * 10_000], 160, b""))
+    assert time.process_time() - start < 10
+    assert "abcdefghij" * 3 in text
 
 
 def test_letters_of_a_font_with_two_bytes_a_glyph(tmp_path):
