@@ -489,8 +489,11 @@ fn native_text(
         return Ok(());
     }
     let key = known.map(|((key, _), _)| key);
-    let stand = |crop| pictures::Stand { crop, dark };
-    let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, stand(crop)) {
+    let read = |bytes: &[u8], crop, covers| match pictures::said(
+        bytes,
+        &out.limits,
+        pictures::Stand { crop, dark, covers },
+    ) {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             Err(Error::Io(error))
         }
@@ -498,7 +501,7 @@ fn native_text(
     };
     let found = match words {
         Some(_) => None,
-        None => read(bytes, None)?,
+        None => read(bytes, None, &[])?,
     };
     let found = found.as_ref().map(|(kind, said)| (*kind, said));
     let Some((kind, mut said)) = words.map(|words| (words.kind, &words.said)).or(found) else {
@@ -517,7 +520,8 @@ fn native_text(
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
     let package = session.package.take();
-    let look = || crate::office_cut::cut(package.as_ref()?.view(), drawings.as_ref());
+    let look =
+        || crate::office_cut::cut(package.as_ref()?.view(), drawings.as_ref(), &session.covers);
     let cut = session.cut.get_or_insert_with(look);
     let part;
     if cut.as_ref().is_none_or(|cut| cut.pictures.contains(&key)) {
@@ -527,7 +531,8 @@ fn native_text(
             None => Some(std::borrow::Cow::Borrowed(bytes)),
         };
         let left = crop.and_then(|crop| Some((whole()?, *crop)));
-        let left = left.map(|(bytes, crop)| read(&bytes, Some(crop)));
+        let covers = cut.as_ref().map_or(&[][..], |cut| cut.covers.areas(&key));
+        let left = left.map(|(bytes, crop)| read(&bytes, Some(crop), covers));
         let Some((_, words)) = left.transpose()?.flatten() else {
             session.drawn_hidden.insert(key);
             return Ok(());

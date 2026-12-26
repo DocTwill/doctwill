@@ -80,7 +80,17 @@ impl<'a> Slide<'a> {
             slide_heads::heads(&texts, &titled, &shows, scene.size[1], opens)
         };
         let (mut order, heads) = if heads.is_empty() {
-            (scene.order(styles, index, &[]), heads)
+            let captions: Vec<_> = slide_heads::table_captions(&texts, scene.size[1])
+                .into_iter()
+                .map(|(at, grid)| (from[at].0, from[grid].0))
+                .filter(|(at, _)| Some(*at) != index)
+                .collect();
+            let pairs = if captions.len() >= 2 {
+                &captions[..]
+            } else {
+                &[]
+            };
+            (scene.order(styles, index, pairs), heads)
         } else {
             slide_heads::settle(
                 &texts,
@@ -385,6 +395,69 @@ impl<'a> Scene<'a> {
         nodes.collect()
     }
 
+    fn arrows(&self, styles: &Styles<'a>, title: Option<usize>) -> Vec<(usize, usize)> {
+        if self.parts.len() > slide_order::FLOW_LIMIT
+            || !self.parts.iter().any(|part| tag(part.shape) == "connector")
+        {
+            return Vec::new();
+        }
+        let mut ids = HashMap::new();
+        for (at, part) in self.parts.iter().enumerate() {
+            if let Some(id) = attr(part.shape, "id") {
+                ids.entry(id)
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(at));
+            }
+        }
+        let endpoint = |id: &str| {
+            let at = ids.get(id.trim_start_matches('#')).copied().flatten()?;
+            let part = &self.parts[at];
+            (part.says
+                && part.shows
+                && !part.group
+                && Some(at) != title
+                && part.frame.is_none_or(|frame| !beside(frame, self.size)))
+            .then_some(at)
+        };
+        self.parts
+            .iter()
+            .filter_map(|part| {
+                let shape = part.shape;
+                if !part.shows || tag(shape) != "connector" {
+                    return None;
+                }
+                let style =
+                    |name| attr(shape, name).or_else(|| styles.says("graphic", shape, name));
+                if style("stroke") == Some("none")
+                    || style("stroke-opacity")
+                        .and_then(|v| v.trim().trim_end_matches('%').parse::<f32>().ok())
+                        .is_some_and(|opacity| opacity <= 0.)
+                {
+                    return None;
+                }
+                let marker = |name| style(name).filter(|name| !name.is_empty() && *name != "none");
+                let (a, b) = (
+                    endpoint(attr(shape, "start-shape")?)?,
+                    endpoint(attr(shape, "end-shape")?)?,
+                );
+                // A circle, square or other named ornament at one end
+                // does not give a direction to the line.
+                let pointed = |name: &str| {
+                    name.split(|c: char| !c.is_ascii_alphabetic()).any(|word| {
+                        ["arrow", "arrowhead", "triangle", "stealth"]
+                            .iter()
+                            .any(|kind| word.eq_ignore_ascii_case(kind))
+                    })
+                };
+                match (marker("marker-start"), marker("marker-end")) {
+                    (None, Some(name)) if pointed(name) => Some((a, b)),
+                    (Some(name), None) if pointed(name) => Some((b, a)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// The order of reading, if the places contradict that of the file.
     fn order(
         &self,
@@ -397,14 +470,12 @@ impl<'a> Scene<'a> {
             .map(|(at, part)| self.thing(styles, part, title == Some(at)))
             .collect();
         let side = self.side(styles);
-        slide_order::order(
-            &self.nodes(),
-            self.size,
-            side,
-            heads,
-            |at| things[at],
-            |_| None,
-        )
+        let nodes = self.nodes();
+        let read = slide_order::order(&nodes, self.size, side, heads, |at| things[at], |_| None);
+        if !heads.is_empty() {
+            return read;
+        }
+        slide_order::directed(&nodes, read, &self.arrows(styles, title))
     }
 
     /// What a part is for the order of reading, if it says or shows something on the slide.

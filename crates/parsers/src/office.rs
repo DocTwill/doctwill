@@ -203,6 +203,7 @@ fn read(
     let mut master_bullets = Vec::new();
     // The pictures of each slide.
     let mut pages = Vec::new();
+    let mut previews = HashMap::new();
     let mut references = references::References::new(&out.limits);
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
@@ -475,6 +476,8 @@ fn read(
                 &out.limits,
             )?;
             pages = pictures;
+            session.covers = hidden.covers;
+            previews = hidden.previews;
             exchange!(parts);
             if session.notes.is_some() {
                 master_bullets = bullets::notes_master(&mut package);
@@ -1027,6 +1030,19 @@ fn read(
         }
         if slides {
             pictures::unframe(&mut section.elements);
+            if known
+                && !previews.is_empty()
+                && let Some(ids) = origins.get(index)
+            {
+                for (elem, id) in section.elements.iter_mut().zip(ids) {
+                    if let (Element::Image(image), Some(id)) = (elem, id)
+                        && image.alt_text.is_none()
+                        && image.data.is_some()
+                    {
+                        image.alt_text = previews.remove(&(index, *id));
+                    }
+                }
+            }
         }
         pictures::describe(&mut section.elements, slides);
         if count.is_some_and(|count| index < count) {

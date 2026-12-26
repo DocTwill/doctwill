@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PowerPoint and OpenDocument slides follow explicit arrow chains and keep paired captions with their tables. PowerPoint also hides words under opaque boxes in vector pictures and can use an embedded preview’s own description. [#27](https://github.com/DocTwill/doctwill/issues/27)
 - Join words across printed booklet pages at the correct page number and keep uneven scan lines together at a page break. [#142](https://github.com/DocTwill/doctwill/issues/142)
 - Keep independent PDF lists beneath their own headings and attach late row labels to totals with the same column spacing and row pitch. [#140](https://github.com/DocTwill/doctwill/issues/140)
 - Keep short PDF quotations in line order when repeated wide spaces look like a column break. [#109](https://github.com/DocTwill/doctwill/issues/109)

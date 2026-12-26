@@ -988,6 +988,8 @@ pub(crate) struct Session<'a> {
     /// until a picture first has words; then `Some(None)` when the file cannot say, and no
     /// metafile gives its text.
     pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
+    /// Opaque boxes covering part of a slide drawing.
+    pub(crate) covers: crate::office_cut::Covers,
     /// The package that `cut` is looked up in, until then.
     pub(crate) package: Option<crate::office::joined::Joined<bytes::Bytes>>,
     /// The metafiles whose words are read ahead.
@@ -1036,6 +1038,7 @@ impl<'a> Session<'a> {
             drawn: HashMap::new(),
             drawn_left: DrawnLeft::default(),
             cut: None,
+            covers: Default::default(),
             package: None,
             drawings: None,
             drawn_hidden: Default::default(),

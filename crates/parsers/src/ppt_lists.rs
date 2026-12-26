@@ -1175,6 +1175,7 @@ pub(crate) fn apply(
         let styles = &*styles.entry(own).or_insert_with(|| master_styles(own));
         let dark = grounds.dark(entry.body, &shapes);
         let stage = Stage {
+            records: entry.body,
             shapes: &shapes,
             texts: &found,
             ends: &ends,
