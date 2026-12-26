@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Omit repeating labels at a fixed position on PowerPoint notes pages while preserving the speaker’s notes, including repeated body paragraphs. [#339](https://github.com/DocTwill/doctwill/issues/339)
 - Show assignments to indexed VBA values declared outside the module. Count ambiguous statements among the unresolved lines. [#338](https://github.com/DocTwill/doctwill/issues/338)
 - Read light labels on solid EMF+ backgrounds in dual drawings when both descriptions place the text there. Clipped and covered words still stay out. [#156](https://github.com/DocTwill/doctwill/issues/156)
 - Report substitute font encodings on every PDF page that displays the same reusable form, respecting each page’s crop. [#344](https://github.com/DocTwill/doctwill/issues/344)
