@@ -360,7 +360,7 @@ impl Covered {
     }
 }
 
-fn placeholder(shape: &[u8]) -> bool {
+pub(crate) fn placeholder(shape: &[u8]) -> bool {
     let data = records(shape).filter(|record| record.2 == CLIENT_DATA);
     data.flat_map(|record| records(record.3))
         .any(|record| matches!(record.2, PLACEHOLDER | ROUND_TRIP_PLACEHOLDER))
