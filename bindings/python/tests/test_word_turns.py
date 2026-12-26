@@ -108,8 +108,10 @@ def test_very_many_lines_are_read_as_they_are_but_not_with_very_many_looks():
 def test_very_many_links_give_their_words():
     links = "".join(link(f"w{i} ") for i in range(MANY))
     doc = doctwill.load_bytes("a.doc", written([(link("one "), b""), (links, b"")], POWER))
-    assert doc.content == f"one {' '.join(f'w{i}' for i in range(MANY))}\n\n{RAISED}"
-    assert doc.warnings == [LINKS]
+    # Adjacent linked words with the same target form one link.
+    phrase = "one " + " ".join(f"w{i}" for i in range(MANY))
+    assert doc.content == f"[{phrase}](https://example.org)\n\n{RAISED}"
+    assert doc.warnings == []
     few = doctwill.load_bytes("a.doc", written([(link("one"), b"")], POWER))
     assert few.content.startswith("[one](https://example.org") and few.warnings == []
     # Other fields are no links.
@@ -142,3 +144,64 @@ def test_letters_that_stand_in_several_places():
     doc = doctwill.load_bytes("a.doc", written(looks, times=2))
     assert doc.content.split() == [f"**w{i}**" if i % 2 else f"w{i}" for i in range(MANY)] * 2
     assert doc.warnings == []
+
+
+@pytest.mark.parametrize("interruption", ["link", "deletion", "both"])
+def test_many_looks_are_aligned_across_links_and_deleted_words(interruption):
+    from test_word_binary import DELETED
+
+    looks = [(f"w{i} ", BOLD if i % 2 else b"") for i in range(MANY)]
+    middle = []
+    if interruption != "link":
+        middle.append(("LEAK ", DELETED))
+    if interruption != "deletion":
+        middle += [(link("Details", "https://example.org/rules"), b""), (" ", b"")]
+    looks[MANY // 2 : MANY // 2] = [*POWER, (" ", b""), *middle]
+    doc = doctwill.load_bytes("styles.doc", written(looks))
+    assert "LEAK" not in doc.content
+    assert RAISED in doc.content
+    assert doc.content.startswith("w0 **w1**") and doc.content.endswith("**w19999**")
+    if interruption != "deletion":
+        assert "[Details](https://example.org/rules)" in doc.content
+    assert not any("were not read" in warning for warning in doc.warnings)
+
+
+def test_many_distinct_destinations_survive_with_hidden_and_other_fields():
+    fields = [(link(f"Part{i}", f"https://example.org/{i}") + " ", b"") for i in range(MANY)]
+    fields[100:100] = [
+        (link("LEAK", "https://example.org/LEAK"), HIDDEN),
+        (link("Unsafe", "javascript:bad()") + " ", b""),
+        ("\x13 PAGE \x146\x15 ", b""),
+    ]
+    doc = doctwill.load_bytes("parts.doc", written(fields, [("Plain.", b"")]))
+    assert doc.content.startswith("[Part0](https://example.org/0)")
+    assert "[Part19999](https://example.org/19999)" in doc.content
+    assert doc.content.count("](https://example.org/") == MANY
+    assert "LEAK" not in doc.content and "javascript:" not in doc.content
+    assert "Unsafe 6 " in doc.content and doc.content.endswith("Plain.")
+    assert LINKS not in doc.warnings
+
+
+def test_repeated_link_labels_keep_their_own_addresses():
+    original = "".join(link("Read", f"https://example.org/view/{i}") + " " for i in range(MANY))
+    doc = doctwill.load_bytes("manual.doc", written([(original, b"")]))
+    assert doc.content.split() == [f"[Read](https://example.org/view/{i})" for i in range(MANY)]
+    assert doc.warnings == []
+
+
+def test_ambiguous_copies_of_a_line_do_not_receive_each_others_links():
+    large = "".join(link(f"w{i} ") for i in range(MANY))
+    paragraphs = [[(link("Report", f"https://example.org/revision/{n}"), b"")] for n in range(2)]
+    doc = doctwill.load_bytes("versions.doc", written([("Start " + large, b"")], *paragraphs))
+    assert doc.content.endswith("Report\n\nReport")
+    assert "revision" not in doc.content
+    assert "https://example.org" in doc.content and LINKS in doc.warnings
+
+
+def test_many_looks_do_not_multiply_a_long_link_past_the_available_room():
+    address = "https://example.org/" + "x" * 1024
+    looks = [(f"w{i} ", BOLD if i % 2 else b"") for i in range(MANY)]
+    runs = [(f'\x13 HYPERLINK "{address}" \x14', b""), *looks, ("\x15", b"")]
+    doc = doctwill.load_bytes("long.doc", written(runs), max_output_bytes=400_000)
+    assert address in doc.content and "w0" in doc.content and f"w{MANY - 1}" in doc.content
+    assert LOOKS.format("1 paragraph") in doc.warnings
