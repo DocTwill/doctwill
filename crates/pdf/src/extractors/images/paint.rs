@@ -696,6 +696,39 @@ pub(crate) fn colours(
     };
     let image = extract_image_from_xobject_at(Some(doc), &object, None, None, Some(most.into()))?;
     drop(object);
+    // The extractor has already folded /Decode into the fax polarity.
+    // Recover the same padded rows as to_dynamic_image, then expand just
+    // the sample grid. In these PDF rows a set bit is white.
+    if let (ImageData::Raw { pixels, .. }, Some(params)) = (&image.data, image.ccitt_params()) {
+        let [w, h] = [image.width, image.height];
+        let size = few([w, h]);
+        if image.bits_per_component == 1
+            && image.color_space == ColorSpace::DeviceGray
+            && size != [w, h]
+        {
+            let mut fax = params.clone();
+            fax.rows = Some(h);
+            let (packed, _) = fax_rows(pixels, &fax, w, h, 255, false)?;
+            let [wide, high] = size;
+            let stride = (w as usize).div_ceil(8);
+            let columns: Vec<_> = (0..wide as usize).map(|x| middle(x, w, wide)).collect();
+            let mut gray = Vec::with_capacity(wide as usize * high as usize);
+            for y in 0..high as usize {
+                let row = &packed[middle(y, h, high) * stride..][..stride];
+                for &x in &columns {
+                    gray.push(if row[x / 8] & (0x80 >> (x % 8)) == 0 {
+                        0
+                    } else {
+                        255
+                    });
+                }
+            }
+            return Ok(Colours {
+                size,
+                kept: Kept::Gray(gray),
+            });
+        }
+    }
     let image = image.to_dynamic_image()?;
     let all = [image.width(), image.height()];
     let size = few(all);
@@ -1429,6 +1462,87 @@ impl PdfImageHandle<'_> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn fax_picture(size: [u32; 2], coded: [u32; 2], black: bool, invert: bool) -> PdfDocument {
+        use fax::{encoder::Encoder, Color, VecWriter};
+        let [columns, rows] = coded;
+        let mut encoder = Encoder::new(VecWriter::new());
+        for y in 0..rows {
+            let line = (0..columns).map(|x| {
+                if (x / 5 + y / 3) % 2 == 0 {
+                    Color::White
+                } else {
+                    Color::Black
+                }
+            });
+            encoder.encode_line(line, columns).unwrap();
+        }
+        let bytes = encoder.finish().unwrap().finish();
+        let mut hex = String::new();
+        for byte in bytes {
+            use std::fmt::Write;
+            write!(hex, "{byte:02X}").unwrap();
+        }
+        hex.push('>');
+        let [w, h] = size;
+        let decode = if invert { "/Decode[1 0]" } else { "" };
+        let params = format!("<</K -1/Columns {columns}/Rows {h}/BlackIs1 {black}>>");
+        let image = format!(
+            "<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent 1\
+             /ColorSpace/DeviceGray{decode}/Filter[/ASCIIHexDecode/CCITTFaxDecode]\
+             /DecodeParms[null {params}]/Length {}>>\nstream\n{hex}\nendstream",
+            hex.len()
+        );
+        crate::document::tree_tests::from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 0/Kids[]>>".into(),
+            image,
+        ])
+    }
+
+    #[test]
+    fn fax_samples_only_expand_the_requested_grid() {
+        let doc = fax_picture([1027, 311], [1027, 311], false, false);
+        ccitt_bilevel::GRAY_CAPACITY.set(0);
+        let kept = colours(&doc, ObjectRef::new(3, 0), [29, 13], 8 << 20).unwrap();
+        let sampled = kept.size[0] as usize * kept.size[1] as usize;
+        let allocated = ccitt_bilevel::GRAY_CAPACITY.get();
+        assert_eq!(kept.bytes(), sampled);
+        assert!(
+            allocated <= sampled,
+            "expanded {allocated} gray bytes for {sampled} samples"
+        );
+    }
+
+    #[test]
+    fn fax_samples_match_full_pixels_across_row_padding_and_polarity() {
+        let id = ObjectRef::new(3, 0);
+        let size = [37, 17];
+        for coded in [[37, 17], [31, 17], [41, 17], [37, 9]] {
+            for (black, invert) in [(false, false), (true, false), (false, true), (true, true)] {
+                let doc = fax_picture(size, coded, black, invert);
+                let full = colours(&doc, id, size, 1 << 20).unwrap();
+                assert_eq!(full.size, size);
+                for most in [[11, 7], [37, 4], [8, 17], [1, 1], [0, 0]] {
+                    let part = colours(&doc, id, most, 1 << 20).unwrap();
+                    let [wide, high] = part.size;
+                    assert_eq!(part.bytes(), (wide * high) as usize);
+                    for y in 0..high {
+                        for x in 0..wide {
+                            let at =
+                                |i: usize, n: u32| ((2 * n + 1) * size[i]) / (2 * part.size[i]);
+                            assert_eq!(
+                                part.at(&doc, x, y),
+                                full.at(&doc, at(0, x), at(1, y)),
+                                "encoded {coded:?}, black={black}, invert={invert}, grid {most:?}, x={x}, y={y}"
+                            );
+                        }
+                    }
+                }
+                assert!(colours(&doc, id, [1, 1], 32).is_err());
+            }
+        }
+    }
 
     #[test]
     fn mask_filters_stop_after_the_declared_samples() {
