@@ -443,6 +443,8 @@ pub fn bilevel_to_grayscale(bilevel_data: &[u8], width: u32, height: u32) -> Vec
     let width = width as usize;
     let height = height as usize;
     let mut grayscale = Vec::with_capacity(width * height);
+    #[cfg(test)]
+    GRAY_CAPACITY.set(GRAY_CAPACITY.get().max(grayscale.capacity()));
 
     for row_idx in 0..height {
         // Each row in bilevel data is padded to byte boundary
@@ -464,4 +466,10 @@ pub fn bilevel_to_grayscale(bilevel_data: &[u8], width: u32, height: u32) -> Vec
     }
 
     grayscale
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Largest full grayscale buffer made on this test thread.
+    pub(crate) static GRAY_CAPACITY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

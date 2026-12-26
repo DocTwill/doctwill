@@ -1,5 +1,6 @@
 """Texts under a picture that is painted later: a scan shows the words of its own text layer, a photo hides them."""
 
+import io
 import zlib
 
 import doctwill
@@ -79,6 +80,51 @@ def _read(path, content, pictures, resources=""):
 def test_a_scan_shows_the_text_under_it(tmp_path):
     draw_on, layer = _printed()
     assert _read(tmp_path, f"0 g\n{layer}{WHOLE}", {20: _packed(_picture(draw_on))}) == (ROWS, 0)
+
+
+def _fax(image, k, black, reverse, chained):
+    """One TIFF strip provides a Group 3 or Group 4 stream, including odd-width row padding."""
+    pillow = pytest.importorskip("PIL.Image")
+    width, height = image.size
+    out = io.BytesIO()
+    image.save(out, "TIFF", compression="group4" if k < 0 else "group3", tiffinfo={278: height})
+    with pillow.open(out) as tiff:
+        (start,), (length,) = tiff.tag_v2[273], tiff.tag_v2[279]
+    data = out.getvalue()[start : start + length]
+    options = f"<</K {k}/Columns {width}/Rows {height}/BlackIs1 {str(black).lower()}>>"
+    filters = f"/Filter/CCITTFaxDecode/DecodeParms{options}"
+    if chained:
+        data = data.hex().encode() + b">"
+        filters = f"/Filter[/ASCIIHexDecode/CCITTFaxDecode]/DecodeParms[null {options}]"
+    decode = "/Decode[1 0]" if reverse else ""
+    header = (
+        f"/Type/XObject/Subtype/Image/BitsPerComponent 1/ColorSpace/DeviceGray/Width {width}/Height {height}"
+    )
+    return _stream(data, (header + filters + decode).encode())
+
+
+@pytest.mark.parametrize(
+    ("k", "black", "reverse", "chained"),
+    [
+        (-1, False, False, False),
+        (-1, True, False, True),
+        (0, False, True, True),
+        (0, True, True, False),
+    ],
+)
+@pytest.mark.parametrize("ink", ["matching", "shifted", "blank"])
+def test_an_odd_width_fax_only_shows_its_own_text(tmp_path, k, black, reverse, chained, ink):
+    pillow = pytest.importorskip("PIL.Image")
+    draw, layer = _printed()
+    if ink == "shifted":
+        draw = _printed(down=14)[0]
+    image = _picture(None if ink == "blank" else draw)
+    if black != reverse:
+        image = image.point(lambda value: 255 - value)
+    image = image.convert("1", dither=pillow.Dither.NONE).resize((1763, 881), pillow.Resampling.NEAREST)
+    shown, hidden = _read(tmp_path, f"0 g\n{layer}{WHOLE}", {20: _fax(image, k, black, reverse, chained)})
+    assert shown == (ROWS if ink == "matching" else [])
+    assert hidden == (0 if ink == "matching" else len(" ".join(ROWS).split()))
 
 
 @pytest.mark.parametrize("dark", [120, 200])

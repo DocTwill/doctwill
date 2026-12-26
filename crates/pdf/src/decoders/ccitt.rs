@@ -357,15 +357,28 @@ fn skip_eols(reader: &mut BitReader) -> usize {
 struct BitReader<'a> {
     data: &'a [u8],
     bit: usize,
+    #[cfg(test)]
+    peeks: std::cell::Cell<usize>,
+    #[cfg(test)]
+    wide_peeks: std::cell::Cell<usize>,
 }
 
 impl<'a> BitReader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        BitReader { data, bit: 0 }
+        BitReader {
+            data,
+            bit: 0,
+            #[cfg(test)]
+            peeks: std::cell::Cell::new(0),
+            #[cfg(test)]
+            wide_peeks: std::cell::Cell::new(0),
+        }
     }
 
     /// Peek the next `n` bits (≤16) MSB-first, or `None` if fewer remain.
     fn peek(&self, n: u8) -> Option<u16> {
+        #[cfg(test)]
+        self.peeks.set(self.peeks.get() + 1);
         if n == 0 {
             return Some(0);
         }
@@ -379,6 +392,42 @@ impl<'a> BitReader<'a> {
             v = (v << 1) | bit as u16;
         }
         Some(v)
+    }
+
+    fn symbol<T: Copy, const N: usize>(
+        &mut self,
+        codes: &[(u8, u16, T)],
+        index: &[u8; N],
+    ) -> Option<T> {
+        #[cfg(test)]
+        self.peeks.set(self.peeks.get() + 1);
+        let bytes = self.data.get(self.bit / 8..)?;
+        let first = *bytes.first()?;
+        let offset = self.bit % 8;
+        // Identical transitions on consecutive rows use the one-bit vertical
+        // mode. Resolve it from the first byte without loading a wider window.
+        let (len, code, value) = codes[0];
+        if len == 1 && u16::from((first >> (7 - offset)) & 1) == code {
+            self.consume(1);
+            return Some(value);
+        }
+        // Even at offset seven the longest prefix fits in three bytes. Zero
+        // padding may select a candidate at EOF, but cannot complete a code.
+        #[cfg(test)]
+        self.wide_peeks.set(self.wide_peeks.get() + 1);
+        let window = u32::from_be_bytes([
+            first,
+            bytes.get(1).copied().unwrap_or(0),
+            bytes.get(2).copied().unwrap_or(0),
+            0,
+        ]);
+        let prefix = (window << offset) >> (32 - N.ilog2());
+        let &(len, _, value) = codes.get(index[prefix as usize] as usize)?;
+        if self.bit + len as usize > self.data.len() * 8 {
+            return None;
+        }
+        self.consume(len);
+        Some(value)
     }
 
     fn consume(&mut self, n: u8) {
@@ -420,6 +469,7 @@ fn byte_align_skip(reader: &mut BitReader, active: &mut bool) {
 // ---------------------------------------------------------------------------
 
 #[derive(Copy, Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum Mode {
     Pass,
     Horizontal,
@@ -444,31 +494,44 @@ static MODE_CODES: &[(u8, u16, Mode)] = &[
     (12, 0b0000_0000_0001, Mode::Eof),
 ];
 
-fn read_mode(reader: &mut BitReader) -> Option<Mode> {
-    for &(len, code, mode) in MODE_CODES {
-        if reader.peek(len) == Some(code) {
-            reader.consume(len);
-            return Some(mode);
+/// Expand each prefix over all suffixes at compile time. Store only its index
+/// in the original table, leaving invalid prefixes out of range.
+const fn prefix_index<T: Copy, const N: usize>(codes: &[(u8, u16, T)]) -> [u8; N] {
+    assert!(N.is_power_of_two() && codes.len() <= u8::MAX as usize);
+    let mut index = [u8::MAX; N];
+    let mut i = 0;
+    while i < codes.len() {
+        let (len, code, _) = codes[i];
+        let shift = N.ilog2() - len as u32;
+        let mut key = (code as usize) << shift;
+        let end = key + (1 << shift);
+        while key < end {
+            assert!(index[key] == u8::MAX);
+            index[key] = i as u8;
+            key += 1;
         }
+        i += 1;
     }
-    None
+    index
+}
+
+fn read_mode(reader: &mut BitReader) -> Option<Mode> {
+    static INDEX: [u8; 1 << 12] = prefix_index(MODE_CODES);
+    reader.symbol(MODE_CODES, &INDEX)
 }
 
 /// Read one Modified-Huffman run length for the given color (accumulating
 /// make-up codes until a terminating code `< 64`).
 fn read_run(reader: &mut BitReader, white: bool) -> Option<u16> {
-    let table = if white { WHITE_CODES } else { BLACK_CODES };
+    static WHITE: [u8; 1 << 12] = prefix_index(WHITE_CODES);
+    static BLACK: [u8; 1 << 13] = prefix_index(BLACK_CODES);
     let mut sum: u16 = 0;
     loop {
-        let mut n = None;
-        for &(len, code, val) in table {
-            if reader.peek(len) == Some(code) {
-                reader.consume(len);
-                n = Some(val);
-                break;
-            }
-        }
-        let n = n?;
+        let n = if white {
+            reader.symbol(WHITE_CODES, &WHITE)?
+        } else {
+            reader.symbol(BLACK_CODES, &BLACK)?
+        };
         sum = sum.checked_add(n)?;
         if n < 64 {
             return Some(sum);
@@ -698,6 +761,106 @@ static BLACK_CODES: &[(u8, u16, u16)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_bit_vertical_modes_need_no_wide_peek() {
+        for start in 0..8 {
+            let mut reader = BitReader::new(&[0xff; 3]);
+            reader.bit = start;
+            assert_eq!(read_mode(&mut reader), Some(Mode::Vertical(0)));
+            assert_eq!(reader.bit, start + 1);
+            assert_eq!(reader.wide_peeks.get(), 0);
+        }
+    }
+
+    #[test]
+    fn one_peek_per_fax_symbol() {
+        let mut peak = [0; 3];
+        for &(len, code, mode) in MODE_CODES {
+            let bytes = (code << (16 - len)).to_be_bytes();
+            let mut reader = BitReader::new(&bytes);
+            assert_eq!(read_mode(&mut reader), Some(mode));
+            peak[0] = peak[0].max(reader.peeks.get());
+        }
+        for (index, table) in [(1, WHITE_CODES), (2, BLACK_CODES)] {
+            let (end_len, end_code, end) = table[0];
+            for &(len, code, run) in table {
+                // Append a terminator so make-up codes exercise both lookups.
+                let bits =
+                    (u32::from(code) << (32 - len)) | (u32::from(end_code) << (32 - len - end_len));
+                let bytes = bits.to_be_bytes();
+                let mut reader = BitReader::new(&bytes);
+                let extra = if run >= 64 { end } else { 0 };
+                assert_eq!(read_run(&mut reader, index == 1), Some(run + extra));
+                peak[index] = peak[index].max(reader.peeks.get() - usize::from(run >= 64));
+            }
+        }
+        assert_eq!(peak, [1; 3], "mode, white and black prefix probes");
+    }
+
+    // Independent bit-by-bit, shortest-match reference for truncated prefixes.
+    fn linear_symbol<T: Copy>(reader: &mut BitReader, codes: &[(u8, u16, T)]) -> Option<T> {
+        for &(len, code, value) in codes {
+            let end = reader.bit + usize::from(len);
+            if end > reader.data.len() * 8 {
+                continue;
+            }
+            let bits = (reader.bit..end).fold(0u16, |bits, i| {
+                (bits << 1) | u16::from((reader.data[i / 8] >> (7 - i % 8)) & 1)
+            });
+            if bits == code {
+                reader.bit = end;
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn linear_run(reader: &mut BitReader, white: bool) -> Option<u16> {
+        let mut sum = 0u16;
+        loop {
+            let n = linear_symbol(reader, if white { WHITE_CODES } else { BLACK_CODES })?;
+            sum = sum.checked_add(n)?;
+            if n < 64 {
+                return Some(sum);
+            }
+        }
+    }
+
+    #[test]
+    fn fax_symbol_prefixes_and_short_tails_match_linear_scan() {
+        // Every leading pattern up to the longest code (13 bits), at every
+        // offset, both at end of input and with more bytes available.
+        for start in 0..8 {
+            for bytes in 0..=4 {
+                if bytes * 8 < start {
+                    continue;
+                }
+                let width = 13.min(bytes * 8 - start);
+                for prefix in 0..1u64 << width {
+                    let data = ((prefix << (32 - width - start)) as u32).to_be_bytes();
+                    let mut actual = BitReader::new(&data[..bytes]);
+                    let mut expected = BitReader::new(&data[..bytes]);
+                    actual.bit = start;
+                    expected.bit = start;
+                    assert_eq!(
+                        read_mode(&mut actual),
+                        linear_symbol(&mut expected, MODE_CODES)
+                    );
+                    assert_eq!((actual.bit, actual.eod()), (expected.bit, expected.eod()));
+                    for white in [true, false] {
+                        actual.bit = start;
+                        expected.bit = start;
+                        assert_eq!(
+                            read_run(&mut actual, white),
+                            linear_run(&mut expected, white)
+                        );
+                        assert_eq!((actual.bit, actual.eod()), (expected.bit, expected.eod()));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_ccitt_decode_passthrough() {
