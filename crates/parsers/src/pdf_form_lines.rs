@@ -186,3 +186,62 @@ pub(super) fn lists(md: &str, spans: &[TextSpan]) -> Option<String> {
     out.push_str(&md[start..]);
     Some(out)
 }
+
+/// A short field centered beside two lines can enter the first line
+/// of the label. The box belongs at the end of both lines, before
+/// the adjacent field starts. Keep each span's original coordinates.
+pub(super) fn choices(md: &str, spans: &[TextSpan]) -> Option<String> {
+    use doctwill_pdf::extractors::forms::{ends_in_box, has_box};
+    if !has_box(md) || spans.len() > 20_000 || md.contains("```") {
+        return None;
+    }
+    let mut out = None::<String>;
+    let mut work = 0;
+    for triple in spans.windows(3) {
+        let (a, b, c) = (&triple[0], &triple[1], &triple[2]);
+        let em = a.font_size;
+        if !ends_in_box(c.text.trim_end())
+            || has_box(&a.text)
+            || has_box(&b.text)
+            || !a.text.contains(char::is_alphabetic)
+            || !c.text.contains(char::is_alphabetic)
+            || a.text.trim_end().ends_with(['.', ':', '?', '!'])
+            || (a.bbox.x - c.bbox.x).abs() > 0.25 * em
+            || b.bbox.x < c.bbox.right()
+            || !(0.8 * em..1.65 * em).contains(&(a.bbox.y - c.bbox.y))
+            || (2. * b.bbox.y - a.bbox.y - c.bbox.y).abs() > 0.4 * em
+            || triple.iter().any(|s| {
+                s.is_invisible
+                    || s.mcid.is_some()
+                    || s.wmode != 0
+                    || s.rotation_degrees != 0.
+                    || s.rtl_place.is_some()
+                    || s.text.len() > 160
+                    || s.text.contains(['|', '[', '\n'])
+            })
+        {
+            continue;
+        }
+        work += md.len();
+        if work > 16 * 1024 * 1024 {
+            return None;
+        }
+        let (label, aside, tail) = (a.text.trim(), b.text.trim(), c.text.trim());
+        let joined = format!("{label} {aside}\n\n{tail}");
+        let mut hits = md.match_indices(&joined);
+        let Some((at, _)) = hits.next() else {
+            continue;
+        };
+        let end = at + joined.len();
+        if hits.next().is_some()
+            || at > 0 && !md[..at].ends_with("\n\n")
+            || end < md.len() && !md[end..].starts_with('\n')
+        {
+            continue;
+        }
+        let corrected = format!("{label} {tail}\n\n{aside}");
+        out.get_or_insert_with(|| md.to_owned())
+            .replace_range(at..end, &corrected);
+    }
+    out
+}

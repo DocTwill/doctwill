@@ -41,11 +41,18 @@ impl Beside {
                 })
             };
             let alone = |k: &&usize| !self.has_neighbour(spans, &boxes[**k]);
-            if row.len() < 2
-                || row.iter().any(in_table)
-                || 2 * row.iter().filter(alone).count() <= row.len()
-            {
+            if row.len() < 2 || row.iter().any(in_table) {
                 continue;
+            }
+            let free = row.iter().filter(alone).count();
+            if 2 * free <= row.len() {
+                let &[a, b] = row.as_slice() else {
+                    continue;
+                };
+                let first = if boxes[a].x < boxes[b].x { a } else { b };
+                if free != 1 || !self.question(spans, &boxes[first]) {
+                    continue;
+                }
             }
             for above in [false, true] {
                 let words = row.iter().map(|&k| self.word_at(spans, &boxes[k], above));
@@ -63,6 +70,21 @@ impl Beside {
             }
         }
         found
+    }
+
+    /// A question at the outer edge of a pair has its own punctuation.
+    /// Even when close to one box, it names neither option by itself.
+    fn question(&self, spans: &[TextSpan], place: &Rect) -> bool {
+        self.near(place.y, place.y + place.height).any(|i| {
+            let s = &spans[i];
+            let named = s.text.trim_end().ends_with(['?', '？', ':', '：'])
+                && s.text.contains(char::is_alphabetic);
+            let gap = place.x - s.bbox.right();
+            let middle = s.bbox.y + 0.3 * s.font_size;
+            named
+                && (0.0..=LABEL * s.font_size).contains(&gap)
+                && (place.y..=place.y + place.height).contains(&middle)
+        })
     }
 
     /// Whether a word stands beside a box, in its line and as near as a label.
