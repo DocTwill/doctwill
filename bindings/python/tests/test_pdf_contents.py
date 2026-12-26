@@ -111,6 +111,42 @@ def test_a_long_row_of_points_becomes_a_tab(tmp_path):
     assert page(tmp_path, lines) == [f"{i} {title}\t{4 * i}" for i, title in enumerate(TITLES, 1)]
 
 
+@pytest.mark.parametrize(
+    "line, wanted",
+    [
+        ("Service area ... 4", "Service area\t4"),
+        ("Service area ________ 4", "Service area\t4"),
+        ("Service area ........ supplementary map", "Service area\tsupplementary map"),
+        ("Service area ... 24", "Service area ... 24"),
+        ("Service area ........ 3.50", "Service area ........ 3.50"),
+        ("Service area ...", "Service area ..."),
+    ],
+)
+def test_weak_leaders_between_entries(tmp_path, line, wanted):
+    before = [entry("Transactions", 1), entry("Payments", 2)]
+    after = [entry("Arrivals", 7), entry("Departures", 12)]
+    assert page(tmp_path, [*before, line, *after]) == [*brief(before), wanted, *brief(after)]
+
+
+def test_the_last_entry_can_have_words_in_place_of_a_page(tmp_path):
+    entries = [entry("Inspection", 2), entry("Repairs", 7), entry("Results", 12)]
+    assert page(tmp_path, [*entries, "Drawings ........ separate sheet"]) == [
+        *brief(entries),
+        "Drawings\tseparate sheet",
+    ]
+
+
+def test_a_named_list_can_have_only_short_leaders(tmp_path):
+    titles = ["Services", "Materials", "Inspection", "Tests"]
+    lines = ["Contents"] + [f"{title} ... {i * 3}" for i, title in enumerate(titles, 1)]
+    assert page(tmp_path, lines, step=22) == [line.replace(" ... ", "\t") for line in lines]
+
+
+def test_a_field_and_an_ellipsis_outside_contents_stay(tmp_path):
+    lines = ["Signed _______ 12", "A moment ... 16", "Maps ........ separate sheet"]
+    assert page(tmp_path, lines, step=22) == lines
+
+
 def test_the_points_of_a_price_list_stay(tmp_path):
     lines = [
         f"{title} {'.' * 40} {price}" for title, price in zip(TITLES, ("3.50", "1,204", "12.80", "0.75"))
