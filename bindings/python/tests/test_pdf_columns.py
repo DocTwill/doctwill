@@ -266,6 +266,82 @@ def test_four_headings_drawn_together_stay_with_their_paragraphs(tmp_path):
     assert not doc.tables
 
 
+@pytest.mark.parametrize("across", [True, False], ids=["articles", "columns"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["short", "tall"])
+@pytest.mark.parametrize("columns", [False, True], ids=["drawn-across", "drawn-down"])
+def test_two_interrupted_sentences_show_which_way_the_page_flows(tmp_path, across, wrapped, columns):
+    pieces = [
+        ["The first survey covered all houses", "where restoration work began before"],
+        ["the recent flood. All houses were", "examined again the following day."],
+        ["The local school committee decided", "to restore the assembly hall after"],
+        ["the school term. The new roof will", "be completed before the next term."],
+    ]
+    panels = []
+    for n, part in enumerate(pieces):
+        row, column = divmod(n, 2)
+        if not across:
+            row, column = column, row
+        lines = part
+        if wrapped:
+            words = " ".join(part).split()
+            lines = [" ".join(words[i : i + 4]) for i in range(0, len(words), 4)]
+        top = 98 + (120 if wrapped else 94) * row
+        text = b"".join(t(60 + 260 * column, top + 13 * i, line, 11) for i, line in enumerate(lines))
+        panels.append((column if columns else row, row if columns else column, text))
+    runs = b"".join(data for _, _, data in sorted(panels))
+    doc = doctwill.load(page(tmp_path / "articles.pdf", runs))
+    assert key(doc.content) == order(*pieces)
+    raw = doc.content.encode()
+    assert len(doc.blocks) == 4
+    for i, block in enumerate(doc.blocks):
+        text = raw[block["start"] : block["end"]].decode()
+        assert key(text) == order(pieces[i])
+        x, y = doc.metadata["block_boxes"][str(i)][:2]
+        row, column = divmod(i, 2)
+        assert (x > 300) == bool(column if across else row)
+        assert (y > 150) == bool(row if across else column)
+
+
+@pytest.mark.parametrize("across", [True, False], ids=["articles", "columns"])
+def test_the_first_reading_can_have_joined_the_wrong_column_edges(tmp_path, across):
+    panels = [
+        [
+            "The river fishermen sent notice to",
+            "the residents of the western hills",
+            "during the first half of September",
+            "while the level of the water was",
+        ],
+        [
+            "still high. The landing had to be",
+            "cleared of several tonnes of sand.",
+            "The work should be finished early",
+            "in the morning of the first day.",
+        ],
+        [
+            "Friends of the city library asked",
+            "the local council to pay for four",
+            "new shelves for the reference books",
+            "and a cabinet for storing all the",
+        ],
+        [
+            "journals and magazines. Members",
+            "pledged to donate the rest of the",
+            "furniture before the festival in",
+            "the first days of autumn.",
+        ],
+    ]
+    painted = [0, 1, 2, 3] if across else [0, 2, 1, 3]
+    gap = 63 if across else 122
+    runs = b"".join(
+        t(60 + 260 * (i % 2), 88 + gap * (i // 2) + 13 * j, line, 11)
+        for i, k in enumerate(painted)
+        for j, line in enumerate(panels[k])
+    )
+    doc = doctwill.load(page(tmp_path / "articles.pdf", runs))
+    assert key(doc.content) == order(*panels)
+    assert not doc.tables
+
+
 def test_the_article_above_comes_before_the_one_below(tmp_path):
     texts = prose(3, 18, 48)
     above, below = [text[:24] for text in texts], [text[24:] for text in texts]

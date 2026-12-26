@@ -3270,6 +3270,10 @@ impl Better {
         let Self::Page(parts) = self else {
             return None;
         };
+        Some(Self::written(parts))
+    }
+
+    pub fn written(parts: &[Part]) -> String {
         let row = |cells: &Vec<String>| format!("| {} |", cells.join(" | ").replace('\n', " "));
         let text = |part: &Part| match &part.body {
             Body::Text(text) | Body::Heading(text, 0) => Some(text.clone()),
@@ -3278,7 +3282,7 @@ impl Better {
             Body::Region(_) => None,
         };
         let texts: Vec<_> = parts.iter().filter_map(text).collect();
-        Some(texts.join("\n\n"))
+        texts.join("\n\n")
     }
 
     /// Its tables.

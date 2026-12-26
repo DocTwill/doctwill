@@ -1661,6 +1661,26 @@ impl Finish {
         });
         let painted = painted.filter(|_| beside.is_none());
         let (beside, others) = beside.unzip();
+        if !tagged
+            && !tags
+            && !ordered
+            && !steps
+            && accented.is_none()
+            && shapes.is_none()
+            && others.as_ref().is_none_or(Vec::is_empty)
+            && let Some(text) =
+                turned::articles(spans, beside.as_deref().unwrap_or(view), painted.as_deref())
+        {
+            return Reading {
+                bare: true,
+                text: Some(text),
+                accented: None,
+                painted: None,
+                shapes: Vec::new(),
+                ordered: false,
+                better: true,
+            };
+        }
         Reading {
             bare: ordered || steps || columns.is_some() || beside.is_some(),
             text: beside.or(grown).or(columns).or(led).or(text),
