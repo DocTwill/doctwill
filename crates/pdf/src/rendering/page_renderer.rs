@@ -1743,7 +1743,12 @@ impl PageRenderer {
                             let transform = combine_transforms(base_transform, &gs_clone.ctm);
                             let smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                             let smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                            let overprint_snap = self.overprint_snapshot(pixmap, &gs_clone, false);
+                            let overprint_snap = self.overprint_snapshot(
+                                pixmap,
+                                &gs_clone,
+                                false,
+                                Some((&path, transform)),
+                            );
                             let cmyk_compose_snap =
                                 self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, false);
                             let cmyk_sidecar_snap =
@@ -1889,8 +1894,12 @@ impl PageRenderer {
                                 // painted result.
                                 let smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                                 let smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                                let overprint_snap =
-                                    self.overprint_snapshot(pixmap, &gs_clone, true);
+                                let overprint_snap = self.overprint_snapshot(
+                                    pixmap,
+                                    &gs_clone,
+                                    true,
+                                    Some((&path, transform)),
+                                );
                                 let cmyk_compose_snap =
                                     self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, true);
                                 let cmyk_sidecar_snap =
@@ -2077,8 +2086,12 @@ impl PageRenderer {
                             if !fill_by_pattern {
                                 let fill_smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                                 let fill_smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                                let fill_overprint_snap =
-                                    self.overprint_snapshot(pixmap, &gs_clone, true);
+                                let fill_overprint_snap = self.overprint_snapshot(
+                                    pixmap,
+                                    &gs_clone,
+                                    true,
+                                    Some((&path, transform)),
+                                );
                                 let fill_cmyk_compose_snap =
                                     self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, true);
                                 let fill_spot_snap =
@@ -2133,8 +2146,12 @@ impl PageRenderer {
                             // against the stroke-side fields.
                             let stroke_smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                             let stroke_smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                            let stroke_overprint_snap =
-                                self.overprint_snapshot(pixmap, &gs_clone, false);
+                            let stroke_overprint_snap = self.overprint_snapshot(
+                                pixmap,
+                                &gs_clone,
+                                false,
+                                Some((&path, transform)),
+                            );
                             let stroke_cmyk_compose_snap =
                                 self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, false);
                             let stroke_spot_snap =
@@ -2252,8 +2269,12 @@ impl PageRenderer {
                             if !fill_by_pattern {
                                 let fill_smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                                 let fill_smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                                let fill_overprint_snap =
-                                    self.overprint_snapshot(pixmap, &gs_clone, true);
+                                let fill_overprint_snap = self.overprint_snapshot(
+                                    pixmap,
+                                    &gs_clone,
+                                    true,
+                                    Some((&path, transform)),
+                                );
                                 let fill_cmyk_compose_snap =
                                     self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, true);
                                 let fill_spot_snap =
@@ -2313,8 +2334,12 @@ impl PageRenderer {
                                 // cycle against the stroke fields.
                                 let stroke_smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                                 let stroke_smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                                let stroke_overprint_snap =
-                                    self.overprint_snapshot(pixmap, &gs_clone, false);
+                                let stroke_overprint_snap = self.overprint_snapshot(
+                                    pixmap,
+                                    &gs_clone,
+                                    false,
+                                    Some((&path, transform)),
+                                );
                                 let stroke_cmyk_compose_snap =
                                     self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, false);
                                 let stroke_spot_snap =
@@ -2512,7 +2537,7 @@ impl PageRenderer {
                             // per Tj call brackets the whole string.
                             let smask_snap = self.smask_snapshot(pixmap, gs);
                             let smask_spot_snap = self.smask_spot_snapshot(gs);
-                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true);
+                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true, None);
                             let cmyk_compose_snap =
                                 self.cmyk_compose_snapshot(pixmap, gs, doc, true);
                             let spot_snap = self.text_fill_spot_snapshot(pixmap, gs);
@@ -2684,7 +2709,7 @@ impl PageRenderer {
                             let colors = self.pipeline_resolve_text_colors(doc, gs);
                             let smask_snap = self.smask_snapshot(pixmap, gs);
                             let smask_spot_snap = self.smask_spot_snapshot(gs);
-                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true);
+                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true, None);
                             let cmyk_compose_snap =
                                 self.cmyk_compose_snapshot(pixmap, gs, doc, true);
                             let spot_snap = self.text_fill_spot_snapshot(pixmap, gs);
@@ -2846,7 +2871,7 @@ impl PageRenderer {
                             let colors = self.pipeline_resolve_text_colors(doc, gs);
                             let smask_snap = self.smask_snapshot(pixmap, gs);
                             let smask_spot_snap = self.smask_spot_snapshot(gs);
-                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true);
+                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true, None);
                             let cmyk_compose_snap =
                                 self.cmyk_compose_snapshot(pixmap, gs, doc, true);
                             let spot_snap = self.text_fill_spot_snapshot(pixmap, gs);
@@ -3016,7 +3041,7 @@ impl PageRenderer {
                             let colors = self.pipeline_resolve_text_colors(doc, gs);
                             let smask_snap = self.smask_snapshot(pixmap, gs);
                             let smask_spot_snap = self.smask_spot_snapshot(gs);
-                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true);
+                            let overprint_snap = self.overprint_snapshot(pixmap, gs, true, None);
                             let cmyk_compose_snap =
                                 self.cmyk_compose_snapshot(pixmap, gs, doc, true);
                             let spot_snap = self.text_fill_spot_snapshot(pixmap, gs);
@@ -3170,7 +3195,7 @@ impl PageRenderer {
                         let overprint_snap = if is_form {
                             None
                         } else {
-                            self.overprint_snapshot(pixmap, &gs_clone, true)
+                            self.overprint_snapshot(pixmap, &gs_clone, true, None)
                         };
                         let cmyk_compose_snap = if is_form {
                             None
@@ -3449,7 +3474,7 @@ impl PageRenderer {
                         // `sh`.
                         let smask_snap = self.smask_snapshot(pixmap, &gs_clone);
                         let smask_spot_snap = self.smask_spot_snapshot(&gs_clone);
-                        let overprint_snap = self.overprint_snapshot(pixmap, &gs_clone, true);
+                        let overprint_snap = self.overprint_snapshot(pixmap, &gs_clone, true, None);
                         let cmyk_compose_snap =
                             self.cmyk_compose_snapshot(pixmap, &gs_clone, doc, true);
                         let spot_snap = self.spot_paint_snapshot(pixmap, &gs_clone, true);
@@ -7342,12 +7367,29 @@ impl PageRenderer {
         pixmap: &Pixmap,
         gs: &GraphicsState,
         fill_side: bool,
-    ) -> Option<Vec<u8>> {
-        if source_for_overprint(gs, fill_side).is_some() {
-            Some(pixmap.data().to_vec())
-        } else {
-            None
+        path: Option<(&tiny_skia::Path, Transform)>,
+    ) -> Option<OverprintSnapshot> {
+        let source = source_for_overprint(gs, fill_side)?;
+        let pixels = pixmap.data();
+        // Without a CMYK plane the alternate colour already painted is final.
+        if self.cmyk_sidecar.is_none() {
+            if source.class == SourceCsClass::SeparationOrDeviceN {
+                return None;
+            }
+            if let Some((path, transform)) = path {
+                let stroke = (!fill_side).then_some((gs.line_width, gs.miter_limit));
+                if let Some(band) = overprint_band(pixmap, path, transform, stroke) {
+                    return Some(OverprintSnapshot {
+                        start: band.start,
+                        rgba: pixels[band].to_vec(),
+                    });
+                }
+            }
         }
+        Some(OverprintSnapshot {
+            start: 0,
+            rgba: pixels.to_vec(),
+        })
     }
 
     /// Apply §11.7.4 composite overprint correction to the painted
@@ -7375,7 +7417,7 @@ impl PageRenderer {
     fn apply_overprint_after_paint_with_coverage(
         &mut self,
         pixmap: &mut Pixmap,
-        snapshot: &[u8],
+        snapshot: &OverprintSnapshot,
         coverage: Option<&[u8]>,
         gs: &GraphicsState,
         doc: &PdfDocument,
@@ -8036,7 +8078,7 @@ impl PageRenderer {
     fn apply_overprint_after_paint(
         &mut self,
         pixmap: &mut Pixmap,
-        snapshot: &[u8],
+        snapshot: &OverprintSnapshot,
         gs: &GraphicsState,
         doc: &PdfDocument,
         fill_side: bool,
@@ -8124,20 +8166,25 @@ impl PageRenderer {
             [r, g, b]
         };
 
-        let dest = pixmap.data_mut();
-        debug_assert_eq!(dest.len(), snapshot.len());
-
-        for px in 0..(dest.len() / 4) {
-            let off = px * 4;
-
-            // Detect "this pixel was painted": any RGBA byte differs
-            // between snapshot and current pixmap. Coverage-aware AA
-            // pixels are detected too.
-            let painted = dest[off] != snapshot[off]
-                || dest[off + 1] != snapshot[off + 1]
-                || dest[off + 2] != snapshot[off + 2]
-                || dest[off + 3] != snapshot[off + 3];
-            if !painted {
+        let base = snapshot.start;
+        let snapshot = &snapshot.rgba;
+        let dest = &mut pixmap.data_mut()[base..base + snapshot.len()];
+        // A string or a narrow vertical path may change only a few pixels
+        // in a row. Compare contiguous blocks first so identical stretches
+        // do not need individual tests for every channel.
+        let mut next = 0;
+        let mut end = 0;
+        while next < dest.len() {
+            if next == end {
+                end = (next + 1024).min(dest.len());
+                if dest[next..end] == snapshot[next..end] {
+                    next = end;
+                    continue;
+                }
+            }
+            let off = next;
+            next += 4;
+            if dest[off..next] == snapshot[off..next] {
                 continue;
             }
 
@@ -8181,10 +8228,10 @@ impl PageRenderer {
             let (dc, dm, dy, dk_existing) =
                 if let Some(plane) = self.cmyk_sidecar.as_ref().map(CmykSidecar::cmyk) {
                     (
-                        plane[off] as f32 / 255.0,
-                        plane[off + 1] as f32 / 255.0,
-                        plane[off + 2] as f32 / 255.0,
-                        plane[off + 3] as f32 / 255.0,
+                        plane[base + off] as f32 / 255.0,
+                        plane[base + off + 1] as f32 / 255.0,
+                        plane[base + off + 2] as f32 / 255.0,
+                        plane[base + off + 3] as f32 / 255.0,
                     )
                 } else {
                     let dr = snapshot[off] as f32 / 255.0;
@@ -8244,10 +8291,10 @@ impl PageRenderer {
             // Mirror the composed CMYK into the sidecar so subsequent
             // paints see the post-overprint backdrop.
             if let Some(plane) = self.cmyk_sidecar.as_mut().map(CmykSidecar::cmyk_mut) {
-                plane[off] = (mc.clamp(0.0, 1.0) * 255.0).round() as u8;
-                plane[off + 1] = (mm.clamp(0.0, 1.0) * 255.0).round() as u8;
-                plane[off + 2] = (my.clamp(0.0, 1.0) * 255.0).round() as u8;
-                plane[off + 3] = (mk.clamp(0.0, 1.0) * 255.0).round() as u8;
+                plane[base + off] = (mc.clamp(0.0, 1.0) * 255.0).round() as u8;
+                plane[base + off + 1] = (mm.clamp(0.0, 1.0) * 255.0).round() as u8;
+                plane[base + off + 2] = (my.clamp(0.0, 1.0) * 255.0).round() as u8;
+                plane[base + off + 3] = (mk.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         }
     }
@@ -11121,6 +11168,84 @@ enum ProcessChannel {
     M,
     Y,
     K,
+}
+
+/// Bytes before a paint. A path uses whole rows so offsets remain pixel aligned.
+struct OverprintSnapshot {
+    start: usize,
+    rgba: Vec<u8>,
+}
+
+/// Only the rows the paint can touch, in bytes. Use the transformed control
+/// box, including the control points of curves. Allow for antialiasing, the
+/// caps and joins of a stroke and rounding in the device transform.
+fn overprint_band(
+    pixmap: &Pixmap,
+    path: &tiny_skia::Path,
+    transform: Transform,
+    stroke: Option<(f32, f32)>,
+) -> Option<std::ops::Range<usize>> {
+    let [_, top, _, bottom] = super::device_bounds(path, transform)?;
+    let ky = f64::from(transform.ky).abs();
+    let sy = f64::from(transform.sy).abs();
+    // The vertical reach under shear or unequal scales can be much larger
+    // than the square root of the determinant. Square caps can reach past
+    // a half-width even with a low miter limit.
+    let reach = match stroke {
+        None => 0.0,
+        Some((width, miter)) if width.is_finite() && miter.is_finite() => {
+            0.5 * f64::from(width.abs()) * f64::from(miter.max(2.0)) * (ky + sy)
+        }
+        Some(_) => return None,
+    };
+    let b = path.bounds();
+    let size = ky * f64::from(b.left().abs().max(b.right().abs()))
+        + sy * f64::from(b.top().abs().max(b.bottom().abs()))
+        + f64::from(transform.ty).abs();
+    let pad = 2.0 + reach + (size + reach) * 8.0 * f64::from(f32::EPSILON);
+    let height = f64::from(pixmap.height());
+    let stride = pixmap.width() as usize * 4;
+    let first = (top - pad).floor().clamp(0.0, height) as usize;
+    let end = (bottom + pad).ceil().clamp(0.0, height) as usize;
+    Some(first * stride..end * stride)
+}
+
+#[test]
+fn overprint_rows_contain_the_whole_painted_path() {
+    let mut shape = tiny_skia::PathBuilder::new();
+    shape.move_to(-12.0, 4.0);
+    shape.cubic_to(-40.0, 23.5, 35.0, -5.0, 18.0, 11.5);
+    shape.line_to(-3.0, -4.5);
+    shape.line_to(16.5, 8.0);
+    let path = shape.finish().unwrap();
+    let paint = tiny_skia::Paint::default();
+    let stroke = tiny_skia::Stroke {
+        width: 3.5,
+        line_cap: tiny_skia::LineCap::Square,
+        ..Default::default()
+    };
+    for tf in [
+        Transform::from_translate(35.0, 99.2),
+        Transform::from_row(0.2, 1.0, -0.5, 1.5, 30.0, 5.0),
+        Transform::from_row(0.1, 0.2, 0.0, -3.0, 55.0, 213.0),
+        Transform::from_translate(40.0, -500.0),
+    ] {
+        for line in [None, Some(&stroke)] {
+            let mut page = Pixmap::new(129, 211).unwrap();
+            let reach = line.map(|s| (s.width, s.miter_limit));
+            let band = overprint_band(&page, &path, tf, reach).unwrap();
+            match line {
+                None => page.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tf, None),
+                Some(s) => page.stroke_path(&path, &paint, s, tf, None),
+            }
+            assert!(page.data()[..band.start].iter().all(|b| *b == 0));
+            assert!(page.data()[band.end..].iter().all(|b| *b == 0));
+            if tf.ty == 99.2 {
+                assert!(page.data()[band.clone()].iter().any(|b| *b != 0));
+                assert!(band.len() < page.data().len() / 2);
+            }
+        }
+    }
 }
 
 /// Resolved source colour for the §11.7.4.3 CompatibleOverprint path.
