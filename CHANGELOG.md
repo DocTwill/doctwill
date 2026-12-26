@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF list numbers and letters printed separately from the items move beside their text when the sequence and the positions agree. [#94](https://github.com/DocTwill/doctwill/issues/94)
 - Macro summaries retain labeled page, room and year references near PIN, descriptive document names and camel-case Boolean flags. Actual credential uses remain withheld. [#35](https://github.com/DocTwill/doctwill/issues/35)
 - Power BI keeps HTML around simple `pw` declarations in DAX literals. Short dimensions and browser width properties stay visible. Quoted values and possible passcodes stay withheld. [#188](https://github.com/DocTwill/doctwill/issues/188)
 - Word 97 paragraphs with thousands of formatting changes can keep their emphasis across links and tracked deletions. Large sets of simple hyperlinks regain their destinations when the visible results match unambiguously. [#171](https://github.com/DocTwill/doctwill/issues/171)

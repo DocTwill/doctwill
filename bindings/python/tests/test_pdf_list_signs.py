@@ -27,6 +27,53 @@ def body(y, *lines, x=72):
     return [(x, y + 14 * n, "Helvetica", 11, words) for n, words in enumerate(lines)]
 
 
+@pytest.mark.parametrize("reverse", [False, True], ids=["numbers-first", "texts-first"])
+@pytest.mark.parametrize(
+    "markers",
+    [
+        ["1.", "2.", "3.", "4."],
+        ["(a)", "(b)", "(c)", "(d)"],
+        ["a)", "b)", "c)", "d)"],
+        ["3.2.1", "3.2.2", "3.2.3", "3.2.4"],
+        ["①", "②", "③", "④"],
+    ],
+)
+def test_separate_list_markers_join_their_text_once(tmp_path, markers, reverse):
+    from test_pdf_laws import law
+
+    words = [
+        "Unplug the device before removing the cover.",
+        "Rotate the latch toward the blue indicator.",
+        "Pull the red handle before lifting the tray.",
+        "Close the door and test the alarm system.",
+    ]
+    labels = [(72, 80 + 28 * n, mark) for n, mark in enumerate(markers)]
+    items = [(180, 80 + 28 * n, word) for n, word in enumerate(words)]
+    runs = items + labels if reverse else labels + items
+    if markers[0] == "①":
+        shown = law(tmp_path, [(800 - y, [(x, text, False)]) for x, y, text in runs], small=[])
+    else:
+        shown = page(tmp_path, [(x, y, "Helvetica", 11, text) for x, y, text in runs])
+    lines = [line.replace("\\", "") for line in shown.splitlines() if line]
+    assert lines == [f"{mark} {word}" for mark, word in zip(markers, words, strict=True)]
+
+
+@pytest.mark.parametrize(
+    "markers, values",
+    [
+        (["(1)", "(2)", "(3)"], ["Length = width", "Mass = distance / time", "Pressure = force / area"]),
+        (["1.2", "1.3", "1.4"], ["Ground level", "First level", "Second level"]),
+        (["1.", "2.", "3."], ["290.50", "391.00", "527.75"]),
+    ],
+)
+def test_formula_labels_and_scales_are_not_list_markers(tmp_path, markers, values):
+    rows = [(72, markers), (180, values)]
+    runs = [(x, 80 + 28 * i, "Helvetica", 11, t) for x, items in rows for i, t in enumerate(items)]
+    lines = page(tmp_path, runs).splitlines()
+    for mark, value in zip(markers, values, strict=True):
+        assert f"| {mark} | {value} |" in lines
+
+
 @pytest.mark.parametrize("sign", "•▪◦⦁●○■□❖➢►▶✓⁃")
 def test_one_line_with_the_sign_of_a_list_is_an_item(tmp_path: Path, sign):
     text = document(tmp_path, [[BEFORE], [0, f"  {GOODS[0]}"], [BEFORE]], "ABCDEF+Garamond", sign)
