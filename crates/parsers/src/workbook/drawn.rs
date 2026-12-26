@@ -931,7 +931,14 @@ fn chart(
             let all: Vec<_> = found.iter().map(|(line, _)| line.as_str()).collect();
             index = Some(all.join("\n"));
             let skip = usize::from(n == 0 || found[0].0 == head);
-            units = maker.units(&text, &above, &found[skip.min(found.len() - 1)..]);
+            // The heading can fit even when all the series names do not.
+            // Reserve room for it before the first long line is divided.
+            let repeat = if maker.top(&above).is_some() {
+                &above
+            } else {
+                &head
+            };
+            units = maker.units(&text, repeat, &found[skip.min(found.len() - 1)..]);
         }
         let mut evidence = source.clone();
         evidence["id"] = json!(id);
