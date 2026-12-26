@@ -60,6 +60,8 @@ mod entire;
 mod entries;
 #[path = "pdf_figure.rs"]
 mod figure;
+#[path = "pdf_form_lines.rs"]
+mod form_lines;
 #[path = "pdf_gaps.rs"]
 mod gaps;
 #[path = "pdf_grow.rs"]
@@ -607,6 +609,8 @@ fn page_text(
 ) -> Result<()> {
     let settled = apart::settle(md, &known);
     let md = settled.as_deref().unwrap_or(md);
+    let titled = form_lines::title(md, spans);
+    let md = titled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
     let printed = crowded::Printed::of(spans);
