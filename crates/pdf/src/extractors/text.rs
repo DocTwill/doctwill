@@ -256,6 +256,8 @@ mod indic_order;
 mod large_signs;
 #[path = "old_fonts.rs"]
 mod old_fonts;
+#[path = "rtl_spaces.rs"]
+mod rtl_spaces;
 #[path = "scripts.rs"]
 pub(super) mod scripts;
 #[path = "struck_signs.rs"]
@@ -5540,6 +5542,9 @@ impl<'doc> TextExtractor<'doc> {
         let slanted: Vec<_> = self.spans.extract_if(.., |s| s.is_slanted()).collect();
         struck_signs::join(&mut self.spans);
         vowel_signs::join(&mut self.spans, &self.span_fonts);
+
+        rtl_spaces::scan(&mut self.spans, &self.span_fonts);
+        rtl_spaces::close(&mut self.spans);
 
         // Detect RTL glyph DRAW DIRECTION on the raw stream order, BEFORE the
         // reading-order sort destroys it (ISO 32000-1 §14.8.2.3.3 method 1).
