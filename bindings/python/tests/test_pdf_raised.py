@@ -317,6 +317,21 @@ def test_a_short_note_alone_begins_a_paragraph(tmp_path, gap):
     assert "of the bridge\n\n<sup>12</sup> Ibid p. 155\n" in text, text
 
 
+@pytest.mark.parametrize("size", [9, 11, 12])
+@pytest.mark.parametrize("gap", [1.5, 14])
+def test_one_short_note_at_the_normal_line_spacing(tmp_path, size, gap):
+    lines = [
+        (232, b"The committee first heard the case in spring"),
+        (218, b"and reconsidered the repairs in the winter"),
+        (96, b"A different section of the page begins here."),
+        (82, b"The committee will reconvene in the spring."),
+    ]
+    page = [runs(60, y, (line, size, 0)) for y, line in lines]
+    note = runs(60, 204, (b"12", 6, 3.1), (b"Ibid, p. 155.", 9, 0, gap))
+    text = load(tmp_path, *page, note).content
+    assert "in the winter\n\n<sup>12</sup> Ibid, p. 155.\n\nA different section" in text
+
+
 def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
     notes = [b"\\(Miller, Ann. The river.\\)", b"\\(Keeper, Paul. The bridge.\\)"]

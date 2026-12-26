@@ -1158,7 +1158,21 @@ impl<'a> Column<'a> {
         if step > pitch.map_or_else(|| text().max(1.5 * em), |pitch| most * pitch) {
             return Turn::Far;
         }
-        if self.counts(i) || self.next_clause(i) {
+        // A single note cannot count on from its neighbors. Its raised
+        // marker starts a short, isolated line at the margin, often in
+        // smaller type, even when the gap above it is ordinary.
+        let note = matches!(b.number, Some(('^', _)))
+            && b.lettered
+            && b.count >= 7
+            && b.count <= a.count / 2
+            && b.em <= a.em
+            && (b.x0 - a.x0).abs() < 0.6 * em
+            && !a.hyphen
+            && self
+                .lines
+                .get(i + 1)
+                .is_none_or(|next| b.y - next.y > 2. * em);
+        if note || self.counts(i) || self.next_clause(i) {
             return Turn::Next;
         }
         if sure {
