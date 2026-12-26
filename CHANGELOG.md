@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A two-column table of descriptions stays separate from a wider PDF table below it when the spacing and date headers show the break. [#85](https://github.com/DocTwill/doctwill/issues/85)
 - On PDF covers with two opening headings, `ingest()` checks the author, bookmarks, running headers and edition year before choosing the larger heading as the document title. [#90](https://github.com/DocTwill/doctwill/issues/90)
 - Workbook formulas, Power Query and macro summaries now trace folder names through choices, text functions, record fields, list entries and fixed cell references. Sheet names used in folder paths remain visible as sheet names. [#36](https://github.com/DocTwill/doctwill/issues/36)
 - PDF contents entries can use a short row of dots, an underline or a separate-sheet label. The reader inserts a tab when neighboring entries confirm the pattern. [#70](https://github.com/DocTwill/doctwill/issues/70)
