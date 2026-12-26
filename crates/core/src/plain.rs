@@ -41,6 +41,28 @@ pub fn html_cell(row: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
+/// A link in an HTML table emitted by this writer. Literal tags in a
+/// cell are escaped. Only recognize the exact fixed attribute sequence.
+#[doc(hidden)]
+pub const ANCHOR: &str = "<a href=\"";
+#[doc(hidden)]
+pub const LABEL: &str = "\" rel=\"noopener noreferrer nofollow\">";
+#[doc(hidden)]
+pub fn html_link(text: &str) -> Option<(&str, String, &str, &str)> {
+    let (before, rest) = text.split_once(ANCHOR)?;
+    let (url, rest) = rest.split_once(LABEL)?;
+    if url.contains(['"', '<', '>']) {
+        return None;
+    }
+    let (label, after) = rest.split_once("</a>")?;
+    let address = url
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    Some((before, address, label, after))
+}
+
 impl Builder {
     /// Says that the last block was written with the escapes of Markdown.
     pub fn escaped(&mut self) {

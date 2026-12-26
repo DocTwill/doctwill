@@ -492,7 +492,7 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
                 if error.is_none() {
                     let first = i + 1;
                     let source = Source::Lines { first, last: first };
-                    return out.block(&decode_json_unicode(line), Kind::Record, source, None);
+                    return record(out, &decode_json_unicode(line), source, "json");
                 }
                 if !out.doc.content.is_empty() {
                     out.append("\n\n")?;
@@ -520,6 +520,26 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
         }
     }
     Ok(())
+}
+
+/// Write the fences outside the record span so JSON Lines still
+/// gives a parseable object and CAD citations keep their original text.
+pub(crate) fn record(out: &mut Builder, raw: &str, source: Source, language: &str) -> Result<()> {
+    if !out.doc.content.is_empty() {
+        out.append("\n\n")?;
+    }
+    out.start_block()?;
+    let width = crate::markup::fence_width(raw);
+    room::has(out, 2 * width + language.len() + 2 + raw.len())?;
+    let fence = "`".repeat(width);
+    out.append(&fence)?;
+    out.append(language)?;
+    out.append("\n")?;
+    let start = out.doc.content.len();
+    out.append(raw)?;
+    out.finish_block(start, Kind::Record, source, None)?;
+    out.append("\n")?;
+    out.append(&fence)
 }
 
 /// JSON as it is, as one record.

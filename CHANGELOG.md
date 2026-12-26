@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Merged HTML tables in Markdown now use `<a href="…">` for links. Update code that searches those rows for `[label](url)`. JSON Lines and CAD records have code fences outside the record offsets, and PDF listings use fences longer than any backticks in the code. [#39](https://github.com/DocTwill/doctwill/issues/39)
 - Python callers can use `load(path, retain_input=True).search_chunks()` to build the search passages of `convert(path, to="chunks")` from saved bytes. The existing `chunks()` and `passages()` methods keep their text-only behavior. [#332](https://github.com/DocTwill/doctwill/issues/332)
 - Word 6 and 95 can recover list labels in tables, page headers and footnotes, along with raised and lowered text and automatic footnote marks. RTF theme data stays out when a group loses its destination marker. [#60](https://github.com/DocTwill/doctwill/issues/60)
 - PDF forms retain page-specific editable answers in the margins, keep late checkbox columns beside their questions and recognize shadow boxes in rows of options. [#83](https://github.com/DocTwill/doctwill/issues/83)

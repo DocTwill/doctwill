@@ -59,15 +59,20 @@ def test_the_cells_of_a_table_keep_their_links(tmp_path, merged):
     # Each row has its own address for the same word.
     for port in PORTS:
         mail = f"{port.lower()}@example.org"
-        assert f"[{mail}](mailto:{mail})" in line(doc, port)
-        assert f"[Rules]({ADDRESS.format(port)})" in line(doc, port)
+        if merged:
+            for label, href in [(mail, f"mailto:{mail}"), ("Rules", ADDRESS.format(port))]:
+                assert f'<a href="{href}" rel="noopener noreferrer nofollow">{label}</a>' in line(doc, port)
+        else:
+            assert f"[{mail}](mailto:{mail})" in line(doc, port)
+            assert f"[Rules]({ADDRESS.format(port)})" in line(doc, port)
     # The values of the cells are what the page shows, and the blocks hold their text.
     (found,) = doc.tables
     assert "](" not in str(found)
     raw = doc.content.encode()
     texts = [raw[block["start"] : block["end"]].decode() for block in doc.blocks]
     assert texts[-1].startswith("The offices are open") and texts[-1].endswith("but Sunday.")
-    assert sum(text.count("](") for text in texts) == 8
+    prefix = "<a href=" if merged else "]("
+    assert sum(text.count(prefix) for text in texts) == 8
 
 
 def test_words_that_also_stand_without_a_link_stay_plain_where_no_neighbour_tells_them_apart(tmp_path):
@@ -160,16 +165,18 @@ def rows_of_links(path, *, center=False, plain=False, reverse=False):
 def test_identical_links_in_row_spans_have_their_own_addresses(tmp_path, center, reverse):
     doc = rows_of_links(tmp_path / "links.pdf", center=center, reverse=reverse)
     assert doc.content.count('rowspan="2"') == 4
-    assert re.findall(r"\[Retrieve\]\(([^)]+)\)", doc.content) == [
-        f"https://example.org/file/{i}" for i in range(8)
-    ], doc.content
-    assert "](" not in str(doc.tables)
+    rendered = doc.render("html")
+    for text in (doc.content, rendered):
+        assert re.findall(r'<a href="([^"]+)" rel="noopener noreferrer nofollow">Retrieve</a>', text) == [
+            f"https://example.org/file/{i}" for i in range(8)
+        ], text
+    assert "](" not in str(doc.tables) and "<a href=" not in str(doc.tables)
     assert doctwill.load(tmp_path / "links.pdf").content == doc.content
     raw = doc.content.encode()
     links = [raw[b["start"] : b["end"]].decode() for b in doc.blocks if b["kind"] == "table_row"]
     assert len(links) == 8
     for i, line in enumerate(links):
-        assert line.count("](") == 1 and f"file/{i})" in line
+        assert line.count("<a href=") == 1 and f'file/{i}"' in line
 
 
 @pytest.mark.parametrize("center", [False, True])
@@ -178,12 +185,12 @@ def test_a_plain_label_in_an_ambiguous_column_stays_unlinked(tmp_path, center):
     assert doc.content.count("Retrieve") == 8
     assert 'rowspan="2"' in doc.content
     lines = [line for line in doc.content.splitlines() if "Retrieve" in line]
-    assert "](" not in lines[3]
+    assert "](" not in lines[3] and "<a href=" not in lines[3]
     for i, line in enumerate(lines):
         if not center and i % 2 == 0:
-            assert f"file/{i})" in line
-        if "](" in line:
-            assert f"file/{i})" in line
+            assert f'file/{i}"' in line
+        if "<a href=" in line:
+            assert f'file/{i}"' in line
 
 
 def test_unaligned_captions_outside_tables_keep_only_their_own_links(tmp_path):

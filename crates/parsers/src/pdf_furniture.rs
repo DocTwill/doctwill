@@ -1043,8 +1043,12 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
 
 /// The lines of a block of code, without its fences.
 fn coded(text: &str) -> Option<&str> {
-    let lines = text.strip_prefix("```\n")?.strip_suffix("\n```")?;
-    let fence = |line: &str| line.trim_start().starts_with("```");
+    let (mark, body) = text.split_once('\n')?;
+    if mark.len() < 3 || !mark.bytes().all(|c| c == b'`') {
+        return None;
+    }
+    let lines = body.strip_suffix(mark)?.strip_suffix('\n')?;
+    let fence = |line: &str| line.trim_start().starts_with(mark);
     (!lines.lines().any(fence)).then_some(lines)
 }
 
@@ -1052,7 +1056,10 @@ fn coded(text: &str) -> Option<&str> {
 fn fenced(lines: String) -> String {
     match lines.trim().is_empty() {
         true => lines,
-        false => format!("```\n{lines}\n```"),
+        false => {
+            let fence = crate::markup::fence(&lines);
+            format!("{fence}\n{lines}\n{fence}")
+        }
     }
 }
 

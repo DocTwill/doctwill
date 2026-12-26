@@ -52,14 +52,13 @@ struct Page<'a> {
 
 impl<'a> Page<'a> {
     fn of(view: &'a str) -> Self {
-        let mut code = false;
+        let mut code = 0;
         let mut tables: Vec<Range<usize>> = vec![];
         let mut lines: Vec<Line<'a>> = vec![];
         for (n, text) in view.lines().enumerate() {
             let line = text.trim_start();
-            let fence = line.starts_with("```");
-            code ^= fence;
-            let row = !code && line.starts_with('|');
+            let fence = crate::markup::code_line(line, &mut code);
+            let row = code == 0 && line.starts_with('|');
             let first = row && lines.last().is_none_or(|last| last.table.is_none());
             if first {
                 tables.push(n..n);
@@ -71,7 +70,7 @@ impl<'a> Page<'a> {
                 text,
                 key: clean_key(&displayed(text)),
                 table: row.then(|| tables.len() - 1),
-                kept: code || fence || line.starts_with(['#', '<']),
+                kept: code != 0 || fence || line.starts_with(['#', '<']),
             });
         }
         Self { lines, tables }

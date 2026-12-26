@@ -269,7 +269,30 @@ pub(super) fn fields(line: &str) -> Vec<&str> {
 
 /// The text of an HTML cell as a Markdown row holds it. Control characters, which a PDF can have
 /// in any cell, become spaces.
-fn markdown(text: &str) -> Cow<'_, str> {
+fn markdown(mut text: &str) -> Cow<'_, str> {
+    if !text.contains(doctwill_core::plain::ANCHOR) {
+        return escaped_html(text);
+    }
+    let mut line = String::with_capacity(text.len());
+    while let Some((before, href, label, after)) = doctwill_core::plain::html_link(text) {
+        line.push_str(&escaped_html(before));
+        line.push('[');
+        for ch in escaped_html(label).chars() {
+            if matches!(ch, '[' | ']') {
+                line.push('\\');
+            }
+            line.push(ch);
+        }
+        line.push_str("](");
+        line.push_str(&marks::guarded(&href).replace('|', "\\|"));
+        line.push(')');
+        text = after;
+    }
+    line.push_str(&escaped_html(text));
+    line.into()
+}
+
+fn escaped_html(text: &str) -> Cow<'_, str> {
     let control = |c: char| c.is_control() && c != '\t';
     if !text.contains(|c| matches!(c, '\\' | '|' | '&' | '<') || control(c)) {
         return text.into();

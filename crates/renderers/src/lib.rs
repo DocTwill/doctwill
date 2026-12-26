@@ -25,10 +25,47 @@ fn cell(out: &mut Builder, text: &str, html: bool) -> Result<()> {
     if !marks::marked(text) {
         return escaped(out, text, html);
     }
+    let mut from = 0;
+    if text.contains("](") {
+        for (range, label, address) in marks::cell_links(text) {
+            html_words(out, &text[from..range.start])?;
+            if let Some(address) = html_address(address) {
+                out.append(doctwill_core::plain::ANCHOR)?;
+                out.append(&address)?;
+                out.append(doctwill_core::plain::LABEL)?;
+                html_words(out, label)?;
+                out.append("</a>")?;
+            } else {
+                html_words(out, label)?;
+            }
+            from = range.end;
+        }
+    }
+    html_words(out, &text[from..])
+}
+
+/// An attribute value in an HTML cell, including links added after
+/// the cells were laid out. The scheme policy matches HTML output.
+#[doc(hidden)]
+pub fn html_address(address: &str) -> Option<String> {
+    output::safe(address).then(|| {
+        address
+            .trim()
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    })
+}
+
+fn html_words(out: &mut Builder, text: &str) -> Result<()> {
+    if !marks::marked(text) {
+        return escaped(out, text, true);
+    }
     for (script, part) in scripts::parts(&scripts::settled(&marks::unmarked(text))) {
         let [open, close] = script.map_or([""; 2], scripts::Script::tags);
         out.append(open)?;
-        escaped(out, part, html)?;
+        escaped(out, part, true)?;
         out.append(close)?;
     }
     Ok(())

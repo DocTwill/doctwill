@@ -123,7 +123,8 @@ def test_a_link_over_an_area_and_on_merged_cells(tmp_path):
             data = old.read(name).replace(b'<hyperlink ref="A2"', b'<hyperlink ref="A2:A3"')
             new.writestr(name, data.replace(b'<hyperlink ref="A5"', b'<hyperlink ref="A5:B5"'))
     text = doctwill.load(path).content
-    for shown in (f"[Bolt]({SITE})", f"[Nut]({SITE})", f"[All parts]({SITE}all)"):
+    for label, address in (("Bolt", SITE), ("Nut", SITE), ("All parts", SITE + "all")):
+        shown = f'<a href="{address}" rel="noopener noreferrer nofollow">{label}</a>'
         assert text.count(shown) == 1, (shown, text)
     assert "<td>Pin</td>" in text
 

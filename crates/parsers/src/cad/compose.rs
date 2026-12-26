@@ -1863,8 +1863,7 @@ impl Drawing<'_> {
                     }
                     let text = self.pieces[i].record.join("\n");
                     let at = self.out.doc.blocks.len();
-                    self.out
-                        .block(&text, Kind::Record, self.pieces[i].source.clone(), None)?;
+                    crate::data::record(self.out, &text, self.pieces[i].source.clone(), "")?;
                     self.pieces[i].record_block = Some(at);
                 }
             }

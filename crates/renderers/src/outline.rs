@@ -320,7 +320,7 @@ struct Walker<'a> {
     tables: Vec<Inner<'a>>,
     coding: Option<(usize, usize)>,
     /// The page on which a row of backticks began code that has not ended.
-    fenced: Option<usize>,
+    fenced: Option<(usize, usize)>,
     /// The end of the last line read, to tell a continued paragraph from a new one.
     last: usize,
     /// The comments of a Markdown file, and the addresses that stand apart from their links.
@@ -541,22 +541,29 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Whether a text is code. The reader of PDFs gives code as text between two rows of three backticks,
-    /// which can stand in two blocks of a page. Such a row that somebody typed has backslashes.
+    /// The fence of a PDF listing can span two blocks of a page.
+    /// A shorter line of backticks inside the listing cannot close it.
     fn coded(&mut self, block: &Block, text: &str) -> bool {
         let open = self.fenced.take();
         let Source::Page { page } = block.source else {
             return false;
         };
-        let open = open == Some(page);
-        let row = |line: Option<&str>| line == Some("```");
+        let open = open.filter(|&(at, _)| at == page).map(|(_, width)| width);
+        let row = |line: Option<&str>| {
+            let mark = line?;
+            (mark.len() >= 3 && mark.bytes().all(|b| b == b'`')).then_some(mark.len())
+        };
         let ours =
             block.kind == Kind::Text && matches!(self.marks, Marks::Markdown | Marks::Formulas);
-        if !ours || (!open && !row(text.split('\n').next())) {
+        let Some(width) = open
+            .or_else(|| row(text.split('\n').next()))
+            .filter(|_| ours)
+        else {
             return false;
-        }
-        let ends = row(text.rsplit('\n').next()) && (open || text.len() > 3);
-        self.fenced = (!ends).then_some(page);
+        };
+        let ends = row(text.rsplit('\n').next()).is_some_and(|size| size >= width)
+            && (open.is_some() || text.len() > width);
+        self.fenced = (!ends).then_some((page, width));
         true
     }
 
@@ -1122,13 +1129,15 @@ impl<'a> Walker<'a> {
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
                             }
-                            let spans = match self.marks {
-                                // What a model has read can hold any Markdown.
-                                marks if marks.markdown() && block.reading.is_none() => {
-                                    inline::cell(body)
-                                }
-                                Marks::Scripts if names_address(body) => inline::cell(body),
-                                marks => self.cell(html_text(body, marks)),
+                            // The native cell writer emits real anchors.
+                            // Markdown in a label or in a different cell
+                            // is literal. Model readings stay on their own path.
+                            let spans = if block.reading.is_none()
+                                && (self.marks.markdown() || self.marks == Marks::Scripts)
+                            {
+                                anchored(body)
+                            } else {
+                                self.cell(html_text(body, self.marks))
                             };
                             cells.push((column, rowspan, colspan, spans));
                             column += colspan.max(1) - 1;
@@ -1456,6 +1465,26 @@ fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
     }
 }
 
+/// No Markdown delimiters are active in an HTML cell. The only links
+/// are the anchors the cell writer supplied.
+fn anchored(mut body: &str) -> Vec<Span<'_>> {
+    fn plain(text: &str) -> Vec<Span<'_>> {
+        cell_spans(html_text(text, Marks::Scripts), Marks::Scripts, None)
+    }
+    let mut spans = Vec::new();
+    while let Some((before, href, label, after)) = doctwill_core::plain::html_link(body) {
+        spans.extend(plain(before));
+        spans.push(Span::Link {
+            href: href.into(),
+            title: "".into(),
+            text: plain(label),
+        });
+        body = after;
+    }
+    spans.extend(plain(body));
+    spans
+}
+
 /// The spans of a cell without what its writer escaped, borrowing its text where nothing was.
 fn cell_spans<'a>(
     text: Cow<'a, str>,
@@ -1515,14 +1544,6 @@ enum Written<'t> {
     /// Cells of an HTML row: row span, column span and escaped text.
     Html(Vec<(usize, usize, &'t str)>),
     Pipes(Vec<&'t str>),
-}
-
-/// Whether a cell in HTML has a link with a whole address. Nothing tells the signs of the cell itself from
-/// ours there, and `f[i](x)` is none.
-fn names_address(body: &str) -> bool {
-    const BEGINS: [&str; 4] = ["http", "mailto:", "ftp", "tel:"];
-    let mut links = body.match_indices("](");
-    links.any(|(at, _)| BEGINS.iter().any(|begin| body[at + 2..].starts_with(begin)))
 }
 
 /// The rows a table block writes: one HTML row, or pipe rows without the rule below the names. A

@@ -114,7 +114,10 @@ fn jsonl_isolates_malformed_records() {
     let doc = loader.load_bytes("data.ndjson", input.to_vec()).unwrap();
     assert_eq!(doc.metadata.fields["record_count"], 2);
     assert!(doc.warnings[0].contains("line 3"));
-    assert!(doc.content.ends_with("1234567890123456789012345"));
+    let last = "1234567890123456789012345";
+    assert_eq!(doc.block_text(&doc.blocks[2]), Some(last));
+    assert_eq!(doc.blocks[2].kind, Kind::Record);
+    assert!(doc.content.ends_with(&format!("```json\n{last}\n```")));
     assert_eq!(doc.metadata.fields["incomplete"], true);
     assert_eq!(doc.block_text(&doc.blocks[1]), Some("invalid"));
     assert_eq!(doc.blocks[1].kind, Kind::Text);

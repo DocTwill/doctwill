@@ -122,18 +122,47 @@ fn operand(tag: &str, index: usize) -> (&'static str, &'static str) {
     }
 }
 
+/// Whether this line opens or closes a fenced program. A shorter
+/// line of ticks in a listing does neither.
+pub(crate) fn code_line(line: &str, width: &mut usize) -> bool {
+    let line = line.trim_start();
+    let ticks = line.len() - line.trim_start_matches('`').len();
+    if ticks < 3 {
+        return false;
+    }
+    if *width == 0 {
+        *width = ticks;
+        return true;
+    }
+    if ticks >= *width && line[ticks..].trim().is_empty() {
+        *width = 0;
+        return true;
+    }
+    false
+}
+
+/// The shortest Markdown fence longer than every run of backticks
+/// in its body. Keep the ordinary three signs for typical records.
+pub(crate) fn fence_width(body: &str) -> usize {
+    let (mut run, mut fence) = (0, 3);
+    for c in body.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        fence = fence.max(run + 1);
+    }
+    fence
+}
+
+pub(crate) fn fence(body: &str) -> String {
+    "`".repeat(fence_width(body))
+}
+
 /// A listing between signs that do not occur in it, without blank lines around
 /// but with the indentation of its first line. None if nothing is there.
 fn fenced(raw: &str, language: &str) -> Option<String> {
     let first = raw.find(|c: char| !c.is_whitespace())?;
     let start = raw[..first].rfind('\n').map_or(0, |at| at + 1);
     let body = raw[start..].trim_end();
-    let (mut run, mut fence) = (0, 3);
-    for c in body.chars() {
-        run = if c == '`' { run + 1 } else { 0 };
-        fence = fence.max(run + 1);
-    }
-    let fence = "`".repeat(fence);
+    let fence = fence(body);
     let known = language.len() <= 24
         && language
             .chars()
