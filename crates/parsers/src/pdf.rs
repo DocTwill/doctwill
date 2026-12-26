@@ -1167,6 +1167,9 @@ impl<'p> View<'p> {
         }
         let crossed = side.iter().any(|s| !s.is_stamp());
         let slanted = doctwill_pdf::layout::slanted_lines(side);
+        let displays = (math == Math::Text)
+            .then(|| pdf.join_displays(i, &mut spans))
+            .flatten();
         let points = super::pdf_points::mend(pdf, i, &mut spans);
         let size = (media.2 - media.0, media.3 - media.1);
         // A ruled page is emitted from the positioned spans and grid.
@@ -1189,7 +1192,26 @@ impl<'p> View<'p> {
         let (mut listed, mut bare) = (Listed::default(), true);
         let text = if regions.as_ref().is_some_and(|v| !v.is_empty()) {
             String::new()
-        } else if let Some(markdown) = markdown_page(pdf, i, &Default::default(), rules) {
+        } else if let Some(markdown) = if let Some(rows) = displays {
+            quietly(|| pdf.markdown_layout(i, &Default::default(), Some(spans.clone()), rules))
+                .ok()
+                .and_then(|result| result.ok())
+                .map(|mut md| {
+                    // The paragraph reader may wrap aligned equations as
+                    // prose. Only restore breaks in an exact set of rows.
+                    if md.len().saturating_mul(rows.len()) <= 2_000_000 {
+                        for group in rows {
+                            let flat = group.replace('\n', " ");
+                            if let Some(start) = md.find(&flat) {
+                                md.replace_range(start..start + flat.len(), &group);
+                            }
+                        }
+                    }
+                    links::joined(&md).unwrap_or(md)
+                })
+        } else {
+            markdown_page(pdf, i, &Default::default(), rules)
+        } {
             let notation = raised
                 .as_deref()
                 .filter(|page| !page.scan && page.runs.len() >= 2 && !pdf.follows_tags(i))
