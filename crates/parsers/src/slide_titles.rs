@@ -262,7 +262,7 @@ pub(crate) fn marked(text: &str) -> bool {
 }
 
 /// Whether somebody typed the mark or the number of a list before a line.
-fn point(text: &str) -> bool {
+pub(crate) fn point(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or_default();
     let number = first.trim_start_matches('(').strip_suffix(['.', ')']);
     marked(text)

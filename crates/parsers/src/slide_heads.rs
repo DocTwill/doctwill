@@ -39,7 +39,7 @@ const PART: f64 = 0.25;
 /// Of how many words of a table one at most may be read behind a wrong heading.
 const LOST: usize = 3;
 /// The most texts of a slide that are looked at. One with more of them is a drawing.
-const TEXTS: usize = 500;
+pub(crate) const TEXTS: usize = 500;
 
 /// A heading within a slide.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +61,92 @@ struct Found {
     sure: bool,
 }
 
+/// A list can supply the contrast that ordinary typography lacks. A
+/// single bullet could be an ornament or another point on its own.
+fn named_list(head: &Line, body: &[Line]) -> bool {
+    if !matches!(body, [a,b,..] if a.listed && b.listed && head.size >= a.size) {
+        return false;
+    }
+    let mut said = 0;
+    body.iter().take_while(|line| line.listed).any(|line| {
+        said += spoken(std::slice::from_ref(line));
+        said >= LONG
+    })
+}
+
+/// A short label directly to the left of a list, aligned at its top.
+/// Ambiguous neighbours or a second possible list settle nothing.
+fn beside_list(texts: &[Text], at: usize, height: f64) -> Option<usize> {
+    let [left, top, right, bottom] = texts[at].seen;
+    let [heading] = &texts[at].lines[..] else {
+        return None;
+    };
+    if !heading.bold || bottom <= top || right <= left {
+        return None;
+    }
+    let mut choices = texts.iter().enumerate().filter(|(_, other)| {
+        let [x, y, across, end] = other.seen;
+        // These bounds cover the letters. A short name can leave
+        // part of a label column blank beside a much wider list.
+        let gap = (height * NEAR).max(PART * (across - x).min(height));
+        x >= right
+            && x - right <= gap
+            && (y - top).abs() <= (bottom - top) * 0.5
+            && end > bottom
+            && named_list(heading, &other.lines)
+    });
+    let (first, list) = choices.next()?;
+    let between = texts.iter().any(|text| {
+        let [x0, y0, x1, y1] = text.seen;
+        (right..list.seen[0]).contains(&((x0 + x1) / 2.0))
+            && y0 < bottom
+            && y1 > top
+            && !text.lines.is_empty()
+    });
+    (choices.next().is_none() && !between).then_some(first)
+}
+
+/// Syntactic signs of a program statement, including a control line
+/// or a return statement ending in punctuation.
+fn statement(text: &str) -> bool {
+    let text = text.trim();
+    let first = text.split_whitespace().next().unwrap_or("");
+    text.contains("=>")
+        || text.contains(":=")
+        || text.ends_with([';', '{', ':'])
+            && (matches!(
+                first,
+                "for" | "if" | "while" | "return" | "fn" | "def" | "let" | "const" | "function"
+            ) || text.contains('(') && text.contains(')')
+                || text.contains('='))
+}
+
+/// Names on an acknowledgement page often have a role or affiliation
+/// beneath them, just as a section name has its body.
+fn credits(texts: &[Text], titled: &[usize]) -> bool {
+    texts.iter().zip(titled).any(|(text, &count)| {
+        text.lines[..count].iter().any(|line| {
+            let title = line.text.trim_matches(|c: char| !c.is_alphabetic());
+            title.len() < 80
+                && matches!(
+                    title.to_lowercase().as_str(),
+                    "thanks"
+                        | "thank you"
+                        | "special thanks"
+                        | "acknowledgements"
+                        | "acknowledgments"
+                        | "credits"
+                        | "remerciements"
+                        | "danksagung"
+                        | "agradecimientos"
+                        | "謝謝"
+                        | "致謝"
+                        | "致谢"
+                )
+        })
+    })
+}
+
 /// The headings within a slide of this `height`. The first `titled` lines of each text are the title, and
 /// `shows` are the frames of its pictures and charts. `opens` tells whether it is the title page of a deck.
 pub(crate) fn heads(
@@ -77,11 +163,20 @@ pub(crate) fn heads(
         said += words(&line.text);
         said >= SPEAKS
     });
-    if !speaks || texts.len() > TEXTS {
+    if !speaks || texts.len() > TEXTS || shows.len() > TEXTS {
         return Vec::new();
     }
+    let credit = credits(texts, titled);
     let mut found = Vec::new();
     for (at, text) in texts.iter().enumerate().filter(|(_, text)| text.level) {
+        // A label set inside a chart or a picture has a distinct
+        // role. A whole-slide background supplies no such evidence.
+        let [left, top, right, bottom] = text.seen;
+        if shows.iter().any(|&[l, t, r, b]| {
+            b - t < height && left >= l && top >= t && right <= r && bottom <= b
+        }) {
+            continue;
+        }
         let all = own(at);
         let (mut from, mut run) = (all.start, all.start);
         while from < all.end {
@@ -101,6 +196,20 @@ pub(crate) fn heads(
                 stands_out(&head[0], above) || same(&head[0], above)
             };
             if let Some(many) = says(head).filter(|_| named) {
+                let name = |word: &str| {
+                    word.chars().next().is_some_and(char::is_uppercase)
+                        && word
+                            .chars()
+                            .all(|c| c.is_alphabetic() || "-.'’".contains(c))
+                };
+                let person = credit
+                    && (2..=4).contains(&many)
+                    && head.len() == 1
+                    && head[0].text.split_whitespace().all(name);
+                if person {
+                    from = to;
+                    continue;
+                }
                 let mut add = |names, sure| {
                     found.push(Found {
                         head: Head {
@@ -113,7 +222,7 @@ pub(crate) fn heads(
                     });
                 };
                 if let Some(next) = below.first() {
-                    if stands_out(&head[0], next) {
+                    if stands_out(&head[0], next) || named_list(&head[0], below) {
                         let more = &below[..alike(below)];
                         add(
                             Vec::new(),
@@ -121,6 +230,11 @@ pub(crate) fn heads(
                         );
                     }
                 } else if from == all.start {
+                    if let Some(next) = beside_list(texts, at, height) {
+                        add(vec![next], true);
+                        from = to;
+                        continue;
+                    }
                     let others = (texts.iter().enumerate())
                         .filter(|(other, text)| {
                             *other != at && own(*other).start == 0 || text.lines.is_empty()
@@ -133,7 +247,8 @@ pub(crate) fn heads(
                             let good = !beside(texts, at, next);
                             if lines.is_empty()
                                 || good && {
-                                    stands_out(&head[0], &lines[0]) && count(lines) >= MORE * many
+                                    (stands_out(&head[0], &lines[0]) || named_list(&head[0], lines))
+                                        && count(lines) >= MORE * many
                                 }
                             {
                                 let own = texts[next].seen;
@@ -158,7 +273,23 @@ pub(crate) fn heads(
             from = to;
         }
     }
-    let heads = several(&found, texts.len(), PAIR);
+    let mut heads = several(&found, texts.len(), PAIR);
+    if let [single] = &found[..]
+        && single.sure
+        && single.look.0
+        && titled.iter().any(|&count| count > 0)
+    {
+        let head = &single.head;
+        let own = &texts[head.text].lines;
+        let body = match head.names[..] {
+            [at] => &texts[at].lines[..],
+            [] => &own[head.lines.end..],
+            _ => &[][..],
+        };
+        if named_list(&own[head.lines.start], body) {
+            heads.push(head.clone());
+        }
+    }
     if heads.is_empty() {
         return heads;
     }
@@ -235,7 +366,7 @@ fn weigh(texts: &[Text], heads: &[Head]) -> (usize, usize) {
 }
 
 fn same(line: &Line, other: &Line) -> bool {
-    (line.size, line.bold) == (other.size, other.bold)
+    (line.size, line.bold, line.listed) == (other.size, other.bold, other.listed)
 }
 
 /// How many of the first lines look alike.
@@ -270,7 +401,12 @@ fn says(head: &[Line]) -> Option<usize> {
     // A line that is bold at its beginning only is a point with its name.
     let plain = |line: &Line| {
         let named = line.bold && !line.end.1;
-        !named && !line.listed && !line.formula && !address(&line.text) && !marked(&line.text)
+        !named
+            && !line.listed
+            && !line.formula
+            && !address(&line.text)
+            && !crate::slide_titles::point(&line.text)
+            && !statement(&line.text)
     };
     let good = (1..=WORDS).contains(&many)
         && rows <= ROWS
