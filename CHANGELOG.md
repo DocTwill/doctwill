@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF forms retain page-specific editable answers in the margins, keep late checkbox columns beside their questions and recognize shadow boxes in rows of options. [#83](https://github.com/DocTwill/doctwill/issues/83)
 - PDF text keeps stacked fractions, their exponents and indexes together. Two smaller digits printed as a mixed number now stay separate from the whole number. [#122](https://github.com/DocTwill/doctwill/issues/122)
 - Move a marked PDF footnote behind the paragraph when it interrupts a sentence at a column break. [#123](https://github.com/DocTwill/doctwill/issues/123)
 - Keep continued PDF sentences together across hanging initials, raised references, equations and replacement text, and keep wrapped headings and index entries whole. [#114](https://github.com/DocTwill/doctwill/issues/114)

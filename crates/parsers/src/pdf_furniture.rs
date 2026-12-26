@@ -28,7 +28,7 @@ use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
     BandRuns, PdfDocument, QuickMap, QuickSet,
-    extractors::forms::{is_field, is_note},
+    extractors::forms::{is_answer, is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
     layout::{TextSpan, TurnedLine, is_slanted},
@@ -1789,14 +1789,16 @@ fn candidates<'a>(
     let margins = margins.filter(|_| spans.iter().any(is_field));
     let again = margins.map_or_else(Vec::new, |m| repeated(m, page, &[], middle, PLACE));
     let runs = spans.iter().filter(|s| {
-        !is_field(s) || is_note(s) || {
-            let (key, x) = (squeeze(&s.text), s.bbox.x);
-            again.iter().any(|Copy { mark: m, .. }| {
-                m.key.contains(&key)
-                    && (m.y - s.bbox.y).abs() <= s.font_size
-                    && (m.x0 - PLACE..=m.x1 + PLACE).contains(&x)
-            })
-        }
+        !is_field(s)
+            || is_note(s)
+            || !is_answer(s) && {
+                let (key, x) = (squeeze(&s.text), s.bbox.x);
+                again.iter().any(|Copy { mark: m, .. }| {
+                    m.key.contains(&key)
+                        && (m.y - s.bbox.y).abs() <= s.font_size
+                        && (m.x0 - PLACE..=m.x1 + PLACE).contains(&x)
+                })
+            }
     });
     runs.collect()
 }
