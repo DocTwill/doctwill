@@ -11,6 +11,126 @@ use std::{
     ops::Range,
 };
 
+/// A band of white can separate two articles or divide both columns
+/// of one. Two unfinished sentences followed by their two continuations
+/// reveal a wrong reading. Check the original lines, since a reading can
+/// already have joined the end of one panel to the start of another.
+pub(super) fn articles(
+    spans: &[doctwill_pdf::layout::TextSpan],
+    view: &str,
+    painted: Option<&[Part]>,
+) -> Option<String> {
+    use doctwill_pdf::layout::TextSpan;
+    if !(8..=512).contains(&spans.len()) || view.contains(['|', '\t']) || view.contains("<table") {
+        return None;
+    }
+    // A row of two blocks of plain prose, with level first lines,
+    // aligned left edges and a clear gutter between the two blocks.
+    let panels = |runs: &[&TextSpan]| {
+        if runs.len() < 4 {
+            return None;
+        }
+        let em = runs[0].font_size;
+        let x = runs[0].bbox.x;
+        let y = runs[0].bbox.y;
+        let right = runs[1].bbox.x;
+        if right - x < 5. * em || (runs[1].bbox.y - y).abs() > 0.3 * em {
+            return None;
+        }
+        let mut columns = [Vec::new(), Vec::new()];
+        let mut last = [None, None];
+        for s in runs {
+            let r = s.bbox;
+            let col = usize::from(r.x > x + em);
+            let left = if col == 0 { x } else { right };
+            if s.rotation_degrees != 0.
+                || s.wmode != 0
+                || (s.font_size - em).abs() > 0.1 * em
+                || (r.x - left).abs() > em
+                || col == 0 && r.right() + 0.5 * em > right
+                || last[col].is_some_and(|y| !(0.7..1.8).contains(&((y - r.y) / em)))
+            {
+                return None;
+            }
+            last[col] = Some(r.y);
+            columns[col].push(s.text.trim());
+        }
+        if columns.iter().any(|c| c.len() < 2) {
+            return None;
+        }
+        let words = columns.map(|c| c.join(" "));
+        words
+            .iter()
+            .all(|s| s.split_whitespace().nth(5).is_some())
+            .then_some((x, right, em, words))
+    };
+    let mut runs: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    runs.sort_by(|a, b| {
+        b.bbox
+            .y
+            .total_cmp(&a.bbox.y)
+            .then(a.bbox.x.total_cmp(&b.bbox.x))
+    });
+    let near =
+        |a: &&TextSpan, b: &&TextSpan| a.bbox.y - b.bbox.y < 1.8 * a.font_size.min(b.font_size);
+    let mut bands = runs.chunk_by(near).map(panels).peekable();
+    let mut tested = 0;
+    fn following<'a>(line: &'a str, next: &str) -> Option<&'a str> {
+        line.strip_prefix(char::is_whitespace)?
+            .trim_start()
+            .strip_prefix(next)
+    }
+    while let Some(top) = bands.next() {
+        let (Some((x, right, em, [a, b])), Some(Some((u, v, size, [c, d])))) = (top, bands.peek())
+        else {
+            continue;
+        };
+        if (x - u).abs() > em || (right - v).abs() > em || (em - size).abs() > 0.1 * em {
+            continue;
+        }
+        let open = |s: &str| s.starts_with(char::is_uppercase) && s.ends_with(char::is_lowercase);
+        let rest = |s: &str| s.starts_with(char::is_lowercase) && super::compose::ends_sentence(s);
+        if !open(&a) || !rest(d) {
+            continue;
+        }
+        let (other, continuation) = if open(c) && rest(&b) {
+            (c, &b)
+        } else if open(&b) && rest(c) {
+            (&b, c)
+        } else {
+            continue;
+        };
+        tested += 1;
+        if tested > 8 {
+            break;
+        }
+        let page;
+        let text = if let Some(parts) = painted {
+            if parts.iter().any(|part| part.text().is_none()) {
+                return None;
+            }
+            page = super::compose::Better::written(parts);
+            &page
+        } else {
+            view
+        };
+        // Move only complete, literal text with whitespace at each seam.
+        // The first and last panels and all surrounding markup stay put.
+        let Some((before, tail)) = text.split_once(&a) else {
+            continue;
+        };
+        let Some(tail) = following(tail, other).and_then(|s| following(s, continuation)) else {
+            continue;
+        };
+        if let Some(tail) = following(tail, d) {
+            return Some(format!(
+                "{before}{a}\n\n{continuation}\n\n{other}\n\n{d}{tail}"
+            ));
+        }
+    }
+    None
+}
+
 /// The white between two parts of a page that stand apart, in sizes of its text: more than two lines.
 const BAND: f32 = 2.6;
 
