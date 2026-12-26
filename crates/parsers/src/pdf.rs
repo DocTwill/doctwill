@@ -1184,6 +1184,16 @@ impl<'p> View<'p> {
         let media = declared.unwrap_or(PdfDocument::LETTER);
         let (mut spans, side, rest) = pdf.page_layout(i).map_err(invalid)?;
         let (drawings, mut raised) = (rest.drawings, rest.raised);
+        let mut aligned = false;
+        if side.is_empty()
+            && drawings.is_empty()
+            && let Some(runs) = super::pdf_wrapped::scan(&spans)
+            && !pdf.follows_tags(i)
+            && pdf.page_count().is_ok_and(|n| n > 1)
+        {
+            spans = runs;
+            aligned = true;
+        }
         if let Some(runs) = &mut raised {
             super::pdf_raised::leave_framed(pdf, i, &spans, runs);
         }
@@ -1215,7 +1225,12 @@ impl<'p> View<'p> {
         let (mut listed, mut bare) = (Listed::default(), true);
         let text = if regions.as_ref().is_some_and(|v| !v.is_empty()) {
             String::new()
-        } else if let Some(markdown) = if let Some(rows) = displays {
+        } else if let Some(markdown) = if aligned {
+            quietly(|| pdf.ordered_markdown(i, &Default::default(), spans.clone(), (&[], false)))
+                .ok()
+                .and_then(|result| result.ok())
+                .map(|md| links::joined(&md).unwrap_or(md))
+        } else if let Some(rows) = displays {
             quietly(|| pdf.markdown_layout(i, &Default::default(), Some(spans.clone()), rules))
                 .ok()
                 .and_then(|result| result.ok())
@@ -1645,7 +1660,15 @@ impl Finish {
             && (!follows || !pdf.tags_tables(i) && one());
         let plain = plain.flatten();
         let columns = can_order
-            .then(|| side_by_side::recover(pdf, i, spans, view, plain.as_deref(), first))
+            .then(|| {
+                let spread = first
+                    .then(|| {
+                        super::pdf_wrapped::unfold(pdf, i, spans, plain.as_deref().unwrap_or(view))
+                    })
+                    .flatten();
+                spread
+                    .or_else(|| side_by_side::recover(pdf, i, spans, view, plain.as_deref(), first))
+            })
             .flatten();
         let painted = painted.filter(|_| columns.is_none());
         let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
