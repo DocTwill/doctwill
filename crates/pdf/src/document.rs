@@ -12727,18 +12727,35 @@ impl PdfDocument {
             return false;
         };
         let centre = accent.origin_x + direction * accent.advance_width / 2.0;
-        let covers = line.iter().any(|c| {
+        let covered = line.iter().find(|c| {
             c.char == base
                 && c.rotation_degrees == angle
                 && (c.origin_y - target.bbox.y).abs() <= 0.5
                 && (!separate || (c.origin_x - target.bbox.x).abs() <= 0.5)
                 && (0.0..c.advance_width).contains(&(direction * (centre - c.origin_x)))
         });
-        if !covers {
+        let Some(covered) = covered else {
             return false;
-        }
+        };
         let end = at + base.len_utf8();
-        if let Some(letter) = unicode_normalization::char::compose(base, combining) {
+        let composed = unicode_normalization::char::compose(base, combining);
+        // Keep one measured advance per output character. A displaced
+        // accent has no width beside its base. Losing this alignment
+        // makes link rectangles use evenly spaced letters for the rest
+        // of the run, shifting short labels onto their neighbours.
+        let widths = &mut target.char_widths;
+        if !widths.is_empty() && widths.len() == target.text.chars().count() {
+            if !separate {
+                widths.remove(0);
+            }
+            if let Some(width) = widths.first_mut() {
+                *width = covered.advance_width;
+                if composed.is_none() {
+                    widths.insert(1, 0.);
+                }
+            }
+        }
+        if let Some(letter) = composed {
             target
                 .text
                 .replace_range(..end, letter.encode_utf8(&mut [0; 4]));
