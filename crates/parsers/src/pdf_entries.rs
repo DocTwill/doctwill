@@ -34,14 +34,30 @@ pub(super) fn settle(
 ) -> Contents {
     let from = doc.blocks.get(blocks.start).map(|block| block.start);
     let view = from.map_or("", |from| &doc.content[from..]);
-    // Every entry has a tab.
-    if !view.contains('\t') {
+    // In an explicitly titled list even all the leaders can be short.
+    let no_tabs = !view.contains('\t');
+    let weak = || (view.contains("...") || view.contains("_____")) && gaps::named(view);
+    if no_tabs && !weak() {
         return Contents::default();
     }
     let text = |i: usize| doc.block_text(&doc.blocks[i]).unwrap_or_default();
     let (mut order, mut entries) = (Order::default(), Vec::new());
-    for i in blocks.clone().filter(|i| written(text(*i))) {
-        let page = text(i).rsplit_once('\t').and_then(|(_, page)| number(page));
+    let mut lines = BTreeMap::new();
+    for i in blocks.clone() {
+        let page = if no_tabs {
+            let Some((title, label)) = marked(text(i)) else {
+                continue;
+            };
+            let page = number(label);
+            if page.is_some() {
+                lines.insert(i, format!("{title}\t{label}"));
+            }
+            page
+        } else if written(text(i)) {
+            text(i).rsplit_once('\t').and_then(|(_, page)| number(page))
+        } else {
+            None
+        };
         if let Some((part, value)) = page {
             let beside = entries.last().is_none_or(|(last, _)| last + 1 == i);
             order.add(part, value, !beside);
@@ -49,22 +65,50 @@ pub(super) fn settle(
         }
     }
     let page = gaps::Page::new(view, pages, &[]);
-    if order.again * 2 > order.values || !page.lists(&order) {
+    let contents = order.again * 2 <= order.values && page.lists(&order);
+    // An excerpt can point beyond its last page. Even then, several rising
+    // entries with tabs can confirm a leader between them. They cannot
+    // promote headings or turn plain numbers into page references.
+    let anchors = order.again + order.falls == 0 && order.different >= 3;
+    if !anchors && (!contents || no_tabs) {
         return Contents::default();
     }
-    let mut lines = BTreeMap::new();
+    // The final entry can point to a separate sheet without a page number.
+    if anchors
+        && let [.., (previous, _), (last, _)] = &entries[..]
+        && previous + 1 == *last
+        && last + 2 == blocks.end
+        && let Some((title, label)) = marked(text(last + 1)).filter(|(_, s)| number(s).is_none())
+    {
+        lines.insert(last + 1, format!("{title}\t{label}"));
+    }
     for pair in entries.clone().windows(2) {
         let [(last, before), (next, value)] = [pair[0], pair[1]];
+        if !contents && next > last + 2 {
+            continue;
+        }
         let (Some(mut low), Some(high)) = (before, value) else {
             continue;
         };
         for i in (last + 1..next).filter(|_| next - last <= LINES + 1) {
-            if let Some((line, value)) = entry(text(i), low..=high) {
+            let words = text(i);
+            let leaders = marked(words);
+            if (contents || leaders.is_some())
+                && let Some((line, value)) = entry(words, low..=high)
+            {
                 low = value;
                 lines.insert(i, line);
                 entries.push((i, Some(value)));
+            } else if low < high
+                && let Some((title, label)) = leaders.filter(|(_, label)| number(label).is_none())
+            {
+                lines.insert(i, format!("{title}\t{label}"));
             }
         }
+    }
+    if !contents {
+        write(doc, &lines);
+        return Contents::default();
     }
     for &(i, _) in &entries {
         if !lines.contains_key(&i)
@@ -124,6 +168,31 @@ pub(super) fn settle(
         lines: parts,
         entries,
     }
+}
+
+/// A short leader before a page number, or a long dotted leader before a
+/// short label in place of a number. Preserve ellipses in running text and
+/// lines to write on outside a sequence of entries.
+fn marked(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start_matches('#').trim();
+    if text.len() > LINE || text.contains(['\n', '\t', '|']) {
+        return None;
+    }
+    let at = text.find("...").or_else(|| text.find("_____"))?;
+    let title = text[..at].trim_end();
+    let rest = text[at..].trim_start_matches(['.', '_']);
+    let label = rest.trim();
+    if !title.contains(char::is_alphabetic) || title.ends_with([':', '：']) || label.is_empty() {
+        return None;
+    }
+    let dots = text[at..].starts_with(".....");
+    let words = label.split_whitespace().count();
+    let named = dots
+        && (1..=3).contains(&words)
+        && label
+            .chars()
+            .all(|c| c.is_alphabetic() || c.is_whitespace());
+    (named || number(label).is_some()).then_some((title, label))
 }
 
 /// An entry whose number stands only a blank or a few points behind its title, as it is written, and
