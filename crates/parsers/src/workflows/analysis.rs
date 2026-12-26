@@ -2825,7 +2825,34 @@ impl Line<'_> {
         }
         if t.key(1) == "(" && t.key(t.after(1)) == "=" && !matches!(t.key(0), "cells" | "range") {
             let at = t.after(1);
-            let name = self.words(|teller| teller.part(&t[..at]));
+            // An indexed target can be declared in a module that was not read.
+            // A space before the parentheses can instead start the arguments
+            // of a call. A built-in whose words change the name is not a target.
+            let external = self.state.places.holds(t.key(0)).is_none();
+            let indexed = || {
+                let mut args = t[1..].arguments().0;
+                loop {
+                    let index = args.first_arg();
+                    if index.is_empty() || index.key(1) == ":=" {
+                        return false;
+                    }
+                    if index.len() == args.len() {
+                        return true;
+                    }
+                    args = &args[index.len() + 1..];
+                }
+            };
+            let name = self
+                .words(|teller| teller.part(&t[..at]))
+                .filter(|(name, _)| {
+                    !external
+                        || (identifier(t.raw(0))
+                            && t[0].indexed
+                            && indexed()
+                            && name
+                                .strip_prefix(t.raw(0))
+                                .is_some_and(|s| s.starts_with('(')))
+                });
             let told = name.and_then(|(name, mut uses)| {
                 let (text, more) = self.gains(&name, &t[..at], &t[at + 1..])?;
                 uses.extend(more);
@@ -2834,12 +2861,21 @@ impl Line<'_> {
             self.covers(told.is_some(), &t[at + 1..]);
             self.state.change(Update::Variable(t.key(0)));
             match told {
-                Some((text, uses)) => self.sets(&t[0], text, uses),
+                Some((text, uses)) => {
+                    self.sets(&t[0], text, uses);
+                    if external {
+                        // Preserve an outward change even when no later step of
+                        // this procedure reads the value. The usual suppression
+                        // of private literals has already taken place in sets.
+                        self.proc.steps.last_mut().unwrap().sets = None;
+                    }
+                }
                 None if self.state.places.holds(t.key(0)).is_some() => {
                     let text = format!("changes {} in a way that has no words here", t.raw(0));
                     self.sets(&t[0], text, vec![]);
                     self.proc.untold.insert(self.number);
                 }
+                None if !self.state.collect => self.dynamic(),
                 None => (),
             }
             return;
