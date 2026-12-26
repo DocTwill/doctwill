@@ -3454,6 +3454,64 @@ fn chosen(
     }
 }
 
+/// The first view puts a bold title over each of two columns of prose. A
+/// second reading can join both titles on their common baseline, then count
+/// that join as a repair of a broken line. Check both title and body before
+/// trusting the column boundaries of the first view.
+fn joined_titles(view: &str, parts: &[Part], em: f32) -> bool {
+    fn bold(text: &str) -> Option<&str> {
+        let words = text.trim().strip_prefix("**")?.strip_suffix("**")?;
+        (words.len() <= 240 && !words.contains("**")).then_some(words)
+    }
+    if !view.contains("**") {
+        return false;
+    }
+    let mut following: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut blocks = view.split("\n\n").peekable();
+    while let Some(block) = blocks.next() {
+        if let Some(title) = bold(block)
+            && let Some(words) = blocks.peek().filter(|line| line.len() >= 40)
+        {
+            following
+                .entry(clean_key(title))
+                .or_default()
+                .insert(clean_key(words));
+        }
+    }
+    if following.len() < 2 {
+        return false;
+    }
+    parts.windows(3).any(|row| {
+        let [Body::Text(title), Body::Text(left), Body::Text(right)] =
+            [&row[0].body, &row[1].body, &row[2].body]
+        else {
+            return false;
+        };
+        let Some(title) = bold(title) else {
+            return false;
+        };
+        let (head, a, b) = (row[0].rect, row[1].rect, row[2].rect);
+        let below = |r: Rect| {
+            let drop = head.y - (r.y + r.height);
+            r.height > 2. * em && (-em..4. * em).contains(&drop)
+        };
+        if !below(a)
+            || !below(b)
+            || (head.x - a.x).abs() > em
+            || a.right() > b.x + 0.2 * em
+            || b.x >= head.right()
+        {
+            return false;
+        }
+        let (left, right) = (clean_key(left), clean_key(right));
+        let owns = |title: &str, text: &str| following.get(title).is_some_and(|s| s.contains(text));
+        let name = clean_key(title);
+        name.char_indices()
+            .skip(1)
+            .any(|(at, _)| owns(&name[..at], &left) && owns(&name[at..], &right))
+    })
+}
+
 /// The better one of a view and the page as it was painted, and whether columns went behind the names of
 /// their rows in that one.
 fn weigh(
@@ -3512,6 +3570,9 @@ fn weigh(
         return tables(parts.collect(), None);
     }
     let parts = grow::add(parts, view);
+    if !tagged && kept.mended > 0 && joined_titles(view, &parts, evidence.body) {
+        return tables(parts, None);
+    }
     let behind = evidence.behind;
     let keeps_tables = || {
         let tables = parts.iter().filter_map(|p| match &p.body {
