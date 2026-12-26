@@ -360,8 +360,24 @@ fn lists(
     // Rows that are none of contents, and whether words name the column of the numbers that are
     // none for a page.
     let (mut odd, mut strange) = (0, false);
+    // A tag can give a whole run of leaders a single replacement
+    // dot. It is a field between title and page on every numbered
+    // row. An isolated full stop or a ruled table supplies no proof.
+    let leader =
+        |row: &&Vec<Slot>| row.len() >= 3 && row[row.len() - 2].text.trim() == "." && last(row);
+    let dots = ends >= NAMED
+        && rows.iter().filter(leader).count() == ends
+        && page.named()
+        && !page.ruled();
     for mut place in places {
         let row = &rows[place.row];
+        if dots
+            && place.number.is_some()
+            && place.title.len() > 1
+            && row[place.title.end - 1].text.trim() == "."
+        {
+            place.title.end -= 1;
+        }
         let title = &row[place.title.clone()];
         let at = of(&place);
         let list = at.unwrap_or(columns.len() - 1);

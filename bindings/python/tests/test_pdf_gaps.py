@@ -4,7 +4,9 @@ import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
 from test_pdf_contents import tagged
+from test_pdf_order import t
 from test_pdf_table_spans import tagged as tagged_table
+from test_pdf_tagged_runs import tagged_page
 
 FONT, SIZE = "Times-Roman", 11
 LEFT, RIGHT, TOP, STEP = 72, 432, 740, 16
@@ -194,6 +196,59 @@ def test_a_list_of_figures_can_follow_the_contents(tmp_path):
 def test_a_word_for_the_page_can_stand_above_the_numbers(tmp_path):
     doc = draw(tmp_path, rows(["Subject", *TITLES[:4]], ["Page", *PAGES]), "Contents")
     assert blocks(doc)[1:] == ["Subject\tPage", *lines(TITLES[:4], PAGES)]
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["painted", "replacement"])
+@pytest.mark.parametrize("separate", [False, True], ids=["rows", "one-tag"])
+def test_one_replacement_dot_can_describe_a_whole_leader(tmp_path, whole, separate):
+    runs = [b"/H1 <</MCID 0>> BDC " + t(62, 64, "Contents", 18, b"F2") + b" EMC"]
+    titles = ["Harbour signals", "Boat insurance", "Station rules", "Annexes"]
+    numbers = [8, 14, 23, 35]
+    rows = []
+    for i, (title, number) in enumerate(zip(titles, numbers, strict=True), start=1):
+        y = 100 + 16 * i
+        dots = b"".join(t(198 + j * 5, y, ".", 10) for j in range(23))
+        if whole:
+            dots = b"/Span <</ActualText (.)>> BDC " + dots + b" EMC\n"
+        rows.append(t(62, y, f"{i}. {title}", 10) + dots + t(330, y, str(number), 10))
+    if separate:
+        rows = [b"".join(rows)]
+    for i, row in enumerate(rows, start=1):
+        runs.append(b"/P <</MCID %d>> BDC " % i + row + b" EMC")
+    path = tagged_page(tmp_path / "dots.pdf", b"\n".join(runs), range(len(runs)), roles={0: b"H1"})
+    lines = [line for line in doctwill.load(path).content.splitlines() if line]
+    assert lines[1:] == [
+        f"{i}. {title}\t{number}"
+        for i, (title, number) in enumerate(zip(titles, numbers, strict=True), start=1)
+    ]
+
+
+@pytest.mark.parametrize("cells", [True, False], ids=["tag-per-cell", "shared-tag"])
+def test_a_table_of_words_under_contents_keeps_its_fields(tmp_path, cells):
+    labels = ["Harbour signals", "Boat insurance", "Station rules", "Annexes"]
+    numbers = [8, 14, 23, 35]
+    lines = [t(62, 64, "Contents", 16, b"F2")]
+    for i, (label, number) in enumerate(zip(labels, numbers, strict=True)):
+        lines.append(t(62, 112 + 15 * i, label + " " + "." * 24 + f" {number}", 10))
+    rows = [
+        ["Laws:", "HA: Harbour act", "PA: Pilots act"],
+        ["Offices:", "CO: Customs", "MO: Main office"],
+        ["Types:", "BT: Boat", "PL: Platform"],
+    ]
+    fields = [
+        t(x, 244 + 12 * i, field, 10)
+        for i, row in enumerate(rows)
+        for x, field in zip([62, 165, 306], row, strict=True)
+    ]
+    lines.extend(fields if cells else [b"".join(fields)])
+    body = b"\n".join(b"/P <</MCID %d>> BDC " % i + line + b" EMC" for i, line in enumerate(lines))
+    path = tagged_page(tmp_path / "key.pdf", body, range(len(lines)), roles={0: b"H1"})
+    doc = doctwill.load(path)
+    assert len(doc.tables) == 1
+    assert (doc.tables[0]["rows"], doc.tables[0]["columns"]) == (3, 3)
+    for row in rows:
+        assert doc.content.count("| " + " | ".join(row) + " |") == 1
+    assert all(f"{label}\t{n}" in doc.content for label, n in zip(labels, numbers, strict=True))
 
 
 def test_a_tagged_table_of_contents_becomes_lines(tmp_path):
