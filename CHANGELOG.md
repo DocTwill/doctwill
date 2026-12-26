@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF forms keep aligned names and street addresses on separate lines and associate a centered date with its full two-line label. [#139](https://github.com/DocTwill/doctwill/issues/139)
 - A centered PDF form title above the first fields now appears before them, even if the form printed its title last. [#151](https://github.com/DocTwill/doctwill/issues/151)
 - When a PDF page has columns below a full-width table, the introduction above the table now reads first even if the table was printed earlier. [#87](https://github.com/DocTwill/doctwill/issues/87)
 - PDF tables keep aligned first and last records even when the producer printed those rows out of order with the surrounding prose. [#16](https://github.com/DocTwill/doctwill/issues/16)

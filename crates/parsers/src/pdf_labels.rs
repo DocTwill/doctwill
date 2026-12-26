@@ -123,6 +123,22 @@ fn beside_piece(p: &Piece, lines: &[&Piece]) -> Option<usize> {
     (level(line, p) && line.x0 >= p.x1).then_some(at)
 }
 
+/// A date or other short value can be centered beside the full height of
+/// a wrapped label. A second value beside those lines makes this ambiguous.
+fn centered(label: &[&Piece], lines: &[&Piece]) -> Option<usize> {
+    let [first, .., last] = label else {
+        return None;
+    };
+    let em = first.em.max(last.em);
+    let at = lines.partition_point(|p| p.y > first.y + 0.2 * em);
+    let own = lines.get(at)?;
+    let center = (first.y + last.y) * 0.5;
+    let alone = lines
+        .get(at + 1)
+        .is_none_or(|next| next.y < last.y - 0.2 * em);
+    (alone && (own.y - center).abs() < 0.2 * em && (first.y - last.y) > 0.6 * em).then_some(at)
+}
+
 /// Whether the lines of a label are one text, if its value stands beside the first of them: they are nearer to
 /// each other than the labels are, or the second one begins in small letters or beside a line that goes on
 /// with the value. A label can have no colon.
@@ -176,7 +192,7 @@ fn values<'s, 'g, 'a>(
             false if !whole(label, lines, (pitch, right)) => return None,
             false => label,
         };
-        let own = beside_piece(label[0], lines);
+        let own = beside_piece(label[0], lines).or_else(|| centered(label, lines));
         let own = own.filter(|&at| label.iter().all(|p| lines[at].x0 >= p.x1));
         if let Some(at) = own {
             // A line in large type can be level with two labels, and nothing tells whose value it is. The

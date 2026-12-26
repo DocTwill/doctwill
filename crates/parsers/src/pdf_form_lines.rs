@@ -85,3 +85,104 @@ pub(super) fn title(md: &str, spans: &[TextSpan]) -> Option<String> {
         &md[end..]
     ))
 }
+
+/// A name and role or a street address can fill its line. A regular
+/// sequence of independently named records below a label is a stronger
+/// signal than the width of just the preceding line.
+fn record(text: &str) -> bool {
+    let (name, rest) = text.split_once([',', '，']).unwrap_or((text, ""));
+    let mut words = name.split_whitespace();
+    let (Some(first), Some(last)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let upper = |word: &str| word.starts_with(char::is_uppercase);
+    let number = first.bytes().all(|b| b.is_ascii_digit());
+    (number || upper(first))
+        && upper(last)
+        && words.clone().take(6).count() < 6
+        && if rest.is_empty() {
+            !name.ends_with(['.', '!', '?', ':']) && words.all(upper)
+        } else {
+            rest.contains(char::is_alphabetic)
+        }
+}
+
+pub(super) fn lists(md: &str, spans: &[TextSpan]) -> Option<String> {
+    if !md.contains([':', '：'])
+        || md.contains("```")
+        || spans.len() > 20_000
+        || !spans
+            .iter()
+            .any(|s| s.text.trim_end().ends_with([':', '：']))
+    {
+        return None;
+    }
+    let visible = spans
+        .iter()
+        .filter(|s| !s.is_invisible && s.wmode == 0 && s.rotation_degrees.abs() <= 0.5);
+    let mut fields = super::paint::fields(visible, &[], 1, |_| 0);
+    let lines = fields.pop()?;
+    let mut cuts = vec![];
+    let mut work = 0;
+    for (n, pair) in lines.windows(2).enumerate() {
+        let (label, first) = (&pair[0], &pair[1]);
+        if (label.y - first.y).abs() > 0.3 * first.em
+            || first.x0 - label.x1 < first.em
+            || !super::labels::named(label)
+        {
+            continue;
+        }
+        let mut records = Vec::new();
+        let mut y = first.y;
+        for item in lines[n + 1..].iter().take(128) {
+            if (item.x0 - first.x0).abs() > 0.35 * first.em
+                || !records.is_empty() && !(0.7 * first.em..1.9 * first.em).contains(&(y - item.y))
+            {
+                break;
+            }
+            let text = item.text();
+            if !record(&text) {
+                break;
+            }
+            records.push(text);
+            y = item.y;
+        }
+        if records.len() < 2
+            || records.len() == 2 && !records.iter().all(|r| r.contains([',', '，']))
+        {
+            continue;
+        }
+        for pair in records.windows(2) {
+            work += md.len();
+            if work > 16 * 1024 * 1024 {
+                return None;
+            }
+            let joint = format!("{} {}", pair[0], pair[1]);
+            let mut hits = md.match_indices(&joint);
+            if let Some((at, _)) = hits.next()
+                && hits.next().is_none()
+            {
+                // A line break inside a Markdown row or a link would
+                // change its meaning. Only split ordinary prose.
+                let before = md[..at].rsplit('\n').next().unwrap_or_default();
+                if !before.trim_start().starts_with(['|', '<', '#']) && !before.contains('[') {
+                    cuts.push(at + pair[0].len());
+                }
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return None;
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = String::with_capacity(md.len() + cuts.len());
+    let mut start = 0;
+    for at in cuts {
+        out.push_str(&md[start..at]);
+        out.push_str("\n\n");
+        start = at + 1;
+    }
+    out.push_str(&md[start..]);
+    Some(out)
+}
