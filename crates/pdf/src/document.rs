@@ -17417,7 +17417,18 @@ impl PdfDocument {
             // glyph of another word) in between would occupy that index.
             let mut word_src_ranges: Vec<(usize, usize)> = Vec::new();
             let place = span.rtl_place.filter(|_| span.glyphs_as_read().is_some());
-            if let Some((stretch, before)) = place {
+            // A box added to a resolved right-to-left label belongs to
+            // its entire run. The box and cross can themselves supply
+            // enough strokes to make the spatial reader try a grid.
+            if span.rtl_draw_logical
+                && span.glyphs_as_read().is_some()
+                && crate::extractors::forms::begins_with_box(&span.text)
+            {
+                let mut word = Word::from_span(span, span_chars);
+                word.rtl_place = span.rtl_place;
+                words.push(word);
+                continues_prev.push(false);
+            } else if let Some((stretch, before)) = place {
                 // The text of such a run holds its blanks, and its words stand
                 // in it as they are read.
                 for range in clustering::word_ranges(span_chars, f32::INFINITY) {

@@ -740,6 +740,19 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         }
         // Next to another box without a word between them it belongs to a grid.
         let alone = (0..2).any(|side| nearest[side].is_finite() && sides[side].is_none());
+        if !alone
+            && sides[0].is_some_and(|(j, gap)| {
+                rtl[j]
+                    && gap < 1.8 * sign.font_size
+                    && spans[j].rtl_place.map_or(
+                        spans[j].rtl_draw_logical && spans[j].rtl_keep_order,
+                        |(_, place)| place == 0,
+                    )
+                    && !spans[j].is_invisible
+            })
+        {
+            return [sides[0], None];
+        }
         let label = |side: Option<(usize, f32)>, far: f32| {
             side.filter(|&(j, gap)| !alone && gap <= far * sign.font_size && !rtl[j])
         };
@@ -769,6 +782,7 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         }
     }
     let mut taken = HashSet::new();
+    let mut shifts = HashMap::<u32, i32>::new();
     let mut left = Vec::new();
     for ((mut sign, anchor), sides) in signs.into_iter().zip(anchors).zip(&sides) {
         let [before, after, none] = columns.get(&column(&sign)).copied().unwrap_or_default();
@@ -781,6 +795,15 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         let label = sides[side].filter(|_| none <= before + after);
         match label {
             Some((run, _)) if taken.insert((run, side)) => {
+                if side == 0 && rtl[run] {
+                    let before = spans[run].text.chars().count();
+                    prefix_rtl(&mut spans[run], &sign);
+                    if let Some((line, _)) = spans[run].rtl_place {
+                        shifts.insert(line, spans[run].text.chars().count() as i32 - before as i32);
+                    }
+                    drop_blanks(spans, run, &blanks);
+                    continue;
+                }
                 if side == 0 {
                     let mut led = drop_points(&mut spans[run]);
                     let (from, to) = (spans[run].bbox.right(), sign.bbox.x);
@@ -802,6 +825,17 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
                 drop_blanks(spans, run, &blanks);
             }
             _ => left.push((sign, anchor)),
+        }
+    }
+    // Each subsequent run in this logical line starts after the
+    // sign and its intervening space.
+    if !shifts.is_empty() {
+        for span in spans {
+            if let Some((line, at)) = &mut span.rtl_place {
+                if *at != 0 {
+                    *at = at.saturating_add_signed(shifts.get(line).copied().unwrap_or_default());
+                }
+            }
         }
     }
     left
@@ -907,6 +941,33 @@ pub(super) fn printed_choices(spans: &mut Vec<TextSpan>) {
     }
     let mut remove = remove.into_iter();
     spans.retain(|_| !remove.next().unwrap_or(false));
+}
+
+/// The containing Arabic or Hebrew line has already been put in logical
+/// order. Prepend the sign there while retaining the physical glyph
+/// positions of the words to its left.
+fn prefix_rtl(run: &mut TextSpan, sign: &TextSpan) {
+    let words = run.text.trim_start();
+    let skip = run.text.chars().count() - words.chars().count();
+    let left = run.bbox.right();
+    let gap = (sign.bbox.x - left).max(0.);
+    let mut glyphs = vec![(sign.bbox.x, sign.bbox.width), (left, gap)];
+    if let Some(letters) = run.glyphs_as_read() {
+        glyphs.extend_from_slice(&letters[skip..]);
+    } else {
+        glyphs.extend(
+            run.to_chars()
+                .into_iter()
+                .skip(skip)
+                .map(|c| (c.origin_x, c.advance_width)),
+        );
+    }
+    run.text = format!("{} {words}", sign.text);
+    run.char_widths = glyphs.iter().map(|g| g.1).collect();
+    run.rtl_draw_logical = true;
+    run.rtl_glyphs = Some(glyphs.into_boxed_slice());
+    run.char_x_offsets.clear();
+    run.bbox.width = left.max(sign.bbox.right()) - run.bbox.x;
 }
 
 /// Put a sign before or behind the words of a run. The blanks painted between the two become one.

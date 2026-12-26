@@ -1068,12 +1068,10 @@ pub(super) fn boxes(
     if squares.is_empty() {
         return squares;
     }
-    // The words of a line from right to left are put in order by their letters. A sign has none, and it
-    // would tear the line.
+    // A drawn sign is safe at the right edge only once its label has a
+    // resolved reading direction and a known beginning.
     let turned = |run: &TextSpan| run.text.chars().any(crate::text::bidi::rtl_letter);
-    if 2 * spans.iter().filter(|run| turned(run)).count() > spans.len() {
-        return Vec::new();
-    }
+    let rtl_page = 2 * spans.iter().filter(|run| turned(run)).count() > spans.len();
     // The bars of a chart stand above their names as well, on the line of the chart.
     let (mut squares, mut left) = (squares, MAX_LINES);
     let beside = |square: &Square| {
@@ -1088,6 +1086,9 @@ pub(super) fn boxes(
     let mut runs: Vec<&TextSpan> = spans.iter().filter(upright).collect();
     runs.sort_by(|a, b| safe_float_cmp(a.bbox.y, b.bbox.y));
     let (mut printed, mut squares): (Vec<_>, Vec<_>) = squares.into_iter().partition(|s| s.printed);
+    if rtl_page {
+        printed.clear();
+    }
     printed.retain_mut(|square| {
         let place = square.place;
         let from = runs.partition_point(|s| s.bbox.y < place.y - MOST);
@@ -1131,6 +1132,9 @@ pub(super) fn boxes(
         let (middle_x, middle) = (place.x + place.width / 2.0, place.y + place.height / 2.0);
         let from = runs.partition_point(|s| s.bbox.y < place.y - MOST);
         let mut line = false;
+        let mut rtl_row = rtl_page;
+        let mut rtl_label = false;
+        let mut stretch = None;
         // The runs of its line before it and behind it: how near they begin and end, and what they are.
         let mut beside: [Vec<InLine>; 2] = [Vec::new(), Vec::new()];
         // The lines right behind it, one above its middle and one below, and whether there are others on that side.
@@ -1197,7 +1201,35 @@ pub(super) fn boxes(
                 continue;
             }
             if turned(run) {
-                return false;
+                rtl_row = true;
+                if gap > LABEL * size {
+                    continue;
+                }
+                if after || !fits || run.is_invisible || gap < -0.15 * size {
+                    return false;
+                }
+                // Some Arabic text runs already have the logical order
+                // supplied by the font and need no numbered stretch.
+                let first = match run.rtl_place {
+                    Some((line, at)) => {
+                        if *stretch.get_or_insert(line) != line {
+                            return false;
+                        }
+                        at == 0
+                    }
+                    None if run.rtl_draw_logical
+                        && run.rtl_keep_order
+                        && stretch.is_none()
+                        && !rtl_label =>
+                    {
+                        true
+                    }
+                    None => return false,
+                };
+                if !first || gap >= 1.8 * size {
+                    continue;
+                }
+                rtl_label = true;
             }
             line |= words && (fits || !square.bare);
             let way = run.bbox.width.max(0.0);
@@ -1207,6 +1239,9 @@ pub(super) fn boxes(
                 () => Kind::Other,
             };
             beside[usize::from(after)].push((gap, gap + way, size, kind));
+        }
+        if rtl_row && !rtl_label {
+            return false;
         }
         let [before, behind] = beside.map(walk);
         // It can also stand a little higher or lower than its only line.
