@@ -153,6 +153,30 @@ pub fn parse_object(input: &[u8]) -> IResult<&[u8], Object> {
     parse_at_depth(input, 0)
 }
 
+/// The transfer may have stopped just after the space following a
+/// reference. Give the page walk the same prefix as for a cut at the
+/// token itself. The walk checks whether the dictionary actually closed.
+pub(crate) fn parse_at_cut(input: &[u8]) -> IResult<&[u8], Object> {
+    let result = parse_object(input);
+    if result.is_ok() || !input.last().is_some_and(u8::is_ascii_whitespace) {
+        return result;
+    }
+    let Ok((rest, Token::DictStart)) = token(input.trim_ascii_end()) else {
+        return result;
+    };
+    match parse_dictionary(rest, 1, true) {
+        Ok(([], Object::Dictionary(dict)))
+            if matches!(
+                dict.get("Type").and_then(Object::as_name),
+                Some("Page" | "Pages")
+            ) =>
+        {
+            Ok((&input[input.len()..], Object::Dictionary(dict)))
+        }
+        _ => result,
+    }
+}
+
 // Keep parsing, cloning, resolving and dropping a direct object within a
 // 2 MiB worker stack. Arrays and dictionaries share this safety limit.
 const MAX_DIRECT_DEPTH: usize = 64;
@@ -224,7 +248,7 @@ fn parse_at_depth(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
 
         Token::DictStart => {
             // Parse dictionary, then check if it's followed by a stream
-            let (remaining, dict_obj) = parse_dictionary(input, depth + 1)?;
+            let (remaining, dict_obj) = parse_dictionary(input, depth + 1, true)?;
 
             // Check if next token is 'stream' keyword
             if let Ok((stream_input, Token::StreamStart)) = token(remaining) {
@@ -533,6 +557,15 @@ fn invalid_box(mut input: &[u8]) -> Option<&[u8]> {
     invalid.then_some(tail)
 }
 
+/// Verify the closing delimiter of the outer page dictionary, even
+/// when the file ends at the closing delimiter of a nested dictionary.
+pub(crate) fn complete_dictionary(input: &[u8]) -> bool {
+    let Ok((rest, Token::DictStart)) = token(input) else {
+        return false;
+    };
+    parse_dictionary(rest, 1, false).is_ok()
+}
+
 /// Parse a PDF dictionary: `<< /Key1 value1 /Key2 value2 ... >>`
 ///
 /// Dictionary keys must be names (starting with /). Values can be any PDF object.
@@ -544,7 +577,7 @@ fn invalid_box(mut input: &[u8]) -> Option<&[u8]> {
 /// - Dictionary is not properly closed with `>>`
 /// - A key is not a name
 /// - Values are malformed
-fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
+fn parse_dictionary(input: &[u8], depth: usize, partial: bool) -> IResult<&[u8], Object> {
     let mut dict = HashMap::new();
     let mut remaining = input;
 
@@ -589,7 +622,7 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                                     }
                                 }
                                 // If we can't parse the value, check if it's EOF
-                                if inp.is_empty() {
+                                if partial && inp.is_empty() {
                                     // Incomplete dictionary, return what we have
                                     return Ok((inp, Object::Dictionary(dict.into())));
                                 }
@@ -600,7 +633,7 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                     _ => {
                         // Invalid dictionary - key must be a name
                         // But if we hit EOF, return what we have
-                        if remaining.is_empty() {
+                        if partial && remaining.is_empty() {
                             return Ok((remaining, Object::Dictionary(dict.into())));
                         }
                         return Err(nom::Err::Error(nom::error::Error::new(
@@ -610,7 +643,9 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                     }
                 }
             }
-            Err(nom::Err::Incomplete(_)) | Err(nom::Err::Error(_)) if remaining.is_empty() => {
+            Err(nom::Err::Incomplete(_)) | Err(nom::Err::Error(_))
+                if partial && remaining.is_empty() =>
+            {
                 // Hit EOF before closing dictionary - return what we have
                 return Ok((remaining, Object::Dictionary(dict.into())));
             }

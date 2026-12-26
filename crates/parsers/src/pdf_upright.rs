@@ -830,8 +830,27 @@ pub(super) fn page_tree(pdf: &PdfDocument) -> Option<ObjectRef> {
     root.ok()?.as_dict()?.get("Pages")?.as_reference()
 }
 
+/// A hole in a damaged tree must not prevent edits on either side of
+/// it or direct an edit to the next surviving page.
+pub(super) enum PageIds<'a> {
+    Complete(Vec<ObjectRef>),
+    Indexed(&'a [Option<ObjectRef>]),
+}
+
+impl PageIds<'_> {
+    pub fn get(&self, page: usize) -> Option<ObjectRef> {
+        match self {
+            Self::Complete(ids) => ids.get(page).copied(),
+            Self::Indexed(ids) => ids.get(page).copied().flatten(),
+        }
+    }
+}
+
 /// The objects of all pages in order.
-pub(super) fn page_ids(pdf: &PdfDocument, pages: usize) -> Option<Vec<ObjectRef>> {
+pub(super) fn page_ids(pdf: &PdfDocument, pages: usize) -> Option<PageIds<'_>> {
+    if let Some(slots) = pdf.partial_page_index() {
+        return Some(PageIds::Indexed(slots));
+    }
     let mut stack = vec![page_tree(pdf)?];
     let (mut seen, mut found) = (HashSet::new(), Vec::new());
     while let Some(id) = stack.pop() {
@@ -848,7 +867,7 @@ pub(super) fn page_ids(pdf: &PdfDocument, pages: usize) -> Option<Vec<ObjectRef>
             stack.push(kid.as_reference()?);
         }
     }
-    (found.len() == pages).then_some(found)
+    (found.len() == pages).then_some(PageIds::Complete(found))
 }
 
 /// An array or a single object, with or without a reference to it.
@@ -1079,12 +1098,15 @@ pub(super) fn open(pdf: PdfDocument, pages: usize, looks: Vec<Look>) -> Upright 
         // A page that is turned draws its forms at other places.
         steady = whole && (scan.kept <= KEPT_FORMS || turns.is_empty() && scan.keeps_all(pages));
         if !turns.is_empty() {
-            let ids = page_ids(&pdf, pages).unwrap_or_default();
+            let ids = page_ids(&pdf, pages);
             turns.retain(|&page, turn| {
-                ids.get(page)
-                    .is_some_and(|id| turn_page(&mut update, *id, page, turn).is_some())
+                ids.as_ref()
+                    .and_then(|ids| ids.get(page))
+                    .is_some_and(|id| turn_page(&mut update, id, page, turn).is_some())
             });
             copy = update.open_pages(pages).filter(|copy| {
+                // Validate the turns in the same order that will be read.
+                copy.prepare_page_index(pages);
                 let upright = |page| copy.get_page_rotation(page).is_ok_and(|shown| shown == 0);
                 turns.keys().all(|&page| upright(page))
             });

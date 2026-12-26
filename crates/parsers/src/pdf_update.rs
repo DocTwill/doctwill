@@ -331,10 +331,33 @@ impl<'a> Update<'a> {
         if self.broken {
             return None;
         }
+        // A branch read up to the physical end would cease to resolve
+        // when our first edit follows it. Keep its original child order.
+        if let Some(id) = self.pdf.cut_page_branch()
+            && !self.offsets.contains_key(&id.id)
+        {
+            self.replace(id, &self.pdf.load_object(id).ok()?);
+        }
+        // With a lost xref the page tree may only have been recovered
+        // inside an object stream. Otherwise the next scan can mistake
+        // the leaves we just wrote for the entire document.
+        if self.pdf.xref_reconstructed()
+            && let Some(tree) = super::pdf_upright::page_tree(self.pdf)
+            && !self.pdf.lists_object(tree.id)
+        {
+            let catalog = self.pdf.trailer().as_dict()?.get("Root")?.as_reference()?;
+            for id in [tree, catalog] {
+                if !self.pdf.lists_object(id.id) && !self.offsets.contains_key(&id.id) {
+                    let node = self.pdf.load_object(id).ok()?;
+                    node.as_dict()?;
+                    self.replace(id, &node);
+                }
+            }
+        }
         self.table().ok()?;
         let copy = [&self.pdf.source_bytes[..], &self.tail].concat();
         let copy = PdfDocument::from_bytes(copy).ok()?;
-        copy.allow_same_forms(self.pdf);
+        copy.inherit_page_checks(self.pdf);
         if let Some(fonts) = fonts {
             let written = self.offsets.keys().copied().collect();
             copy.take_over(self.pdf, &written, fonts);
@@ -564,7 +587,7 @@ mod tests {
         });
         entries.insert("Contents".into(), Object::Reference(contents));
         let pages = crate::pdf_upright::page_ids(&first, 3).unwrap();
-        update.replace(pages[1], &Object::Dictionary(entries));
+        update.replace(pages.get(1).unwrap(), &Object::Dictionary(entries));
         let second = update.open_pages(3).unwrap();
         assert_eq!(read(&second), shown(["one", "new", "three"], "Helvetica"));
 

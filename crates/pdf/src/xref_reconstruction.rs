@@ -12,7 +12,7 @@ use crate::object::{Object, ObjectRef};
 use crate::parser::parse_object;
 use crate::xref::{CrossRefTable, XRefEntry};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::LazyLock;
 
 mod partial;
@@ -21,6 +21,88 @@ static RE_OBJ_PATTERN: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(r"(\d+)\s+(\d+)\s+obj").unwrap());
 static RE_TRAILER: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(r"trailer\s*<<").unwrap());
+
+/// The keyword is the shortest fixed part of a header. Every
+/// backward walk stops at the previous keyword at the latest.
+fn headers(contents: &[u8]) -> impl Iterator<Item = (usize, usize, &[u8], &[u8])> {
+    let mut after = 0;
+    memchr::memchr_iter(b'j', contents).filter_map(move |pos| {
+        if !contents[..pos].ends_with(b"ob") {
+            return None;
+        };
+        let at = pos - 2;
+        let stop = at + 3;
+        let previous = std::mem::replace(&mut after, stop);
+        let mut end = at;
+        let blanks = |b| matches!(b, b' ' | b'\t'..=b'\r');
+        let digits = |b: u8| b.is_ascii_digit();
+        let mut take = |accept: fn(u8) -> bool| {
+            let right = end;
+            while end > previous && accept(contents[end - 1]) {
+                end -= 1;
+            }
+            end..right
+        };
+        let last = take(blanks);
+        let generation = take(digits);
+        let middle = take(blanks);
+        let number = take(digits);
+        if end > previous && !contents[end - 1].is_ascii() {
+            // Keep the reader's tolerance of non-ASCII whitespace
+            // and its exact treatment of Unicode decimal runs.
+            let c = RE_OBJ_PATTERN.captures(&contents[previous..stop])?;
+            return Some((
+                previous + c.get(0)?.start(),
+                stop,
+                c.get(1)?.as_bytes(),
+                c.get(2)?.as_bytes(),
+            ));
+        }
+        if last.is_empty() || generation.is_empty() || middle.is_empty() || number.is_empty() {
+            return None;
+        }
+        Some((end, stop, &contents[number], &contents[generation]))
+    })
+}
+
+#[test]
+fn recovered_object_headers_have_the_same_exact_ranges() {
+    let matched = |data: &[u8]| {
+        let expected: Vec<_> = RE_OBJ_PATTERN
+            .captures_iter(data)
+            .map(|hit| {
+                let all = hit.get(0).unwrap();
+                (
+                    all.start(),
+                    all.end(),
+                    hit.get(1).unwrap().as_bytes(),
+                    hit.get(2).unwrap().as_bytes(),
+                )
+            })
+            .collect();
+        assert_eq!(headers(data).collect::<Vec<_>>(), expected);
+    };
+    let mut data = b"jobj endobj object 4 56 ob".to_vec();
+    for a in [
+        " ", "\t", "\n\r", "\u{0b}", "\u{c}", "\u{a0}", "\u{2002}", "\0", "",
+    ] {
+        for b in ["\r", "   ", "\n\t", "\u{85}", "\0", ""] {
+            for digits in [
+                "12",
+                "3",
+                "000000000009",
+                "１２3",
+                "٥",
+                "12345678999999999999999",
+                "",
+            ] {
+                data.extend_from_slice(format!(" {digits}{a}009{b}obj <<>> endobj").as_bytes());
+            }
+        }
+    }
+    data.extend_from_slice(b"\xff1 2 obj3 4 obj endobj 1 1 obj extra obj");
+    matched(&data);
+}
 
 /// Reconstruct the cross-reference table by scanning the entire PDF file.
 ///
@@ -65,20 +147,7 @@ pub fn reconstruct_xref<R: Read + Seek>(
 
     // Scan for "N G obj" patterns
     // Pattern: one or more digits, whitespace, one or more digits, whitespace, "obj"
-    for capture in RE_OBJ_PATTERN.captures_iter(&contents) {
-        let full_match = match capture.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        let obj_num_bytes = match capture.get(1) {
-            Some(m) => m.as_bytes(),
-            None => continue,
-        };
-        let gen_num_bytes = match capture.get(2) {
-            Some(m) => m.as_bytes(),
-            None => continue,
-        };
-
+    for (start, validation_start, obj_num_bytes, gen_num_bytes) in headers(&contents) {
         // Parse object and generation numbers
         let obj_num: u32 = match std::str::from_utf8(obj_num_bytes)
             .ok()
@@ -86,10 +155,7 @@ pub fn reconstruct_xref<R: Read + Seek>(
         {
             Some(n) => n,
             None => {
-                log::warn!(
-                    "Failed to parse object number at offset {}",
-                    full_match.start()
-                );
+                log::warn!("Failed to parse object number at offset {}", start);
                 continue;
             }
         };
@@ -100,15 +166,12 @@ pub fn reconstruct_xref<R: Read + Seek>(
         {
             Some(n) => n,
             None => {
-                log::warn!(
-                    "Failed to parse generation number at offset {}",
-                    full_match.start()
-                );
+                log::warn!("Failed to parse generation number at offset {}", start);
                 continue;
             }
         };
 
-        let offset = full_match.start() as u64;
+        let offset = start as u64;
 
         // SPEC COMPLIANCE FIX: Validate that this is actually an object header
         // PDF Spec: ISO 32000-1:2008, Section 7.5.4 - Cross-Reference Table
@@ -125,9 +188,8 @@ pub fn reconstruct_xref<R: Read + Seek>(
 
         // Check if the next bytes after "obj" form a valid PDF object
         // We do basic validation: look for dictionary start, array start, or primitive values
-        let validation_start = offset + full_match.as_bytes().len() as u64;
-        if validation_start < contents.len() as u64 {
-            let remaining = &contents[validation_start as usize..];
+        if validation_start < contents.len() {
+            let remaining = &contents[validation_start..];
 
             // Skip whitespace
             let mut i = 0;
@@ -189,7 +251,7 @@ pub fn reconstruct_xref<R: Read + Seek>(
     }
 
     // Try to find the trailer dictionary
-    let (trailer, synthetic) = find_trailer(&contents, reader, &mut xref)?;
+    let (trailer, synthetic) = find_trailer(&contents, &mut xref)?;
 
     Ok((xref, trailer, synthetic))
 }
@@ -199,9 +261,8 @@ pub fn reconstruct_xref<R: Read + Seek>(
 /// Searches for "trailer" keyword in the file and attempts to parse the
 /// dictionary that follows. If not found, attempts to reconstruct a minimal
 /// trailer by finding the catalog object.
-fn find_trailer<R: Read + Seek>(
+fn find_trailer(
     contents: &[u8],
-    reader: &mut R,
     xref: &mut CrossRefTable,
 ) -> Result<(Object, Vec<(ObjectRef, Object)>)> {
     log::debug!("Searching for trailer dictionary...");
@@ -252,7 +313,7 @@ fn find_trailer<R: Read + Seek>(
                 if let Some(root_val) = obj.as_dict().and_then(|d| d.get("Root")) {
                     if root_val
                         .as_reference()
-                        .is_some_and(|r| catalog_has_live_pages(reader, xref, r))
+                        .is_some_and(|r| catalog_has_live_pages(contents, xref, r))
                     {
                         best_valid_trailer = Some((obj, trailer_start));
                     } else {
@@ -291,7 +352,7 @@ fn find_trailer<R: Read + Seek>(
     // appended a cross-reference stream after an earlier traditional trailer,
     // honor the latest live `/Type /XRef` dictionary by byte offset so deleted
     // pages from earlier revisions are never resurrected.
-    if contents.windows(5).any(|w| w == b"/XRef") {
+    if memchr::memmem::find(contents, b"/XRef").is_some() {
         const MAX_XREF_SCAN: usize = 4096;
         for obj_num in xref.smallest_object_numbers(MAX_XREF_SCAN) {
             let Some(entry) = xref.get(obj_num) else {
@@ -301,7 +362,7 @@ fn find_trailer<R: Read + Seek>(
                 continue;
             }
             let off = entry.offset as usize;
-            let Ok(obj) = load_object_at_offset(reader, entry.offset) else {
+            let Ok(obj) = object_of_type(contents, entry.offset, &["XRef"]) else {
                 continue;
             };
             let Some(dict) = obj.as_dict() else {
@@ -313,7 +374,7 @@ fn find_trailer<R: Read + Seek>(
             if let Some(root_val) = dict.get("Root") {
                 if root_val
                     .as_reference()
-                    .is_some_and(|r| catalog_has_live_pages(reader, xref, r))
+                    .is_some_and(|r| catalog_has_live_pages(contents, xref, r))
                 {
                     if best_valid_trailer.as_ref().is_none_or(|(_, bo)| off > *bo) {
                         best_valid_trailer = Some((Object::Dictionary(dict.clone().into()), off));
@@ -352,6 +413,38 @@ fn find_trailer<R: Read + Seek>(
             }
         }
     };
+    // A later trailer can name an intact catalog with a packed root.
+    // A recoverable last revision supersedes an older direct tree.
+    if let Some((latest, at)) = best_fallback_trailer.as_ref().filter(|(_, at)| {
+        best_valid_trailer
+            .as_ref()
+            .is_none_or(|(_, prior)| at > prior)
+    }) {
+        let revised = || {
+            if salvaged.contains_key("Encrypt")
+                || latest.as_dict()?.contains_key("Encrypt")
+                || memchr::memmem::find(contents, b"/Encrypt").is_some()
+            {
+                return None;
+            }
+            let catalog = latest.as_dict()?.get("Root")?.as_reference()?;
+            let entry = xref.get(catalog.id)?;
+            if !entry.in_use || entry.generation != catalog.gen {
+                return None;
+            }
+            let live = object_of_type(contents, entry.offset, &["Catalog"]).ok()?;
+            if !is_catalog(&live) {
+                return None;
+            }
+            let tree = live.as_dict()?.get("Pages")?.as_reference()?;
+            Some((tree, packed_pages(contents, xref, tree)?))
+        };
+        if let Some(pages) = revised() {
+            let mut newer = latest.clone();
+            merge_salvaged(&mut newer, *at);
+            return Ok((newer, vec![pages]));
+        }
+    }
     if let Some((mut trailer, best_off)) = best_valid_trailer {
         // Merge salvaged /Encrypt /ID /Info from /Root-less trailers using
         // most-recent-occurrence-wins (ISO 32000-1 §7.5.5).
@@ -382,7 +475,7 @@ fn find_trailer<R: Read + Seek>(
             // surviving objects if one exists; otherwise keep the fallback
             // trailer (e.g. compressed /Root or standard error reporting).
             if let Ok(rebuilt) =
-                reconstruct_minimal_trailer(reader, xref, &salvaged_values, partial)
+                reconstruct_minimal_trailer(contents, xref, &salvaged_values, partial)
             {
                 log::info!(
                     "Recovered live catalog via object scan after unresolvable trailer /Root"
@@ -400,7 +493,7 @@ fn find_trailer<R: Read + Seek>(
     log::info!(
         "No /Root-bearing trailer found; reconstructing minimal trailer via Catalog scan..."
     );
-    reconstruct_minimal_trailer(reader, xref, &salvaged_values, partial)
+    reconstruct_minimal_trailer(contents, xref, &salvaged_values, partial)
 }
 
 /// Reconstruct a minimal trailer dictionary.
@@ -409,8 +502,8 @@ fn find_trailer<R: Read + Seek>(
 /// creates a minimal trailer with the required entries, plus any
 /// `salvaged` entries (/Encrypt, /ID, /Info) carried over from a
 /// /Root-less parsed trailer so encrypted documents remain decryptable.
-fn reconstruct_minimal_trailer<R: Read + Seek>(
-    reader: &mut R,
+fn reconstruct_minimal_trailer(
+    contents: &[u8],
     xref: &mut CrossRefTable,
     salvaged: &HashMap<String, Object>,
     partial: Option<&[u8]>,
@@ -424,6 +517,7 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     // keeping any other /Type /Catalog only as a fallback.
     let mut catalog_ref: Option<(u32, u16, u64)> = None;
     let mut fallback_catalog_ref: Option<(u32, u16, u64)> = None;
+    let mut packed_root = None;
 
     // Scan objects looking for the catalog. `all_object_numbers()` is
     // `HashMap`-backed, so iterating it directly is nondeterministic: a
@@ -448,10 +542,10 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
             checked += 1;
 
             // Try to load and check this object
-            match load_object_at_offset(reader, entry.offset) {
+            match object_of_type(contents, entry.offset, &["Catalog"]) {
                 Ok(obj) => {
                     if is_catalog(&obj) {
-                        if catalog_obj_has_live_pages(reader, xref, &obj) {
+                        if catalog_obj_has_live_pages(contents, xref, &obj) {
                             if catalog_ref
                                 .as_ref()
                                 .is_none_or(|&(_, _, best_off)| entry.offset > best_off)
@@ -469,6 +563,10 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
                             .is_none_or(|&(_, _, best_off)| entry.offset > best_off)
                         {
                             fallback_catalog_ref = Some((obj_num, entry.generation, entry.offset));
+                            packed_root = obj.as_dict().and_then(|dict| {
+                                let pages = dict.get("Pages")?.as_reference()?;
+                                Some((ObjectRef::new(obj_num, entry.generation), pages))
+                            });
                         }
                     }
                 }
@@ -494,7 +592,7 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     // the caller injects them into the object cache.
     let (root_ref, synthetic) = match catalog_ref {
         Some((cat_num, cat_gen, _)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
-        None => match synthesize_catalog_from_pages(reader, xref, partial) {
+        None => match synthesize_catalog_from_pages(contents, xref, partial, packed_root) {
             Ok(rebuilt) => rebuilt,
             Err(err) => match fallback_catalog_ref {
                 Some((cat_num, cat_gen, _)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
@@ -519,6 +617,81 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     Ok((Object::Dictionary(trailer_dict.into()), synthetic))
 }
 
+/// Resolve only the page-tree root named by a surviving catalog. In a
+/// mixed file there can also be loose leaves, unconnected pages and old
+/// versions of the same keys. Leave every other object to the document's
+/// ordinary lookup, where a live direct entry takes precedence.
+fn packed_pages(contents: &[u8], xref: &CrossRefTable, tree: ObjectRef) -> Option<Object> {
+    use crate::decoders::{FlateDecoder, StreamDecoder};
+    if tree.gen != 0 || tree.id == 0 || xref.contains(tree.id) {
+        return None;
+    }
+    // A newer revision may use a lower object number. Search the bounded
+    // candidate set in reverse file order, once, with a shared byte limit.
+    let mut positions: Vec<_> = xref
+        .smallest_object_numbers(4096)
+        .into_iter()
+        .filter_map(|number| xref.get(number).map(|entry| entry.offset))
+        .collect();
+    positions.sort_unstable();
+    let mut room = 8usize << 20;
+    for at in positions.into_iter().rev() {
+        let Ok(Object::Stream { mut dict, mut data }) = object_of_type(contents, at, &["ObjStm"])
+        else {
+            continue;
+        };
+        if dict.get("Type").and_then(Object::as_name) != Some("ObjStm") {
+            continue;
+        }
+        // If a newer directory cannot be checked, an older copy of the
+        // same object cannot safely be assumed to be the live revision.
+        if !matches!(dict.get("N").and_then(Object::as_integer), Some(1..=4096))
+            || dict.contains_key("DecodeParms")
+        {
+            return None;
+        }
+        room = room.checked_sub(data.len())?;
+        if let Some(filter) = dict.remove("Filter") {
+            let filter = match &filter {
+                Object::Array(filters) if filters.len() == 1 => &filters[0],
+                other => other,
+            };
+            if !matches!(filter.as_name(), Some("FlateDecode" | "Fl")) {
+                return None;
+            }
+            let limit = room.min(data.len().saturating_mul(128).clamp(64 << 10, 4 << 20));
+            if limit == 0 {
+                return None;
+            }
+            let mut decoder = FlateDecoder::default();
+            decoder.max_decompressed_bytes = decoder.max_decompressed_bytes.min(limit as u64);
+            let decoded = decoder.decode(&data).ok()?;
+            room = room.checked_sub(decoded.len())?;
+            data = decoded.into();
+        }
+        let directory = crate::objstm::unpack(&Object::Stream { dict, data }, None, 0, 0).ok()?;
+        let mut matches = directory.numbers().filter(|&id| id == tree.id);
+        if matches.next().is_none() {
+            continue;
+        }
+        if matches.next().is_some() {
+            return None;
+        }
+        let node = directory.object(tree.id)?;
+        let pages = node.as_dict()?;
+        return (pages.get("Type")?.as_name()? == "Pages"
+            && !pages.contains_key("Parent")
+            && pages
+                .get("Kids")?
+                .as_array()?
+                .iter()
+                .any(|k| k.as_reference().is_some())
+            && pages.get("Count")?.as_integer()? > 0)
+            .then_some(node);
+    }
+    None
+}
+
 /// Rebuild a Catalog (and, if needed, a page-tree root) from the surviving page
 /// objects of a truncated file, returning the Root reference and the SYNTHETIC
 /// objects to inject.
@@ -535,10 +708,11 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
 ///
 /// Returns `Error::InvalidPdf` only when NEITHER a `/Pages` nor any `/Type /Page`
 /// survived - there is genuinely nothing to show.
-fn synthesize_catalog_from_pages<R: Read + Seek>(
-    reader: &mut R,
+fn synthesize_catalog_from_pages(
+    contents: &[u8],
     xref: &mut CrossRefTable,
     partial: Option<&[u8]>,
+    packed_root: Option<(ObjectRef, ObjectRef)>,
 ) -> Result<(ObjectRef, Vec<(ObjectRef, Object)>)> {
     // Free object numbers for the objects we invent: above every surviving one.
     //
@@ -573,7 +747,7 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
         if !entry.in_use {
             continue;
         }
-        let Ok(obj) = load_object_at_offset(reader, entry.offset) else {
+        let Ok(obj) = object_of_type(contents, entry.offset, &["Page", "Pages"]) else {
             continue;
         };
         let Some(dict) = obj.as_dict() else { continue };
@@ -598,6 +772,16 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
         }
     }
 
+    // A direct leaf or an internal branch does not prove the root was
+    // lost. Check the catalog's exact reference before flattening the tree.
+    if partial.is_some() && (!page_objs.is_empty() || pages_any.is_some()) {
+        if let Some((catalog, tree)) = packed_root {
+            if let Some(root) = packed_pages(contents, xref, tree) {
+                return Ok((catalog, vec![(tree, root)]));
+            }
+        }
+    }
+
     // Case 1: a /Pages node survived - point a Catalog at the latest one.
     if let Some((root, _)) = pages_root.or(pages_any) {
         log::info!("Recovery: synthesizing Catalog -> surviving /Pages object {root}");
@@ -616,7 +800,9 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
     // including /Contents streams, which live UNCOMPRESSED in the rebuilt xref -
     // resolve normally.
     if page_objs.is_empty() {
-        if let Some(result) = recover_from_objstms(reader, xref, catalog_num, partial) {
+        if let Some(result) =
+            recover_from_objstms(contents, xref, catalog_num, partial, packed_root)
+        {
             return Ok(result);
         }
         return Err(Error::InvalidPdf(
@@ -681,11 +867,12 @@ fn catalog_dict(pages: ObjectRef) -> Object {
 /// anchors a Root: a real Catalog if one was packed in, otherwise a synthesized
 /// Catalog over the ObjStm's own `/Pages` root or a flat `/Pages` of the packed
 /// page dictionaries. `None` when no ObjStm yields a page.
-fn recover_from_objstms<R: Read + Seek>(
-    reader: &mut R,
+fn recover_from_objstms(
+    contents: &[u8],
     xref: &mut CrossRefTable,
     catalog_num: u32,
     partial: Option<&[u8]>,
+    packed_root: Option<(ObjectRef, ObjectRef)>,
 ) -> Option<(ObjectRef, Vec<(ObjectRef, Object)>)> {
     const MAX_SCAN: usize = 4096;
     let mut injected: Vec<(ObjectRef, Object)> = Vec::new();
@@ -708,7 +895,7 @@ fn recover_from_objstms<R: Read + Seek>(
         if !entry.in_use {
             continue;
         }
-        let (container, cut) = match load_object_at_offset(reader, entry.offset) {
+        let (container, cut) = match object_of_type(contents, entry.offset, &["ObjStm"]) {
             Ok(container) => (container, false),
             Err(_) if Some(entry.offset) == last => {
                 let Some(container) = partial
@@ -784,6 +971,14 @@ fn recover_from_objstms<R: Read + Seek>(
         return Some((ObjectRef::new(cat, 0), injected));
     }
 
+    // The catalog may have survived outside the stream. Keep its
+    // outlines and form fields only when it names this exact root.
+    if let Some((catalog, tree)) = packed_root {
+        if pages_root.is_some_and(|root| tree == ObjectRef::new(root, 0)) {
+            return Some((catalog, injected));
+        }
+    }
+
     // Free object numbers for anything we synthesize must clear EVERY injected
     // number too, not just the uncompressed max (compressed objects can outrank
     // it), or a synthetic Catalog could shadow a real recovered object.
@@ -838,36 +1033,66 @@ fn recover_from_objstms<R: Read + Seek>(
     Some((ObjectRef::new(synth_catalog, 0), injected))
 }
 
-/// Load an object at a specific byte offset.
-///
-/// This is a standalone function that doesn't require the full PdfDocument
-/// context, used during trailer reconstruction.
-fn load_object_at_offset<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<Object> {
-    reader.seek(SeekFrom::Start(offset))?;
+/// A recovery already has all the bytes. Borrow an object's window
+/// from that buffer, bounded even for a missing delimiter. Stop at
+/// either line ending. A CR-only document otherwise made every object
+/// read and copy the whole remainder up to the next LF.
+const MAX_OBJECT_SIZE: usize = 1 << 20;
 
-    const MAX_OBJECT_SIZE: usize = 1024 * 1024;
-    // Bound read_until itself, even when there is no line ending.
-    let mut buf_reader = BufReader::new(reader.take(MAX_OBJECT_SIZE as u64 + 1));
-    let mut content = Vec::new();
-    loop {
-        let start = content.len();
-        if buf_reader.read_until(b'\n', &mut content)? == 0 {
-            break;
-        }
-        if content.len() > MAX_OBJECT_SIZE {
-            return Err(Error::InvalidPdf("Object too large".to_string()));
-        }
-        // The keyword cannot straddle LF. Rescanning all preceding lines
-        // for each new one made a missing terminator quadratic.
-        if memchr::memmem::find(&content[start..], b"endobj").is_some() {
-            break;
+fn window(contents: &[u8], offset: u64) -> Result<&[u8]> {
+    let from = usize::try_from(offset)
+        .ok()
+        .and_then(|at| contents.get(at..))
+        .ok_or(Error::InvalidXref)?;
+    Ok(&from[..from.len().min(MAX_OBJECT_SIZE + 1)])
+}
+
+/// The scans for the catalog, pages and compressed directories have
+/// no use for an image or content stream. A complete dictionary can
+/// rule it out before any of its payload is copied. Leave unusual
+/// syntax and incomplete headers to the ordinary parser.
+fn object_of_type(contents: &[u8], offset: u64, wanted: &[&str]) -> Result<Object> {
+    let raw = window(contents, offset)?;
+    let head = &raw[..raw.len().min(1024)];
+    if let Some(at) = memchr::memmem::find(head, b"stream") {
+        let prefix = head[..at].trim_ascii_end();
+        if prefix.ends_with(b">>") && memchr::memmem::find(prefix, b"endobj").is_none() {
+            if let Ok(Object::Dictionary(dict)) = object(prefix, false) {
+                let kind = dict.get("Type").and_then(Object::as_name);
+                if kind.is_none_or(|name| !wanted.contains(&name)) {
+                    return Ok(Object::Null);
+                }
+            }
         }
     }
+    load_object_at_offset(contents, offset)
+}
 
-    // Parse: "obj_num gen obj <object> endobj"
+fn load_object_at_offset(contents: &[u8], offset: u64) -> Result<Object> {
+    let raw = window(contents, offset)?;
+    let Some(at) = memchr::memmem::find(raw, b"endobj") else {
+        return object(raw, true);
+    };
+    let end = at + 6;
+    let Some(delimiter) = memchr::memchr2(b'\n', b'\r', &raw[end..]).map(|i| end + i) else {
+        return object(raw, false);
+    };
+    let result = object(&raw[..=delimiter], false);
+    // The bytes "endobj" can also occur inside a literal or a
+    // stream. Preserve the previous LF window in that case.
+    if result.is_err() && raw[delimiter] == b'\r' {
+        let size =
+            memchr::memchr(b'\n', &raw[delimiter..]).map_or(raw.len(), |i| delimiter + i + 1);
+        return object(&raw[..size], false);
+    }
+    result
+}
+
+fn object(input: &[u8], cut: bool) -> Result<Object> {
     use crate::lexer::token;
-
-    let input = &content[..];
+    if input.len() > MAX_OBJECT_SIZE {
+        return Err(Error::InvalidPdf("Object too large".to_string()));
+    }
 
     // Skip object number
     let (rest, _) = token(input).map_err(|e| Error::ParseError {
@@ -888,7 +1113,12 @@ fn load_object_at_offset<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<
     })?;
 
     // Parse the actual object
-    let (_, obj) = parse_object(rest).map_err(|e| Error::ParseError {
+    let parsed = if cut {
+        crate::parser::parse_at_cut(rest)
+    } else {
+        parse_object(rest)
+    };
+    let (_, obj) = parsed.map_err(|e| Error::ParseError {
         offset: 0,
         reason: format!("failed to parse object: {}", e),
     })?;
@@ -898,23 +1128,33 @@ fn load_object_at_offset<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<
 
 #[test]
 fn recovery_stops_at_the_first_object_or_the_byte_limit() {
-    use std::io::Cursor;
     let mut data = b"1 0 obj\n".to_vec();
     data.extend_from_slice(&b"% 2 0 obj\n".repeat(20_000));
     data.extend_from_slice(b"42\nendobj\n");
     let next = data.len() as u64;
     data.extend_from_slice(b"2 0 obj ");
     data.extend_from_slice(&vec![b' '; 2 * 1024 * 1024]);
-    let mut reader = Cursor::new(data);
     assert_eq!(
-        load_object_at_offset(&mut reader, 0).unwrap().as_integer(),
+        load_object_at_offset(&data, 0).unwrap().as_integer(),
         Some(42)
     );
     assert!(matches!(
-        load_object_at_offset(&mut reader, next),
+        load_object_at_offset(&data, next),
         Err(Error::InvalidPdf(_))
     ));
-    assert_eq!(reader.position(), next + 1024 * 1024 + 1);
+    assert_eq!(window(&data, next).unwrap().len(), 1024 * 1024 + 1);
+    assert!(window(&data, u64::MAX).is_err());
+
+    let mut cr = b"1 0 obj\r42\rendobj\r".to_vec();
+    cr.extend_from_slice(&data[next as usize..]);
+    assert_eq!(
+        load_object_at_offset(&cr, 0).unwrap().as_integer(),
+        Some(42)
+    );
+    let quoted = b"1 0 obj (endobj\rsecond part) endobj\n";
+    assert!(
+        matches!(load_object_at_offset(quoted,0),Ok(Object::String(s)) if s.ends_with(b"second part"))
+    );
 }
 
 /// Check if an object is the document catalog.
@@ -933,11 +1173,7 @@ fn is_catalog(obj: &Object) -> bool {
 
 /// Check whether a loaded catalog dictionary's `/Pages` entry is inline or
 /// resolves in `xref` to a loadable dictionary.
-fn catalog_obj_has_live_pages<R: Read + Seek>(
-    reader: &mut R,
-    xref: &CrossRefTable,
-    root: &Object,
-) -> bool {
+fn catalog_obj_has_live_pages(contents: &[u8], xref: &CrossRefTable, root: &Object) -> bool {
     let Some(dict) = root.as_dict() else {
         return false;
     };
@@ -953,7 +1189,7 @@ fn catalog_obj_has_live_pages<R: Read + Seek>(
             if !p_entry.in_use || p_entry.generation != pages_ref.gen {
                 return false;
             }
-            load_object_at_offset(reader, p_entry.offset)
+            load_object_at_offset(contents, p_entry.offset)
                 .ok()
                 .is_some_and(|o| o.as_dict().is_some())
         }
@@ -963,19 +1199,15 @@ fn catalog_obj_has_live_pages<R: Read + Seek>(
 
 /// Check whether `root_ref` resolves in `xref` to a loadable dictionary whose
 /// `/Pages` entry also resolves to a loadable dictionary.
-fn catalog_has_live_pages<R: Read + Seek>(
-    reader: &mut R,
-    xref: &CrossRefTable,
-    root_ref: ObjectRef,
-) -> bool {
+fn catalog_has_live_pages(contents: &[u8], xref: &CrossRefTable, root_ref: ObjectRef) -> bool {
     let Some(entry) = xref.get(root_ref.id) else {
         return false;
     };
     if !entry.in_use || entry.generation != root_ref.gen {
         return false;
     }
-    let Ok(root) = load_object_at_offset(reader, entry.offset) else {
+    let Ok(root) = load_object_at_offset(contents, entry.offset) else {
         return false;
     };
-    catalog_obj_has_live_pages(reader, xref, &root)
+    catalog_obj_has_live_pages(contents, xref, &root)
 }

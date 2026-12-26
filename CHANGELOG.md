@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rebuild damaged PDF cross-references without copying the remaining file for every object. Parallel reads use the same page order even when a section declares the wrong number of pages. [#135](https://github.com/DocTwill/doctwill/issues/135)
 - Read PDF amounts printed over a blank in their measured order and rejoin touching decimal parts without moving table cells or changing link destinations. [#185](https://github.com/DocTwill/doctwill/issues/185)
 - Read both PDF columns around a central quotation, keeping the quotation separate and joining words divided beside it. [#153](https://github.com/DocTwill/doctwill/issues/153)
 - Separate PDF amounts printed inside currency blanks at readout, without changing the layout of tables or the headings of other pages. [#346](https://github.com/DocTwill/doctwill/issues/346)

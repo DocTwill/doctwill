@@ -189,7 +189,7 @@ impl PdfDocument {
     pub fn get_annotations(&self, page_index: usize) -> Result<Vec<Annotation>> {
         // Keep the page tree's unique leaf order even for broken /Count
         // or repeated children. No inherited attributes are needed here.
-        let page = self.load_object(self.get_page_ref(page_index)?)?;
+        let page = self.annotation_page(page_index)?;
         let Some(annots) = page.as_dict().and_then(|dict| dict.get("Annots")) else {
             return Ok(Vec::new());
         };

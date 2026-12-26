@@ -13,7 +13,7 @@
 //! same takes its place. It has no text but that of its appearance.
 use super::{
     pdf_update::Update,
-    pdf_upright::{Look, Looks},
+    pdf_upright::{Look, Looks, PageIds},
     services::Session,
 };
 use doctwill_core::{Builder, cancel, quietly};
@@ -177,7 +177,7 @@ type Drawn = Vec<(String, ObjectRef)>;
 /// Pages that are written again.
 struct Copies<'a> {
     update: Update<'a>,
-    ids: Vec<ObjectRef>,
+    ids: PageIds<'a>,
     /// The forms that were written, with those that they leave to the list of
     /// what draws them.
     forms: HashMap<String, (ObjectRef, Drawn)>,
@@ -193,7 +193,8 @@ impl<'a> Copies<'a> {
         // The library does not believe a count above that of the objects, but the
         // update adds some.
         let ids = super::pdf_upright::page_ids(pdf, pages).filter(|_| count == Some(pages as i64));
-        let ids = ids.or_else(|| super::pdf_budget::rebuild(&mut update, pages))?;
+        let ids =
+            ids.or_else(|| super::pdf_budget::rebuild(&mut update, pages).map(PageIds::Complete))?;
         Some(Self {
             update,
             ids,
@@ -231,7 +232,7 @@ impl<'a> Copies<'a> {
         }
         page.insert("Contents".into(), self.update.content(shown.content));
         self.update
-            .replace(self.ids[index], &Object::Dictionary(page));
+            .replace(self.ids.get(index)?, &Object::Dictionary(page));
         Some(())
     }
 

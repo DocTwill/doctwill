@@ -5,6 +5,33 @@ const FORM: &str = "/Type/XObject/Subtype/Form/BBox[0 0 10 20]";
 const ROOT: &str = "/Resources<</XObject<</top 3 0 R>>>>";
 
 #[test]
+fn another_page_repair_keeps_the_original_bookmark_target_across_a_hole() {
+    let pdf = crate::pdf_update::sample::open(&[
+        "<</Type/Catalog/Pages 2 0 R/Outlines 8 0 R>>".into(),
+        "<</Type/Pages/Count 3/Kids[3 0 R null 4 0 R]/MediaBox[0 0 500 700]>>".into(),
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</XObject<</loop 7 0 R>>>>>>".into(),
+        "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>".into(),
+        stream("", "BT (First row) Tj ET /loop Do"),
+        stream("", "BT (Final row) Tj ET"),
+        stream(
+            &format!("{FORM}/Resources<</XObject<</loop 7 0 R>>>>"),
+            "/loop Do",
+        ),
+        "<</First 9 0 R>>".into(),
+        "<</Title(Last section)/Dest[4 0 R /Fit]>>".into(),
+    ]);
+    let count = pdf.page_count().unwrap();
+    let checked = bounded(pdf, count, 1 << 20).unwrap();
+    assert!(!checked.partial.is_empty());
+    assert!(checked.pdf.missing_page_dictionary(1));
+    assert_eq!(
+        checked.pdf.get_page_content_data(2).unwrap(),
+        b"BT (Final row) Tj ET"
+    );
+    assert_eq!(checked.pdf.bookmarks(3).first().map(|b| b.page), Some(2));
+}
+
+#[test]
 fn a_branching_tree_is_counted_without_drawing_it() {
     // The last form does no work. Just visiting all the leaves would
     // require 12^19 calls. A second page names the tree but never draws it.
