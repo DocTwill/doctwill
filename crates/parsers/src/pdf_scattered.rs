@@ -2,9 +2,10 @@
 //! their numbers, or all numbers before the first title. The pieces of such contents are put into the
 //! order of the printed lines, one column after the other, as if they had been painted so.
 use super::{
-    contents, gaps,
+    compose, contents, gaps,
     paint::{self, Group, Piece},
 };
+use doctwill_pdf::pipeline::converters::{ARTICLE, clause, counts_on, law};
 use std::collections::{HashMap, HashSet};
 
 /// So many numbers of pages are painted apart from their titles. Two can be anything.
@@ -616,8 +617,110 @@ fn sorted<'a>(pieces: &[Piece<'a>], found: &Found) -> Vec<Group<'a>> {
     out
 }
 
+/// A list marker has a style and an ordinal. Bare numbers, years and
+/// decimals are also common beside charts and give no evidence of a list.
+fn ordinal(text: &str) -> Option<(char, Vec<u16>)> {
+    let text = text.trim();
+    let first = text.chars().next()?;
+    if text.ends_with(['条', '條', '조'])
+        && let Some((ARTICLE, n)) = law(text)
+        && n < u32::from(u16::MAX)
+    {
+        return Some((ARTICLE, vec![n as u16]));
+    }
+    if first.len_utf8() == text.len() {
+        let start = match first {
+            '①'..='⑳' => '①',
+            '❶'..='❿' => '❶',
+            '⑴'..='⒇' => '⑴',
+            _ => return None,
+        };
+        return Some((start, vec![first as u16 - start as u16 + 1]));
+    }
+    if compose::marker(text) {
+        let mark = text.strip_prefix('(').unwrap_or(text);
+        let sign = mark.chars().last()?;
+        let word = mark.strip_suffix(sign)?;
+        if let [letter] = word.as_bytes()
+            && letter.is_ascii_alphabetic()
+        {
+            return Some((sign, vec![1000 + u16::from(*letter)]));
+        }
+        return Some((sign, vec![word.parse().ok()?]));
+    }
+    if !first.is_ascii_digit() || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let parts = clause(text).filter(|n| n.len() >= 3)?;
+    Some(('.', parts))
+}
+
+/// A producer can draw a column of item markers separately from its text.
+/// Move only the markers. Each has to count on with a neighbor, directly
+/// to the left of the first line of the item, with both columns aligned.
+fn marked(pieces: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
+    let candidate = |(i, p): (usize, &Piece)| {
+        if !p.level() || p.bits.iter().map(|b| b.text.len()).sum::<usize>() > 16 {
+            return None;
+        }
+        let last = p.bits.last()?.text.trim_end().chars().next_back()?;
+        if last.is_ascii_alphabetic() {
+            return None;
+        }
+        Some((i, ordinal(&p.text())?))
+    };
+    let marks: Vec<_> = pieces.iter().enumerate().filter_map(candidate).collect();
+    if marks.len() < 2 {
+        return pieces;
+    }
+    let level = Level::of(&pieces);
+    let pair = |(i, marker): (usize, (char, Vec<u16>))| {
+        let left: &Piece = &pieces[i];
+        let right = level.beside(i).filter(|&j| pieces[j].x0 > left.x1);
+        let j = right.min_by(|&a, &b| pieces[a].x0.total_cmp(&pieces[b].x0))?;
+        let words = &pieces[j];
+        let field = |k: usize| k != j && pieces[k].x0 > words.x1 + 2. * left.em;
+        if level.before(j) != Some(i)
+            || level.before(i).is_some()
+            || level.beside(i).any(field)
+            || (words.em - left.em).abs() > 0.25 * left.em
+            || words.x0 - left.x1 > 20. * left.em
+        {
+            return None;
+        }
+        let text = words.text();
+        let prose = text.chars().filter(|c| c.is_alphabetic()).nth(5).is_some();
+        (prose && !text.contains(['=', '≈', '≠', '≤', '≥'])).then_some((i, j, marker))
+    };
+    let mut pairs: Vec<_> = marks.into_iter().filter_map(pair).collect();
+    pairs.sort_by(|a, b| pieces[b.0].y.total_cmp(&pieces[a.0].y));
+    let mut moves = HashMap::new();
+    for two in pairs.windows(2) {
+        let ((a, x, first), (b, y, next)) = (&two[0], &two[1]);
+        let (top, below) = (&pieces[*a], &pieces[*b]);
+        let step = (top.y - below.y) / top.em;
+        let flush = (top.x0 - below.x0).abs().min((top.x1 - below.x1).abs());
+        if (0.7..8.).contains(&step)
+            && flush < top.em
+            && (pieces[*x].x0 - pieces[*y].x0).abs() < top.em
+            && first.0 == next.0
+            && counts_on(&first.1, &next.1)
+        {
+            moves.insert(*a, *x);
+            moves.insert(*b, *y);
+        }
+    }
+    if moves.iter().all(|(i, j)| *i + 1 == *j) {
+        return pieces;
+    }
+    let mut order: Vec<_> = pieces.into_iter().enumerate().collect();
+    order.sort_by_key(|(i, _)| moves.get(i).map_or((*i, true), |j| (*j, false)));
+    order.into_iter().map(|(_, p)| p).collect()
+}
+
 /// The groups of these pieces. The numbers of contents stand beside their titles in them.
 pub(super) fn groups<'a>(pieces: Vec<Piece<'a>>, page: &mut gaps::Page) -> Vec<Group<'a>> {
+    let pieces = marked(pieces);
     let found = order(&pieces, page).map(|found| {
         let numbers: Vec<Piece> = found.numbers.iter().map(|&i| pieces[i].clone()).collect();
         (sorted(&pieces, &found), numbers)
