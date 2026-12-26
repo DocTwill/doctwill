@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read light labels on solid EMF+ backgrounds in dual drawings when both descriptions place the text there. Clipped and covered words still stay out. [#156](https://github.com/DocTwill/doctwill/issues/156)
 - Report substitute font encodings on every PDF page that displays the same reusable form, respecting each page’s crop. [#344](https://github.com/DocTwill/doctwill/issues/344)
 - Keep the measured positions of linked PDF words when a preceding accent joins its letter. [#106](https://github.com/DocTwill/doctwill/issues/106)
 - Read mathabx brackets, primes and operators in ordinary PDF text using the same glyph names as the LaTeX reader. [#154](https://github.com/DocTwill/doctwill/issues/154)
