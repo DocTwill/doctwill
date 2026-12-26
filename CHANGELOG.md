@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep short PDF verses on separate lines and align agenda times with their complete topics. [#115](https://github.com/DocTwill/doctwill/issues/115)
 - Keep PDF headings after leading blanks and recognize two short calls in large bold type without exposing layout controls. [#178](https://github.com/DocTwill/doctwill/issues/178)
 - Use interrupted sentences to distinguish stacked PDF articles from two columns continuing around a gap. [#107](https://github.com/DocTwill/doctwill/issues/107)
 - Merged HTML tables in Markdown now use `<a href="…">` for links. Update code that searches those rows for `[label](url)`. JSON Lines and CAD records have code fences outside the record offsets, and PDF listings use fences longer than any backticks in the code. [#39](https://github.com/DocTwill/doctwill/issues/39)

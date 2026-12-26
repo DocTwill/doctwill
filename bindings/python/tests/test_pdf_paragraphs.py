@@ -11,8 +11,8 @@ from reportlab.pdfgen.canvas import Canvas
 from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
 from test_pdf_mapping import page as plain
+from test_pdf_order import key, t
 from test_pdf_order import page as prepare_page
-from test_pdf_order import t
 from test_pdf_paint import TABLE, table
 from test_pdf_tagged_runs import tagged_page
 
@@ -71,6 +71,49 @@ def page(path, paragraphs, *, first=0.0, step=13.2, between=0.0, below=False):
 @pytest.mark.parametrize("first", [8.0, 18.0, 36.0], ids=["narrow", "usual", "wide"])
 def test_a_first_line_set_in_begins_a_paragraph(tmp_path, first):
     assert page(tmp_path, [WORDS, MORE, LAST], first=first) == [WORDS, MORE, LAST]
+
+
+@pytest.mark.parametrize("count", [2, 4, 6])
+def test_short_unpunctuated_verses_keep_their_line_ends(tmp_path, count):
+    verses = [
+        "The road winds onward",
+        "The pale river sleeps",
+        "The stars are still",
+        "Clouds gather slowly",
+        "Rain beats the windows",
+        "Trees bend below",
+    ][:count]
+    runs = b"".join(t(72, 120 + i * 13, line, 11) for i, line in enumerate(verses))
+    text = doctwill.load(prepare_page(tmp_path / "poem.pdf", runs)).content
+    assert [line for line in text.splitlines() if line] == verses
+
+
+def test_short_lines_in_one_sentence_still_join(tmp_path):
+    lines = ["The road winds onward", "past the old station", "where trains once ran."]
+    runs = b"".join(t(72, 120 + i * 13, line, 11) for i, line in enumerate(lines))
+    assert doctwill.load(prepare_page(tmp_path / "prose.pdf", runs)).content == " ".join(lines)
+
+
+@pytest.mark.parametrize("order", ["times", "rows"])
+@pytest.mark.parametrize("topic_x", [123, 168, 219])
+@pytest.mark.parametrize("step", [26, 38])
+def test_each_time_of_an_agenda_keeps_the_complete_topic(tmp_path, order, topic_x, step):
+    names = ["Welcoming remarks", "Progress review", "Lunch break", "Closing session"]
+    times = ["09:00", "09:30", "12:00", "13:45"]
+    left = [t(72, 160 + i * step, clock, 10) for i, clock in enumerate(times)]
+    right = [
+        t(topic_x, 160 + i * step, text, 10) + t(topic_x, 172 + i * step, f"With speaker {i + 1}", 10)
+        for i, text in enumerate(names)
+    ]
+    rows = left + right if order == "times" else [a + b for a, b in zip(left, right, strict=True)]
+    text = t(72, 95, "Annual workshop", 18) + b"".join(rows)
+    doc = doctwill.load(prepare_page(tmp_path / "agenda.pdf", text))
+    for i, (clock, topic) in enumerate(zip(times, names, strict=True)):
+        expected = key(f"{clock} {topic} With speaker {i + 1}")
+        assert key(doc.content).count(expected) == 1
+        if doc.tables:
+            assert any(expected in key(line) for line in doc.content.splitlines())
+    assert all(table["rows"] == len(times) and table["columns"] == 2 for table in doc.tables)
 
 
 def test_a_line_left_short_ends_a_paragraph(tmp_path):
