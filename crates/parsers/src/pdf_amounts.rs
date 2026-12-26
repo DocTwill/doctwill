@@ -1,13 +1,13 @@
-//! A number can be printed inside the blanks of a second amount.
-//! Its overlap is not a gap for layout. Remember the exact strings
-//! on that baseline and repair only a fused value in the chosen text.
-use doctwill_core::{Document, Kind, Source, is_currency};
+//! A number can be printed in the spaces between a label and a value.
+//! Keep the original runs for layout. Once the reader has selected
+//! the rows, use their exact printed values to resolve local boundaries.
+use doctwill_core::{Document, Kind, Source};
 use doctwill_pdf::{
     extractors::text::{ArtifactType::Pagination, PaginationSubtype},
     layout::TextSpan,
 };
 use regex::Regex;
-use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+use std::{borrow::Cow, collections::HashMap, ops::Range, sync::LazyLock};
 
 const MAX_FIELDS: usize = 100_000;
 const MAX_RUNS: usize = 20_000;
@@ -80,7 +80,10 @@ fn through(rest: &str, close: u8) -> usize {
 #[derive(PartialEq)]
 struct Gap {
     sign: String,
-    cut: usize,
+    left: String,
+    right: String,
+    separate: bool,
+    unique: bool,
 }
 
 fn number(s: &str) -> bool {
@@ -93,7 +96,7 @@ fn number(s: &str) -> bool {
 
 /// The two edges of the outer run must agree on the location of
 /// the trailing amount. Each run belongs to this line and its ink
-/// must fit between the currency sign and the trailing digits.
+/// must fit between the label and the trailing digits.
 fn measured(a: &TextSpan, b: &TextSpan) -> Option<(String, Gap)> {
     let em = a.font_size.min(b.font_size);
     if !(em > 0. && b.bbox.width > 0. && b.bbox.x >= a.bbox.x && b.bbox.right() < a.bbox.right())
@@ -102,13 +105,25 @@ fn measured(a: &TextSpan, b: &TextSpan) -> Option<(String, Gap)> {
         || b.blank_before == Some(true)
         || a.is_invisible != b.is_invisible
         || a.text.len() > 512
-        || !number(&b.text)
+        || b.text.len() > 64
+        || !a.text.ends_with(|c: char| c.is_ascii_digit())
     {
         return None;
     }
     let (before, last) = a.text.rsplit_once(char::is_whitespace)?;
-    let sign = before.trim_end();
-    if !is_currency(sign) || !number(last) {
+    let sign = before.trim();
+    let whole = number(&b.text) && number(last);
+    let digits = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_digit());
+    let fraction = || {
+        b.text.strip_suffix(['.', ',']).is_some_and(digits) && digits(last)
+            || last.strip_prefix(['.', ',']).is_some_and(digits) && digits(&b.text)
+    };
+    if sign.is_empty()
+        || !before.ends_with(char::is_whitespace)
+        || sign.ends_with(|c: char| c.is_numeric() || ".,-/".contains(c))
+        || sign.chars().any(crate::pdf_evidence::right_to_left)
+        || !whole && !fraction()
+    {
         return None;
     }
     let plain = |s: &TextSpan| {
@@ -134,22 +149,39 @@ fn measured(a: &TextSpan, b: &TextSpan) -> Option<(String, Gap)> {
         return None;
     }
     let (front, word) = a.char_widths.split_at(a.char_widths.len() - last.len());
-    let end = a.bbox.x + a.char_widths[..sign.chars().count()].iter().sum::<f32>();
+    let end = a.bbox.x
+        + a.char_widths[..before.trim_end().chars().count()]
+            .iter()
+            .sum::<f32>();
     let start = a.bbox.x + front.iter().sum::<f32>();
     let x = a.bbox.right() - word.iter().sum::<f32>();
     if end <= a.bbox.x
         || b.bbox.x < end - 0.1 * em
         || (start - x).abs() > 0.1 * em
         || (b.bbox.width - b.char_widths.iter().sum::<f32>()).abs() > 0.1 * em
-        || b.bbox.right() + 0.15 * em >= x.min(start)
+        || b.bbox.right() > x.min(start) + 0.1 * em
     {
         return None;
     }
+    let separate = b.bbox.right() + 0.15 * em < x.min(start);
+    if whole != separate {
+        return None;
+    }
+    // The tokeniser leaves a leading or trailing decimal mark outside
+    // the number. The exact source punctuation is checked at the edit.
+    let key = format!(
+        "{}{}",
+        last.trim_start_matches(['.', ',']),
+        b.text.trim_end_matches(['.', ','])
+    );
     Some((
-        format!("{last}{}", b.text),
+        key,
         Gap {
             sign: sign.to_owned(),
-            cut: last.len(),
+            left: b.text.clone(),
+            right: last.to_owned(),
+            separate,
+            unique: true,
         },
     ))
 }
@@ -163,12 +195,19 @@ impl Page {
             return None;
         }
         let mut fields: HashMap<String, Option<Gap>> = HashMap::new();
+        let mut owners = HashMap::<&str, isize>::new();
         for runs in spans.windows(2) {
             let Some((key, gap)) = measured(&runs[0], &runs[1]) else {
                 continue;
             };
             if fields.len() == limit {
                 return None;
+            }
+            for part in [
+                runs[0].text.split_whitespace().next_back()?,
+                runs[1].text.as_str(),
+            ] {
+                *owners.entry(part.trim_matches(['.', ','])).or_default() += 1;
             }
             fields
                 .entry(key)
@@ -187,7 +226,17 @@ impl Page {
         for s in spans {
             for found in NUMBERS.find_iter(&s.text) {
                 fields.remove(found.as_str());
+                if let Some(n) = owners.get_mut(found.as_str()) {
+                    *n -= 1;
+                }
             }
+        }
+        for gap in fields.values_mut().flatten() {
+            // A separate printed copy might be an unrelated number.
+            // Keep the gap proof but don't swap independently used values.
+            gap.unique = [&gap.left, &gap.right]
+                .iter()
+                .all(|part| owners.get(part.trim_matches(['.', ','])) == Some(&0));
         }
         (!fields.is_empty()).then_some(Self(fields))
     }
@@ -197,11 +246,96 @@ impl Page {
             NUMBERS.find_iter(words).filter_map(move |m| {
                 let gap = self.0.get(m.as_str())?.as_ref()?;
                 let before = words[..m.start()].trim_end_matches([' ', '\t', '\u{a0}']);
-                before
-                    .ends_with(&gap.sign)
-                    .then_some(offset + m.start() + gap.cut)
+                (gap.separate && before.ends_with(&gap.sign))
+                    .then_some(offset + m.start() + gap.right.len())
             })
         })
+    }
+
+    /// The two strings painted in reverse can still have a space
+    /// between them. Match the exact pair in the same cell or line,
+    /// without crossing markup, another field, or a paragraph break.
+    fn edits(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        let mut edits = Vec::new();
+        for (offset, text) in visible(text) {
+            let mut found = NUMBERS.find_iter(text).peekable();
+            while let Some(first) = found.next() {
+                let (gap, space, end) = if let Some(Some(gap)) = self.0.get(first.as_str()) {
+                    (gap, "", first.end())
+                } else {
+                    let Some(next) = found.peek() else { break };
+                    let space = &text[first.end()..next.start()];
+                    if space.len() > 128
+                        || !space.chars().all(|c| matches!(c, ' ' | '\t' | '\u{a0}'))
+                        || first.len() + next.len() > 128
+                    {
+                        continue;
+                    }
+                    let key = format!("{}{}", first.as_str(), next.as_str());
+                    let Some(Some(gap)) = self.0.get(&key) else {
+                        continue;
+                    };
+                    (gap, space, next.end())
+                };
+                let leading = usize::from(gap.right.starts_with(['.', ',']));
+                let trailing = usize::from(gap.left.ends_with(['.', ',']));
+                let Some(from) = first.start().checked_sub(leading) else {
+                    continue;
+                };
+                let range = from..end + trailing;
+                let Some(printed) = text.get(range.clone()) else {
+                    continue;
+                };
+                if !printed.starts_with(&gap.right) || !printed.ends_with(&gap.left) {
+                    continue;
+                }
+                let before = text[..from].trim_end_matches([' ', '\t', '\u{a0}']);
+                let Some(front) = before.strip_suffix(&gap.sign) else {
+                    continue;
+                };
+                if front.ends_with(|c: char| c.is_alphanumeric() || "/_.-".contains(c))
+                    || text[range.end..].starts_with(char::is_alphanumeric)
+                {
+                    continue;
+                }
+                if gap.unique {
+                    let delimiter = if !gap.separate {
+                        ""
+                    } else if space.is_empty() {
+                        " "
+                    } else {
+                        space
+                    };
+                    let value = format!("{}{delimiter}{}", gap.left, gap.right);
+                    if printed != value {
+                        edits.push((offset + range.start..offset + range.end, value));
+                    }
+                } else if space.is_empty() && gap.separate {
+                    let at = offset + from + gap.right.len();
+                    edits.push((at..at, " ".to_owned()));
+                }
+                if !space.is_empty() {
+                    found.next();
+                }
+            }
+        }
+        edits
+    }
+
+    fn update(&self, text: &mut String) {
+        let edits = self.edits(text);
+        if edits.is_empty() {
+            return;
+        }
+        let mut updated = String::with_capacity(text.len());
+        let mut from = 0;
+        for (range, value) in edits {
+            updated.push_str(&text[from..range.start]);
+            updated.push_str(&value);
+            from = range.end;
+        }
+        updated.push_str(&text[from..]);
+        *text = updated;
     }
 
     fn spaced<'a>(&self, text: &'a str) -> Cow<'a, str> {
@@ -251,7 +385,7 @@ impl Amounts {
             _ => None,
         };
         let mut edits = Vec::new();
-        let room = limit.saturating_sub(doc.content.len()).min(MAX_FIELDS);
+        let mut room = limit.saturating_sub(doc.content.len());
         for block in &doc.blocks {
             if block.reading.is_some() || matches!(block.kind, Kind::Code | Kind::Image | Kind::Ocr)
             {
@@ -260,31 +394,34 @@ impl Amounts {
             if let Some(page) = fields(&block.source)
                 && let Some(text) = doc.block_text(block)
             {
-                for at in page.cuts(text) {
-                    if edits.len() == room {
+                for (at, value) in page.edits(text) {
+                    let extra = value.len().saturating_sub(at.len());
+                    if edits.len() == MAX_FIELDS || room < extra {
                         return;
                     }
-                    let at = block.start + at;
-                    edits.push((at..at, " "));
+                    room -= extra;
+                    edits.push((block.start + at.start..block.start + at.end, value));
                 }
             }
         }
-        crate::pdf_divided::replace(doc, edits);
+        crate::pdf_divided::replace(
+            doc,
+            edits
+                .iter()
+                .map(|(range, value)| (range.clone(), value.as_str()))
+                .collect(),
+        );
         for table in &mut doc.tables {
             if let Some(page) = fields(&table.source) {
                 let cells = table.cells.iter_mut().flatten().map(|c| &mut c.text);
                 for text in table.headers.iter_mut().chain(cells) {
-                    if let Cow::Owned(whole) = page.spaced(text) {
-                        *text = whole;
-                    }
+                    page.update(text);
                 }
             }
         }
         for (&i, text) in &mut doc.unescaped {
-            if let Some(page) = doc.blocks.get(i).and_then(|b| fields(&b.source))
-                && let Cow::Owned(whole) = page.spaced(text)
-            {
-                *text = whole;
+            if let Some(page) = doc.blocks.get(i).and_then(|b| fields(&b.source)) {
+                page.update(text);
             }
         }
     }
@@ -320,7 +457,10 @@ mod tests {
             "39142".into(),
             Some(Gap {
                 sign: "$".into(),
-                cut: 3,
+                left: "42".into(),
+                right: "391".into(),
+                separate: true,
+                unique: true,
             }),
         )]));
         for link in [
@@ -333,11 +473,20 @@ mod tests {
             "mailto:$39142@example.org",
             "https://example.org/?x=$39142",
         ] {
+            let mut display = format!("{link} $39142");
+            page.update(&mut display);
+            assert_eq!(display, format!("{link} $42 391"));
             assert_eq!(
                 page.spaced(&format!("{link} $39142")),
                 format!("{link} $391 42")
             );
         }
+        let mut linked = "[$39142](https://example.org?q=$39142) <a href=\"mailto:$39142@example.org\">$39142</a>".to_owned();
+        page.update(&mut linked);
+        assert_eq!(
+            linked,
+            "[$42 391](https://example.org?q=$39142) <a href=\"mailto:$39142@example.org\">$42 391</a>"
+        );
         assert_eq!(page.spaced("[$39142](x)"), "[$391 42](x)");
         assert_eq!(
             page.spaced("<a href=\"https://example.org/\">$39142</a>"),
@@ -357,6 +506,10 @@ mod tests {
         let outer = run(40., 120., "$       391");
         let inner = run(44., 120., "42");
         let page = Page::of(&[outer.clone(), inner.clone()], 10).unwrap();
+        let mut link = "[details](https://example.org/?cost=$39142)".to_owned();
+        let prior = link.clone();
+        page.update(&mut link);
+        assert_eq!(link, prior);
         assert_eq!(page.spaced("Supplies $ 39142"), "Supplies $ 391 42");
         for text in [
             "39142",
@@ -371,5 +524,46 @@ mod tests {
         let literal = run(66., 112., "Order 39142");
         assert!(Page::of(&[outer.clone(), inner, literal], 10).is_none());
         assert!(Page::of(&[outer, run(44., 116., "42")], 10).is_none());
+    }
+
+    #[test]
+    fn ambiguous_layout_evidence_does_not_authorize_an_amount_swap() {
+        let outer = TextSpan {
+            text: "$       345".into(),
+            bbox: doctwill_pdf::geometry::Rect::new(40., 180., 44., 8.),
+            font_size: 8.,
+            char_widths: vec![4.; 11],
+            ..TextSpan::default()
+        };
+        let inner = TextSpan {
+            text: "62".into(),
+            bbox: doctwill_pdf::geometry::Rect::new(44., 180., 8., 8.),
+            font_size: 8.,
+            char_widths: vec![4.; 2],
+            ..TextSpan::default()
+        };
+        assert!(measured(&outer, &inner).is_some());
+        let mut displaced = inner.clone();
+        displaced.bbox.y -= 5.;
+        let mut marked = inner.clone();
+        marked.mcid = Some(2);
+        let mut hidden = inner.clone();
+        hidden.is_invisible = true;
+        let mut separated = inner.clone();
+        separated.split_boundary_before = true;
+        let mut invalid = inner.clone();
+        invalid.char_widths[1] = -1.;
+        for run in [displaced, marked, hidden, separated, invalid] {
+            assert!(measured(&outer, &run).is_none());
+        }
+        for explicit in [
+            PaginationSubtype::Header,
+            PaginationSubtype::Footer,
+            PaginationSubtype::PageNumber,
+        ] {
+            let mut item = inner.clone();
+            item.artifact_type = Some(Pagination(explicit));
+            assert!(measured(&outer, &item).is_none());
+        }
     }
 }
