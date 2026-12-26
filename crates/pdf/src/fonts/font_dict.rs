@@ -5206,6 +5206,21 @@ impl FontInfo {
                 text
             };
         }
+        if matches!(c, '\u{e000}'..='\u{f8ff}') {
+            if let Ok(slot) = u8::try_from(code) {
+                let mark = self
+                    .diff_glyph_names
+                    .get(&slot)
+                    .and_then(|name| super::adobe_glyph_list::ADOBE_GLYPH_LIST.get(name.as_str()))
+                    .filter(|&&value| crate::text::rtl_detector::is_rtl_diacritic(value as u32));
+                if let Some(value) = mark {
+                    let advance = self.width_for_code(u16::from(slot), width);
+                    if self.has_explicit_widths() && (0.0..80.).contains(&advance) {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
         let private = super::symbol_fonts::is_code(c);
         // Some tables tell the number of a glyph in place of its character.
         let number = u32::from(c) == code;
