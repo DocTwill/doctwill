@@ -111,10 +111,13 @@ impl Loader {
     /// Read one regular file. Inspect the returned document’s warnings for partial results.
     pub fn load(&self, path: impl AsRef<Path>) -> Result<Document> {
         let path = path.as_ref();
-        self.load_bytes(path, self.read(path)?)
+        self.load_bytes(path, self.read_input(path)?)
     }
 
-    fn read(&self, path: &Path) -> Result<Vec<u8>> {
+    /// Read one input under this loader's limits, including project files.
+    /// A binding may keep the same buffer for a later search view.
+    #[doc(hidden)]
+    pub fn read_input(&self, path: &Path) -> Result<Vec<u8>> {
         let limit = self.options.limits.max_input_bytes;
         let (file, size) = open_file(path, limit)?;
         let data = read_bytes(file, size, limit)?;
@@ -128,7 +131,7 @@ impl Loader {
     pub fn begin(&self, path: impl AsRef<Path>) -> Result<(Document, Option<Digest>)> {
         let path = path.as_ref();
         self.services
-            .begin(path, self.read(path)?, self.options, false)
+            .begin(path, self.read_input(path)?, self.options, false)
     }
 
     /// The same for buffered input, and for a caller that is going to ask for the digest, as an index

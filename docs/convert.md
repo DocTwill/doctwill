@@ -235,6 +235,7 @@ doctwill scan.pdf --ocr openai-compatible --ocr-url http://localhost:11434/v1 --
 | `OCR(config=, **settings)` | `--ocr-requests` for `max_concurrency`, `--ocr-url` for `base_url`, `--ocr-key-env` for `api_key`, `--ocr-timeout`, and `--ocr-set` for every other one |
 | `video`, `max_video_seconds`, `max_video_calls` | `--video NAME[:MODEL]`, `--max-video-seconds`, `--max-video-calls`, with `--video-key-env` and `--video-set` for the settings of `Video` |
 | `load_bytes(name, data)` | `-` and `--name` |
+| `load(path, retain_input=True).search_chunks()` | `--to chunks` returns the chunks in one call. Only Python keeps a copy of the input for later calls. |
 | `to_png(source, dpi=)` | `--to png`, `--dpi` |
 | `rows(path, table=)`, `records(path)`, `batch(path)` | `--format rows`, `--table`, `--format records`, `--format batch` |
 

@@ -407,17 +407,35 @@ type TablePassage = (
     Option<Vec<(usize, usize)>>,
 );
 
-/// Work the consumer does after it knows the number of graph blocks.
+/// The batch reader keeps the XLS inventory until it knows the number of
+/// graph blocks. A caller loading a single file can request an input snapshot
+/// instead. Ordinary documents need neither.
+enum Pending {
+    Xls(doctwill::workbook::XlsFormulas),
+    Search(parsed::Input),
+}
+
 struct Calculations {
     max_output_bytes: usize,
-    xls: Option<Box<doctwill::workbook::XlsFormulas>>,
+    pending: Option<Box<Pending>>,
 }
 
 impl Calculations {
     fn new(max_output_bytes: usize) -> Self {
         Self {
             max_output_bytes,
-            xls: None,
+            pending: None,
+        }
+    }
+
+    fn set_xls(&mut self, xls: Option<Box<doctwill::workbook::XlsFormulas>>) {
+        self.pending = xls.map(|v| Box::new(Pending::Xls(*v)));
+    }
+
+    fn xls(&self) -> Option<&doctwill::workbook::XlsFormulas> {
+        match self.pending.as_deref() {
+            Some(Pending::Xls(xls)) => Some(xls),
+            _ => None,
         }
     }
 }
@@ -597,7 +615,7 @@ impl PyDocument {
         size: usize,
         offset: usize,
     ) -> PyResult<(Bound<'py, PyList>, Vec<String>)> {
-        if self.2.xls.as_deref().is_some_and(|xls| xls.is_empty()) {
+        if self.2.xls().is_some_and(|xls| xls.is_empty()) {
             return Ok((PyList::empty(py), Vec::new()));
         }
         let (packets, lost) = crate::stream::detach(py, || {
@@ -606,7 +624,7 @@ impl PyDocument {
                 size,
                 offset,
                 self.2.max_output_bytes,
-                self.2.xls.as_deref(),
+                self.2.xls(),
                 &workbook::measure(),
             )
         })?;
@@ -700,6 +718,9 @@ impl PyDocument {
     }
     /// Return passage dictionaries with source IDs, index text and optional neighboring context.
     /// Budgets count characters and require 0 < max_chars <= context_chars.
+    /// Only the rendered blocks contribute. For a workbook this omits the overview
+    /// and descriptions of formulas and macros. Use search_chunks() with retain_input=True,
+    /// convert(path, to="chunks") or ingest() for search.
     #[pyo3(signature=(max_chars=1200,*,context_chars=2400,window=1))]
     fn passages(
         &self,
@@ -819,7 +840,28 @@ impl PyDocument {
         };
         Ok(pieces.into_iter().map(passage).collect())
     }
+    /// Build the search chunks of convert(path, to="chunks") from a retained input.
+    /// Load with retain_input=True to keep the original bytes in memory. Each call
+    /// parses those bytes again without opening the original file. The token budget
+    /// and embedding layers work as in convert(). No OCR or video callbacks run.
+    #[pyo3(signature=(*,size=4096,layers=None))]
+    fn search_chunks(
+        &self,
+        py: Python<'_>,
+        size: i64,
+        layers: Option<Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let Some(Pending::Search(input)) = self.2.pending.as_deref() else {
+            return Err(PyValueError::new_err(
+                "Use load(..., retain_input=True) or load_bytes(..., retain_input=True) for search_chunks(), or use convert(path, to='chunks') or ingest().",
+            ));
+        };
+        input.chunks(py, size, layers)
+    }
     /// Return per-block text spans up to max_chars characters, with UTF-8 byte offsets.
+    /// These spans omit workbook overviews and descriptions of formulas and macros.
+    /// Use search_chunks() with retain_input=True, convert(path, to="chunks") or
+    /// ingest() for passages with citations and search units.
     #[pyo3(signature=(max_chars=1200))]
     fn chunks(&self, py: Python<'_>, max_chars: usize) -> PyResult<Py<PyAny>> {
         let chunks = crate::stream::detach(py, || doctwill::chunks(&self.0, max_chars))?
@@ -984,7 +1026,12 @@ impl PyLoader {
         Ok(Self(loader))
     }
     /// Read one local file. Inspect Document.warnings for omissions.
-    fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
+    /// Set retain_input=True to keep the input bytes for Document.search_chunks().
+    #[pyo3(signature=(path,*,retain_input=false))]
+    fn load(&self, py: Python<'_>, path: PathBuf, retain_input: bool) -> PyResult<PyDocument> {
+        if retain_input {
+            return parsed::Input::retain(py, &self.0, &path, None);
+        }
         crate::stream::detach(py, move || self.0.begin(path))?
             .map(|(doc, digest)| {
                 PyDocument::with_limit(
@@ -1014,8 +1061,19 @@ impl PyLoader {
         }
     }
     /// Read bytes with a name hint. A recognized signature takes precedence over the extension.
-    fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
+    /// Set retain_input=True to keep the input bytes for Document.search_chunks().
+    #[pyo3(signature=(name,data,*,retain_input=false))]
+    fn load_bytes(
+        &self,
+        py: Python<'_>,
+        name: PathBuf,
+        data: &[u8],
+        retain_input: bool,
+    ) -> PyResult<PyDocument> {
         self._admit(data.len())?;
+        if retain_input {
+            return parsed::Input::retain(py, &self.0, &name, Some(data));
+        }
         crate::stream::detach(py, move || self.0.begin_bytes(name, data.to_vec()))?
             .map(|(doc, digest)| {
                 PyDocument::with_limit(
@@ -1067,7 +1125,7 @@ impl PyLoader {
         })?
         .map(|(doc, _, notes, xls)| {
             let mut parsed = PyDocument::with_limit(doc, self.0.options.limits.max_output_bytes);
-            parsed.2.xls = xls;
+            parsed.2.set_xls(xls);
             (parsed, parsed::places(notes))
         })
         .map_err(exception)

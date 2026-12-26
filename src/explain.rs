@@ -18,7 +18,7 @@ impl Loader {
     /// Read one file as passages with their places. Never execute workbook programs.
     pub fn explain(&self, path: impl AsRef<Path>) -> Result<Explanation> {
         let path = path.as_ref();
-        self.explain_bytes(path, self.read(path)?)
+        self.explain_bytes(path, self.read_input(path)?)
     }
 
     /// The same reading for a file already held in memory.

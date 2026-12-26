@@ -661,6 +661,17 @@ def _read(
     return status, text, notes, doc.metadata["format"]
 
 
+def _search_chunks(name, parsed, size, layers, images):
+    """Finish the same parsed input as convert_all(..., to="chunks")."""
+    _, chunks, notes, _ = _read(
+        name, None, None, "chunks", size, layers, None, None, parsed=parsed, extract_images=images
+    )
+    for message, category in notes:
+        text = message if message.startswith(name) else f"{name}: {message}"
+        warnings.warn(text, category, stacklevel=2)
+    return chunks
+
+
 def _math(math, output):
     """The reader's setting for formulas. Only Markdown and passages have LaTeX."""
     if math != "text" and output not in ("markdown", "chunks"):

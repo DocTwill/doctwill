@@ -408,9 +408,11 @@ def test_one_file_gives_what_the_calls_give(command, files, name):
     path = files / name
     for to in ("markdown", "text", "html", "xml", "json"):
         assert command(path, "-t", to, "-q").text == doctwill.convert(path, to=to), to
+    retained = doctwill.load(path, retain_input=True)
     for size in (4096, 200):
         chunks = "".join(line({"path": name, **c}) for c in doctwill.convert(path, to="chunks", size=size))
         assert command(path, "-t", "chunks", "--size", size, "-q").text == chunks and chunks
+        assert chunks == "".join(line({"path": name, **c}) for c in retained.search_chunks(size=size))
         (doc,) = doctwill.ingest(path, chunk_size=size)
         packets = "".join(line({"path": name, **p, "units": p.units}) for p in doc.chunks)
         assert command(path, "-t", "passages", "--size", size, "-q").text == packets and packets
@@ -585,6 +587,7 @@ def test_standard_input_is_a_file_like_any_other(command, files):
 # The parameters whose option has another name. The others are called like their option.
 NAMED = {
     ("load", "path"): ["PATH"],
+    ("load", "retain_input"): ["--to"],  # --to chunks returns the result in one call.
     ("convert", "source"): ["PATH"],
     ("convert_all", "source"): ["PATH"],
     ("ingest", "source"): ["PATH"],
@@ -615,6 +618,7 @@ def test_every_parameter_of_the_calls_has_an_option(command):
     shown = command("--help-all").text
     options = set(re.findall(r"^ +(?:-\w, )?(--[\w-]+)", shown, re.MULTILINE)) | {"PATH"}
     guide = got(ROOT / "docs/convert.md")
+    assert "`load(path, retain_input=True).search_chunks()`" in guide and "`--to chunks`" in guide
     seen = 0
     for call in ("load", "Loader", "convert", "convert_all", "ingest", "OCR"):
         for name, parameter in inspect.signature(getattr(doctwill, call)).parameters.items():

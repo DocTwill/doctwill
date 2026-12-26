@@ -2,6 +2,30 @@
 
 Use `load(path, **options)` for the document model, visible text, warnings and source locations. `load_bytes(name, data, **options)` reads bytes with a filename hint. Reuse a `Loader(**options)` for several inputs. For typed spreadsheet rows and hidden cells with visibility flags, use `read_workbook`. Close the workbook when finished.
 
+## Search chunks from a document
+
+For one file, `convert(path, to="chunks")` gives the search passages of `ingest(path)`, with the text to embed and the citations. For a workbook these can include an overview, formulas and descriptions of macros.
+
+If you also need the document, keep the input when loading it.
+
+```python
+import doctwill
+
+doc = doctwill.load("plant.xlsm", retain_input=True)
+print(doc.content)
+for chunk in doc.search_chunks(size=1024):
+    print(chunk["text"])
+```
+
+`search_chunks()` parses the saved bytes in memory. It works after the original file has moved or changed. Its token budget defaults to 4096 and its `layers` option works like the one in [convert](convert.md). Each call returns a fresh result. The same keyword works on `load_bytes()`, `Loader.load()` and `Loader.load_bytes()`.
+
+By default the reader releases the input. With `retain_input=True`, the document keeps a copy, including any private data in the file, until the document is released. The bytes stay out of the document's JSON and agent inventory. To avoid repeating OCR or video requests, use saved `readings` with this option or call `convert()` or `ingest()` directly with your provider.
+
+Two methods operate on the text already rendered in `doc.content`. They omit the workbook overview and the descriptions of formulas and macros, even when the metadata contains those inventories.
+
+- `doc.chunks(max_chars=1200)` splits each block by character count. Its start and end positions count UTF-8 bytes.
+- `doc.passages(max_chars=1200, context_chars=2400, window=1)` adds source identifiers and neighboring text to passages measured in characters.
+
 ## Loader options
 
 All Python `Loader` arguments are keyword-only. Use the same keywords on `load` and `load_bytes`. In Rust, configure `loader.options`, its `limits`, and `loader.services`. The command `doctwill` of the Python package has [an option for each](convert.md#every-parameter-has-an-option). The Rust program has a subset, which its `--help` shows.
