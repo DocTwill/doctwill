@@ -2698,6 +2698,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
             None => {}
         }
         let text = line.text.trim();
+        if self.margin.is_none() && place.is_none() && level.is_none() {
+            level = self.read.section(node);
+        }
         if let Some(many) = self.read.heads(node) {
             return self.headline(out, &line.text, many, label.as_deref(), aside, depth);
         }

@@ -8,6 +8,7 @@ use crate::{
     office::letters::wide,
     pdf_evidence::right_to_left,
     picture_signs::{LEAST, Picture},
+    slide_heads,
     slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
     slide_titles::{self, Hand, Line},
 };
@@ -30,6 +31,7 @@ pub(super) struct Slide<'a> {
     /// The paragraphs of its title that are still to come, each with how many of its lines the title
     /// takes, what those before them say, and what stands apart from these.
     head: HashMap<NodeId, usize>,
+    sections: HashMap<NodeId, u8>,
     words: String,
     aside: Vec<Element<'a>>,
     /// Whether it shows a picture.
@@ -38,12 +40,86 @@ pub(super) struct Slide<'a> {
 
 impl<'a> Slide<'a> {
     pub fn new(page: Element<'a>, scene: &Scene<'a>, styles: &Styles<'a>) -> Self {
-        let title = scene.placed(styles).or_else(|| scene.plain(styles));
-        let mut order = scene.order(styles, title.as_ref().map(|title| title.part));
+        let placed = scene.placed(styles);
+        let observed = placed.is_none() || scene.parts.len() <= slide_heads::TEXTS;
+        let (texts, from) = if observed {
+            scene.observed(styles)
+        } else {
+            Default::default()
+        };
+        let title = placed.or_else(|| scene.plain(&texts, &from));
+        let index = title.as_ref().map(|title| title.part);
+        // A drawing may hold thousands of frames. Their visible text
+        // still supplies the title, but no per-frame heading search.
+        let heads = if texts.is_empty() || scene.parts.len() > slide_heads::TEXTS {
+            Vec::new()
+        } else {
+            let titled: Vec<_> = texts
+                .iter()
+                .zip(&from)
+                .map(|(text, (at, _))| {
+                    if Some(*at) == index {
+                        text.lines.len()
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let shows: Vec<_> = scene
+                .parts
+                .iter()
+                .filter(|part| part.shows && pictured(part.shape))
+                .filter_map(|part| part.frame)
+                .collect();
+            let opens = || {
+                let pages = page.parent().into_iter().flat_map(|p| p.children());
+                let mut pages = pages.filter(|p| tag(*p) == "page");
+                pages.next().is_some_and(|p| p.id() == page.id())
+                    && pages.nth(slide_heads::SLIDES - 1).is_some()
+            };
+            slide_heads::heads(&texts, &titled, &shows, scene.size[1], opens)
+        };
+        let (mut order, heads) = if heads.is_empty() {
+            (scene.order(styles, index, &[]), heads)
+        } else {
+            slide_heads::settle(
+                &texts,
+                |i| from[i].0,
+                heads,
+                |pairs| {
+                    let order = scene.order(styles, index, pairs);
+                    let read = order
+                        .as_ref()
+                        .map(slide_order::flat)
+                        .unwrap_or_else(|| (0..scene.parts.len()).collect());
+                    (order, read)
+                },
+            )
+        };
         let mut slide = Self {
             pictures: (scene.parts.iter()).any(|part| part.shows && pictured(part.shape)),
             ..Self::default()
         };
+        let level = 2 + u8::from(title.is_some());
+        for head in heads {
+            let lines = &texts[head.text].lines;
+            let starts = &from[head.text].1.starts;
+            let begin = lines[head.lines.start].at;
+            let end = lines
+                .get(head.lines.end)
+                .map_or(starts.len(), |line| line.at);
+            // Never promote a paragraph that also contains body text.
+            if starts.get(begin).is_none_or(|&(_, split)| split > 0)
+                || starts.get(end).is_some_and(|&(_, split)| split > 0)
+            {
+                continue;
+            }
+            for &(id, split) in &starts[begin..end] {
+                if split == 0 {
+                    slide.sections.insert(id, level);
+                }
+            }
+        }
         if let Some(title) = title {
             let nodes = scene.nodes();
             let order = order.get_or_insert_with(|| slide_order::leading(&nodes, title.part));
@@ -72,6 +148,10 @@ impl<'a> Slide<'a> {
             true => None,
             false => self.head.remove(&line.id()),
         }
+    }
+
+    pub fn section(&self, line: Element<'a>) -> Option<u8> {
+        self.sections.get(&line.id()).copied()
     }
 
     /// Add a line to the title.
@@ -229,13 +309,10 @@ struct Read {
 
 impl Read {
     /// The paragraphs up to this line.
-    fn head(&self, many: usize) -> Vec<(NodeId, usize)> {
+    fn head(&self, lines: &[Line], many: usize) -> Vec<(NodeId, usize)> {
         let (mut head, mut below) = (Vec::new(), self.starts.as_slice());
-        let cut = self
-            .lines
-            .get(many)
-            .and_then(|line| self.starts.get(line.at));
-        if let Some(line) = self.lines.get(many) {
+        let cut = lines.get(many).and_then(|line| self.starts.get(line.at));
+        if let Some(line) = lines.get(many) {
             below = &below[..line.at];
         }
         let whole = below.iter().filter(|(_, breaks)| *breaks == 0);
@@ -309,7 +386,12 @@ impl<'a> Scene<'a> {
     }
 
     /// The order of reading, if the places contradict that of the file.
-    fn order(&self, styles: &Styles<'a>, title: Option<usize>) -> Option<Order> {
+    fn order(
+        &self,
+        styles: &Styles<'a>,
+        title: Option<usize>,
+        heads: &[(usize, usize)],
+    ) -> Option<Order> {
         let things = self.parts.iter().enumerate();
         let things: Vec<Option<Thing>> = things
             .map(|(at, part)| self.thing(styles, part, title == Some(at)))
@@ -319,7 +401,7 @@ impl<'a> Scene<'a> {
             &self.nodes(),
             self.size,
             side,
-            &[],
+            heads,
             |at| things[at],
             |_| None,
         )
@@ -391,12 +473,12 @@ impl<'a> Scene<'a> {
         };
         Some(Title {
             part,
-            lines: text.head(many),
+            lines: text.head(&text.lines, many),
         })
     }
 
-    /// The text that looks like the title, on a slide on which no placeholder has one.
-    fn plain(&self, styles: &Styles<'a>) -> Option<Title> {
+    /// Share a single pass over the visible frames between both heading levels.
+    fn observed(&self, styles: &Styles<'a>) -> (Vec<slide_titles::Text>, Vec<(usize, Read)>) {
         let (mut texts, mut from) = (Vec::new(), Vec::new());
         for (at, part) in self.parts.iter().enumerate() {
             let shows = |frame: &[f64; 4]| part.shows && !beside(*frame, self.size);
@@ -419,9 +501,14 @@ impl<'a> Scene<'a> {
             });
             from.push((at, text));
         }
-        let (found, many) = slide_titles::title(&texts, self.size[1])?;
-        let (part, mut text) = from.swap_remove(found);
-        text.lines = std::mem::take(&mut texts[found].lines);
+        (texts, from)
+    }
+
+    /// The text that looks like the title when no placeholder has one.
+    fn plain(&self, texts: &[slide_titles::Text], from: &[(usize, Read)]) -> Option<Title> {
+        let (found, many) = slide_titles::title(texts, self.size[1])?;
+        let (part, text) = &from[found];
+        let part = *part;
         // Nobody knows whether one sees what lies under a picture.
         let covers = |above: &Part| {
             let frame = above.frame.filter(|_| above.shows && pictured(above.shape));
@@ -430,7 +517,7 @@ impl<'a> Scene<'a> {
         let covered = self.parts[part + 1..].iter().any(covers);
         (!covered).then(|| Title {
             part,
-            lines: text.head(many),
+            lines: text.head(&texts[found].lines, many),
         })
     }
 }
