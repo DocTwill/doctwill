@@ -219,103 +219,53 @@ fn fences(runs: &mut Vec<TextSpan>) -> bool {
     changed
 }
 
-/// A short bar, centered on one amount above and another below it,
-/// immediately after a relation or binary operator on the formula axis.
-fn fractions(runs: &mut Vec<TextSpan>, bars: &[Box4]) -> bool {
-    if bars.len().saturating_mul(runs.len()) > 500_000 {
-        return false;
-    }
-    let mut changed = false;
-    for &[l, b, r, t] in bars {
-        let center = (b + t) / 2.;
-        let axis = |s: &TextSpan| {
-            s.text
-                .ends_with(|c| relation(c) || matches!(c, '+' | '-' | '−'))
-        };
-        let mut preceding = runs.iter().enumerate().filter(|(_, s)| {
-            let em = s.font_size;
-            ordinary(s)
-                && axis(s)
-                && (0.0..=1.2 * em).contains(&(l - s.bbox.right()))
-                && ((center - s.bbox.y) / em - 0.25).abs() <= 0.12
-        });
-        let Some((at, anchor)) = preceding.next() else {
-            continue;
-        };
-        let em = anchor.font_size;
-        if preceding.next().is_some()
-            || !(0.2 * em..=5. * em).contains(&(r - l))
-            || t - b > 0.12 * em
-        {
-            continue;
-        }
-        let mut pieces = runs.iter().enumerate().filter(|(_, s)| {
-            let x = s.bbox.x + s.bbox.width / 2.;
-            (l..=r).contains(&x) && (s.bbox.y - center).abs() < 1.25 * em && !s.text.is_empty()
-        });
-        let Some((above, num)) = pieces.next() else {
-            continue;
-        };
-        let Some((below, den)) = pieces.next() else {
-            continue;
-        };
-        let good = |s: &TextSpan| {
-            let text = s.text.trim();
-            let value = text.chars().all(|c| c.is_ascii_digit())
-                || text.chars().count() == 1 && variable(s);
-            ordinary(s)
-                && value
-                && !text.is_empty()
-                && (s.font_size - em).abs() < 0.15 * em
-                && (s.bbox.x + s.bbox.right() - l - r).abs() < 0.32 * em
-        };
-        if pieces.next().is_some()
-            || !good(num)
-            || !good(den)
-            || !(0.22 * em..0.8 * em).contains(&(num.bbox.y - center))
-            || !(0.55 * em..1.25 * em).contains(&(center - den.bbox.y))
-            || (num.bbox.width.max(den.bbox.width) - (r - l)).abs() > 0.15 * em
-        {
-            continue;
-        }
-        let words = format!(
-            "{} {}/{}",
-            anchor.text.trim_end(),
-            num.text.trim(),
-            den.text.trim()
-        );
-        replace(&mut runs[at], words, r);
-        runs[above].text.clear();
-        runs[below].text.clear();
-        changed = true;
-    }
-    if changed {
-        runs.retain(|s| !s.text.is_empty());
-    }
-    changed
-}
+mod fractions;
 
 impl PdfDocument {
     /// Keep printed equations together before measuring table columns.
     #[doc(hidden)]
-    pub fn join_displays(&self, page: usize, runs: &mut Vec<TextSpan>) -> Option<Vec<String>> {
-        if runs.len() > 8000
-            || !runs.iter().any(|s| s.text.contains(relation))
-            || !runs.iter().any(|s| {
-                s.text
-                    .contains(|c: char| ('\u{239b}'..='\u{23ad}').contains(&c))
-                    || variable(s)
-            })
+    pub fn join_displays(
+        &self,
+        page: usize,
+        runs: &mut Vec<TextSpan>,
+        raised: &mut Option<std::sync::Arc<crate::extractors::raised::Scripts>>,
+    ) -> Option<Vec<String>> {
+        if runs.len() > 8000 || runs.len() < 3 {
+            return None;
+        }
+        let values = runs.windows(2).any(|pair| {
+            pair[1].font_size < 0.8 * pair[0].font_size
+                && pair[0].text.ends_with(|c: char| c.is_ascii_digit())
+                && pair[1].text.starts_with(|c: char| c.is_ascii_digit())
+        });
+        let math = runs.iter().any(|s| {
+            s.text
+                .ends_with(|c| relation(c) || matches!(c, '+' | '−' | '-'))
+                || s.text.contains('=')
+        }) && runs.iter().any(|s| {
+            s.text
+                .contains(|c: char| ('\u{239b}'..='\u{23ad}').contains(&c))
+                || variable(s)
+        });
+        let fractions = fractions::possible(runs);
+        if !(values || math || fractions)
             || self.follows_tags(page)
             || !self.get_annotations(page).is_ok_and(|a| a.is_empty())
         {
             return None;
         }
-        let rows = equations(runs);
-        let stacks = fences(runs);
-        let bars = self
-            .formula_glyphs(page)
-            .is_some_and(|p| fractions(runs, &p.rules));
-        (stacks || !rows.is_empty() || bars).then_some(rows)
+        let mut rows = Vec::new();
+        let mut changed = false;
+        if math {
+            rows = equations(runs);
+            changed = fences(runs);
+        }
+        if fractions {
+            changed |= fractions::ruled(self, page, runs, raised);
+        }
+        if values {
+            changed |= fractions::mixed(runs, raised);
+        }
+        (changed || !rows.is_empty()).then_some(rows)
     }
 }

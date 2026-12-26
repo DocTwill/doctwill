@@ -1108,6 +1108,8 @@ struct View<'p> {
     plain: bool,
     raised: Option<std::sync::Arc<doctwill_pdf::extractors::raised::Scripts>>,
     formulas: Vec<doctwill_pdf::formulas::Part>,
+    /// A stacked fraction introduced its own script tags during layout.
+    fraction_marks: bool,
     /// The reading of the page, and the lines in its margins, if they were found ahead.
     ahead: Option<Ahead>,
     heads: Option<Furniture>,
@@ -1168,8 +1170,9 @@ impl<'p> View<'p> {
         let crossed = side.iter().any(|s| !s.is_stamp());
         let slanted = doctwill_pdf::layout::slanted_lines(side);
         let displays = (math == Math::Text)
-            .then(|| pdf.join_displays(i, &mut spans))
+            .then(|| pdf.join_displays(i, &mut spans, &mut raised))
             .flatten();
+        let fraction_marks = displays.is_some() && spans.iter().any(|s| s.text.contains("</su"));
         let points = super::pdf_points::mend(pdf, i, &mut spans);
         let size = (media.2 - media.0, media.3 - media.1);
         // A ruled page is emitted from the positioned spans and grid.
@@ -1276,6 +1279,7 @@ impl<'p> View<'p> {
             settled: None,
             plain,
             raised,
+            fraction_marks,
             formulas: match math {
                 Math::Text => Vec::new(),
                 _ => quietly(|| pdf.formulas_in_text(i)).unwrap_or_default(),
@@ -2210,6 +2214,7 @@ fn write<'p>(
             plain,
             raised: runs,
             formulas: math,
+            fraction_marks,
             ahead,
             heads,
             around: ready,
@@ -2220,7 +2225,17 @@ fn write<'p>(
         let turned = sides.get(&i).into_iter().flatten();
         let turned = turned.map(|side| side.text.as_str());
         let slanting = slanted.iter().map(|(_, line)| line.as_str());
-        let drawn = spans.iter().chain(drawings.iter().flatten());
+        // Markdown escaping distinguishes a tag we supplied from one
+        // printed literally in the PDF. Reuse the unmodified cached
+        // layout for this check when a fraction introduced a tag.
+        let printed = fraction_marks
+            .then(|| pdf.page_layout(i).ok().map(|p| p.0))
+            .flatten();
+        let drawn = printed
+            .as_deref()
+            .unwrap_or(&spans)
+            .iter()
+            .chain(drawings.iter().flatten());
         let runs = drawn.map(|span| span.text.as_str());
         signs.read(page, runs.chain(slanting).chain(turned));
         catalog.fields(pdf, i, notes);

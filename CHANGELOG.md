@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF text keeps stacked fractions, their exponents and indexes together. Two smaller digits printed as a mixed number now stay separate from the whole number. [#122](https://github.com/DocTwill/doctwill/issues/122)
 - Move a marked PDF footnote behind the paragraph when it interrupts a sentence at a column break. [#123](https://github.com/DocTwill/doctwill/issues/123)
 - Keep continued PDF sentences together across hanging initials, raised references, equations and replacement text, and keep wrapped headings and index entries whole. [#114](https://github.com/DocTwill/doctwill/issues/114)
 - PDFs using reflected outline fonts keep upright signs and raised digits. Even spacing between individual letters or digits in a line with printed blanks no longer splits words and phone numbers. [#141](https://github.com/DocTwill/doctwill/issues/141)
