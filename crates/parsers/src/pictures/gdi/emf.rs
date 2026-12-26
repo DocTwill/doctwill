@@ -4,6 +4,9 @@
 use super::*;
 use super::{bitmap::Transfer, text::Text};
 
+#[path = "preview.rs"]
+mod preview;
+
 /// The records of an EMF and the frame they draw in.
 struct Opened<'a> {
     records: Vec<(u32, Record<'a>)>,
@@ -65,14 +68,33 @@ fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
 
 pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, stand: Stand) -> Result<Drawn<'a>> {
     let opened = open(bytes, limits)?;
+    let embedded = pdf(&opened.records);
     let mut words = gathered(|broad| {
         let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
         drawing.broad = broad;
         drawing.gather(opened.size, stand, opened.framed);
-        let walked = opened
-            .records
-            .iter()
-            .try_for_each(|&(k, record)| drawing.emf(k, record, opened.dual));
+        let mut proof = embedded.and_then(|data| preview::Paths::new(&opened, stand, data));
+        let walked = opened.records.iter().try_for_each(|&(k, record)| {
+            if let Some(paths) = proof.as_mut()
+                && paths.record(&drawing, k, record).is_none()
+            {
+                proof = None;
+            }
+            drawing.emf(k, record, opened.dual)
+        });
+        // A partial clip on a separate illustration says nothing about
+        // the letters. Require independent visible ink for every character
+        // before counting only those paths towards the existing PDF check.
+        if drawing.cuts
+            && !drawing.doubt
+            && drawing.unread == 0
+            && walked.is_ok()
+            && drawing.skipped.is_empty()
+            && let Some(count) = proof.and_then(|p| p.supported(limits))
+        {
+            drawing.cuts = false;
+            drawing.filled = count;
+        }
         (drawing, walked)
     })?;
     // Without other records beside them, what EMF+ records paint and clip is not looked at
@@ -83,7 +105,7 @@ pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, stand: Stand) -> Resul
         words.hidden += words.lines.len();
         words.lines.clear();
     }
-    Ok(match pdf(&opened.records) {
+    Ok(match embedded {
         Some(data) => Drawn::Pdf(data, words),
         None => Drawn::Records(words),
     })

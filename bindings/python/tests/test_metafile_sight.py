@@ -1102,3 +1102,86 @@ def test_pictures_count_their_hidden_runs_together(tmp_path):
         "Left out 3 runs of text in 2 pictures: they may be hidden.",
         "The text of a picture is not read: parts of it may be hidden.",
     ]
+
+
+@pytest.mark.parametrize("edge", [0, 10])
+@pytest.mark.parametrize("shape", ["straight", "split", "bands"])
+def test_a_complete_mac_pdf_clip_can_divide_an_edge_or_the_region(tmp_path, edge, shape):
+    left, top, right, bottom = -edge, -edge, 320 + edge, 160 + edge
+    if shape == "straight":
+        kept = path_clip(5, square(left, top, right, bottom))
+    elif shape == "split":
+        kept = path_clip(
+            5,
+            move(left, top),
+            line(100, top),
+            line(right, top),
+            line(right, 75),
+            line(right, bottom),
+            line(left, bottom),
+            CLOSE,
+        )
+    else:
+        kept = region(5, (left, top, 90, 70), (90, top, right, 70), (left, 70, right, bottom))
+    drawing = emf(multiformats(one_page_pdf("Harbour route")), kept)
+    doc, texts, records = everything(deck(("emf", drawing)), tmp_path)
+    assert doc.content == "Harbour route" and not doc.warnings
+    assert doc.to_dict()["readings"][0]["model"] == "PDF in EMF"
+    assert records and all("Harbour route" in record for record in records)
+    assert all("Harbour route" in text for text in texts)
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        path_clip(5, move(0, 0), line(100, 4), line(320, 0), line(320, 160), line(0, 160), CLOSE),
+        path_clip(5, move(0, 0), line(90, 0), line(80, 0), line(320, 0), line(320, 160), line(0, 160), CLOSE),
+        region(5, (0, 0, 80, 160), (81, 0, 320, 160)),
+        region(5, (0, 0, 320, 70), (0, 71, 320, 160)),
+        region(5, (0, 0, 100, 80), (0, 80, 320, 160)),
+        region(4, (0, 0, 320, 70), (0, 70, 320, 160)),
+    ],
+    ids=["dent", "reversal", "column-gap", "row-gap", "missing corner", "exclusion"],
+)
+def test_a_box_around_an_incomplete_clip_never_proves_pdf_visibility(tmp_path, kept):
+    drawing = emf(multiformats(one_page_pdf("Hidden route")), kept)
+    doc, texts, _ = everything(deck(("emf", drawing)), tmp_path)
+    assert not doc.content and not any("Hidden route" in text for text in texts)
+    assert any("may be hidden" in note for note in doc.warnings)
+
+
+@pytest.mark.parametrize("mode", [AND, COPY])
+def test_a_mac_clip_can_start_on_a_rectangular_edge(tmp_path, mode):
+    kept = path_clip(mode, move(120, 0), line(320, 0), line(320, 160), line(0, 160), line(0, 0), CLOSE)
+    drawing = emf(multiformats(one_page_pdf("Shipping lanes")), kept)
+    doc, texts, _ = everything(deck(("emf", drawing)), tmp_path)
+    assert doc.content == "Shipping lanes" and not doc.warnings
+    assert all("Shipping lanes" in text for text in texts)
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        region(COPY, (0, 0, 130, 160), (130, 0, 160, 160)),
+        path_clip(COPY, move(0, 0), line(70, 0), line(120, 0), line(120, 160), line(0, 160), CLOSE),
+        region(COPY, (0, 0, 130, 160), (130, 0, 320, 160)) + clip(0, 0, 120, 160),
+    ],
+    ids=["short region", "short split edge", "following clip"],
+)
+def test_a_proved_box_can_still_cut_a_word(tmp_path, kept):
+    drawing = emf(
+        FONT, multiformats(one_page_pdf("LEAK pdf")), kept, run(5, 20, "Label"), run(205, 20, "LEAK")
+    )
+    doc, texts, _ = everything(deck(("emf", drawing)), tmp_path)
+    assert doc.content == "Label" and all("LEAK" not in text for text in texts)
+    assert doc.to_dict()["readings"][0]["model"] == "EMF text records"
+
+
+@pytest.mark.parametrize(("offset", "value"), [(16, 12), (20, 0), (28, 16)])
+def test_a_malformed_region_cannot_prove_a_mac_clip_is_complete(tmp_path, offset, value):
+    kept = region(COPY, (0, 0, 80, 160), (80, 0, 320, 160))
+    damaged = kept[:offset] + pack("I", value) + kept[offset + 4 :]
+    drawing = emf(multiformats(one_page_pdf("LEAK in damaged region")), damaged)
+    doc, texts, _ = everything(deck(("emf", drawing)), tmp_path)
+    assert not doc.content and all("LEAK" not in text for text in texts)
+    assert any("may be hidden" in note for note in doc.warnings)
