@@ -746,6 +746,9 @@ fn read(
             }
             Ok(written)
         })?;
+        if let Some(book) = &mut session.book {
+            book.continuations(&found.bands);
+        }
         let Found { open, spans, .. } = found;
         // Where the sheet ends early, what its other rows hold does not count.
         let above = |row: u32| end.is_none_or(|end| row < end.row);

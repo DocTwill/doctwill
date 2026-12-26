@@ -114,6 +114,8 @@ pub(crate) struct Sheet {
     pub name: String,
     pub part: String,
     pub blocks: Vec<Block>,
+    /// Table ranges that carry names from earlier visible rows.
+    pub continuations: HashMap<[u32; 4], crate::bands::Continuation>,
     pub cells: Vec<Cell>,
     /// In reading order.
     pub formulas: Vec<Formula>,
@@ -369,6 +371,17 @@ impl Book {
                     .map(String::capacity)
                     .sum::<usize>()
                 + sheet.merged.capacity() * size_of::<Dimensions>();
+            bytes += sheet.continuations.capacity()
+                * size_of::<([u32; 4], crate::bands::Continuation)>();
+            for entry in sheet.continuations.values() {
+                bytes += entry.rows.capacity() * size_of::<u32>()
+                    + entry.fields.capacity() * size_of::<(u32, String)>()
+                    + entry
+                        .fields
+                        .iter()
+                        .map(|(_, s)| s.capacity())
+                        .sum::<usize>();
+            }
             for shape in &sheet.shapes {
                 bytes += shape.lines.iter().map(String::capacity).sum::<usize>()
                     + shape.link.as_ref().map_or(0, String::capacity)
@@ -451,6 +464,13 @@ impl Book {
             mark: [template, 0],
         });
         sheet.code.push_str(text);
+    }
+
+    pub fn continuations(&mut self, bands: &[Band]) {
+        let sheet = self.open();
+        sheet.continuations = crate::bands::continuations(bands, |r, c| {
+            sheet.at(r, c).map_or("", |cell| sheet.plain(cell))
+        });
     }
 
     pub fn block(&mut self, band: &Band, hidden: &impl Hiding) {
