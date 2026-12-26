@@ -63,6 +63,7 @@ def document(path, lines, font, codes, *, two=False):
         ("ABCDEF+Wingdings-Regular", "\uf077"),
         # The key of the sign in place of its code
         ("Wingdings-Regular", "l"),
+        ("Wingdings-Regular", "n"),
         ("ABCDEF+ZapfDingbats", "n"),
     ],
 )
@@ -85,6 +86,7 @@ def test_the_signs_of_a_symbol_font_mark_a_list(tmp_path: Path, font, code, two)
         ("Wingdings-Regular", "·", "·"),
         # nor a letter of a font for letters.
         ("ABCDEF+Garamond", "à", "à"),
+        ("ABCDEF+Garamond", "n", "n"),
     ],
 )
 def test_a_sign_between_words_is_the_one_that_the_page_shows(tmp_path: Path, font, code, sign):

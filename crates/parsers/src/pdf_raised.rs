@@ -17,6 +17,7 @@ use doctwill_pdf::PdfDocument;
 use doctwill_pdf::elements::{PathContent, PathOperation};
 use doctwill_pdf::extractors::raised::{Script, Scripts, accent, letters, plain, unseen};
 use doctwill_pdf::geometry::Rect;
+use doctwill_pdf::layout::TextSpan;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -254,9 +255,20 @@ pub(super) fn notation(page: &Scripts, text: &str) -> Option<String> {
 }
 
 /// Leave out the numbers that stand before a text in a circle or a round box of their own: those of steps
-/// and of parts are no notes.
-pub(super) fn leave_framed(pdf: &PdfDocument, page: usize, runs: &mut Arc<Scripts>) {
-    if !runs.runs.iter().any(|run| run.before) {
+/// and of parts are no notes. A scale beside a chart axis can also supply its own numbers.
+pub(super) fn leave_framed(
+    pdf: &PdfDocument,
+    page: usize,
+    spans: &[TextSpan],
+    runs: &mut Arc<Scripts>,
+) {
+    let tick = |run: &Script| {
+        run.raised
+            && !run.mixed
+            && !run.shown.is_empty()
+            && run.shown.bytes().all(|b| b.is_ascii_digit())
+    };
+    if runs.scan || !runs.runs.iter().any(|run| run.before || tick(run)) {
         return;
     }
     let framed = pdf.with_paths(page, |paths| {
@@ -266,9 +278,24 @@ pub(super) fn leave_framed(pdf: &PdfDocument, page: usize, runs: &mut Arc<Script
         let rings: Vec<Rect> = (paths.iter().filter(small).filter(round))
             .map(|path| path.bbox)
             .collect();
+        let axes: Vec<_> = paths
+            .iter()
+            .map(|p| p.bbox)
+            .filter(|r| r.width <= 1. && r.height > 0.)
+            .collect();
         let mut framed = |run: &Script| {
             left = left.saturating_sub(rings.len());
-            run.before && left > 0 && rings.iter().any(|ring| encloses(ring, &run.bbox))
+            if left == 0 {
+                return false;
+            }
+            if run.before && rings.iter().any(|ring| encloses(ring, &run.bbox)) {
+                return true;
+            }
+            if axes.is_empty() || !tick(run) {
+                return false;
+            }
+            left = left.saturating_sub(axes.len() + spans.len());
+            left > 0 && on_axis(run, &axes, spans)
         };
         runs.runs.iter().map(&mut framed).collect::<Vec<_>>()
     });
@@ -278,6 +305,52 @@ pub(super) fn leave_framed(pdf: &PdfDocument, page: usize, runs: &mut Arc<Script
             .runs
             .retain(|_| framed.next() == Some(false));
     }
+}
+
+/// A number beside a vertical axis can appear raised with respect to a
+/// neighboring legend. Two more aligned scale values confirm the axis.
+fn on_axis(run: &Script, axes: &[Rect], spans: &[TextSpan]) -> bool {
+    let (area, em) = (run.bbox, run.bbox.height);
+    let close = |axis: &&Rect| {
+        let gap = (axis.x - area.right()).max(area.x - axis.right());
+        axis.height >= 5. * em
+            && (0.0..2. * em).contains(&gap)
+            && (axis.y..=axis.y + axis.height).contains(&area.y)
+    };
+    let Some(axis) = axes.iter().find(close) else {
+        return false;
+    };
+    let Ok(number) = run.shown.parse::<u32>() else {
+        return false;
+    };
+    let tick = |s: &TextSpan| {
+        let text = s.text.trim();
+        let r = s.bbox;
+        let dx = (r.right() - area.right()).abs().min((r.x - area.x).abs());
+        let aligned = dx < 0.3 * em
+            && (s.font_size - em).abs() < 0.1 * em
+            && (axis.y..=axis.y + axis.height).contains(&r.y)
+            && (r.y - area.y).abs() > em
+            && !s.is_invisible
+            && s.rotation_degrees == 0.
+            && s.text_rise.abs() < 0.1
+            && !text.is_empty()
+            && text.bytes().all(|c| c.is_ascii_digit());
+        if !aligned {
+            return None;
+        }
+        let value = text.parse::<u32>().ok()?;
+        (value != number).then_some((r.y, f64::from(value) - f64::from(number)))
+    };
+    let mut others = spans.iter().filter_map(tick);
+    let Some((y, change)) = others.next() else {
+        return false;
+    };
+    let unit = f64::from(y - area.y) / change;
+    others.any(|(other, step)| {
+        (other - y).abs() > em
+            && (f64::from(other - area.y) - unit * step).abs() < f64::from(0.4 * em)
+    })
 }
 
 fn curved(operation: &PathOperation) -> bool {
@@ -335,7 +408,7 @@ impl Raised {
 
 /// Leave only the numbers of notes in the text layers of scans: those that count up, each one or two higher than
 /// one of the few before it, and at least twice by one. Where most numbers of a file do that, the others are
-/// notes too, which the program has misread.
+/// notes too, which the program has misread. A single marker can also be confirmed by its note.
 fn count_up(pages: &mut [(usize, Arc<Scripts>)]) {
     const NEAR: usize = 6;
     const ROW: usize = 4;
@@ -381,9 +454,21 @@ fn count_up(pages: &mut [(usize, Arc<Scripts>)]) {
     }
     let mut counts = counts.into_iter();
     for (_, page) in pages.iter_mut().filter(|(_, page)| page.scan) {
+        // One mark cannot count on from another. The same number at the
+        // start of the last line of prose is independent support for it.
+        let matching = |run: &Script| {
+            let below = page.text.get(run.line.end..)?;
+            let last = below.lines().rfind(|s| s.contains(char::is_alphabetic))?;
+            let words = last.strip_prefix(&run.shown)?;
+            Some(
+                words.starts_with(char::is_alphabetic)
+                    && words.chars().filter(|c| c.is_alphabetic()).nth(7).is_some(),
+            )
+        };
+        let single = matches!(&page.runs[..], [run] if matching(run) == Some(true));
         Arc::make_mut(page)
             .runs
-            .retain(|_| counts.next() == Some(true));
+            .retain(|_| counts.next() == Some(true) || single);
     }
 }
 
@@ -458,6 +543,28 @@ fn windows(page: &Scripts, run: &Script) -> Vec<Vec<Window>> {
     groups
 }
 
+/// A label can be joined to its price when the page is written out. Check
+/// the printed field before that happens. Two raised digits complete a
+/// decimal amount on its own, while a number in a sentence can have a note.
+fn cents(page: &Scripts, run: &Script) -> bool {
+    if !run.raised || run.before || run.mixed || run.at.end != run.part.end {
+        return false;
+    }
+    let point = ['.', ','];
+    let part = match run.shown.strip_prefix(point) {
+        Some(part) => part,
+        None if run.after.ends_with(point) => &run.shown,
+        None => return false,
+    };
+    let Some(whole) = page.text.get(run.part.start..run.at.start) else {
+        return false;
+    };
+    part.len() == 2
+        && part.bytes().all(|b| b.is_ascii_digit())
+        && (1..=3).contains(&whole.len())
+        && whole.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Find each run of a page in its text.
 fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usize, Mark>) {
     let mut work = 0;
@@ -465,6 +572,9 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
     // first of them has looked at all their places.
     let mut known: HashMap<_, Option<bool>> = HashMap::new();
     for run in &page.runs {
+        if cents(page, run) {
+            continue;
+        }
         // A window shows the run in doubt: narrower ones do so all the more.
         let mut look = |(window, rule): &Window| {
             let wanted = &page.text[window.clone()];
