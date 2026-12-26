@@ -1499,6 +1499,14 @@ pub fn parse_cff_encoding(
     font_data: &[u8],
     strings: &mut HashMap<u8, String>,
 ) -> Option<HashMap<u8, char>> {
+    with_signs(font_data, strings, None)
+}
+
+pub(super) fn with_signs(
+    font_data: &[u8],
+    strings: &mut HashMap<u8, String>,
+    signs: Option<&str>,
+) -> Option<HashMap<u8, char>> {
     let bytes = if font_data.first() == Some(&1) {
         font_data
     } else {
@@ -1551,6 +1559,7 @@ pub fn parse_cff_encoding(
                             strings,
                             byte_idx as u8,
                             &name,
+                            signs,
                         );
                     }
                 }
@@ -1565,14 +1574,14 @@ pub fn parse_cff_encoding(
                 }
                 if let Some(&sid) = charset_sids.get(gid as usize) {
                     if let Some(name) = resolve_glyph_name(sid, &string_index) {
-                        super::font_dict::program_name(&mut encoding, strings, code, &name);
+                        super::font_dict::program_name(&mut encoding, strings, code, &name, signs);
                     }
                 }
             }
             for (code, sid) in supplements {
                 if sid != 0 && sid_to_gid.contains_key(&sid) {
                     if let Some(name) = resolve_glyph_name(sid, &string_index) {
-                        super::font_dict::program_name(&mut encoding, strings, code, &name);
+                        super::font_dict::program_name(&mut encoding, strings, code, &name, signs);
                     }
                 }
             }

@@ -199,6 +199,61 @@ pub(super) fn own(font: &str, name: &str) -> Option<Meaning> {
     tables().families.get(font)?.names.get(name).copied()
 }
 
+/// These Type 1 faces give the names of letters to mathematical signs.
+/// Keep ordinary text fonts on their usual path, without loading the table.
+pub(crate) fn mathabx(base: &str) -> Option<&'static str> {
+    let start = base.rsplit('+').next()?.get(..3)?;
+    if !start.eq_ignore_ascii_case("tex") {
+        return None;
+    }
+    super::face::family_of(base).filter(|set| matches!(*set, "texmatha" | "texmathb" | "texmathx"))
+}
+
+/// Share the face-specific names and the spellings of the formula reader.
+/// A sign with no single Unicode equivalent still belongs to that reader.
+pub(crate) fn plain_sign(set: &str, name: &str) -> Option<char> {
+    let (class, latex, _) = own(set, name)??;
+    if matches!(class, Class::Accent | Class::Letter) {
+        return None;
+    }
+    let mut chars = latex.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return Some(c);
+    }
+    match latex {
+        "\\{" => return Some('{'),
+        "\\}" => return Some('}'),
+        "\\|" => return Some('‖'),
+        "[\\![" => return Some('⟦'),
+        "]\\!]" => return Some('⟧'),
+        "\\lgroup" => return Some('⟮'),
+        "\\rgroup" => return Some('⟯'),
+        _ => (),
+    }
+    static SIGNS: OnceLock<HashMap<&str, char>> = OnceLock::new();
+    let signs = SIGNS.get_or_init(|| {
+        let mut out = HashMap::new();
+        for (&hex, &entry) in &tables().families["unicode"].names {
+            let Some((_, sign, _)) = entry else { continue };
+            let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) else {
+                continue;
+            };
+            // A command can also name a punctuation mark. Prefer its
+            // mathematical operator regardless of the hash table order.
+            let rank = |c: char| (matches!(c, '\u{2200}'..='\u{22ff}'), std::cmp::Reverse(c));
+            out.entry(sign)
+                .and_modify(|old| {
+                    if rank(c) > rank(*old) {
+                        *old = c
+                    }
+                })
+                .or_insert(c);
+        }
+        out
+    });
+    signs.get(latex).copied()
+}
+
 /// What a glyph is by its name in one of the fonts of the table.
 pub(super) fn named(font: &str, name: &str) -> Option<Meaning> {
     let tables = tables();
