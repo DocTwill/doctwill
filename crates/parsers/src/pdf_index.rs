@@ -177,6 +177,17 @@ pub(super) fn shown(rows: &[Vec<&str>], holds: impl Fn(u32) -> bool) -> Option<b
     shown.then_some(entries >= ENTRIES && several > 1 && several * SEVERAL >= entries)
 }
 
+/// The first half of an entry has no page. A short word in lower
+/// case at its end and a continuation in lower case on the next
+/// line distinguish it from a section name above separate entries.
+pub(super) fn wrapped(title: &str, next: &str) -> bool {
+    let word = title.split_whitespace().next_back().unwrap_or_default();
+    next.starts_with(char::is_lowercase)
+        && title.split_whitespace().nth(2).is_some()
+        && word.chars().count() <= 3
+        && word.chars().all(char::is_lowercase)
+}
+
 /// The lines of an index that the first view shows as a table, a field for each column. The pages of a
 /// typed one stand right behind the words, and so in any column: a blank is before them.
 pub(super) fn lines(table: &[Vec<String>]) -> Vec<String> {
@@ -205,20 +216,31 @@ pub(super) fn lines(table: &[Vec<String>]) -> Vec<String> {
         false => " ",
     };
     let mut out: Vec<String> = Vec::with_capacity(rows.len());
+    let mut previous = false;
     for (row, kind) in rows {
+        let unnumbered = row.len() == 1 && matches!(kind, Kind::Other);
         match (kind, out.last_mut()) {
             (
                 Kind::Entry {
                     words, apart: true, ..
                 },
                 _,
-            ) => out.push([row[..words].join(" "), row[words..].join(" ")].join(gap)),
+            ) => {
+                let line = [row[..words].join(" "), row[words..].join(" ")].join(gap);
+                if previous && let Some(last) = out.last_mut().filter(|s| wrapped(s, &line)) {
+                    last.push(' ');
+                    last.push_str(&line);
+                } else {
+                    out.push(line);
+                }
+            }
             (Kind::More, Some(last)) => {
                 last.push(' ');
                 last.push_str(&row.join(" "));
             }
             _ => out.push(row.join(" ")),
         }
+        previous = unnumbered;
     }
     out
 }

@@ -46,6 +46,30 @@ def test_initial_belongs_to_first_of_two_indented_lines(tmp_path, initial_first,
     assert page(tmp_path, *lines) == "Par ici le vent traverse les pins avant la pluie."
 
 
+@pytest.mark.parametrize("last", [False, True])
+@pytest.mark.parametrize("space", ["", " "])
+def test_a_large_initial_names_its_first_line_even_over_a_year(tmp_path, last, space):
+    initial = at(50, 500, 30, "T" + space, font=b"/Large")
+    start = 50 + 30 * usual(ord("T")) / 1000
+    lines = [
+        at(start, 514, 10, "he river froze in the year"),
+        at(start, 500, 10, "1788 and again in 1789."),
+        at(50, 486, 10, "The following winter was warmer."),
+    ]
+    lines.insert(len(lines) if last else 0, initial)
+    page(tmp_path, *lines)
+    text = doctwill.load(tmp_path / "initial.pdf").content
+    assert text.startswith("The river froze in the year 1788 and again in 1789.")
+    assert text.count("river froze") == 1
+
+
+def test_a_standalone_capital_keeps_its_printed_blank(tmp_path):
+    first = at(50, 500, 30, "A ", font=b"/Large")
+    start = 50 + 30 * (usual(ord("A")) + usual(ord(" "))) / 1000
+    text = page(tmp_path, first, at(start, 514, 10, "new survey"), at(start, 500, 10, "of the district"))
+    assert "Anew" not in text and "new survey" in text
+
+
 def test_initial_with_a_descending_baseline_and_body_below(tmp_path):
     # The first line may be further from the initial's own baseline
     # than the second. The third line goes back to the left margin.

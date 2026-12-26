@@ -127,6 +127,10 @@ struct Line {
     /// Whether it begins in small letters, and not with the letter of an item.
     small: bool,
     ended: bool,
+    /// A calculation between two lines of prose, or the continuation
+    /// of a sentence whose line begins with a year.
+    calculation: bool,
+    year: bool,
     /// Whether it begins with a letter, and whether it ends with a hyphen behind one.
     letter: bool,
     hyphen: bool,
@@ -612,6 +616,19 @@ impl Line {
             ring: text.starts_with(ring),
             signed: signed(text),
             words: register::Words::of(text),
+            calculation: text.contains('=')
+                && text.contains(['+', '-', '/', '*', '×', '÷', '−'])
+                && text.contains(char::is_numeric)
+                && text.contains(char::is_alphabetic)
+                && !text.contains([';', ':']),
+            year: text
+                .split_once(char::is_whitespace)
+                .is_some_and(|(n, rest)| {
+                    n.len() == 4
+                        && n.bytes().all(|c| c.is_ascii_digit())
+                        && rest.trim_start().starts_with(char::is_lowercase)
+                        && rest.split_whitespace().nth(2).is_some()
+                }),
             number: numbered(text).or_else(|| {
                 let (number, title) = text.split_once(char::is_whitespace)?;
                 let own = run.apart > run.em && title.contains(char::is_alphabetic);
@@ -796,6 +813,20 @@ impl<'a> Column<'a> {
         let step = |k: usize| self.lines[k - 1].y - self.lines[k].y;
         let line = &self.lines[i];
         if line.top <= line.y {
+            // In a short paragraph the apparent gap just below a raised
+            // reference can be the only sample of ordinary leading. Use
+            // the upper baseline if it is centered on its two neighbors.
+            let above = &self.lines[i - 1];
+            if i >= 2 && above.top > above.y && above.alike(line.em) {
+                let before = &self.lines[i - 2];
+                let gap = above.top - line.y;
+                if before.alike(line.em)
+                    && before.top <= before.y
+                    && (before.y - above.top - gap).abs() < 0.15 * line.em
+                {
+                    return gap;
+                }
+            }
             return step(i);
         }
         let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
@@ -1120,11 +1151,65 @@ impl<'a> Column<'a> {
         }
     }
 
+    /// One equation can be set in or made larger, with a little white
+    /// on both sides. The sentence must continue in the same column.
+    fn calculation(&self, i: usize) -> bool {
+        let (a, eq, b) = (&self.lines[i - 1], &self.lines[i], &self.lines[i + 1]);
+        let em = a.em;
+        let above = (a.y - eq.y) / em;
+        let below = (eq.y - b.y) / em;
+        !a.ended
+            && !a.signed
+            && a.count >= 20
+            && b.small
+            && b.count >= 12
+            && a.same(b)
+            && (a.x0 - b.x0).abs() < 0.5 * em
+            && eq.count == eq.most
+            && eq.x0 >= a.x0 - 0.5 * em
+            && eq.x1 <= a.x1 + em
+            && (0.8..1.5).contains(&(eq.em / em))
+            && (0.8..2.1).contains(&above)
+            && (0.8..2.1).contains(&below)
+            && (above - below).abs() < 0.4
+    }
+
     fn turn(&self, i: usize) -> Turn {
         let (a, b) = (&self.lines[i - 1], &self.lines[i]);
         let em = a.em.max(b.em);
+        if a.calculation && i > 1 && self.calculation(i - 1)
+            || b.calculation && i + 1 < self.lines.len() && self.calculation(i)
+            || b.year
+                && !a.ended
+                && !a.signed
+                && a.count >= 20
+                && a.same(b)
+                && (a.x0 - b.x0).abs() < 0.5 * em
+                && a.y - b.y < 1.5 * em
+        {
+            return Turn::Sure;
+        }
         if self.next_law(i) {
             return Turn::Next;
+        }
+        // An unfinished long line in display type can have a larger
+        // leading than the prose below its second line.
+        if a.bold.1
+            && b.bold.0
+            && a.alike(b.em)
+            && a.inner.1
+            && !a.ended
+            && !b.ended
+            && a.count >= 24
+            && b.count < a.count
+            && (a.x0 - b.x0).abs() < 0.5 * em
+            && (1.5..2.2).contains(&((a.y - b.y) / em))
+            && self
+                .lines
+                .get(i + 1)
+                .is_some_and(|next| next.em < 0.85 * em && !next.bold.0)
+        {
+            return Turn::Sure;
         }
         if self.entry(i, false) {
             return Turn::On;

@@ -11,6 +11,7 @@ from reportlab.pdfgen.canvas import Canvas
 from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
 from test_pdf_mapping import page as plain
+from test_pdf_order import page as prepare_page
 from test_pdf_order import t
 from test_pdf_paint import TABLE, table
 from test_pdf_tagged_runs import tagged_page
@@ -100,8 +101,14 @@ def test_paragraphs_below_a_table_without_lines(tmp_path, first, step):
 @pytest.mark.parametrize("note", ["[31]", "[7]"])
 @pytest.mark.parametrize(
     "halves, low",
-    [((WORDS, MORE), 6), ((WORDS, MORE), 0), (WORDS.split(". ", 1), 2), (WORDS.split(". ", 1), 0)],
-    ids=["lower", "in its place", "short, a little lower", "short, in its place"],
+    [
+        ((WORDS, MORE), 6),
+        ((WORDS, MORE), 0),
+        (WORDS.split(". ", 1), 6),
+        (WORDS.split(". ", 1), 2),
+        (WORDS.split(". ", 1), 0),
+    ],
+    ids=["lower", "in its place", "short, lower", "short, a little lower", "short, in its place"],
 )
 def test_a_raised_number_in_the_letters_of_the_text_tears_no_paragraph(tmp_path, halves, note, low, below):
     """The whole line can stand lower then. The next one is closer, and the others are as far as before."""
@@ -119,6 +126,54 @@ def test_a_raised_number_in_the_letters_of_the_text_tears_no_paragraph(tmp_path,
     canvas.save()
     text = re.sub("</?sup>", "", "\n".join(blocks(tmp_path)[below:]))
     assert text.replace(" [", "[") == f"{note} ".join(halves)
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_year_stays_in_the_sentence_that_introduces_it(tmp_path, replaced, stop):
+    first = "The bridge opened to the public." if stop else "The river froze in the year"
+    last = (
+        "1788 and 1789 were particularly cold winters in this valley."
+        if stop
+        else "1788 and again in the first days of the following year."
+    )
+    second = t(72, 134, last, 11)
+    if replaced:
+        actual = last.encode("utf-16-be").hex().encode()
+        drawn = t(72, 134, "xxxx" + last[4:], 11)
+        second = b"/Span <</ActualText <FEFF" + actual + b">>> BDC\n" + drawn + b"EMC\n"
+
+    doc = doctwill.load(prepare_page(tmp_path / "years.pdf", t(72, 120, first, 11) + second))
+    assert doc.content == first + ("\n\n" if stop else " ") + last
+
+
+@pytest.mark.parametrize("left", [72, 160])
+@pytest.mark.parametrize("size", [11, 14])
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_calculation_can_stand_inside_a_sentence(tmp_path, left, size, closed):
+    first = "The air temperature in the main hall was measured using"
+    before = "a calibrated device. We used the conversion formula"
+    equation = "C = 5 (F - 32) / 9"
+    after = "to report the final results from our winter survey."
+    if closed:
+        before += "."
+        after = "We reported the final results from the winter survey."
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 11)
+    canvas.drawString(72, 750, first)
+    canvas.drawString(72, 736, before)
+    canvas.setFont(FONT, size)
+    canvas.drawString(left, 717, equation)
+    canvas.setFont(FONT, 11)
+    canvas.drawString(72, 698, after)
+    canvas.save()
+    found = blocks(tmp_path)
+    expected = f"{first} {before} {equation} {after}"
+    if closed:
+        assert len(found) > 1
+        assert " ".join(found) == expected
+    else:
+        assert found == [expected]
 
 
 @pytest.mark.parametrize("most", [10, 12], ids=["wide", "wider than usual"])
@@ -674,13 +729,14 @@ def test_a_text_in_large_bold_letters_is_no_row_of_titles(tmp_path, words):
     assert blocks(tmp_path) == [LAST, f"**{words}**", MORE, LAST]
 
 
+@pytest.mark.parametrize("gap", [15, 24])
 @pytest.mark.parametrize("second", ["miller his bed", "The Miller Who Lost His Bed"])
-def test_a_title_of_two_lines_stays_one(tmp_path, second):
+def test_a_title_of_two_lines_stays_one(tmp_path, second, gap):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     title = ["How the Mill of Nine Villages Lost Its Wheel to the River and the", second]
     canvas.setFont("Times-Bold", 13)
     for i, line in enumerate(title):
-        canvas.drawString(LEFT, 760 - 15 * i, line)
+        canvas.drawString(LEFT, 760 - gap * i, line)
     canvas.setFont(FONT, 10)
     lines = [line for text in (WORDS, MORE) for line in wrap(canvas, text, size=10)]
     for i, line in enumerate(lines):

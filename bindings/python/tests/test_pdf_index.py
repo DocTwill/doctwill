@@ -113,6 +113,18 @@ def test_an_index_is_lines(tmp_path, draw, columns):
 
 
 @pytest.mark.parametrize("draw", [printed, tagged])
+@pytest.mark.parametrize("whole", [True, False], ids=["wrap", "section"])
+def test_the_number_of_an_index_entry_can_stand_beside_its_last_line(tmp_path, draw, whole):
+    label = "Letters from the banks of the" if whole else "Lives of the villagers"
+    text = "local river" if whole else "Local schools"
+    rest = (text, "3, 18")
+    rows = [*WORDS[:5], label, rest, *WORDS[5:]]
+    draw(tmp_path / "book.pdf", [rows])
+    expected = [*WORDS[:5], (f"{label} {text}", "3, 18"), *WORDS[5:]] if whole else rows
+    assert read(tmp_path / "book.pdf") == lines(expected)
+
+
+@pytest.mark.parametrize("draw", [printed, tagged])
 def test_one_column_with_several_pages_speaks_for_the_others(tmp_path, draw):
     draw(tmp_path / "book.pdf", [SINGLE, WORDS])
     assert read(tmp_path / "book.pdf") == lines(SINGLE) + lines(WORDS)
