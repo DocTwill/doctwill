@@ -29,7 +29,7 @@ const PARTS: u8 = 16;
 
 /// Letters lower than this part of the longer side of a picture are smaller than one point
 /// where it fills a slide of ten inches. No one can read them there.
-const SMALL: f32 = 1. / 720.;
+pub(super) const SMALL: f32 = 1. / 720.;
 
 /// A letter that is read from right to left, or a mark that turns the direction.
 fn turns(c: char) -> bool {
@@ -100,6 +100,60 @@ pub(super) fn rectangle(corners: &[Point]) -> Option<Span> {
     let turns = (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
         || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x);
     turns.then(|| around([a, b, c, d])).flatten()
+}
+
+/// Exact device-coordinate union of an EMF region supplied in bands.
+/// Merge touching boxes in a band, then require all bands to have the
+/// same width with no missing strip. Never trust the region's bounds
+/// alone. A small cap keeps this proof independent of drawing size.
+fn tiled(region: Record<'_>) -> Result<Option<(Point, Point)>> {
+    let count = region.dword(8)? as usize;
+    if !(2..=MOST).contains(&count)
+        || region.dword(0)? != 32
+        || region.dword(4)? != 1
+        || region.dword(12)? as usize != count * 16
+        || region.0.len() != 32 + count * 16
+    {
+        return Ok(None);
+    }
+    let mut boxes = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = 32 + 16 * i;
+        let (l, t, r, b) = (
+            region.dword(at)? as i32,
+            region.dword(at + 4)? as i32,
+            region.dword(at + 8)? as i32,
+            region.dword(at + 12)? as i32,
+        );
+        // Keep integral device coordinates exact when converting to f32.
+        if l >= r || t >= b || [l, t, r, b].iter().any(|n| n.unsigned_abs() > 1 << 24) {
+            return Ok(None);
+        }
+        boxes.push((t, b, l, r));
+    }
+    boxes.sort_unstable();
+    let mut bands: Vec<[i32; 4]> = Vec::new();
+    for (t, b, l, r) in boxes {
+        if let Some(last) = bands.last_mut()
+            && (last[1], last[3]) == (t, b)
+            && last[2] == l
+        {
+            last[2] = r;
+        } else {
+            bands.push([l, t, r, b]);
+        }
+    }
+    let [left, top, right, mut bottom] = bands[0];
+    for &[l, t, r, b] in &bands[1..] {
+        if (l, t, r) != (left, bottom, right) {
+            return Ok(None);
+        }
+        bottom = b;
+    }
+    Ok(Some((
+        Point::from_xy(left as f32, top as f32),
+        Point::from_xy(right as f32, bottom as f32),
+    )))
 }
 
 /// What a clip shows: some rectangles, or everything.
@@ -197,6 +251,13 @@ impl Sight {
     }
     pub(super) fn shows(&self, span: Span) -> bool {
         self.shown.is_none() || self.spans().iter().any(|s| holds(*s, span))
+    }
+    /// No rounding allowance when a filled outline is the sole evidence
+    /// that a character in a parallel PDF is visible.
+    pub(super) fn contains(&self, [x, y, r, b]: Span) -> bool {
+        self.spans()
+            .iter()
+            .any(|s| s[0] <= x && s[1] <= y && s[2] >= r && s[3] >= b)
     }
     /// The largest part of the box that surely shows.
     fn part(&self, span: Span) -> Option<Span> {
@@ -517,11 +578,46 @@ impl Trace {
         }
         rectangle(&self.corners)
     }
+    /// An exporter can split an edge into several straight segments.
+    /// Drop only intermediate points strictly between both neighbours,
+    /// even if the path starts in the middle of a side. A reversal
+    /// remains a turn. A path truncated at CORNERS is never simplified.
+    fn clip_rectangle(&self) -> Option<Span> {
+        if self.odd || self.corners.len() >= CORNERS {
+            return None;
+        }
+        if self.corners.len() <= 4 {
+            return self.rectangle();
+        }
+        let mut points = self.corners.clone();
+        points.dedup();
+        if points.first() == points.last() {
+            points.pop();
+        }
+        let between = |a: f32, b: f32, c: f32| a.min(c) < b && b < a.max(c);
+        let n = points.len();
+        if n < 4 {
+            return None;
+        }
+        let corners: Vec<_> = (0..n)
+            .filter_map(|i| {
+                let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+                let side = a.x == b.x && b.x == c.x && between(a.y, b.y, c.y)
+                    || a.y == b.y && b.y == c.y && between(a.x, b.x, c.x);
+                (!side).then_some(b)
+            })
+            .collect();
+        rectangle(&corners)
+    }
+
     /// What a clip to it shows, and the box around it.
     fn clip(&self) -> (Sight, Option<(Span, bool)>) {
-        let rectangle = self.rectangle();
+        let rectangle = self.clip_rectangle();
         let area = Sight::only(rectangle.map(|span| (span, true)));
-        (area, self.most.map(|most| (most, rectangle.is_some())))
+        let hole = rectangle
+            .map(|span| (span, true))
+            .or_else(|| self.most.map(|span| (span, false)));
+        (area, hole)
     }
 }
 
@@ -880,6 +976,18 @@ impl Drawing<'_> {
                     };
                 } else {
                     let region = Record(r.slice(16, size)?);
+                    if matches!(mode, 1 | 2 | 5)
+                        && let Some((p, q)) = tiled(region)?
+                    {
+                        self.clipped |= !self.covers(bounds(p, q).ok(), Some(self.device));
+                        let box_in_drawing = placed(self.device, p, q);
+                        self.dc.shows = self.dc.shows.combined(
+                            mode,
+                            Sight::only(box_in_drawing),
+                            box_in_drawing,
+                        );
+                        return Ok(());
+                    }
                     let whole = region.dword(8)? == 1
                         && matches!(mode, 1 | 2 | 5)
                         && self.covers(
@@ -932,10 +1040,12 @@ impl Drawing<'_> {
                 let mode = r.dword(8)?;
                 let trace = self.scene.as_mut().map(|s| s.take(None));
                 let trace = trace.unwrap_or_default();
-                let rectangle = trace.rectangle().filter(|_| matches!(mode, 1 | 2 | 5));
+                let (area, hole) = trace.clip();
+                let rectangle = hole
+                    .filter(|(_, exact)| *exact && matches!(mode, 1 | 2 | 5))
+                    .map(|(span, _)| span);
                 let rectangle = rectangle.and_then(|[l, t, r, b]| Rect::from_ltrb(l, t, r, b));
                 self.clipped |= !self.covers(rectangle, Some(Transform::identity()));
-                let (area, hole) = trace.clip();
                 self.dc.shows = self.dc.shows.combined(mode, area, hole);
             }
             27 => {
@@ -1121,7 +1231,7 @@ impl Drawing<'_> {
         Ok(())
     }
 
-    fn mapped(&self, mut p: Point) -> Result<Point> {
+    pub(super) fn mapped(&self, mut p: Point) -> Result<Point> {
         self.matrix()?.map_point(&mut p);
         Ok(p)
     }
@@ -1277,7 +1387,7 @@ impl Drawing<'_> {
     }
     /// The points of a record of lines or curves in the pixels of the drawing, and how many
     /// figures they are.
-    fn points(&self, k: u32, r: Record<'_>) -> Result<(Vec<Point>, usize)> {
+    pub(super) fn points(&self, k: u32, r: Record<'_>) -> Result<(Vec<Point>, usize)> {
         let small = k >= 85;
         let kind = if small { k - 83 } else { k };
         let count = r.dword(24)? as usize;
