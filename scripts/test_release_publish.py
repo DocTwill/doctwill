@@ -113,7 +113,10 @@ class PypiJob(unittest.TestCase):
 class Verification(unittest.TestCase):
     def test_crates_verify_builds_without_any_secret(self):
         body = "\n".join(J["crates-verify"])
-        self.assertIn("cargo publish --workspace --exclude doctwill-python --exclude doctwill-web --dry-run --locked", body)
+        self.assertIn(
+            "cargo publish --workspace --exclude doctwill-python --exclude doctwill-web --dry-run --locked",
+            body,
+        )
         self.assertNotIn("environment:", body)
         self.assertNotIn("secrets.", body)
         self.assertNotIn("id-token", body)
@@ -178,6 +181,24 @@ class PythonTests(unittest.TestCase):
         body = "\n".join(J["python-test"])
         self.assertIn("far.sh test", body)
         self.assertIn("not the product", body)
+
+    def test_the_agent_runs_on_the_native_desktop_runners_before_upload(self):
+        jobs = [job for job, lines in J.items() if "test_hosted_ocr.py" in "\n".join(runs(lines))]
+        self.assertTrue(jobs, "no native agent test step")
+        for job in jobs:
+            body = "\n".join(J[job])
+            self.assertIn("macos-", body)
+            self.assertIn("windows-", body)
+            self.assertIn("hosted-ocr", body)
+            for suite in (
+                "test_ocr_setting.py",
+                "test_ocr_together.py",
+                "test_protocols.py",
+                "test_ocr_interrupt.py",
+            ):
+                self.assertIn(suite, body)
+            for publish in ("pypi", "crates", "pypi-dry", "draft"):
+                self.assertIn(job, needs(J[publish]))
 
 
 class ReleaseFiles(unittest.TestCase):

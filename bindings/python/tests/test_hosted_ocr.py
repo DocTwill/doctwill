@@ -15,16 +15,15 @@ import threading
 import time
 import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import doctwill
 import pytest
 from doctwill.ocr import OCRAgent, OCRConfig, OCRSettingError, errors
+from ocr_certificates import make_certificates
 from test_ocr_reading import page, scanned
 from test_ocr_together import One, name
 
 KEY = "sk-test-0123456789abcdef"
-CERTIFICATES = Path(__file__).parents[3] / "src/hosted/testdata"
 PNG = b"\x89PNG\r\n\x1a\n a picture"
 
 
@@ -62,7 +61,9 @@ def picture_of(path, body):
 class Model:
     """A server that reads pictures. `answer(picture, number)` gives a text, or a status, headers and a body."""
 
-    def __init__(self, answer=lambda picture, number: form(words(picture)), certificate=None):
+    def __init__(
+        self, answer=lambda picture, number: form(words(picture)), certificate=None, certificates=None
+    ):
         self.seen, self.now, self.most, lock, outer = [], 0, 0, threading.Lock(), self
 
         class Handler(BaseHTTPRequestHandler):
@@ -101,7 +102,7 @@ class Model:
         self.port = self.server.server_port
         if certificate:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(CERTIFICATES / f"{certificate}.pem", CERTIFICATES / f"{certificate}.key")
+            context.load_cert_chain(certificates / f"{certificate}.pem", certificates / f"{certificate}.key")
             self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.url = f"http{'s' if certificate else ''}://127.0.0.1:{self.port}"
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
@@ -625,28 +626,43 @@ except Exception as error:
 """
 
 
-def test_certificates_are_those_of_the_system_and_of_the_user():
-    with Model(certificate="localhost") as model:
+@pytest.fixture(scope="module")
+def certificates(tmp_path_factory):
+    return make_certificates(tmp_path_factory.mktemp("tls"))
+
+
+def test_local_server_certificates_fit_the_platform_validity_limit(certificates):
+    from cryptography import x509
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for host in ("localhost", "other", "expired"):
+        cert = x509.load_pem_x509_certificate((certificates / f"{host}.pem").read_bytes())
+        assert cert.not_valid_after_utc - cert.not_valid_before_utc <= datetime.timedelta(days=800)
+        assert (cert.not_valid_before_utc <= now < cert.not_valid_after_utc) == (host != "expired")
+
+
+def test_certificates_are_those_of_the_system_and_of_the_user(certificates):
+    with Model(certificates=certificates, certificate="localhost") as model:
         here = f"https://localhost:{model.port}/v1"
         unknown = child(ASK, here)
         assert "NoConnection" in unknown.stdout and "certificate" in unknown.stdout, unknown
         assert not model.seen
-        trusted = child(ASK, here, SSL_CERT_FILE=str(CERTIFICATES / "authority.pem"))
+        trusted = child(ASK, here, SSL_CERT_FILE=str(certificates / "authority.pem"))
         assert trusted.stdout == "Picture\n" and len(model.seen) == 1, trusted
     for certificate, why in (
         ("other", "its certificate is for another name"),
         ("expired", "its certificate has expired"),
     ):
-        with Model(certificate=certificate) as model:
+        with Model(certificates=certificates, certificate=certificate) as model:
             url = f"https://localhost:{model.port}/v1"
-            wrong = child(ASK, url, SSL_CERT_FILE=str(CERTIFICATES / "authority.pem"))
+            wrong = child(ASK, url, SSL_CERT_FILE=str(certificates / "authority.pem"))
             assert wrong.stdout == f"NoConnection localhost:{model.port} cannot be reached: {why}\n", wrong
             assert not model.seen
 
 
-def test_a_refusal_before_the_picture_is_through_is_read_over_tls_as_well():
+def test_a_refusal_before_the_picture_is_through_is_read_over_tls_as_well(certificates):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(CERTIFICATES / "localhost.pem", CERTIFICATES / "localhost.key")
+    context.load_cert_chain(certificates / "localhost.pem", certificates / "localhost.key")
     count = []
 
     def refuse(listener):
@@ -659,18 +675,26 @@ def test_a_refusal_before_the_picture_is_through_is_read_over_tls_as_well():
             # Without this its answer can still wait in its own system when it closes, and is thrown away there.
             stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with context.wrap_socket(stream, server_side=True) as secure:
+                secure.settimeout(5)
                 secure.recv(1000)
                 secure.sendall(b"HTTP/1.1 413 No\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+
+                # Closing with unread input can reset the connection on Windows.
+                try:
+                    while secure.recv(65536):
+                        pass
+                except OSError:
+                    pass
 
     ask = ASK.replace('b"a picture"', "bytes(30 << 20)").replace("max_retries=0", "max_retries=2")
     with socket.create_server(("127.0.0.1", 0)) as listener:
         threading.Thread(target=refuse, args=(listener,), daemon=True).start()
         url = f"https://localhost:{listener.getsockname()[1]}/v1"
-        run = child(ask, url, SSL_CERT_FILE=str(CERTIFICATES / "authority.pem"))
+        run = child(ask, url, SSL_CERT_FILE=str(certificates / "authority.pem"))
         assert "answered 413 (the request is too large)" in run.stdout and len(count) == 1, run
 
 
-def test_a_proxy_out_of_the_environment():
+def test_a_proxy_out_of_the_environment(certificates):
     seen = []
 
     def serve(listener, to):
@@ -697,10 +721,13 @@ def test_a_proxy_out_of_the_environment():
             for pair in ((stream, there), (there, stream)):
                 threading.Thread(target=copy, args=pair, daemon=True).start()
 
-    with Model(certificate="other") as model, socket.create_server(("127.0.0.1", 0)) as listener:
+    with (
+        Model(certificates=certificates, certificate="other") as model,
+        socket.create_server(("127.0.0.1", 0)) as listener,
+    ):
         threading.Thread(target=serve, args=(listener, model.port), daemon=True).start()
         way = f"http://me:pass%20word@127.0.0.1:{listener.getsockname()[1]}"
-        trust = {"SSL_CERT_FILE": str(CERTIFICATES / "authority.pem")}
+        trust = {"SSL_CERT_FILE": str(certificates / "authority.pem")}
         through = child(ASK, "https://other.example/v1", HTTPS_PROXY=way, **trust)
         assert through.stdout == "Picture\n", through
         assert seen[0].startswith("CONNECT other.example:443 HTTP/1.1\r\n")
@@ -717,6 +744,8 @@ def forked(agent, back):
 
 
 def test_a_child_of_a_fork_opens_connections_of_its_own():
+    if sys.platform == "darwin":
+        pytest.skip("macOS cannot safely fork with the server thread running")
     if "fork" not in multiprocessing.get_all_start_methods():
         pytest.skip("no fork here")
     with Model() as model:

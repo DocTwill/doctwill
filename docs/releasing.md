@@ -41,6 +41,8 @@ The gate stops a run before any build when:
 **A draft does nothing.** **A pre-release publishes nothing:** its run tests and builds as a dry run and says so in the
 log. A bare tag without a release does nothing.
 
+The macOS and Windows command jobs also run the hosted OCR agent tests against local servers using the wheel built for each platform. They check cancellation, provider protocols and TLS with temporary test certificates. The Rust client tests run on the same hosts. Linux runs these tests in the full suites and covers the threaded fork test that macOS cannot run safely.
+
 ## When something fails
 
 - **Gate, tests or builds:** nothing was uploaded, and the run sets the release back to a draft, so that the page does

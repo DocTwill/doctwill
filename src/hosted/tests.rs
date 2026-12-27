@@ -450,9 +450,13 @@ fn an_answer_that_comes_before_the_picture_is_through_is_read() {
         stream
             .write_all(b"HTTP/1.1 401 No\r\nContent-Length: 3\r\n\r\nkey")
             .unwrap();
-        // It says that it hears nothing more, and gives the answer time to arrive.
+        // A close with unread input can reset the connection on Windows.
+        // Send the refusal immediately, then drain until the client closes.
         stream.shutdown(std::net::Shutdown::Write).unwrap();
-        thread::sleep(Duration::from_millis(100));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let _ = io::copy(&mut stream, &mut io::sink());
     });
     let client = server.client();
     let reply = send_for(
@@ -615,7 +619,10 @@ fn an_address_that_leads_nowhere_does_not_hold_up_the_next_one() {
         .unwrap();
     let begun = Instant::now();
     assert!(dial_any(vec![closed, server.address], until(), &stop).is_ok());
-    assert!(begun.elapsed() < Duration::from_millis(200));
+    // Windows may still be retrying the first address when the next
+    // connection starts after the 250 ms fallback delay.
+    let bound = if cfg!(windows) { 1000 } else { 200 };
+    assert!(begun.elapsed() < Duration::from_millis(bound));
     assert!(
         matches!(dial_any(vec![closed], until(), &stop), Err(Trouble::Unreached(why)) if why == "the connection was refused")
     );

@@ -357,6 +357,23 @@ jobs:
           path: ${{ runner.temp }}/program
       - name: The outside tests of the command
         run: python scripts/check_command.py "${{ runner.temp }}/wheel" "${{ runner.temp }}/program"
+      - name: Configure NASM for the Rust OCR agent tests
+        if: runner.os != 'Linux' && runner.arch == 'X64'
+        run: python scripts/setup_nasm.py
+      - name: Test the OCR agent against local servers
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          PYTHONUTF8: "1"
+        run: |
+          set -eu
+          python -m pip install --disable-pip-version-check "$RUNNER_TEMP"/wheel/*.whl \
+            -c scripts/release-test-requirements.txt pytest pillow cryptography google-auth requests python-pptx \
+            langchain-core pymupdf
+          python -m pytest -q -rs bindings/python/tests/test_hosted_ocr.py bindings/python/tests/test_ocr_interrupt.py \
+            bindings/python/tests/test_ocr_setting.py bindings/python/tests/test_ocr_together.py bindings/python/tests/test_protocols.py
+          cargo test --locked -p doctwill --lib --features hosted-ocr hosted::
 
   bench:
     name: Benchmarks archive
