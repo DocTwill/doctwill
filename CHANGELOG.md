@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve bold and italic spans in OpenDocument paragraphs and slide text, including inherited text styles. [#25](https://github.com/DocTwill/doctwill/issues/25)
 - Keep PDF bookmarks aimed at a page inside a single-page branch, even when the root has as many children as pages. [#295](https://github.com/DocTwill/doctwill/issues/295)
 
 ## 0.6.0 (27 December 2026)

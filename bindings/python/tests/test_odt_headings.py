@@ -239,7 +239,8 @@ def test_the_style_for_the_title_of_a_document():
 def test_a_box_beside_the_text_is_not_between_a_heading_and_its_text():
     box = f"<draw:frame><draw:text-box>{p('Mind the gap', 'B')}</draw:text-box></draw:frame>"
     doc = read(MORE, p(f"Piles{box}", "B"), TEXT)
-    assert doc.content.split("\n\n") == [MORE, "# Piles", "Mind the gap", TEXT]
+    assert doc.content.split("\n\n") == [MORE, "# Piles", "**Mind the gap**", TEXT]
+    assert [block["kind"] for block in doc.blocks] == ["text", "heading", "text", "text"]
 
 
 def test_hidden_lines_are_not_there():
