@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recognize consecutive numbered PDF section labels above full paragraphs. [#89](https://github.com/DocTwill/doctwill/issues/89)
 - Preserve close-fitting PDF underlines in Markdown, HTML and XML. [#242](https://github.com/DocTwill/doctwill/issues/242)
 - Mark PDF text runs crossed by a matching stroke or thin filled rectangle. [#144](https://github.com/DocTwill/doctwill/issues/144)
 - Keep one copy of a recurring lone stamp at the bottom of PDF pages. [#100](https://github.com/DocTwill/doctwill/issues/100)

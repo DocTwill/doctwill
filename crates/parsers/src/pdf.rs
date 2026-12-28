@@ -3185,7 +3185,75 @@ fn write<'p>(
     amounts.finish(&mut out.doc, out.limits.max_output_bytes);
     rules.finish(&mut out.doc, out.limits.max_output_bytes);
     overleaf.join(&mut out.doc);
+    counted_titles(&mut out.doc, out.limits.max_output_bytes);
     Ok(())
+}
+
+/// A series of numbered headings in the body type. Exclude illustrations
+/// and page furniture by requiring section labels and full paragraphs.
+fn counted_titles(doc: &mut doctwill_core::Document, limit: usize) {
+    let mut entries = Vec::new();
+    for (i, pair) in doc.blocks.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.kind != Kind::Text
+            || b.kind != Kind::Text
+            || a.source != b.source
+            || a.reading.is_some()
+            || b.reading.is_some()
+            || a.end - a.start > 60
+            || doc.unescaped.contains_key(&i)
+        {
+            continue;
+        }
+        let Some((label, n)) = doc.content[a.start..a.end].split_once(' ') else {
+            continue;
+        };
+        if !matches!(
+            label.to_lowercase().as_str(),
+            "example"
+                | "exercise"
+                | "lesson"
+                | "problem"
+                | "case"
+                | "section"
+                | "chapter"
+                | "beispiel"
+                | "fall"
+                | "aufgabe"
+                | "exemple"
+                | "ejemplo"
+                | "exercice"
+                | "ejercicio"
+        ) {
+            continue;
+        }
+        let Ok(n) = n.parse::<u16>() else { continue };
+        let below = &doc.content[b.start..b.end];
+        if below.split_whitespace().take(12).count() == 12 && below.ends_with(['.', '!', '?']) {
+            entries.push((i, label.to_owned(), n));
+        }
+    }
+    let mut edits = Vec::new();
+    for series in entries.chunk_by(|a, b| a.1 == b.1 && a.2.checked_add(1) == Some(b.2)) {
+        if series.len() < 3
+            || series.len() * 2 > limit.saturating_sub(doc.content.len() + edits.len() * 2)
+        {
+            continue;
+        }
+        for (i, _, _) in series {
+            let b = &mut doc.blocks[*i];
+            b.kind = Kind::Heading;
+            b.level = Some(1);
+            edits.push((
+                b.start..b.end,
+                format!("# {}", &doc.content[b.start..b.end]),
+            ));
+        }
+    }
+    crate::pdf_divided::replace(
+        doc,
+        edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect(),
+    );
 }
 
 // A scanner can store one illustration as abutting image XObjects. Test
