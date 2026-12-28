@@ -420,6 +420,11 @@ fn read(
         out.field("incomplete", true);
     }
     let again: HashSet<&str> = index.again.iter().map(String::as_str).collect();
+    let concealed = book
+        .sheets_metadata()
+        .iter()
+        .filter(|s| s.visible != SheetVisible::Visible && s.typ == SheetType::WorkSheet)
+        .count();
     let mut names: Vec<_> = book
         .sheets_metadata()
         .iter()
@@ -499,6 +504,42 @@ fn read(
         let hidden = visibility
             .get(name)
             .ok_or_else(|| invalid("missing worksheet relationship"))?;
+        if session.options.location_markers {
+            // Coordinates only. Never include the contents or names of hidden sheets.
+            if index == 0 && concealed > 0 {
+                out.append(&format!("\n\n<!-- Hidden sheets {concealed} -->"))?;
+            }
+            let mut rows = hidden.rows.iter().copied().collect::<Vec<_>>();
+            rows.sort_unstable();
+            let columns = hidden.columns.iter().collect::<Vec<_>>();
+            for (kind, values) in [("rows", rows), ("columns", columns)] {
+                if values.is_empty() {
+                    continue;
+                }
+                let name = |n: u32| {
+                    if kind == "rows" {
+                        (n + 1).to_string()
+                    } else {
+                        let mut a = address(0, n);
+                        a.pop();
+                        a
+                    }
+                };
+                out.append(&format!("\n\n<!-- Hidden {kind} "))?;
+                let ranges = values.chunk_by(|l, r| *r == *l + 1);
+                for (i, range) in ranges.enumerate() {
+                    if i > 0 {
+                        out.append(", ")?;
+                    }
+                    out.append(&name(range[0]))?;
+                    if range.len() > 1 {
+                        out.append("-")?;
+                        out.append(&name(range[range.len() - 1]))?;
+                    }
+                }
+                out.append(" -->")?;
+            }
+        }
         if hidden.unfinished {
             out.warn(format!(
                 "Incomplete worksheet XML for sheet {name} ({}). Some notes, rules or merged areas may be missing.",

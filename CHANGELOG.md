@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report hidden XLSX row and column ranges and hidden sheet counts with location markers. [#209](https://github.com/DocTwill/doctwill/issues/209)
 - Mark the parent cell of nested tables in Markdown and text on request. [#30](https://github.com/DocTwill/doctwill/issues/30)
 - Read unobscured SVG text in Office pictures and withhold uncertain labels. [#155](https://github.com/DocTwill/doctwill/issues/155)
 - Prepare embedded pictures concurrently with bounded read-ahead and preserve saved OCR answers. [#298](https://github.com/DocTwill/doctwill/issues/298)
