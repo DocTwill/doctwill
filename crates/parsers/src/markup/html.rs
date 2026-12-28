@@ -95,11 +95,34 @@ fn written(src: &str) -> Option<String> {
     (head.starts_with("data:image/") && head.ends_with(";base64")).then(|| data.to_owned())
 }
 
+/// Use an inline lazy source only when no normal source is set. Do not
+/// fetch a URL or choose between multiple responsive alternatives.
+fn picture_source(image: &Node) -> Option<String> {
+    let src = image
+        .attr("src")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| image.attr("data-src"));
+    src.or_else(|| {
+        let set = image.attr("srcset")?;
+        let mut parts = set.split_whitespace();
+        let data = parts.next()?;
+        if parts
+            .next()
+            .is_some_and(|scale| !scale.ends_with(['w', 'x']))
+            || parts.next().is_some()
+            || data.matches(',').count() != 1
+        {
+            return None;
+        }
+        Some(data.to_owned())
+    })
+}
+
 /// With OCR, a picture written into the page gets a numbered slot, between
 /// two U+0001, where it stands, to be read there. Any other picture is shown
 /// as without OCR, and counted when it comes from another address.
 fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let src = elements::attribute(el.node, "src");
+    let src = picture_source(&Node::Html(el.node.clone()));
     let data = src.as_deref().and_then(written);
     let Ok(mut found) = found.lock() else {
         return elements::image(handlers, el);
@@ -237,9 +260,9 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
             .iter()
             .for_each(|part| cell_pictures(part, found, slots));
     }
-    if let Node::Html(img) = node
+    if let Node::Html(_) = node
         && node.tag() == "img"
-        && let Some(data) = img.attr("src").as_deref().and_then(written)
+        && let Some(data) = picture_source(node).as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
         let shown = pictures.signs.as_ref().map(|signs| signs.of(&data));
