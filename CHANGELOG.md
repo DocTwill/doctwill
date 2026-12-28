@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recognize small attached exponents positioned with CSS lengths. [#148](https://github.com/DocTwill/doctwill/issues/148)
 - Keep agenda and name-only covers out of slide search prefixes. [#67](https://github.com/DocTwill/doctwill/issues/67)
 - Normalize the micro sign in measured units for search while preserving Greek prose and code. [#149](https://github.com/DocTwill/doctwill/issues/149)
 - Keep merged column group names in empty worksheets below short fields. [#47](https://github.com/DocTwill/doctwill/issues/47)
