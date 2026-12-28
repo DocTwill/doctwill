@@ -1,7 +1,7 @@
 """Run the outside tests of the command `doctwill` against one wheel and one command-line archive, as the release does on
 each of its systems: python scripts/check_command.py FOLDER_WITH_WHEEL FOLDER_WITH_ARCHIVE
 
-The tests get an environment of their own with the wheel and three packages of scripts/release-test-requirements.txt.
+The tests get an environment of their own with the wheel and four packages of scripts/release-test-requirements.txt.
 They install the wheel again into an empty one, call the command there and compare it with the program of the archive.
 """
 
@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NEEDED = ("pytest", "pillow", "xlsxwriter")
+NEEDED = ("pytest", "pillow", "xlsxwriter", "python-pptx")
 
 
 def main(wheels, archives):
