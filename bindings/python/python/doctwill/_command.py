@@ -111,6 +111,7 @@ OPTIONS = (
         ("include-formulas", "", "flag", "", "Visible formulas of a workbook in JSON. XML, --to json and agent have them anyway"),
         ("include-workflows", "", "flag", "", "What macros and controls of a workbook do, in JSON. Nothing is run"),
         ("include-macro-source", "", "flag", "", "The source code of macros, in JSON, chunks and passages. It can hold passwords and paths"),
+        ("include-slide-notes", "", "flag", "", "Include PowerPoint speaker notes and slide comments. They can contain private information"),
         ("include-table-cells", "", "flag", "", "Table cells with their coordinates in JSON"),
     ),
     (
@@ -795,6 +796,10 @@ class Run:
     def _check(self):
         """What does not go together, before anything is read."""
         chosen, passages = self.chosen, self.shape in ("chunks", "passages")
+        if "include-slide-notes" in chosen and (
+            passages or self.shape in ("explain", "png", "rows", "records")
+        ):
+            raise Wrong("--include-slide-notes needs a document output")
         if self.shape == "explain" and "include-macro-source" in chosen:
             raise Wrong("--explain cannot include macro source")
         if "size" in chosen:
@@ -841,7 +846,7 @@ class Run:
         options = {name.replace("-", "_"): chosen[name] for name in same if name in chosen}
         flags = ("strict-jsonl", "location-markers", "image-references", "estimate-ocr", "force-ocr")
         flags += ("extract-images", "include-formulas", "include-workflows", "include-macro-source")
-        for name in (*flags, "include-table-cells"):
+        for name in (*flags, "include-table-cells", "include-slide-notes"):
             if name in chosen:
                 options[name.replace("-", "_")] = True
         # What each output can show is read, as in the Rust program.

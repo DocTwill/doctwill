@@ -896,7 +896,7 @@ fn options(workers: usize, max_batch_bytes: Option<usize>) -> BatchOptions {
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,readings=None,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html",math="text"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,readings=None,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_slide_notes=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html",math="text"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -916,6 +916,7 @@ impl PyLoader {
         location_markers: bool,
         include_formulas: bool,
         include_workflows: bool,
+        include_slide_notes: bool,
         include_macro_source: bool,
         include_table_cells: bool,
         ocr: Option<Py<PyAny>>,
@@ -988,6 +989,7 @@ impl PyLoader {
         opts.location_markers = location_markers;
         opts.include_formulas = include_formulas;
         opts.include_workflows = include_workflows || include_macro_source;
+        opts.include_slide_notes = include_slide_notes;
         opts.include_macro_source = include_macro_source;
         opts.include_table_cells = include_table_cells;
         opts.force_ocr = force_ocr;
