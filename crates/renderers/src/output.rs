@@ -637,6 +637,11 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 xml_spans(w, inner, cell);
                 w.raw("</del>");
             }
+            Span::Underlined(inner) => {
+                w.raw("<u>");
+                xml_spans(w, inner, cell);
+                w.raw("</u>");
+            }
             Span::Code(t) => {
                 w.raw("<code>");
                 w.text(t);
@@ -914,6 +919,11 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 w.raw("<del>");
                 html_spans(w, inner, cell);
                 w.raw("</del>");
+            }
+            Span::Underlined(inner) => {
+                w.raw("<u>");
+                html_spans(w, inner, cell);
+                w.raw("</u>");
             }
             Span::Code(t) => {
                 w.raw("<code>");
