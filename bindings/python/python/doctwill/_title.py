@@ -77,11 +77,32 @@ def title(doc, graph, meta=None) -> str:
     head = next((b for b in opening if b.kind in _HEADS and b.parent is None), None)
     if head is not None:
         text = _cover(opening, meta) if form == "pdf" else _plain(head.text)
+        if form in {"pptx", "ppt", "odp"} and not _deck_subject(opening, head, text):
+            return ""
         shown = text if len(text) <= _LONGEST and _named(text) else ""
     else:
         shown = _typed(opening) if form in _TYPED else ""
     # The heading of a text says more than the name of its file, which says more than nothing.
     return shown or (name if name != stated and _borne_out(name, opening) else "")
+
+
+def _deck_subject(opening, head, text):
+    """Use a cover heading only if the first slide has no agenda or body of its own."""
+    if head.source.get("slide") != 1 or not text or text.endswith(_ENDS):
+        return False
+    if not any(b.source.get("slide", 0) > 1 for b in opening):
+        return False
+    if any(
+        b is not head and b.source.get("slide") == 1 and b.kind in _HEADS | {"list", "table"} for b in opening
+    ):
+        return False
+    words = text.split()
+    if words[0].casefold().rstrip(":") in {"agenda", "contents", "outline", "schedule"}:
+        return False
+    # A short title-cased line can just be the presenter's name.
+    if len(words) == 2 and all(w.istitle() and w.isalpha() for w in words):
+        return False
+    return not (_ENTRY.match(text) or _LABEL.match(text))
 
 
 def _unfiled(name, blocks):
