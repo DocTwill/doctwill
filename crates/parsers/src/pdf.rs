@@ -96,6 +96,8 @@ mod inset;
 mod outlines;
 #[path = "pdf_outside.rs"]
 mod outside;
+#[path = "pdf_overleaf.rs"]
+mod overleaf;
 #[path = "pdf_paint.rs"]
 pub(super) mod paint;
 #[path = "pdf_paper.rs"]
@@ -2247,6 +2249,7 @@ fn write<'p>(
     let mut tracker = continuation::Tracker::default();
     let mut amounts = amounts::Amounts::default();
     let mut words = super::pdf_divided::Divided::default();
+    let mut overleaf = overleaf::Overleaf::default();
     let mut raised = super::pdf_raised::Raised::default();
     let mut linked = super::pdf_linked::Linked::default();
     let mut signs = super::pdf_marks::Signs::default();
@@ -2970,6 +2973,15 @@ fn write<'p>(
         let blocks = first_block..out.doc.blocks.len();
         let contents = entries::settle(&mut out.doc, blocks.clone(), &|| pages);
         titles.leave(contents.lines, contents.entries);
+        if pages > 1 && !session.options.location_markers {
+            overleaf.read(&overleaf::Page {
+                doc: &out.doc,
+                blocks: blocks.clone(),
+                spans: if read { &[] } else { &spans },
+                boxes: &boxes,
+                height,
+            });
+        }
         if let Some(current) = sheet.as_deref().filter(|_| !read) {
             // What was read in a picture stands behind the text of the page, with the place of the
             // picture. None of it is a title of the page.
@@ -3165,6 +3177,7 @@ fn write<'p>(
         out.limits.max_output_bytes,
     );
     amounts.finish(&mut out.doc, out.limits.max_output_bytes);
+    overleaf.join(&mut out.doc);
     Ok(())
 }
 

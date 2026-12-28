@@ -1091,10 +1091,10 @@ impl<'a> Column<'a> {
             && (a.hyphen && width >= 0.5 * SHORT * a.em || full())
     }
 
-    /// Whether the text of this column goes on at the head of the next one to its right: the last
-    /// line is full and has not ended its sentence, and the next one goes on in small letters or in
-    /// a script that has none, without being set in.
-    fn runs_over(&self, next: &Self) -> bool {
+    /// Whether the text of this column goes on in the next one: the last line is full and has not
+    /// ended its sentence, and the next one goes on in small letters or in a script that has none,
+    /// without being set in.
+    fn leads(&self, next: &Self) -> bool {
         let (last, b) = (self.lines.len() - 1, &next.lines[0]);
         let a = &self.lines[last];
         let edge = self.edge(last);
@@ -1111,14 +1111,20 @@ impl<'a> Column<'a> {
         let more = || next.lines.len() > 1 && next.turn(1).goes_on();
         let on =
             b.small || !inset && (inner || bare && self.filled(last) && self.stops(last)) && more();
+        on && !title && (full || a.hyphen && width >= 0.5 * SHORT * a.em)
+    }
+
+    /// Whether the text goes on in the next column to its right.
+    fn runs_over(&self, next: &Self) -> bool {
+        let last = self.lines.len() - 1;
+        let edge = self.edge(last);
         // Further down, a note or a picture with its words can be wider than the column. No column
         // has room between the two.
         let left = |lines: &[Line]| lines.iter().map(|l| l.x0).fold(f32::MAX, f32::min);
         let begin = left(&next.lines[..next.lines.len().min(3)]);
         let wide =
             (edge - left(&self.lines[last.saturating_sub(EDGE)..])).max(next.edge(0) - begin);
-        let beside = begin > edge && begin - edge < wide;
-        on && !title && beside && (full || a.hyphen && width >= 0.5 * SHORT * a.em)
+        begin > edge && begin - edge < wide && self.leads(next)
     }
 
     /// The usual step around a line, of the lines that `like` takes. The lines that hang behind the
@@ -1718,6 +1724,26 @@ impl Text {
     /// Whether its last line is one of a running text, and not the entry of a list.
     pub fn runs(&self) -> bool {
         running(&self.lines)
+    }
+
+    /// The size of the letters in most of its lines.
+    pub fn size(&self) -> f32 {
+        let mut sizes: Vec<f32> = self.lines.iter().map(|l| l.em).collect();
+        sizes.sort_unstable_by(f32::total_cmp);
+        sizes.get(sizes.len() / 2).copied().unwrap_or(0.)
+    }
+
+    /// Whether the last paragraph of a page goes on at the head of the next page. Both texts are lines
+    /// of one column each.
+    pub fn turns_over(&self, next: &Self) -> bool {
+        let ([_, _, .., a], [b, ..]) = (&self.lines[..], &next.lines[..]) else {
+            return false;
+        };
+        a.rtl == b.rtl
+            && !a.ended
+            && a.alike(b.em)
+            && Column::new(&self.lines).leads(&Column::new(&next.lines))
+            && one_language(&self.lines, &next.lines)
     }
 }
 
