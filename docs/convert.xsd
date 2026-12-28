@@ -257,6 +257,7 @@
       <xs:element name="strong" type="span"/>
       <xs:element name="em" type="span"/>
       <xs:element name="del" type="span"/>
+      <xs:element name="u" type="span"/>
       <xs:element name="code" type="xs:string"/>
       <xs:element name="link" type="link"/>
       <xs:element name="sup" type="span"/>

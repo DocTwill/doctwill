@@ -580,8 +580,8 @@ impl<'a> Walker<'a> {
             let mark = line?;
             (mark.len() >= 3 && mark.bytes().all(|b| b == b'`')).then_some(mark.len())
         };
-        let ours =
-            block.kind == Kind::Text && matches!(self.marks, Marks::Markdown | Marks::Formulas);
+        let ours = block.kind == Kind::Text
+            && matches!(self.marks, Marks::Markdown | Marks::Pdf | Marks::Formulas);
         let Some(width) = open
             .or_else(|| row(text.split('\n').next()))
             .filter(|_| ours)
@@ -603,6 +603,13 @@ impl<'a> Walker<'a> {
         self.enter(Place::of(&block.source), emit)?;
         self.read_from(block.reading);
         let marks = match marks(doc.metadata.format) {
+            Marks::Markdown
+                if doc.metadata.format == Format::Pdf
+                    && block.reading.is_none()
+                    && text.contains("<u>") =>
+            {
+                Marks::Pdf
+            }
             Marks::Markdown
                 if block.reading.is_none() && doc.metadata.fields.contains_key("math") =>
             {
@@ -1020,7 +1027,7 @@ impl<'a> Walker<'a> {
         // In every other text the backslash is one of the file.
         let ours = matches!(
             self.marks,
-            Marks::Markdown | Marks::Formulas | Marks::Escapes | Marks::EscapedScripts
+            Marks::Markdown | Marks::Pdf | Marks::Formulas | Marks::Escapes | Marks::EscapedScripts
         );
         ours.then_some(())?;
         let count = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
@@ -1673,7 +1680,7 @@ fn cell_spans<'a>(
     ) -> Vec<Span<'t>> {
         match marks {
             // No cell has a formula, so a dollar sign in it is one of the file.
-            Marks::Formulas => spans(text, Marks::Markdown, definitions),
+            Marks::Pdf | Marks::Formulas => spans(text, Marks::Markdown, definitions),
             Marks::Markdown | Marks::Person => spans(text, marks, definitions),
             Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
             Marks::None | Marks::Escapes => inline::spans(text, Marks::None),

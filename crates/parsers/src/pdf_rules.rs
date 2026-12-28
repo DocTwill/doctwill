@@ -8,7 +8,7 @@ use doctwill_pdf::{
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Rules(BTreeMap<usize, Vec<String>>);
+pub(super) struct Rules(BTreeMap<usize, Vec<(String, bool)>>);
 
 impl Rules {
     pub fn page(&mut self, page: usize, spans: &[TextSpan], paths: &[PathContent]) {
@@ -58,7 +58,8 @@ impl Rules {
                 let r = run.bbox;
                 let size = run.font_size;
                 let level = (y - r.y) / size;
-                if !(0.18..=0.46).contains(&level)
+                let below = (-0.22..=-0.055).contains(&level);
+                if !below && !(0.18..=0.46).contains(&level)
                     || !(0.0..=0.11).contains(&(weight / size))
                     || run.is_invisible
                     || run.rotation_degrees != 0.
@@ -77,7 +78,7 @@ impl Rules {
                 }
                 let labels = self.0.entry(page).or_default();
                 if labels.len() < 32 {
-                    labels.push(run.text.clone());
+                    labels.push((run.text.clone(), below));
                 }
             }
         }
@@ -97,7 +98,7 @@ impl Rules {
             let Some(text) = doc.block_text(b) else {
                 continue;
             };
-            for word in rules {
+            for (word, below) in rules {
                 for (at, _) in text.match_indices(word).take(2) {
                     let key = (page, word);
                     let found = b.kind == Kind::Text
@@ -110,18 +111,25 @@ impl Rules {
                     labels
                         .entry(key)
                         .and_modify(|v| *v = None)
-                        .or_insert(found.then_some(b.start + at));
+                        .or_insert(found.then_some((b.start + at, *below)));
                 }
             }
         }
         let edits: Vec<_> = labels
             .into_iter()
             .filter_map(|((_, word), at)| {
-                let at = at?;
-                Some((at..at + word.len(), format!("~~{word}~~")))
+                let (at, below) = at?;
+                Some((
+                    at..at + word.len(),
+                    if below {
+                        format!("<u>{word}</u>")
+                    } else {
+                        format!("~~{word}~~")
+                    },
+                ))
             })
             .collect();
-        if edits.len() <= limit.saturating_sub(doc.content.len()) / 4 {
+        if edits.len() <= limit.saturating_sub(doc.content.len()) / 7 {
             crate::pdf_divided::replace(
                 doc,
                 edits

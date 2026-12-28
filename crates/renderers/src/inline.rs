@@ -20,6 +20,7 @@ pub enum Span<'a> {
     Emphasis(Vec<Span<'a>>),
     /// Text that is crossed out, `~~old~~`.
     Struck(Vec<Span<'a>>),
+    Underlined(Vec<Span<'a>>),
     Code(Cow<'a, str>),
     /// The title is empty for a link or a picture that has none.
     Link {
@@ -60,13 +61,17 @@ pub enum Marks {
     Markdown,
     /// The same with formulas between dollar signs. A dollar sign of the file has a backslash.
     Formulas,
+    Pdf,
     /// Markdown written by a person, with comments that no viewer shows.
     Person,
 }
 
 impl Marks {
     pub fn markdown(self) -> bool {
-        matches!(self, Marks::Markdown | Marks::Formulas | Marks::Person)
+        matches!(
+            self,
+            Marks::Markdown | Marks::Pdf | Marks::Formulas | Marks::Person
+        )
     }
 
     /// How to read a text of such a document that has backslashes.
@@ -101,6 +106,11 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
             }
         }
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
+        Marks::Pdf => {
+            let mut parser = Parser::new(text);
+            parser.underline = true;
+            parser.run(0, text.len(), 0)
+        }
         Marks::Formulas => {
             let mut parser = Parser::new(text);
             parser.formulas = true;
@@ -153,6 +163,7 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
             Span::Strong(inner) => Span::Strong(owned(inner)),
             Span::Emphasis(inner) => Span::Emphasis(owned(inner)),
             Span::Struck(inner) => Span::Struck(owned(inner)),
+            Span::Underlined(inner) => Span::Underlined(owned(inner)),
             Span::Link { href, title, text } => Span::Link {
                 href: Cow::Owned(href.into_owned()),
                 title: Cow::Owned(title.into_owned()),
@@ -192,7 +203,9 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
     for span in spans {
         match span {
             Span::Text(t) | Span::Code(t) => out.push_str(t),
-            Span::Strong(inner) | Span::Emphasis(inner) => flat(inner, out),
+            Span::Strong(inner) | Span::Emphasis(inner) | Span::Underlined(inner) => {
+                flat(inner, out)
+            }
             Span::Struck(inner) => {
                 out.push_str("~~");
                 flat(inner, out);
@@ -233,6 +246,7 @@ struct Parser<'a, 'd> {
     /// Whether it is a [cell].
     cell: bool,
     /// Whether comments are hidden.
+    underline: bool,
     comments: bool,
     /// Whether formulas stand between dollar signs.
     formulas: bool,
@@ -509,6 +523,7 @@ impl<'a> Parser<'a, '_> {
         Self {
             text,
             cell: false,
+            underline: false,
             comments: false,
             formulas: false,
             definitions: None,
@@ -677,6 +692,17 @@ impl<'a> Parser<'a, '_> {
                         let text = self.run(at + 5, close, depth + 1);
                         add(&mut out, Span::Script { raised, text });
                         at = close + 6;
+                        plain_from = at;
+                    } else if self.underline
+                        && depth < DEPTH
+                        && rest.starts_with("<u>")
+                        && let Some(&("u", close)) = self.index().tags.get(&at)
+                        && close + 4 <= end
+                    {
+                        flush(&mut out, plain_from, at);
+                        let text = self.run(at + 3, close, depth + 1);
+                        add(&mut out, Span::Underlined(text));
+                        at = close + 4;
                         plain_from = at;
                     } else if comments
                         && depth < DEPTH
