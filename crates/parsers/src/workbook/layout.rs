@@ -1183,7 +1183,11 @@ impl<'a> Reader<'a, '_> {
                 [a, b] if wide > 3 => {
                     is_label(a)
                         && is_label(b)
-                        && next.is_some_and(|next| next.cells.len() > 2 && header_like(next))
+                        && next.is_some_and(|next| {
+                            next.cells.len() > 2 && header_like(next)
+                                || next.cells.len() >= 2
+                                    && self.nothing_but_names(table, top + 1).is_some()
+                        })
                         && !next.is_some_and(|next| self.names_with(table, line, next))
                         && !self.tied(table, top, top, top + 1)
                         || next.is_some_and(|next| {
