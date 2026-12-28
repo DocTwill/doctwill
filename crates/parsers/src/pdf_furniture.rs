@@ -2497,6 +2497,22 @@ impl Furniture {
         // The rows of a table can end alike. They have one type.
         let under = |r: &Row, next: &Row| text(next) && r.face() != next.face() && most(r, true);
         let deep = |r: &Row| if ends(r) { 0. } else { foot(r) };
+        // A lone stamp in the bottom margin of almost every scanned page.
+        // Keep the first occurrence and do not generalize this to sparse headings.
+        if let [row] = rows.as_slice()
+            && foot(row) <= 0.04
+            && row.size <= height * 0.02
+            && letters(&row.text) >= MIN_LETTERS
+            && margins.page(page).is_some_and(|ms| {
+                ms.iter().any(|m| {
+                    m.under(row) && m.key == squeeze(&row.text) && margins.pages(m, true) >= all
+                })
+            })
+        {
+            let copy = first(row, (Leaves::Whole, false), false, &|_| false);
+            found.add(row, page, false, false, copy);
+            return found;
+        }
         let mut foot = edge(&rows, &order, pitch, deep, cue, never, under);
         if few || head.len() + foot.len() + 2 > rows.len() {
             // The text of the page stays, and with one or two lines of it a
