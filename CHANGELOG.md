@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Separate compact volume and issue references in alphabetical PDF indexes. [#69](https://github.com/DocTwill/doctwill/issues/69)
 - Recognize progressing page numbers in side margins without removing nearby list labels. [#101](https://github.com/DocTwill/doctwill/issues/101)
 - Recognize small attached exponents positioned with CSS lengths. [#148](https://github.com/DocTwill/doctwill/issues/148)
 - Keep agenda and name-only covers out of slide search prefixes. [#67](https://github.com/DocTwill/doctwill/issues/67)
