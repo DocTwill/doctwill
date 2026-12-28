@@ -5,6 +5,7 @@
 //! be sent, and a stand-in takes the place of its text. Then all of them are asked for, many at the
 //! same time. The second time the file is read as ever, and each picture finds its answer waiting. So
 //! the document is the one that asking at each place would have given, in every format.
+use super::ahead::Ahead;
 use super::reading::{Ask, Verdict, verdict};
 use super::{Answer, PictureRequest, Recognizer, Services, Session};
 use crate::picture;
@@ -135,6 +136,8 @@ pub(crate) struct Gathered {
     /// The path of the file, and whether pictures of it were asked for before.
     file: String,
     again: bool,
+    /// The threads that make pictures ready beside this.
+    pub(super) ahead: Ahead,
     waiting: Vec<Waiting>,
     /// The bytes that wait.
     held: usize,
@@ -158,6 +161,11 @@ impl Gathered {
         self.given.pieces.insert(picture, pieces.collect());
     }
 
+    /// What there is to say of a picture, by the digest of its file.
+    pub(super) fn know(&mut self, key: String, known: Known) {
+        self.given.known.insert(key, known);
+    }
+
     pub(super) fn kept(&mut self, id: String, answer: &Answer) {
         self.memo.insert(id, answer.clone());
     }
@@ -166,7 +174,7 @@ impl Gathered {
     pub(super) fn add(
         &mut self,
         id: String,
-        picture: &[u8],
+        picture: Vec<u8>,
         neighbors: &[Vec<u8>],
         recognizer: &dyn Recognizer,
     ) -> Result<()> {
@@ -176,7 +184,7 @@ impl Gathered {
         self.held += picture.len() + neighbors.iter().map(Vec::len).sum::<usize>();
         self.waiting.push(Waiting {
             id,
-            picture: picture.to_vec(),
+            picture,
             neighbors: neighbors.to_vec(),
         });
         if self.held < HELD {
@@ -321,7 +329,7 @@ impl Session<'_> {
                     .skipped
                     .filter(|_| reading.status == ReadStatus::NoText),
             };
-            gathered.given.known.insert(key.to_owned(), known);
+            gathered.know(key.to_owned(), known);
         }
     }
 
@@ -375,6 +383,7 @@ impl Services {
                 ..Gathered::default()
             });
             crate::parse(out, bytes.clone(), session)?;
+            session.settle(true)?;
             Ok::<_, Error>(session.gathered.take().unwrap_or_default())
         };
         let mut gathered = if self.video.is_some() {
@@ -390,7 +399,7 @@ impl Services {
             // There was nothing to wait for: this is the document. What a caller gets of the
             // pictures themselves is kept when the file is read, not when it is gone through.
             let kept = session.options.extract_images && gathered.seen;
-            if gathered.met.is_empty() && !kept {
+            if gathered.met.is_empty() && !kept && !gathered.ahead.used() {
                 return Ok(session);
             }
             gathered
