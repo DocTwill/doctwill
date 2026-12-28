@@ -154,7 +154,16 @@ pub(crate) fn is_metafile(bytes: &[u8]) -> bool {
     matches!(identify(bytes), Some(Format::Emf | Format::Wmf))
 }
 
-/// What a picture in Windows metafile format says itself.
+/// A drawing with its own text. Leave ordinary SVG icons on the photo path.
+pub(crate) fn is_drawing(bytes: &[u8]) -> bool {
+    match identify(bytes) {
+        Some(Format::Svg) => memchr::memmem::find(bytes, b"<text").is_some(),
+        Some(Format::Emf | Format::Wmf) => true,
+        _ => false,
+    }
+}
+
+/// What a drawing says itself.
 pub(crate) enum Said {
     /// The PDF that a Mac version of Office keeps beside the drawing commands, and
     /// the lines of the records for a PDF that cannot be read.
@@ -175,7 +184,7 @@ impl Said {
 
 /// Whether [`said`] can find anything in a picture, by its first bytes.
 pub(crate) fn may_say(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0x1f, 0x8b, 8]) || is_metafile(bytes)
+    bytes.starts_with(&[0x1f, 0x8b, 8]) || is_drawing(bytes)
 }
 
 /// How a picture stands in its document.
@@ -198,8 +207,7 @@ impl From<Option<crate::office_cut::Crop>> for Stand<'_> {
     }
 }
 
-/// The text that a picture holds itself, for a reader without OCR: only an EMF
-/// or a WMF, compressed or not, says it. Nothing for other pictures, nor for a
+/// The text of an embedded EMF, WMF or SVG without OCR. Nothing for a
 /// metafile that only wraps a bitmap. A crop leaves the words of the part that is left.
 pub(crate) fn said<'a>(
     bytes: &[u8],
@@ -225,6 +233,16 @@ pub(crate) fn said<'a>(
         bytes
     };
     let kind = match identify(data) {
+        Some(Format::Svg) if is_drawing(data) => {
+            let words = quietly(|| svg::words(data, limits, stand))
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| Words {
+                    hidden: 1,
+                    ..Default::default()
+                });
+            return Ok(Some((Format::Svg, Said::Lines(words))));
+        }
         Some(kind @ (Format::Emf | Format::Wmf)) if bitmap_in_emf(data).is_none() => kind,
         _ => return Ok(None),
     };

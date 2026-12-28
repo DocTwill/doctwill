@@ -375,7 +375,7 @@ impl Fallback {
     }
 }
 
-pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
+fn parse(bytes: &[u8], limits: &Limits) -> Result<(usvg::Tree, bool)> {
     // The fonts of the machine decide how a drawing looks and how large it is, and a browser gives none.
     if cfg!(target_family = "wasm") {
         return Err(unsupported("this build paints no drawings"));
@@ -455,8 +455,82 @@ pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<
     };
     let tree = usvg::Tree::from_xmltree(&xml, &opt).map_err(invalid)?;
 
+    Ok((tree, missing.load(Ordering::Relaxed)))
+}
+
+/// Take complete runs with visible ink on a clear ground. A crossing shape, even a
+/// background, can make a label unreadable. Leave such labels to the image reader.
+pub(super) fn words(
+    bytes: &[u8],
+    limits: &Limits,
+    stand: super::Stand<'_>,
+) -> Result<super::Words> {
+    if stand.crop.is_some() || !stand.covers.is_empty() || stand.dark {
+        return Err(unsupported("uncertain picture bounds or background"));
+    }
+    let (tree, _) = parse(bytes, limits)?;
+    let mut words = super::Words::default();
+    let mut stack = vec![tree.root()];
+    let mut nodes = Vec::new();
+    while let Some(group) = stack.pop() {
+        if group.opacity().get() < 1. || group.clip_path().is_some() || group.mask().is_some() {
+            return Err(unsupported("uncertain group visibility"));
+        }
+        for node in group.children() {
+            if let Node::Group(group) = node {
+                stack.push(group);
+            } else {
+                nodes.push(node);
+            }
+        }
+    }
+    if nodes.len() > 1024 {
+        return Err(unsupported("too many drawing elements"));
+    }
+    for node in &nodes {
+        let Node::Text(t) = node else { continue };
+        let area = t.abs_bounding_box();
+        let visible = area.left() >= 0.
+            && area.top() >= 0.
+            && area.right() <= tree.size().width()
+            && area.bottom() <= tree.size().height()
+            && area.height() >= 3.
+            && area.width() >= 1.
+            && !nodes.iter().any(|other| {
+                !std::ptr::eq(*node, *other)
+                    && area.intersect(&other.abs_stroke_bounding_box()).is_some()
+            });
+        let [chunk] = t.chunks() else {
+            words.hidden += 1;
+            continue;
+        };
+        let [span] = chunk.spans() else {
+            words.hidden += 1;
+            continue;
+        };
+        let ink = span.fill().is_some_and(|f| {
+            f.opacity().get() >= 0.8
+                && matches!(f.paint(), usvg::Paint::Color(c) if c.red.max(c.green).max(c.blue)<190)
+        });
+        if visible
+            && ink
+            && span.is_visible()
+            && span.stroke().is_none()
+            && span.start() == 0
+            && span.end() == chunk.text().len()
+        {
+            words.lines.push(chunk.text().to_owned());
+        } else {
+            words.hidden += 1;
+        }
+    }
+    Ok(words)
+}
+
+pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
+    let (tree, missing) = parse(bytes, limits)?;
     let mut warnings = Vec::new();
-    if missing.load(Ordering::Relaxed) {
+    if missing {
         warnings.push("SVG font or glyph unavailable on this machine. Text may be missing or use a substitute.".to_string());
     }
     let size = tree.size();

@@ -573,7 +573,7 @@ fn read(
                         name.len() >= 4
                             && matches!(
                                 name[name.len() - 4..].to_ascii_lowercase().as_slice(),
-                                b".emf" | b".wmf" | b".emz" | b".wmz"
+                                b".emf" | b".wmf" | b".emz" | b".wmz" | b".svg"
                             )
                     })
                 });
@@ -1251,7 +1251,7 @@ fn read(
 /// Whether a picture is a metafile, or what is left of one.
 fn draws(session: &Session, data: &[u8]) -> bool {
     let known = |drawings: &held::Drawings| drawings.find(data).is_some();
-    crate::pictures::is_metafile(data) || session.drawings.as_ref().is_some_and(known)
+    crate::pictures::is_drawing(data) || session.drawings.as_ref().is_some_and(known)
 }
 
 /// A picture of a slide: its sign, and the words of a drawing that says them itself. The number of

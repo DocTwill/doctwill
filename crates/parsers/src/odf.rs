@@ -731,6 +731,7 @@ fn is_metafile_href(name: &str) -> bool {
         || lower.ends_with(".wmf")
         || lower.ends_with(".emz")
         || lower.ends_with(".wmz")
+        || lower.ends_with(".svg")
 }
 
 /// The pictures below an element that name a metafile, and its name.
@@ -2654,7 +2655,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             let Ok(bytes) = (pictures.parts)(name) else {
                 return Ok(());
             };
-            if !crate::pictures::is_metafile(&bytes) {
+            if !crate::pictures::is_drawing(&bytes) {
                 return Ok(());
             }
             if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {
@@ -2726,7 +2727,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             // Its sign has the words of the frame.
             self.signed.extend(frame);
         }
-        if !self.styles.metafiles || !crate::pictures::is_metafile(&bytes) {
+        if !self.styles.metafiles || !crate::pictures::is_drawing(&bytes) {
             return Ok(());
         }
         if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {

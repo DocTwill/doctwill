@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read unobscured SVG text in Office pictures and withhold uncertain labels. [#155](https://github.com/DocTwill/doctwill/issues/155)
 - Prepare embedded pictures concurrently with bounded read-ahead and preserve saved OCR answers. [#298](https://github.com/DocTwill/doctwill/issues/298)
 - Place numbered PDF footnotes after the continued sentence and retain page references. [#103](https://github.com/DocTwill/doctwill/issues/103)
 - Join continuing PDF paragraphs across page boundaries while keeping both page citations. [#112](https://github.com/DocTwill/doctwill/issues/112)
