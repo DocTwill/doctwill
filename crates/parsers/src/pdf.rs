@@ -106,6 +106,8 @@ mod paper;
 mod pictures;
 #[path = "pdf_ranks.rs"]
 mod ranks;
+#[path = "pdf_rules.rs"]
+mod rules;
 #[path = "pdf_scattered.rs"]
 mod scattered;
 #[path = "pdf_several.rs"]
@@ -2250,6 +2252,7 @@ fn write<'p>(
     let mut amounts = amounts::Amounts::default();
     let mut words = super::pdf_divided::Divided::default();
     let mut overleaf = overleaf::Overleaf::default();
+    let mut rules = rules::Rules::default();
     let mut raised = super::pdf_raised::Raised::default();
     let mut linked = super::pdf_linked::Linked::default();
     let mut signs = super::pdf_marks::Signs::default();
@@ -2973,6 +2976,9 @@ fn write<'p>(
         let blocks = first_block..out.doc.blocks.len();
         let contents = entries::settle(&mut out.doc, blocks.clone(), &|| pages);
         titles.leave(contents.lines, contents.entries);
+        if !read && !upright.contains_key(&i) && notes.page(i).is_none() && !spans.is_empty() {
+            pdf.with_paths(i, |paths| rules.page(i + 1, &spans, paths));
+        }
         if pages > 1 && !session.options.location_markers {
             overleaf.read(&overleaf::Page {
                 doc: &out.doc,
@@ -3177,6 +3183,7 @@ fn write<'p>(
         out.limits.max_output_bytes,
     );
     amounts.finish(&mut out.doc, out.limits.max_output_bytes);
+    rules.finish(&mut out.doc, out.limits.max_output_bytes);
     overleaf.join(&mut out.doc);
     Ok(())
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mark PDF text runs crossed by a matching stroke or thin filled rectangle. [#144](https://github.com/DocTwill/doctwill/issues/144)
 - Keep one copy of a recurring lone stamp at the bottom of PDF pages. [#100](https://github.com/DocTwill/doctwill/issues/100)
 - Explain missing archive ends and damaged records before technical reader diagnostics. [#236](https://github.com/DocTwill/doctwill/issues/236)
 - Report hidden XLSX row and column ranges and hidden sheet counts with location markers. [#209](https://github.com/DocTwill/doctwill/issues/209)
