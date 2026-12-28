@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read PowerPoint rows with matching explicit tab stops as a table. [#26](https://github.com/DocTwill/doctwill/issues/26)
 - Place extracted HTML picture references in their own table cells. [#150](https://github.com/DocTwill/doctwill/issues/150)
 - Read inline HTML image data from lazy sources and single responsive candidates. [#50](https://github.com/DocTwill/doctwill/issues/50)
 - Offer PowerPoint speaker notes and slide comments after visible slides on request. [#243](https://github.com/DocTwill/doctwill/issues/243)
