@@ -456,6 +456,10 @@ impl PdfDocument {
         let typed = fields.iter().filter_map(|field| field.note).collect();
         self.add_drawn_boxes(page, spans, &mut fields);
         if fields.is_empty() {
+            let points = self.with_paths(page, |paths| printed::list_points(paths, spans));
+            if let Some(points) = points.filter(|p| !p.is_empty()) {
+                insert(spans, points);
+            }
             beside::printed_choices(spans);
             return typed;
         }

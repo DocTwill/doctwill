@@ -235,10 +235,14 @@ fn goes_around(path: &PathContent) -> bool {
 
 /// Whether a path is a circle with the size of a button to choose.
 fn is_circle(path: &PathContent) -> bool {
+    (LEAST..=MOST).contains(&path.bbox.width.max(path.bbox.height)) && circular(path)
+}
+
+fn circular(path: &PathContent) -> bool {
     use PathOperation::{ClosePath, CurveTo, LineTo, MoveTo};
     let size = path.bbox.width.max(path.bbox.height);
     let is_even = path.bbox.width.min(path.bbox.height) >= 0.95 * size;
-    if !(LEAST..=MOST).contains(&size) || !is_even || path.operations.len() > 18 {
+    if !is_even || path.operations.len() > 18 {
         return false;
     }
     let middle = path.bbox.center();
@@ -269,6 +273,81 @@ fn is_circle(path: &PathContent) -> bool {
         last = Some(next);
     }
     bows >= 4
+}
+
+/// A vertical series of equal filled points, each beside the beginning
+/// of a line of words. Reject keys of colour legends and chart markers.
+pub(super) fn list_points(paths: &[PathContent], spans: &[TextSpan]) -> Vec<super::Placed> {
+    let mut points = Vec::new();
+    let mut budget = MAX_LINES;
+    for path in paths {
+        let b = path.bbox;
+        let side = b.width.max(b.height);
+        if path.unseen
+            || !(1.5..LEAST).contains(&side)
+            || b.width.min(b.height) < 0.94 * side
+            || !dark(&fill(path), 0.35)
+        {
+            continue;
+        }
+        let round = circular(path);
+        if !round && !matches!(path.operations.as_slice(), [PathOperation::Rectangle(..)]) {
+            continue;
+        }
+        let Some(rest) = budget.checked_sub(spans.len()) else {
+            return Vec::new();
+        };
+        budget = rest;
+        let y = b.center().y;
+        let mut runs = spans.iter().enumerate().filter(|(_, s)| {
+            !s.is_invisible
+                && s.rotation_degrees == 0.
+                && !s.text.trim().is_empty()
+                && (s.bbox.y + 0.32 * s.font_size - y).abs() < 0.24 * s.font_size
+        });
+        let Some((i, run)) = runs.next() else {
+            continue;
+        };
+        let size = run.font_size;
+        if runs.next().is_some()
+            || !(0.15..0.5).contains(&(side / size))
+            || !(0.25..1.8).contains(&((run.bbox.x - b.right()) / size))
+            || !run.text.trim_start().starts_with(char::is_alphabetic)
+            || run.text.split_whitespace().nth(1).is_none()
+        {
+            continue;
+        }
+        points.push((b, i, round));
+    }
+    points.sort_by(|a, b| safe_float_cmp(b.0.y, a.0.y));
+    let mut result = Vec::new();
+    for group in points
+        .chunk_by(|(a, i, round), (b, j, other)| {
+            let (s, t) = (&spans[*i], &spans[*j]);
+            round == other
+                && (a.x - b.x).abs() < 1.
+                && (a.width - b.width).abs() < 0.4
+                && (s.bbox.x - t.bbox.x).abs() < 1.
+                && (s.font_size - t.font_size).abs() < 0.5
+                && (0.9..3.).contains(&((a.y - b.y) / s.font_size))
+        })
+        .filter(|g| g.len() >= 3)
+    {
+        for &(b, i, _) in group {
+            let run = &spans[i];
+            let mark = TextSpan {
+                text: "•".into(),
+                bbox: Rect::new(b.x, run.bbox.y, b.width, run.bbox.height),
+                char_widths: vec![b.width],
+                font_size: run.font_size,
+                mcid: run.mcid,
+                mcid_scope: run.mcid_scope.clone(),
+                ..TextSpan::default()
+            };
+            result.push((mark, Some((i, true))));
+        }
+    }
+    result
 }
 
 /// Whether a path is a frame that a colour fills: a square with a square hole, as far from it as a line is broad.

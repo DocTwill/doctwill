@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Restore PDF list bullets from aligned runs of filled circles and squares. [#97](https://github.com/DocTwill/doctwill/issues/97)
 - Distinguish form choices from PDF bullets using labeled writing lines. [#162](https://github.com/DocTwill/doctwill/issues/162)
 - Give aligned lowercase PDF list items Markdown bullets while retaining their letters. [#41](https://github.com/DocTwill/doctwill/issues/41)
 - Separate closely spaced chronological entries in PDF agendas. [#71](https://github.com/DocTwill/doctwill/issues/71)
