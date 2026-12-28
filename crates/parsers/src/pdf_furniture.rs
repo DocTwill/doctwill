@@ -2287,6 +2287,20 @@ impl Furniture {
                 said.filter(|p| !(p.header && numbered && exercise(&p.text, p.size, body, page)))
             {
                 if !found.printed.iter().any(|p| p.stands(&said)) {
+                    // A side folio can be embedded in a paragraph. Use the
+                    // same position-checked removal as for running lines.
+                    if (said.rect.y - visible.y).min(visible.y + height - said.rect.y)
+                        > DEEP * height
+                        && let Some(run) = rows
+                            .iter()
+                            .flat_map(|r| &r.spans)
+                            .find(|run| run.bbox == said.rect && run.text.trim() == said.text)
+                        && let Some(row) = Row::of(vec![*run])
+                        && let Some(line) = found.add(&row, page, said.header, false, None)
+                    {
+                        line.sure = true;
+                        continue;
+                    }
                     found.printed.push(said);
                 }
             }
