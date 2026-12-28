@@ -709,7 +709,58 @@ pub(super) fn frames(paths: &[PathContent], spans: &[TextSpan]) -> usize {
                 .iter()
                 .any(|run| !run.text.trim().is_empty() && holds(run))
     };
-    found.iter().filter(|place| is_free(place)).count()
+    let frames = found.iter().filter(|place| is_free(place)).count();
+    if frames >= 3
+        || !spans
+            .iter()
+            .any(|s| s.text.trim_end().ends_with([':', '：']))
+    {
+        return frames;
+    }
+    // A writing line begins just beyond its label and has no printed
+    // answer over it. Rules crossing a vertical border belong to a grid.
+    let Some([horizontal, vertical]) = ways(paths) else {
+        return frames;
+    };
+    let mut levels = Vec::<f32>::new();
+    for (y, x, width) in horizontal {
+        if width < 30. || levels.iter().any(|at| (at - y).abs() < NEAR) {
+            continue;
+        }
+        let Some(room) = left.checked_sub(spans.len() + vertical.len()) else {
+            break;
+        };
+        left = room;
+        if vertical.iter().any(|&(a, b, h)| {
+            a >= x - NEAR && a <= x + width + NEAR && y >= b - NEAR && y <= b + h + NEAR
+        }) {
+            continue;
+        }
+        let mut label = false;
+        let mut empty = true;
+        for s in spans {
+            let em = s.font_size;
+            if s.text.trim().is_empty()
+                || s.is_invisible
+                || !(0.0..=0.4 * em).contains(&(s.bbox.y - y))
+            {
+                continue;
+            }
+            label |= s.text.trim_end().ends_with([':', '：'])
+                && (0.0..=5. * em).contains(&(x - s.bbox.right()));
+            if s.bbox.right() > x + 1. && s.bbox.x < x + width - 1. {
+                empty = false;
+                break;
+            }
+        }
+        if label && empty {
+            levels.push(y);
+            if levels.len() >= 3 {
+                break;
+            }
+        }
+    }
+    frames.max(levels.len())
 }
 
 /// The places of the signs of boxes in the text of a page. Somebody can have drawn a tick into them.
