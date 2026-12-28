@@ -215,6 +215,50 @@ fn foreign(out: &mut Builder, bytes: &[u8], session: &mut services::Session) -> 
     result
 }
 
+/// A Markdown table cannot contain another. Mark the parent outside the
+/// source spans so the rows, citations and reading indices stay intact.
+fn table_locations(out: &mut Builder) -> Result<()> {
+    let mut labels = std::collections::BTreeMap::new();
+    for table in &out.doc.tables {
+        if let Some(cell) = &table.parent_cell
+            && table.start_block < table.end_block
+        {
+            labels.insert(table.start_block, cell);
+        }
+    }
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let mut text = String::new();
+    let mut from = 0;
+    let mut shift = 0;
+    for (index, b) in out.doc.blocks.iter_mut().enumerate() {
+        if let Some(cell) = labels.get(&index) {
+            let label = format!(
+                "<!-- Table {}, row {}, column {} -->\n\n",
+                cell.table_index + 1,
+                cell.row,
+                cell.column
+            );
+            shift += label.len();
+            if out.doc.content.len().saturating_add(shift) > out.limits.max_output_bytes {
+                return Err(doctwill_core::Error::Limit(
+                    "max_output_bytes",
+                    out.limits.max_output_bytes,
+                ));
+            }
+            text.push_str(&out.doc.content[from..b.start]);
+            text.push_str(&label);
+            from = b.start;
+        }
+        b.start += shift;
+        b.end += shift;
+    }
+    text.push_str(&out.doc.content[from..]);
+    out.doc.content = text;
+    Ok(())
+}
+
 fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session) -> Result<()> {
     #[cfg(test)]
     if bytes == b"Simulated internal reader failure"[..] {
@@ -428,6 +472,9 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
     }
     captions::mark(&mut out.doc);
     item_numbers::mark(&mut out.doc, out.limits.max_output_bytes);
+    if options.location_markers {
+        table_locations(out)?;
+    }
     without_text::file(out);
     properties::embedded_notice(out);
     Ok(())

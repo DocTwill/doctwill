@@ -691,6 +691,7 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    location_markers: bool = False,
     extract_images: bool = False,
     readings: dict[str, str | dict[str, Any]] | None = None,
     math: Math = "text",
@@ -709,6 +710,7 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    location_markers: bool = False,
     extract_images: bool = False,
     readings: dict[str, str | dict[str, Any]] | None = None,
     math: Math = "text",
@@ -725,6 +727,7 @@ def convert(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    location_markers=False,
     extract_images=False,
     readings=None,
     math="text",
@@ -760,6 +763,8 @@ def convert(
     writes LaTeX between dollar signs where the reader is sure of a formula.
     The default is the text of the page, as in every other output.
 
+    location_markers adds source markers including parent cells for nested tables.
+
     table_style selects how Markdown (including the content in JSON) shows
     merged cells. "compact_html" omits closing cell tags. The default
     "minimal_html" writes both tags. Row and column spans stay the same.
@@ -789,6 +794,7 @@ def convert(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        location_markers=location_markers,
         extract_images=extract_images,
         readings=readings,
         math=_math(math, output),
@@ -903,6 +909,7 @@ def convert_all(
     workers=None,
     max_batch_bytes=None,
     include_macro_source=False,
+    location_markers=False,
     extract_images=False,
     readings=None,
     math="text",
@@ -935,6 +942,7 @@ def convert_all(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        location_markers=location_markers,
         extract_images=extract_images,
         readings=readings,
         math=_math(math, output),

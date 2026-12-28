@@ -1240,6 +1240,24 @@ impl<'a> Walker<'a> {
             self.enter(place, emit)?;
             self.read_from(reading);
             self.within(blocks.first().map_or(0, |b| self.column(b.start)));
+            if !inside
+                && let Some(cell) = &table.parent_cell
+                && let Some(first) = blocks.first()
+            {
+                let label = format!(
+                    "Table {}, row {}, column {}",
+                    cell.table_index + 1,
+                    cell.row,
+                    cell.column
+                );
+                if doc.content[..first.start].ends_with(&format!("<!-- {label} -->\n\n")) {
+                    self.push(Item::Paragraph {
+                        role: Role::Plain,
+                        spans: vec![Span::Text(label.into())],
+                        object: None,
+                    });
+                }
+            }
         }
         let sheet = match &table.source {
             Source::Sheet { sheet, .. } | Source::Cell { sheet, .. } => Some(sheet.as_str()),
