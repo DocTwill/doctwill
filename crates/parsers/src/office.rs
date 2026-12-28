@@ -946,6 +946,9 @@ fn read(
         }
         heads::correct(&mut ir.sections);
         unstyled::find(&mut ir.sections, &styled);
+        for section in &mut ir.sections {
+            unstyled::paper(section);
+        }
     }
     // Every position must still identify the same top-level table after
     // recovery, text box expansion and removal of invisible content.

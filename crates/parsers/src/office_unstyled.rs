@@ -209,6 +209,85 @@ pub(super) fn find(sections: &mut [Section], styled: &Styled) {
     }
 }
 
+/// A paper can set all its section names in the body type. Require at
+/// least three distinct sections in publication order in one language.
+pub(super) fn paper(section: &mut Section) {
+    use office_oxide::ir::inline_to_text;
+    const ORDER: &[&[&str]] = &[
+        &[
+            "abstract",
+            "introduction",
+            "materials and methods",
+            "methods",
+            "results",
+            "discussion",
+            "conclusions",
+            "references",
+        ],
+        &[
+            "zusammenfassung",
+            "einleitung",
+            "material und methoden",
+            "methoden",
+            "ergebnisse",
+            "diskussion",
+            "schlussfolgerungen",
+            "literatur",
+        ],
+        &[
+            "résumé",
+            "introduction",
+            "matériel et méthodes",
+            "méthodes",
+            "résultats",
+            "discussion",
+            "conclusions",
+            "références",
+        ],
+        &[
+            "resumen",
+            "introducción",
+            "materiales y métodos",
+            "métodos",
+            "resultados",
+            "discusión",
+            "conclusiones",
+            "referencias",
+        ],
+    ];
+    let mut found = vec![Vec::new(); ORDER.len()];
+    for (i, pair) in section.elements.windows(2).enumerate() {
+        let [Element::Paragraph(p), Element::Paragraph(next)] = pair else {
+            continue;
+        };
+        if p.content.len() > 6
+            || !p
+                .content
+                .iter()
+                .all(|s| matches!(s,InlineContent::Text(t) if t.text.len()<=64))
+        {
+            continue;
+        }
+        let name = inline_to_text(&p.content).trim().to_lowercase();
+        for (language, names) in ORDER.iter().enumerate() {
+            if let Some(rank) = names.iter().position(|&s| s == name) {
+                let body = inline_to_text(&next.content);
+                if body.split_whitespace().take(10).count() >= 10 && body.ends_with(['.', '?', '!'])
+                {
+                    found[language].push((i, rank));
+                }
+            }
+        }
+    }
+    for series in found {
+        if series.len() >= 3 && series.windows(2).all(|w| w[0].1 < w[1].1) {
+            for (i, _) in series {
+                raise(&mut section.elements[i], 1);
+            }
+        }
+    }
+}
+
 /// Make a paragraph a heading.
 pub(super) fn raise(element: &mut Element, level: u8) {
     if let Element::Paragraph(p) = element {
