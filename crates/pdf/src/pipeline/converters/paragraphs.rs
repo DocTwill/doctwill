@@ -1403,7 +1403,44 @@ pub(super) fn places(
     columns(&lines, parted, &mut places);
     spread(&lines, &mut places);
     verses(spans, &lines, &mut places);
+    agenda(spans, &lines, &mut places);
     places
+}
+
+/// A run of compact entries has an advancing clock and a topic on each line.
+fn agenda(spans: &[&OrderedTextSpan], lines: &[Line], places: &mut [Option<Place>]) {
+    let clock = |line: &Line| {
+        let text = spans[line.first].span.text.trim();
+        let (start, topic) = text.split_once(char::is_whitespace)?;
+        let (hour, minute) = start.split_once([':', '.'])?;
+        if !(1..=2).contains(&hour.len())
+            || minute.len() != 2
+            || !hour
+                .bytes()
+                .chain(minute.bytes())
+                .all(|c| c.is_ascii_digit())
+            || !topic.trim_start().starts_with(char::is_alphabetic)
+        {
+            return None;
+        }
+        let (h, m) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
+        (h < 24 && m < 60).then_some((start.as_bytes()[hour.len()], 60 * h + m))
+    };
+    let follows = |a: &Line, b: &Line| {
+        (a.x0 - b.x0).abs() < 0.5 * a.em
+            && a.alike(b.em)
+            && (0.8..2.).contains(&((a.y - b.y) / a.em))
+            && matches!((clock(a), clock(b)), (Some((x, s)), Some((y, t))) if x == y && s < t)
+    };
+    for run in lines.chunk_by(follows).filter(|run| run.len() >= 3) {
+        for line in run {
+            if let Some(place) = &mut places[line.first] {
+                place.turn = Turn::Entry;
+                place.on = false;
+                place.in_sentence = false;
+            }
+        }
+    }
 }
 
 /// Short verse lines can fill the width of their stanza. Check the
