@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Place numbered PDF footnotes after the continued sentence and retain page references. [#103](https://github.com/DocTwill/doctwill/issues/103)
 - Join continuing PDF paragraphs across page boundaries while keeping both page citations. [#112](https://github.com/DocTwill/doctwill/issues/112)
 - Restore PDF list bullets from aligned runs of filled circles and squares. [#97](https://github.com/DocTwill/doctwill/issues/97)
 - Distinguish form choices from PDF bullets using labeled writing lines. [#162](https://github.com/DocTwill/doctwill/issues/162)

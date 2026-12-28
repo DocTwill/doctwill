@@ -385,6 +385,9 @@ fn gather(doc: &mut Document, halves: Vec<(usize, usize)>) -> Vec<usize> {
         Source::Page { page } => Some(page),
         _ => None,
     };
+    if halves.is_empty() {
+        return Vec::new();
+    }
     let mut order: Vec<usize> = (0..doc.blocks.len()).collect();
     // The number of the block that has had these signs behind it.
     let mut gaps = order.clone();
@@ -400,6 +403,22 @@ fn gather(doc: &mut Document, halves: Vec<(usize, usize)>) -> Vec<usize> {
         // A half that stands at the head of its page for another paragraph cannot go to its foot.
         let taken = head.is_some_and(|(half, at)| half == a && at + 1 != first);
         if !follows || taken || text(doc, a).is_none() || text(doc, b).is_none() {
+            continue;
+        }
+        // A run of numbered footnotes below the first half belongs
+        // after the sentence. Move only the continuation, leaving each
+        // note's source page and box intact. A third page needs its own edge.
+        let footnote = |i| {
+            let Some(mark) = text(doc, i).and_then(|s| s.split_whitespace().next()) else {
+                return false;
+            };
+            let n = mark.trim_matches(['(', ')', '.', '[', ']']);
+            (1..=3).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit())
+        };
+        if first > a + 1 && first == b && (a + 1..first).all(footnote) {
+            order[a + 1..=b].rotate_right(1);
+            open.push(a);
+            head = Some((b, a + 1));
             continue;
         }
         if head.is_none_or(|(half, _)| half != a) {
