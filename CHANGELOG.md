@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.7.0 (28 December 2026)
+
+DocTwill can now join a PDF paragraph across pages while retaining a source block for each page. It recognizes more lists, form controls and text decorations. Word and PowerPoint gain better section and table detection. PowerPoint notes and comments can be included in document text on request.
+
+**Before updating an index**, read the [migration notes](docs/migration.md#changes-since-060). Passage boundaries, headings, search terms and source offsets can change. Rust callers should check explicit option initializers and exhaustive matches.
+
+### Measurements and limits
+
+- In a development sample of 420 PDFs, 88 documents changed in Markdown and 44 in passage text compared with the build immediately before the 30 reader fixes. Three had shorter passages. The only distinct word or number lost from those passages was a number now recorded in page furniture. Five other files had a larger word-count gap between document and passage text, with unchanged passage word counts and character inventories. This comparison measures extraction changes, not retrieval quality.
+- Preparing pictures for a stand-in OCR reader on a generated Word file with 52 JPEGs reduced median elapsed time from 1.126 s to 0.474 s on a 12-core host. Peak memory rose from 367 to 474 MiB. A generated 28-page scanned PDF took 6.762 s before and 6.490 s after, with peaks of 337 and 361 MiB. Full PDF pages still render serially. No hosted model was used.
+- The release workflow also checks OCR agent behavior on macOS and Windows with local test servers. The Linux PDF memory test now measures the reader process after startup.
+
+### Reader changes
+
 - Read PowerPoint rows with matching explicit tab stops as a table. [#26](https://github.com/DocTwill/doctwill/issues/26)
 - Place extracted HTML picture references in their own table cells. [#150](https://github.com/DocTwill/doctwill/issues/150)
 - Read inline HTML image data from lazy sources and single responsive candidates. [#50](https://github.com/DocTwill/doctwill/issues/50)
