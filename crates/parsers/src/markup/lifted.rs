@@ -50,7 +50,8 @@ pub(super) struct Lifted {
 /// Text off its line: that of an element which a style moves, with neighbours that move the same way,
 /// or that of a `<sup>`, in which all moves with it.
 struct Moved<'a> {
-    how: Option<Script>,
+    how: Option<(Script, bool)>,
+    attached: bool,
     nodes: Vec<Dom<'a>>,
     text: String,
     /// Whether text that stands on the line is right beside it.
@@ -65,6 +66,13 @@ const PHRASES: [&str; 18] = [
 
 /// Whether a page says one of the two words anywhere.
 fn named(text: &str) -> bool {
+    if (text.contains("font-size") || text.contains("FONT-SIZE"))
+        && ["vertical-align", "VERTICAL-ALIGN", "position", "POSITION"]
+            .iter()
+            .any(|s| text.contains(s))
+    {
+        return true;
+    }
     ["vertical-align", "VERTICAL-ALIGN"].iter().any(|name| {
         memmem::find_iter(text.as_bytes(), name).any(|at| {
             let value = text[at + name.len()..].trim_start().strip_prefix(':');
@@ -161,6 +169,7 @@ impl Lifted {
                     let same = ended.take_if(|moved| how.is_some() && moved.how == how);
                     let mut moved = same.unwrap_or_else(|| Moved {
                         how,
+                        attached: last.is_some_and(char::is_alphanumeric),
                         nodes: Vec::new(),
                         text: String::new(),
                         touches: false,
@@ -176,9 +185,17 @@ impl Lifted {
 
     fn settle(&mut self, moved: Moved) {
         let text = moved.text.trim();
-        let Some(script) = moved.how else {
+        let Some((script, offset)) = moved.how else {
             return;
         };
+        if offset
+            && !(moved.attached
+                && text == moved.text
+                && short(text)
+                && text.contains(char::is_numeric))
+        {
+            return;
+        }
         if !(says(text) && (moved.touches || short(text))) {
             return;
         }

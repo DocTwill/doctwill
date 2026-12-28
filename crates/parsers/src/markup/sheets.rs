@@ -377,13 +377,59 @@ fn display(declarations: &str) -> Option<(bool, bool)> {
     })
 }
 
-/// How they move the text of an element off its line. A length moves a picture or a label to the
-/// middle of the line, and only these two words say what an exponent is.
-fn lift(declarations: &str) -> Option<(Option<Script>, bool)> {
+/// A numeric offset is weaker evidence than an explicit script. Only
+/// consider it together with reduced type and an attached short number.
+fn lift(declarations: &str) -> Option<(Option<(Script, bool)>, bool)> {
+    let length = |value: &str| {
+        for (unit, min, max) in [
+            ("px", 1., 12.),
+            ("pt", 1., 9.),
+            ("em", 0.1, 0.8),
+            ("%", 10., 80.),
+        ] {
+            if let Some(n) = value.strip_suffix(unit).and_then(|n| n.parse::<f32>().ok())
+                && (min..=max).contains(&n.abs())
+            {
+                return Some(n);
+            }
+        }
+        None
+    };
+    let small = || {
+        stated(declarations, "font-size", |v| {
+            v.strip_suffix('%')
+                .and_then(|s| s.parse::<f32>().ok())
+                .is_some_and(|n| (40.0..=85.0).contains(&n))
+                || v.strip_suffix("em")
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .is_some_and(|n| (0.4..=0.85).contains(&n))
+                || v.eq_ignore_ascii_case("smaller")
+        })
+        .is_some_and(|(yes, _)| yes)
+    };
+    let shifted = |n: f32| {
+        (
+            if n > 0. {
+                Script::Raised
+            } else {
+                Script::Lowered
+            },
+            true,
+        )
+    };
     stated(declarations, "vertical-align", |value| match value {
-        _ if value.eq_ignore_ascii_case("super") => Some(Script::Raised),
-        _ if value.eq_ignore_ascii_case("sub") => Some(Script::Lowered),
-        _ => None,
+        _ if value.eq_ignore_ascii_case("super") => Some((Script::Raised, false)),
+        _ if value.eq_ignore_ascii_case("sub") => Some((Script::Lowered, false)),
+        _ => length(value).filter(|_| small()).map(shifted),
+    })
+    .or_else(|| {
+        let relative = stated(declarations, "position", |v| {
+            v.eq_ignore_ascii_case("relative")
+        })?;
+        if !relative.0 || !small() {
+            return None;
+        }
+        stated(declarations, "top", |v| length(v).map(|n| shifted(-n)))
     })
 }
 
@@ -827,15 +873,15 @@ impl<T: Default + Copy> Positions<T> {
     }
 }
 
-pub(super) type Lifts = Positions<Option<Script>>;
+pub(super) type Lifts = Positions<Option<(Script, bool)>>;
 pub(super) type Blocks = Positions<bool>;
 
 impl Lifts {
     pub(super) fn read(root: &Dom) -> Self {
-        Self::read_rules(root, "vertical-align", lift)
+        Self::read_rules(root, ":", lift)
     }
 
-    pub(super) fn of(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> Option<Script> {
+    pub(super) fn of(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> Option<(Script, bool)> {
         self.chosen(node, tag, attrs, attrs.get("style").and_then(lift))
     }
 }
