@@ -944,6 +944,7 @@ impl<T: More> Plan<T> {
         left: &mut usize,
         limits: Limits,
         depth: usize,
+        pictures: &mut impl FnMut(&Node, &mut String),
         more: &mut impl FnMut(&Node, &str, &mut (usize, Around)) -> T,
     ) -> Result<Self> {
         if depth > 24 {
@@ -954,7 +955,7 @@ impl<T: More> Plan<T> {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            (plan.caption, plan.above) = Self::fill(&label, left, limits, depth, more)?;
+            (plan.caption, plan.above) = Self::fill(&label, left, limits, depth, pictures, more)?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -1087,7 +1088,8 @@ impl<T: More> Plan<T> {
                                 colspan: w,
                             });
                         }
-                        let (value, nested) = Self::fill(&cell, left, limits, depth, more)?;
+                        let (value, nested) =
+                            Self::fill(&cell, left, limits, depth, pictures, more)?;
                         let place = |child| (r + 1, c + 1, child);
                         plan.nested.extend(nested.into_iter().map(place));
                         if !value.is_empty() {
@@ -1107,7 +1109,8 @@ impl<T: More> Plan<T> {
                                     colspan: vis_w,
                                 });
                             }
-                            let (value, nested) = Self::fill(&cell, left, limits, depth, more)?;
+                            let (value, nested) =
+                                Self::fill(&cell, left, limits, depth, pictures, more)?;
                             let place = |child| (r + 1, new_c + 1, child);
                             plan.nested.extend(nested.into_iter().map(place));
                             if !value.is_empty() {
@@ -1147,15 +1150,18 @@ impl<T: More> Plan<T> {
         left: &mut usize,
         limits: Limits,
         depth: usize,
+        pictures: &mut impl FnMut(&Node, &mut String),
         more: &mut impl FnMut(&Node, &str, &mut (usize, Around)) -> T,
     ) -> Result<(String, Vec<Self>)> {
         let words = cell.words(T::ADDRESSES)?;
         if words.tables.is_empty() {
-            return Ok((words.lines(), vec![]));
+            let mut content = words.lines();
+            pictures(cell, &mut content);
+            return Ok((content, vec![]));
         }
         let (mut parts, mut nested, mut from) = (vec![], vec![], 0);
         for (table, &place) in words.tables.iter().zip(&words.places) {
-            let child = Self::lay(table, left, limits, depth + 1, more)?;
+            let child = Self::lay(table, left, limits, depth + 1, pictures, more)?;
             match T::LISTS.then(|| child.list()).flatten() {
                 Some(list) => {
                     parts.extend([tidy(&words.text[from..place]), list]);
@@ -1166,7 +1172,9 @@ impl<T: More> Plan<T> {
         }
         parts.push(tidy(&words.text[from..]));
         parts.retain(|part| !part.is_empty());
-        Ok((parts.join("\n"), nested))
+        let mut content = parts.join("\n");
+        pictures(cell, &mut content);
+        Ok((content, nested))
     }
 
     /// The lines of a small list in a cell. A table with a caption or with tables inside is none.
@@ -1208,7 +1216,12 @@ impl<T: More> Plan<T> {
 
 impl Plan {
     fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
-        Self::lay(node, left, limits, depth, &mut |cell, _, (row, around)| {
+        Self::lay(node, left, limits, depth, &mut |_, _| {}, &mut |cell,
+                                                                   _,
+                                                                   (
+            row,
+            around,
+        )| {
             (*row < Header::LOOKS).then(|| cell.look(around))?
         })
     }

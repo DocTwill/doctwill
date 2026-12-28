@@ -405,6 +405,7 @@ impl Pages {
             &mut self.left,
             self.limits,
             0,
+            &mut |_, _| {},
             &mut |cell, shown, _| said(cell, &scripts::plain(shown), formats, looks, strings),
         )?;
         self.write(plan)

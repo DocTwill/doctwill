@@ -252,13 +252,16 @@ fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Han
 }
 
 /// Grid cells use their plain text, bypassing the HTML image handler.
-/// Keep that value and put any written pictures after the intact table.
-fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
+/// Write image references into their cells. OCR passages still follow the table.
+fn cell_pictures(node: &Node, found: &Written, slots: &mut String, cell: &mut String) {
+    if node.tag() == "table" {
+        return;
+    }
     if node.hidden() || node.copy() {
         let lit = node.lit();
         return lit
             .iter()
-            .for_each(|part| cell_pictures(part, found, slots));
+            .for_each(|part| cell_pictures(part, found, slots, cell));
     }
     if let Node::Html(_) = node
         && node.tag() == "img"
@@ -268,7 +271,10 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
         let shown = pictures.signs.as_ref().map(|signs| signs.of(&data));
         let slot = matches!(shown, None | Some(Shown::Slot));
         if let Some(Shown::Sign(id)) = shown {
-            slots.push_str(&format!("\n\n![]({id}.png)\n\n"));
+            if !cell.is_empty() {
+                cell.push(' ');
+            }
+            cell.push_str(&format!("![]({id}.png)"));
         } else if slot && !pictures.defer {
             slots.push_str(&marker(pictures.images.len()));
         }
@@ -279,7 +285,7 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
         });
     }
     for child in node.children() {
-        cell_pictures(&child, found, slots);
+        cell_pictures(&child, found, slots, cell);
     }
 }
 
@@ -670,14 +676,25 @@ fn converter(
                 }
                 let mut state: std::sync::MutexGuard<Tables> =
                     store.lock().expect("per-document table collector");
-                let plan = Plan::build(&node, &mut state.0, limits, 0);
+                let mut pictures = String::new();
+                let plan = match &in_table {
+                    Some(found) => Plan::lay(
+                        &node,
+                        &mut state.0,
+                        limits,
+                        0,
+                        &mut |cell, value| cell_pictures(cell, found, &mut pictures, value),
+                        &mut |cell, _, (row, around)| {
+                            (*row < super::Header::LOOKS).then(|| cell.look(around))?
+                        },
+                    ),
+                    None => Plan::build(&node, &mut state.0, limits, 0),
+                };
                 let index = state.1.len();
                 state.1.push(Some(plan));
                 // HTML5 replaces or drops raw NUL and its character reference.
                 let mut slots = format!("\n\n\0{index}\0\n\n");
-                if let Some(found) = &in_table {
-                    cell_pictures(&node, found, &mut slots);
-                }
+                slots.push_str(&pictures);
                 Some(slots.into())
             },
         );
