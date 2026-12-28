@@ -690,6 +690,7 @@ def convert(
     video: Any = None,
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
+    include_slide_notes: bool = False,
     include_macro_source: bool = False,
     location_markers: bool = False,
     extract_images: bool = False,
@@ -709,6 +710,7 @@ def convert(
     video: Any = None,
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
+    include_slide_notes: bool = False,
     include_macro_source: bool = False,
     location_markers: bool = False,
     extract_images: bool = False,
@@ -726,6 +728,7 @@ def convert(
     video=None,
     max_video_seconds=None,
     max_video_calls=32,
+    include_slide_notes=False,
     include_macro_source=False,
     location_markers=False,
     extract_images=False,
@@ -756,6 +759,9 @@ def convert(
     set video to a provider, Video configuration or callback. The defaults
     allow 600 seconds and 32 calls per document.
 
+    include_slide_notes adds speaker notes and PowerPoint comments after visible slides.
+    These may contain private information. The default leaves them out of the slide text.
+
     include_macro_source adds the VBA source of macro workbooks to chunks and
     json. Source code can hold passwords, server names and paths.
 
@@ -783,6 +789,13 @@ def convert(
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
     _structured(output, include_macro_source, extract_images)
+    if output in ("chunks", "explain"):
+        if include_slide_notes:
+            raise ValueError(
+                "include_slide_notes needs a document output. Chunks already include speaker notes."
+            )
+        if location_markers:
+            raise ValueError("location_markers needs a document output. Chunks already carry sources.")
     if table_style != "minimal_html" and output not in ("markdown", "json"):
         raise ValueError("table_style needs to='markdown' or to='json'")
     limits = _limits(limits)
@@ -793,6 +806,7 @@ def convert(
         video=video,
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
+        include_slide_notes=include_slide_notes,
         include_macro_source=include_macro_source,
         location_markers=location_markers,
         extract_images=extract_images,
@@ -908,6 +922,7 @@ def convert_all(
     max_video_calls=32,
     workers=None,
     max_batch_bytes=None,
+    include_slide_notes=False,
     include_macro_source=False,
     location_markers=False,
     extract_images=False,
@@ -932,6 +947,13 @@ def convert_all(
         raise ValueError("explain reads one file. Use convert(source, to='explain').")
     size, chosen = _chunking(output, size, layers)
     _structured(output, include_macro_source, extract_images)
+    if output in ("chunks", "explain"):
+        if include_slide_notes:
+            raise ValueError(
+                "include_slide_notes needs a document output. Chunks already include speaker notes."
+            )
+        if location_markers:
+            raise ValueError("location_markers needs a document output. Chunks already carry sources.")
     if table_style != "minimal_html" and output not in ("markdown", "json"):
         raise ValueError("table_style needs to='markdown' or to='json'")
     limits = _limits(limits)
@@ -941,6 +963,7 @@ def convert_all(
         video=video,
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
+        include_slide_notes=include_slide_notes,
         include_macro_source=include_macro_source,
         location_markers=location_markers,
         extract_images=extract_images,

@@ -445,6 +445,8 @@ pub struct Options {
     /// hold passwords, server names and paths. The source of a locked project or of a hidden sheet
     /// stays out.
     pub include_macro_source: bool,
+    /// Place PowerPoint speaker notes and comments after each visible slide.
+    pub include_slide_notes: bool,
     /// Retain nonempty cells and merge anchors before Markdown escaping.
     pub include_table_cells: bool,
 }

@@ -19,7 +19,11 @@ These examples run with `pip install doctwill`. The converter needs no Python ex
 
 ## What goes in
 
-`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, include_macro_source=False, limits=None)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
+`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, include_slide_notes=False, include_macro_source=False, location_markers=False, limits=None)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
+
+For document outputs, use `include_slide_notes=True` to put PowerPoint speaker notes and PPTX comments below each visible slide. A comment includes its author when the deck identifies them. Dates are unavailable. Check for private material before sharing the output.
+
+With `location_markers=True`, Markdown identifies the parent table, row and column above a nested table. The numbers start at one. Text output includes the same label. HTML and XML keep the table inside its cell. The flags apply to document outputs. Chunks already carry source locations and PowerPoint speaker notes.
 
 A recognized signature usually determines the reader. A Markdown file named `report.pdf` is read as Markdown and `convert()` emits a `doctwill.DocumentWarning`. Text formats without a signature can use a recognized text extension. For example, CSV data named `notes.txt` reads as plain text. With no recognized text extension, DocTwill samples the contents. When text has no declared encoding, DocTwill uses UTF-8 if valid and reports any inferred encoding or replacement of damaged bytes. `load`, `ingest` and the command line use the same format detection and decoding for documents. Streaming chooses by extension. [Streaming rows and records](loaders.md#streaming-rows-and-records)
 
@@ -135,7 +139,7 @@ Without OCR, `extract_images=True` gives the pictures themselves, for `json` und
 
 ## Many files
 
-For `to="explain"`, use `convert()` on one file. Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_macro_source=False, limits=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
+For `to="explain"`, use `convert()` on one file. Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_slide_notes=False, include_macro_source=False, location_markers=False, limits=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
 
 By default four workers read ahead, or one when you pass your own recognizer or recording callback. An explicit worker count takes precedence. `max_batch_bytes` defaults to 256 MiB and controls admission of new inputs while earlier ones are being read or waiting for delivery. A single file runs on the caller. [Batch memory and closing](loaders.md#reading-many-files)
 
@@ -226,6 +230,7 @@ doctwill scan.pdf --ocr openai-compatible --ocr-url http://localhost:11434/v1 --
 | `limits` and the limits of `Loader` | `--max-input-bytes`, `--max-output-bytes`, `--max-archive-bytes`, `--max-entries`, `--max-blocks`, `--max-cells`, `--max-media-bytes`, `--max-pixels` |
 | `workers`, `max_batch_bytes` | `--workers` (`-w`), `--max-batch-bytes` |
 | `extract_images`, `readings`, `image_references` | `--extract-images` or `--images FOLDER`, `--readings`, `--image-references` |
+| `include_slide_notes` | `--include-slide-notes` |
 | `include_formulas`, `include_workflows`, `include_macro_source`, `include_table_cells` | `--include-formulas`, `--include-workflows`, `--include-macro-source`, `--include-table-cells` |
 | `delimiter`, `encoding`, `strict_jsonl`, `table_style`, `location_markers` | `--delimiter`, `--encoding`, `--strict-jsonl`, `--table-style`, `--location-markers` |
 | `cache_dir`, `cache_ttl` | `--cache-dir`, `--cache-ttl` |

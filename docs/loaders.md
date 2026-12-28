@@ -40,7 +40,8 @@ All Python `Loader` arguments are keyword-only. Use the same keywords on `load` 
 | `include_formulas`, `include_workflows` | `False` | Request workbook formulas or static workflow information. No macro runs. |
 | `include_macro_source` | `False` | Add the source code of macros to the workflow information. It can hold [passwords, names and paths](industry.md#the-source-code-of-macros). |
 | `math` | `"text"` | `"latex"` writes the formulas of a PDF as [LaTeX](formulas.md) where the reader is sure of them. |
-| `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Block positions are UTF-8 byte offsets. |
+| `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Nested tables identify their parent cell. XLSX and XLSM sheets list hidden row and column ranges and the count of hidden worksheets. Hidden values stay out. Block positions are UTF-8 byte offsets. |
+| `include_slide_notes` | `False` | Add speaker notes after each visible PowerPoint slide and comments from PPTX slides with author names when available. Notes and comments can contain private information. |
 | `extract_images` | `False` | Give [the pictures of the document](ocr.md#pictures-without-ocr) as OCR would get them, with their places, and put a sign into the text where each one stands. For whole files, [`to_png()`](ocr.md#any-image-as-png) returns PNG bytes. |
 | `readings` | `None` | Give back what you have read in the pictures of `extract_images`, as a dictionary from their ids to texts. [Each text stands where its picture does](ocr.md#pictures-without-ocr). |
 | `image_references` | `False` | Request PDF image locations without exporting their pixels. |

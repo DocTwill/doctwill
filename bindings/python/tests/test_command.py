@@ -614,6 +614,18 @@ WITHOUT = {
 }
 
 
+def test_slide_notes_flag_only_shows_visible_comments(command, tmp_path):
+    from test_slide_comments import pptx
+
+    path = tmp_path / "brief.pptx"
+    path.write_bytes(pptx())
+    assert "Remark" not in command(path).text
+    with_notes = command(path, "--include-slide-notes")
+    assert with_notes.code == 0 and "Remark one" in with_notes.text
+    assert "Remark four" not in with_notes.text
+    assert command(path, "--include-slide-notes", "-t", "chunks").code != 0
+
+
 def test_every_parameter_of_the_calls_has_an_option(command):
     shown = command("--help-all").text
     options = set(re.findall(r"^ +(?:-\w, )?(--[\w-]+)", shown, re.MULTILINE)) | {"PATH"}

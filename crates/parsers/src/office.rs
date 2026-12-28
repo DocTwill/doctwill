@@ -479,7 +479,7 @@ fn read(
             session.covers = hidden.covers;
             previews = hidden.previews;
             exchange!(parts);
-            if session.notes.is_some() {
+            if session.notes.is_some() || session.options.include_slide_notes {
                 master_bullets = bullets::notes_master(&mut package);
             }
             crate::visibility::left_out(out, "shapes", hidden.shapes);
@@ -825,10 +825,20 @@ fn read(
         }
     }
     // The notes of each slide, for an index that reads them beside the text.
-    let mut spoken = match &session.notes {
-        Some(_) => spoken(&document, &master_bullets),
-        None => Vec::new(),
+    let extras = session.options.include_slide_notes;
+    let mut spoken = if session.notes.is_some() || extras {
+        spoken(&document, &master_bullets)
+    } else {
+        Vec::new()
     };
+    // Retain the shared comment parts without duplicating the comment text.
+    let comments: Vec<_> = if extras {
+        document.slides().map(|s| s.comment_parts.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let mut printed = std::collections::HashSet::new();
+    let mut included = [0usize; 2];
     if let Some(streams) = streams {
         let mut charts = crate::ppt_charts::Charts::new(&mut session.charts, &out.limits);
         let deck = document.one().as_ppt();
@@ -1225,6 +1235,33 @@ fn read(
         if kind == Office::Pptx {
             session.read_media(out, index + 1)?;
         }
+        if slides && extras {
+            let source = Source::Slide { slide: index + 1 };
+            if let Some(note) = spoken.get(index).filter(|n| !n.trim().is_empty()) {
+                out.prose("## Speaker notes", Kind::Heading, source.clone(), Some(2))?;
+                out.prose(note, Kind::Text, source.clone(), None)?;
+                included[0] += 1;
+            }
+            let mut first = true;
+            for part in comments.get(index).into_iter().flatten() {
+                if !printed.insert(std::sync::Arc::as_ptr(part).cast::<()>()) {
+                    continue;
+                }
+                for comment in part.iter() {
+                    if first {
+                        out.prose("## Comments", Kind::Heading, source.clone(), Some(2))?;
+                        first = false;
+                    }
+                    let name = comment.author.as_deref().filter(|s| !s.trim().is_empty());
+                    let text = match name {
+                        Some(name) => format!("{name} — {}", comment.text),
+                        None => comment.text.clone(),
+                    };
+                    out.prose(&text, Kind::Text, source.clone(), None)?;
+                    included[1] += 1;
+                }
+            }
+        }
         // A slide that says only what the feet of others say has no text of its own.
         let own = out.doc.blocks.len() - before - bare - (feet.blocks - aside);
         if count.is_some_and(|count| index < count) && own == 0 {
@@ -1241,6 +1278,27 @@ fn read(
     if let Some((slide, count, limit)) = lost {
         let place = format!("slide {slide} and those behind it");
         crate::room::missing(out, "chart", &place, count, limit);
+    }
+    if extras
+        && let Some(counts) = out
+            .doc
+            .metadata
+            .fields
+            .get_mut("hidden_content")
+            .and_then(|v| v.as_object_mut())
+    {
+        for (key, shown) in ["notes", "comments"].into_iter().zip(included) {
+            if let Some(count) = counts.get(key).and_then(|n| n.as_u64()) {
+                if count <= shown as u64 {
+                    counts.remove(key);
+                } else {
+                    counts.insert(key.into(), (count - shown as u64).into());
+                }
+            }
+        }
+        if counts.is_empty() {
+            out.doc.metadata.fields.remove("hidden_content");
+        }
     }
     feet.report(out);
     if !shape_ids.is_empty() {
