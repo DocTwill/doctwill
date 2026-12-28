@@ -27,6 +27,49 @@ pub(crate) fn is_wordml(root: Node<'_, '_>) -> bool {
     root.tag_name().name() == "wordDocument" && root.tag_name().namespace() == Some(WORDML_NS)
 }
 
+/// A short wholly bold paragraph directly above a sentence in an exported Word document.
+pub(crate) fn hand_titles(out: &mut Builder) {
+    let doc = &mut out.doc;
+    let mut edits = Vec::new();
+    for i in 1..doc.blocks.len() {
+        let (a, b) = (&doc.blocks[i - 1], &doc.blocks[i]);
+        if a.kind != Kind::Text
+            || b.kind != Kind::Text
+            || a.reading.is_some()
+            || b.reading.is_some()
+            || doc.unescaped.contains_key(&(i - 1))
+        {
+            continue;
+        }
+        let Some(name) = doc.content[a.start..a.end]
+            .strip_prefix("**")
+            .and_then(|s| s.strip_suffix("**"))
+        else {
+            continue;
+        };
+        let below = &doc.content[b.start..b.end];
+        if (2..=9).contains(&name.split_whitespace().count())
+            && name.len() <= 100
+            && name.starts_with(char::is_uppercase)
+            && name.chars().all(|c| c.is_alphabetic() || " -".contains(c))
+            && !crate::looks::person(name)
+            && !crate::looks::signature(name)
+            && below.starts_with(char::is_uppercase)
+            && below.split_whitespace().take(12).count() == 12
+            && below.ends_with(['.', '!', '?'])
+        {
+            edits.push((a.start..a.end, format!("# {name}")));
+            let block = &mut doc.blocks[i - 1];
+            block.kind = Kind::Heading;
+            block.level = Some(1);
+        }
+    }
+    crate::pdf_divided::replace(
+        doc,
+        edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect(),
+    );
+}
+
 pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
     let mut reader = WordMl::new(root);
     reader.read_metadata(out, root);
@@ -50,6 +93,7 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
         reader.walk_blocks(out, body, 0, 0)?;
     }
 
+    hand_titles(out);
     // Word prints endnotes at the end.
     let endnotes = std::mem::take(&mut reader.endnotes);
     for text in endnotes {
