@@ -448,7 +448,15 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
                 Format::Json | Format::Jsonl => {
                     data::json(out, text, options.strict_jsonl, original_text.as_deref())?
                 }
-                Format::Html => markup::html_reading(out, Some(session), text).map(drop)?,
+                Format::Html => {
+                    markup::html_reading(out, Some(session), text)?;
+                    if text.contains("MsoNormal")
+                        && !text.contains("MsoEmail")
+                        && !text.contains("divRplyFwdMsg")
+                    {
+                        wordml::hand_titles(out);
+                    }
+                }
                 Format::Xml => markup::xml(out, text, original_text.as_deref())?,
                 _ => unreachable!(),
             }
