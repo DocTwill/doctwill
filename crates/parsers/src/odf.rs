@@ -2370,6 +2370,45 @@ impl<'a> Reader<'a, '_, '_, '_> {
         result
     }
 
+    /// Walk sections and lists iteratively. Keep their work stack out of the
+    /// recursive path through text boxes and nested paragraphs.
+    fn container(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
+        let mut stack = vec![(node, depth, None)];
+        while let Some((part, level, place)) = stack.pop() {
+            if matches!(tag(part), "p" | "h") {
+                if place.is_none() && !self.later.is_empty() {
+                    self.notes(out, depth)?;
+                }
+                self.paragraph(out, part, depth, place)?;
+                continue;
+            }
+            if !matches!(tag(part), "section" | "list" | "list-item" | "list-header") {
+                self.block(out, part, depth)?;
+                continue;
+            }
+            if self.styles.gone(part) {
+                self.styles.conceal();
+                continue;
+            }
+            if level == NESTING {
+                const FLAT: &str =
+                    "Deep OpenDocument sections or lists were flattened to keep their text.";
+                if !out.doc.warnings.iter().any(|w| w == FLAT) {
+                    out.warn(FLAT.into());
+                }
+            }
+            let place = match tag(part) {
+                "list" => Some(self.styles.lists.enter(part, place)),
+                _ => place,
+            };
+            let next = stack.len();
+            let parts = lists::within(part, place);
+            stack.extend(parts.map(|(part, place)| (part, level + 1, place)));
+            stack[next..].reverse();
+        }
+        Ok(())
+    }
+
     fn block(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
         let silent = |node| {
             matches!(
@@ -2380,44 +2419,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
         if !self.later.is_empty() && node.is_element() && !silent(node) {
             self.notes(out, depth)?;
         }
-        // Sections and lists are transparent block containers. Every
-        // child has its own visibility and can be visited iteratively,
-        // without resetting the depth of recursive tables or text boxes.
         if matches!(tag(node), "section" | "list" | "list-item" | "list-header") {
-            let mut stack = vec![(node, depth, None)];
-            while let Some((part, level, place)) = stack.pop() {
-                if matches!(tag(part), "p" | "h") {
-                    if place.is_none() && !self.later.is_empty() {
-                        self.notes(out, depth)?;
-                    }
-                    self.paragraph(out, part, depth, place)?;
-                    continue;
-                }
-                if !matches!(tag(part), "section" | "list" | "list-item" | "list-header") {
-                    self.block(out, part, depth)?;
-                    continue;
-                }
-                if self.styles.gone(part) {
-                    self.styles.conceal();
-                    continue;
-                }
-                if level == NESTING {
-                    const FLAT: &str =
-                        "Deep OpenDocument sections or lists were flattened to keep their text.";
-                    if !out.doc.warnings.iter().any(|w| w == FLAT) {
-                        out.warn(FLAT.into());
-                    }
-                }
-                let place = match tag(part) {
-                    "list" => Some(self.styles.lists.enter(part, place)),
-                    _ => place,
-                };
-                let next = stack.len();
-                let parts = lists::within(part, place);
-                stack.extend(parts.map(|(part, place)| (part, level + 1, place)));
-                stack[next..].reverse();
-            }
-            return Ok(());
+            return self.container(out, node, depth);
         }
         nested(depth)?;
         match tag(node) {
@@ -3546,12 +3549,7 @@ mod tests {
                 }
             }
         };
-        // Without optimization the frames are so large that 40 tables inside each other need nearly 2 MiB.
-        let stack = if cfg!(debug_assertions) {
-            4 << 20
-        } else {
-            2 << 20
-        };
+        let stack = 2 << 20;
         let worker = thread::Builder::new().stack_size(stack).spawn(read);
         worker.unwrap().join().unwrap();
     }
