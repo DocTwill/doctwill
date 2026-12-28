@@ -257,3 +257,112 @@ pub(super) fn for_slide(slide: &Slide, section: &Section) -> Vec<Id> {
         })
         .collect()
 }
+
+/// A table in a shape with explicit, matching stops. Restrict this to
+/// complete lines of plain text, without a missing or indented field.
+pub(super) fn tabulated(slide: &Slide, section: &mut Section, ids: &mut Vec<Id>, limit: usize) {
+    use office_oxide::ir::{Paragraph, Table, TableCell, TableRow};
+    let tabs = |e: &Element| matches!(e,Element::Paragraph(p) if p.content.iter().any(|c|matches!(c,InlineContent::Text(t) if t.text.contains('\t'))));
+    if ids.is_empty()
+        || !section.elements.iter().any(|e| {
+            tabs(e) || matches!(e,Element::TextBox(frame) if frame.content.iter().any(tabs))
+        })
+    {
+        return;
+    }
+    let mut shapes = std::collections::HashMap::new();
+    for shape in ordered(&slide.shapes).1 {
+        let Shape::AutoShape(shape) = shape else {
+            continue;
+        };
+        let Some(body) = &shape.text_body else {
+            continue;
+        };
+        let Some(first) = body.paragraphs.first() else {
+            continue;
+        };
+        let stops = &first.tab_stops;
+        if body.paragraphs.len() >= 3
+            && (1..=15).contains(&stops.len())
+            && stops[0].position_emu > 0
+            && stops
+                .windows(2)
+                .all(|w| w[0].position_emu < w[1].position_emu)
+            && body.paragraphs.iter().all(|p| p.tab_stops == *stops)
+        {
+            shapes.insert(shape.id, (body.paragraphs.len(), stops.len() + 1));
+        }
+    }
+    if shapes.is_empty() {
+        return;
+    }
+    let mut left = limit;
+    let mut start = 0;
+    let mut tables = Vec::new();
+    for group in ids.chunk_by(|a, b| a == b) {
+        let at = start;
+        start += group.len();
+        let Some((rows, width)) = group[0].and_then(|id| shapes.get(&id)).copied() else {
+            continue;
+        };
+        if rows.saturating_mul(width) > left {
+            continue;
+        }
+        let Some(items) = section.elements.get(at..start) else {
+            continue;
+        };
+        let items = match items {
+            [Element::TextBox(frame)] => frame.content.as_slice(),
+            _ => items,
+        };
+        if items.len() != rows {
+            continue;
+        }
+        let row = |item: &Element| {
+            let Element::Paragraph(p) = item else {
+                return None;
+            };
+            let [InlineContent::Text(run)] = p.content.as_slice() else {
+                return None;
+            };
+            let fields = run.text.split('\t');
+            if fields.clone().count() != width || fields.clone().any(|s| s.trim().is_empty()) {
+                return None;
+            }
+            let cells = fields
+                .map(|text| {
+                    let mut span = run.clone();
+                    span.text = text.trim().to_owned();
+                    let content = vec![InlineContent::Text(span)];
+                    TableCell {
+                        col_span: 1,
+                        row_span: 1,
+                        content: vec![Element::Paragraph(Paragraph {
+                            content,
+                            ..Default::default()
+                        })],
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            Some(TableRow {
+                cells,
+                ..Default::default()
+            })
+        };
+        if let Some(rows) = items.iter().map(row).collect::<Option<Vec<_>>>() {
+            left -= rows.len() * width;
+            tables.push((
+                at..start,
+                Element::Table(Table {
+                    rows,
+                    ..Default::default()
+                }),
+            ));
+        }
+    }
+    for (range, table) in tables.into_iter().rev() {
+        ids.drain(range.start + 1..range.end);
+        section.elements.splice(range, [table]);
+    }
+}

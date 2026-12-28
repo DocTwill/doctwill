@@ -858,6 +858,7 @@ fn read(
         titles::raise(slide, section);
         bullets::apply(slide, section);
         bullets::diagrams(section, &mut ids);
+        origins::tabulated(slide, section, &mut ids, out.limits.max_cells);
         crate::slide_heads::raise(&mut section.elements);
         origins.push(ids);
     }
