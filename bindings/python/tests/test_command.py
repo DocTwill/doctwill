@@ -771,7 +771,10 @@ def test_a_terminal_sees_how_far_a_folder_is_and_nothing_of_it_stays(command, fi
     # What a terminal shows in the end: each line after its last return.
     left = [row.rsplit("\r", 1)[-1].strip() for row in told.replace("\r\n", "\n").split("\n")]
     assert [row for row in left if row] == [
-        "doctwill: 20.docx: invalid document: invalid Zip archive: Could not find EOCD",
+        (
+            "doctwill: 20.docx: invalid document: The end of the file is missing or damaged. "
+            "(invalid Zip archive: Could not find EOCD)"
+        ),
         "doctwill: 1 of 41 files could not be read.",
     ]
     assert " files" not in seen("--quiet").replace("of 41 files", "")
