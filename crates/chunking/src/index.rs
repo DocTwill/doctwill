@@ -49,7 +49,11 @@ pub(super) fn prose(text: &str, written: Written) -> Cow<'_, str> {
     };
     let marks = ["|", "**", "<t", "</t", "<su"];
     let star = written == Written::Plain && text.contains("\\*");
-    if !star && !marks.iter().any(|s| text.contains(s)) && !scripts::signed(text) {
+    if !star
+        && !marks.iter().any(|s| text.contains(s))
+        && !scripts::signed(text)
+        && !text.contains('μ')
+    {
         return Cow::Borrowed(text);
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -648,12 +652,51 @@ const STAR: char = '\u{fdd8}';
 
 /// Copies one line or cell without paired strong marks. Text in backticks stays as it is.
 fn inline(out: &mut String, text: &str, escapes: Escapes, written: Written) {
+    let normalized;
+    let text = if text.contains('μ') {
+        normalized = outside_code(text, micro_units);
+        &*normalized
+    } else {
+        text
+    };
     if written == Written::Plain && text.contains("\\*") {
         let mut words = String::with_capacity(text.len());
         unmarked(&mut words, &outside_code(text, starred), escapes);
         return out.push_str(&words.replace(STAR, "*"));
     }
     unmarked(out, text, escapes);
+}
+
+/// Normalize only the micro prefix of a complete unit symbol. Greek text,
+/// identifiers and code stay intact. The original is still used for citation.
+fn micro_units(text: &str) -> Cow<'_, str> {
+    const UNITS: &[&str] = &[
+        "m", "g", "s", "l", "L", "A", "F", "mol", "Hz", "Ω", "V", "W", "J", "N", "Pa", "C", "T",
+        "H", "S", "Bq", "Gy", "Sv", "kat", "K", "cd", "rad", "bar", "M",
+    ];
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, _) in text.match_indices('μ') {
+        if text[..at].ends_with(|c: char| c.is_alphabetic() || c == '_') {
+            continue;
+        }
+        let rest = &text[at + 'μ'.len_utf8()..];
+        let symbol = rest
+            .split(|c: char| !c.is_alphabetic() && c != '_')
+            .next()
+            .unwrap_or_default();
+        if UNITS.contains(&symbol) {
+            out.push_str(&text[done..at]);
+            out.push('µ');
+            done = at + 'μ'.len_utf8();
+        }
+    }
+    if done == 0 {
+        text.into()
+    } else {
+        out.push_str(&text[done..]);
+        out.into()
+    }
 }
 
 /// The text with [`STAR`] for each star with a backslash in a row that has others without one: only there

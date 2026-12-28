@@ -204,7 +204,8 @@ def test_characters_inserted_from_a_symbol_font(tmp_path, wide):
     assert not [c for c in doc.content if c < " " and c != "\n"]
     [result] = doctwill.ingest(str(path))
     assert any(line in chunk["text"] for chunk in result.chunks)
-    assert any("15 μg (daily) 🗹🗹 done" in text for text, _ in result.records())
+    # Only the search representation uses the canonical micro sign.
+    assert any("15 µg (daily) 🗹🗹 done" in text for text, _ in result.records())
 
 
 @pytest.mark.parametrize("wide", [False, True])
