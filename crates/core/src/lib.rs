@@ -59,7 +59,23 @@ pub enum Error {
 }
 
 pub fn invalid(error: impl std::fmt::Display) -> Error {
-    Error::Invalid(error.to_string())
+    let reason = error.to_string();
+    let explanation = match reason.as_str() {
+        "invalid Zip archive: Could not find EOCD" => "The end of the file is missing or damaged.",
+        s if s.starts_with("invalid Zip archive:") => {
+            "The list of files inside the document is damaged."
+        }
+        "unexpected end of file"
+        | "failed to fill whole buffer"
+        | "unexpected end of file while parsing" => {
+            "The file ends before all its data can be read."
+        }
+        "invalid checksum" | "Invalid checksum" | "CRC32 checksum failed" => {
+            "The data does not match its saved checksum."
+        }
+        _ => return Error::Invalid(reason),
+    };
+    Error::Invalid(format!("{explanation} ({reason})"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

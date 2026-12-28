@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Explain missing archive ends and damaged records before technical reader diagnostics. [#236](https://github.com/DocTwill/doctwill/issues/236)
 - Report hidden XLSX row and column ranges and hidden sheet counts with location markers. [#209](https://github.com/DocTwill/doctwill/issues/209)
 - Mark the parent cell of nested tables in Markdown and text on request. [#30](https://github.com/DocTwill/doctwill/issues/30)
 - Read unobscured SVG text in Office pictures and withhold uncertain labels. [#155](https://github.com/DocTwill/doctwill/issues/155)
