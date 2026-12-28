@@ -17246,6 +17246,23 @@ impl PdfDocument {
             let last = body.iter().filter(level).filter(|s| s.bbox.y <= lowest);
             let mut last = last.flat_map(|s| s.text.trim().chars());
             let short = last.nth(LAST_LINE.1).is_none();
+            // Modified by DocTwill: a number beside all of the text is that of the page at any height.
+            let number = |s: &TextSpan| {
+                let text = s.text.trim();
+                text.chars().all(char::is_numeric) && (1..=4).contains(&text.chars().count())
+            };
+            let words = body
+                .iter()
+                .filter(level)
+                .filter(|s| !number(s) && s.bbox.x.is_finite());
+            let (left, right) = words
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), s| {
+                    (left.min(s.bbox.x), right.max(s.bbox.right()))
+                });
+            let beside = |s: &TextSpan| {
+                let b = &s.bbox;
+                left < right && number(s) && (b.right() <= left || b.x >= right)
+            };
             // Modified by DocTwill: a field in a margin can say the same on every page.
             let fields = self.fields_in_margins(pi, |place| {
                 Self::in_chrome_band(place, page_width, page_height, vertical)
@@ -17266,7 +17283,7 @@ impl PdfDocument {
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
                 let margin = b.y - foot < deep || top - b.y - b.height < head;
-                if (margin || said || short && b.y <= lowest)
+                if (margin || said || short && b.y <= lowest || beside(s))
                     && !vertical
                     && s.rotation_degrees == 0.0
                     && finite

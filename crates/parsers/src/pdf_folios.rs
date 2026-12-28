@@ -86,7 +86,7 @@ pub(super) struct Printed {
     pub header: bool,
     pub text: String,
     pub size: f32,
-    rect: Rect,
+    pub(super) rect: Rect,
     row: Option<String>,
     count: bool,
 }
@@ -116,6 +116,8 @@ fn advancing(bands: &[Vec<(Rect, String)>], page: usize, run: &TextSpan, n: usiz
 const SAID: usize = 4;
 /// How far the number of a page moves on sheets that are laid on a scanner by hand.
 const MOVED: f32 = 12.;
+/// How far the text ends beside a number in the side margin of the sheet, in sizes of its letters.
+const CLEAR: f32 = 3.;
 /// The most numbers alone, as a margin can hold a part of a table.
 const LONE: usize = 32;
 
@@ -211,6 +213,36 @@ impl Printed {
         };
         let mut found: Vec<Self> = said.map(|(_, piece)| printed(piece, true)).collect();
         let runs = near().flat_map(|row| row.spans.iter().map(move |run| (header(row), run)));
+        // Beside all of the text, in the margin at the side, it stands at any height. The number of an item stands
+        // right before its words.
+        let words: Vec<&TextSpan> = rows
+            .iter()
+            .flat_map(|row| row.spans.iter().copied())
+            .filter(|run| lone(&run.text).is_none())
+            .collect();
+        let left = words.iter().fold(f32::INFINITY, |x, run| x.min(run.bbox.x));
+        let right = words
+            .iter()
+            .fold(f32::NEG_INFINITY, |x, run| x.max(run.bbox.right()));
+        let aside = |run: &TextSpan| {
+            let (b, size) = (run.bbox, run.font_size);
+            let outer = (b.right() - visible.x).min(visible.right() - b.x) <= BAND * visible.width;
+            let far = (b.y - visible.y).min(top - b.y) > edge;
+            let out = b.right() <= left || b.x >= right;
+            let level = |other: &&TextSpan| (other.bbox.y - b.y).abs() <= 0.5 * size;
+            let near = |other: &&TextSpan| {
+                (other.bbox.x - b.right()).max(b.x - other.bbox.right()) < CLEAR * size
+            };
+            outer && far && out && !words.iter().copied().filter(level).any(|w| near(&w))
+        };
+        let lines = rows
+            .iter()
+            .flat_map(|row| row.spans.iter().map(move |run| (header(row), run)));
+        let numbers = lines
+            .filter(|(_, run)| lone(&run.text).is_some())
+            .take(LONE);
+        let beside = numbers.filter(|(_, run)| left < right && aside(run));
+        let runs = runs.chain(beside);
         let alone = runs.filter_map(|(header, run)| {
             let text = run.text.trim();
             let small = run.font_size < CHAPTERED.0 * body && !year(text, page);
