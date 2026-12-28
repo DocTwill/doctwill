@@ -85,7 +85,13 @@ fn number(text: &str) -> Option<usize> {
     let page = |n: &str| (1..=DIGITS).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
     let pages = &text[from.len()..];
     let before = from.chars().next_back();
-    let whole = before.is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '(' | '.'))
+    let journal = || {
+        let (volume, issue) = from.strip_suffix("):")?.rsplit_once('(')?;
+        let volume = volume.rsplit([',', ' ']).next()?;
+        (page(volume) && page(issue)).then_some(())
+    };
+    let whole = (before.is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '(' | '.'))
+        || journal().is_some())
         && pages.split(['-', '–']).all(page);
     whole.then(|| pages.rsplit(['-', '–']).next().map_or(0, str::len))
 }
