@@ -589,7 +589,7 @@ impl Shared {
         let mut bytes = Vec::new();
         // The first bytes tell a drawing, which can be much longer than any text.
         (&mut file).take(HEAD).read_to_end(&mut bytes).ok()?;
-        if pictures::is_metafile(&bytes) {
+        if pictures::is_drawing(&bytes) {
             return None;
         }
         let mut alone = large.then(|| lock(&self.large));
@@ -1049,7 +1049,7 @@ impl<'a> Scene<'a> {
                 if let (Cover::Picture(id), Some(spot)) = (&shape.cover, spots[at])
                     && let Some(part) = self.image(package, id)
                     && part.rsplit_once('.').is_some_and(|(_, ext)| {
-                        ["emf", "emz", "wmf", "wmz"]
+                        ["emf", "emz", "wmf", "wmz", "svg"]
                             .iter()
                             .any(|known| ext.eq_ignore_ascii_case(known))
                     })

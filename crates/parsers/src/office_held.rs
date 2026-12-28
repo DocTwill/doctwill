@@ -615,7 +615,7 @@ fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
     const KINDS: [&[u8]; 11] = [
         b"png", b"jpg", b"jpeg", b"jpe", b"jfif", b"gif", b"bmp", b"tif", b"tiff", b"webp", b"svg",
     ];
-    const DRAWINGS: [&[u8]; 4] = [b"emf", b"wmf", b"emz", b"wmz"];
+    const DRAWINGS: [&[u8]; 5] = [b"emf", b"wmf", b"emz", b"wmz", b"svg"];
     let (directory, records) = directory(bytes)?;
     let mut linked = HashSet::new();
     for &at in &records {
@@ -767,7 +767,7 @@ impl Entry {
     ) -> Option<[u8; LEFT]> {
         let photo = self.whole(data, inflate, room)?;
         let fits = match self.drawing {
-            true => crate::pictures::is_metafile(photo),
+            true => crate::pictures::is_drawing(photo),
             false => !crate::pictures::may_say(photo),
         };
         fits.then(|| left(photo, self.crc, self.size)).flatten()

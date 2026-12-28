@@ -602,6 +602,7 @@ fn native_text(
     session.drawn_hidden.remove(&key);
     let name = match (records, kind) {
         (false, _) => "PDF in EMF",
+        (true, Format::Svg) => "SVG text",
         (true, Format::Emf) => "EMF text records",
         (true, _) => "WMF text records",
     };
