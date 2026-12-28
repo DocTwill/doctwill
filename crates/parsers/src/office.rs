@@ -1082,6 +1082,11 @@ fn read(
         } else {
             None
         };
+        let run_in = if matches!(kind, Office::Docx | Office::Doc) {
+            heads::run_in(&section)
+        } else {
+            Default::default()
+        };
         let (before, aside) = (out.doc.blocks.len(), feet.blocks);
         let mut bare = 0;
         let mut ids = origins.get(index).into_iter().flatten();
@@ -1173,7 +1178,16 @@ fn read(
                     feet.again(index + 1, "picture", &words.unwrap_or_default(), blocks);
                 }
             } else {
-                let write = |out: &mut _| render(out, session, &mut writer, item, source);
+                let write = |out: &mut Builder| {
+                    let mut item = item;
+                    if let Some(title) = run_in.get(&at)
+                        && let Element::Paragraph(p) = &mut item
+                    {
+                        out.prose(title, Kind::Heading, source.clone(), Some(2))?;
+                        p.content.drain(..2);
+                    }
+                    render(out, session, &mut writer, item, source)
+                };
                 match &mut sheets {
                     Some(sheets) => sheets.beside(out, index, write)?,
                     None => write(out)?,

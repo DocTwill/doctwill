@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Separate recurring numbered bold section openings while retaining Word paragraph sources. [#175](https://github.com/DocTwill/doctwill/issues/175)
 - Recover short bold section titles in Word web exports and Word 2003 XML. [#176](https://github.com/DocTwill/doctwill/issues/176)
 - Infer unstyled Word section headings from ordered multilingual research sections. [#174](https://github.com/DocTwill/doctwill/issues/174)
 - Keep unselected PDF radio pairs below an aligned question or prompt. [#80](https://github.com/DocTwill/doctwill/issues/80)

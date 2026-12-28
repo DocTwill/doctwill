@@ -61,6 +61,66 @@ pub(super) fn correct(sections: &mut [Section]) {
     }
 }
 
+/// Recurrent decimal section numbers, a bold name ending in a stop, then
+/// a sentence. Only split simple text runs so fields and links stay intact.
+pub(super) fn run_in(section: &Section) -> HashMap<usize, String> {
+    let mut entries = Vec::new();
+    for (i, item) in section.elements.iter().enumerate() {
+        let Element::Paragraph(p) = item else {
+            continue;
+        };
+        let [
+            InlineContent::Text(n),
+            InlineContent::Text(t),
+            InlineContent::Text(b),
+        ] = p.content.as_slice()
+        else {
+            continue;
+        };
+        if [n, t].iter().any(|span| {
+            span.hyperlink.is_some() || span.strikethrough || span.vertical_align.is_some()
+        }) || n.bold
+            || !t.bold
+            || b.bold
+            || t.text.len() > 80
+            || n.text.len() > 12
+            || !n.text.ends_with(' ')
+            || !t.text.ends_with('.')
+            || !b.text.starts_with(' ')
+        {
+            continue;
+        }
+        let Some((major, minor)) = n.text.trim().split_once('.') else {
+            continue;
+        };
+        let (Ok(major), Ok(minor)) = (major.parse::<u16>(), minor.parse::<u16>()) else {
+            continue;
+        };
+        let body = b.text.trim();
+        if !body.starts_with(char::is_uppercase)
+            || body.split_whitespace().take(10).count() < 10
+            || !t.text.starts_with(char::is_uppercase)
+            || !t
+                .text
+                .trim_end_matches('.')
+                .chars()
+                .all(|c| c.is_alphabetic() || " -".contains(c))
+        {
+            continue;
+        }
+        entries.push((i, major, minor, n, t));
+    }
+    let mut out = HashMap::new();
+    for group in entries.chunk_by(|a, b| a.1 == b.1 && a.2.checked_add(1) == Some(b.2)) {
+        if group.len() >= 3 {
+            for &(i, _, _, n, t) in group {
+                out.insert(i, format!("## {}{}", n.text, t.text));
+            }
+        }
+    }
+    out
+}
+
 /// What a stated heading looks like.
 struct Head {
     /// Its section, and which element of the section it is.
