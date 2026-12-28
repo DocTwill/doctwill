@@ -1499,9 +1499,48 @@ pub(super) fn boxes(
     // A circle can be anything: the end of a wire, the point of a map, a sign for the care of cloth. Buttons are told by a choice
     // that was made: of those in one line, or below each other, exactly one has a point.
     if squares.iter().any(|square| square.round) {
+        // With no selection, require a short row of labeled peers immediately
+        // below a left-aligned prompt. An unlabeled legend is insufficient.
+        let answer = |button: &Square| {
+            let r = button.place;
+            let prompt = spans.iter().any(|s| {
+                let offset = (s.bbox.y - r.y) / r.height;
+                (1.3..=3.5).contains(&offset)
+                    && (s.bbox.x - r.x).abs() <= r.width
+                    && s.text.trim_end().ends_with(['?', ':', '？', '：'])
+                    && s.text.chars().any(char::is_alphabetic)
+            });
+            prompt
+                && squares.iter().any(|s| {
+                    s.round
+                        && !s.marked
+                        && like(button, s)
+                        && in_line(button, s)
+                        && (s.place.x - r.x).abs() <= 18. * r.width
+                })
+        };
         let made = squares.iter().find(|square| is_made(square, &squares));
         let size = made.map(|square| square.place.width);
-        squares.retain(|square| size.is_some_and(|size| (square.place.width - size).abs() < 0.3));
+        if let Some(size) = size {
+            squares.retain(|square| (square.place.width - size).abs() < 0.3);
+        } else if squares.len() <= 64 && spans.len() <= 2048 {
+            let pairs: Vec<_> = squares
+                .iter()
+                .filter(|s| s.round && !s.marked && answer(s))
+                .map(|s| s.place)
+                .collect();
+            squares.retain(|s| {
+                s.round
+                    && !s.marked
+                    && pairs.iter().any(|r| {
+                        (r.width - s.place.width).abs() < 0.3
+                            && level(r, &s.place)
+                            && (r.x - s.place.x).abs() <= 18. * r.width
+                    })
+            });
+        } else {
+            squares.clear();
+        }
     }
     // So can a picture, the end of a wire, the button of a field or the ornament beside a page number.
     // One square of a page can be anything, and more of the same are there for a reason.
