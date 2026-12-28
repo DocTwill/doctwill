@@ -1,5 +1,15 @@
 # Migrating to DocTwill
 
+## Changes since 0.6.0
+
+- **PDF citations.** A paragraph can span two pages. Its parts still have separate blocks with their own page numbers. Use each block’s UTF-8 byte range to cite it. A numbered footnote can follow the continued sentence, so blocks need not be in page order. Explicit location markers keep page breaks.
+- **Indexes.** Rebuild affected files if you want the new paragraph boundaries, list structure, headings and table labels. Replace the passages and offsets for a file together. Search records now use the micro sign (µ) for recognized units written with Greek mu (μ). Apply `doctwill.index_text()` to query text too. Quoted text retains the original spelling.
+- **Private slide text.** PowerPoint notes and PPTX comments stay out of document text by default. To include them on visible slides, pass `include_slide_notes=True` to `load()` or `convert()`, or use `--include-slide-notes` with the Python command. Check the output before sharing. PowerPoint passages already include speaker notes.
+- **Output formats.** Update strict XML validators to use the [current schema](convert.xsd), which allows `<u>` for underlines. With `location_markers=True`, nested tables identify their parent cell and XLSX or XLSM sheets report hidden ranges without exposing their contents.
+- **Rust callers.** Add `include_slide_notes: false` to exhaustive `Options` initializers or use `..Default::default()`. Handle `Span::Underlined` and `Marks::Pdf` in exhaustive matches on the renderer’s inline types.
+
+[Changes and measured trade-offs in 0.7.0](../CHANGELOG.md#070-28-december-2026)
+
 ## Changes since 0.5.0
 
 **Check your status filter before reindexing.** A PDF with readable text can also draw letters as outlines. In that case `ingest()` may return `partial` with chunks and an OCR warning. Keep the usable chunks if your application permits partial results. Check the warnings and `unread_pages` before deciding whether to run OCR. An OCR warning does not start an OCR request.
