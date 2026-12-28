@@ -327,6 +327,45 @@ pub(super) fn number(spans: &[&OrderedTextSpan], at: usize) -> bool {
     near(spans, at).any(|other| text_at(other).is_some_and(|y| (x - y).abs() < close))
 }
 
+/// Markdown has no alphabetic marker. Require a neighbouring item at the
+/// same indent, with the same punctuation and advancing letter.
+pub(super) fn lettered(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    let item = |i: usize| {
+        let span = &spans[i].span;
+        let text = span.text.trim_start();
+        let mark = text.split_whitespace().next()?;
+        let [letter, end @ (b')' | b'.')] = mark.as_bytes() else {
+            return None;
+        };
+        if !letter.is_ascii_lowercase() || span.is_monospace || span.font_weight.is_bold() {
+            return None;
+        }
+        let words = text[mark.len()..].trim_start();
+        let left = if words.is_empty() {
+            beside(spans, i)?.bbox.x
+        } else {
+            start(spans, i, span.text.chars().count() - words.chars().count())
+        };
+        Some((*letter, *end, left))
+    };
+    let Some((letter, end, x)) = item(at) else {
+        return false;
+    };
+    let a = &spans[at].span;
+    let em = a.font_size.max(1.);
+    near(spans, at).take(12).any(|i| {
+        let b = &spans[i].span;
+        let dy = (a.bbox.y - b.bbox.y) / em;
+        (0.7..3.0).contains(&dy.abs())
+            && (a.bbox.x - b.bbox.x).abs() < 0.35 * em
+            && item(i).is_some_and(|(l, e, y)| {
+                e == end
+                    && (x - y).abs() < 0.45 * em
+                    && i16::from(l) - i16::from(letter) == dy.signum() as i16
+            })
+    })
+}
+
 /// Whether a run stands on the line of the run before it, which is the sign of an item.
 pub(super) fn behind_sign(spans: &[&OrderedTextSpan], at: usize) -> bool {
     let run = &spans[at].span;

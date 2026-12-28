@@ -2542,6 +2542,9 @@ impl MarkdownOutputConverter {
                 && current_heading_level.is_none();
             if ordered_line {
                 current_line = levels.item(&sorted, idx);
+                if current_line.is_empty() && lists::lettered(&sorted, idx) {
+                    current_line.push_str("- ");
+                }
             }
 
             // Standalone bullet-glyph span → markdown list marker.
