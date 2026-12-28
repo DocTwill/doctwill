@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Place extracted HTML picture references in their own table cells. [#150](https://github.com/DocTwill/doctwill/issues/150)
 - Read inline HTML image data from lazy sources and single responsive candidates. [#50](https://github.com/DocTwill/doctwill/issues/50)
 - Offer PowerPoint speaker notes and slide comments after visible slides on request. [#243](https://github.com/DocTwill/doctwill/issues/243)
 - Separate recurring numbered bold section openings while retaining Word paragraph sources. [#175](https://github.com/DocTwill/doctwill/issues/175)
