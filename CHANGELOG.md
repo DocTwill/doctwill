@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Normalize the micro sign in measured units for search while preserving Greek prose and code. [#149](https://github.com/DocTwill/doctwill/issues/149)
 - Keep merged column group names in empty worksheets below short fields. [#47](https://github.com/DocTwill/doctwill/issues/47)
 - Keep deeply nested OpenDocument text boxes within a 2 MiB debug stack. [#184](https://github.com/DocTwill/doctwill/issues/184)
 - Preserve bold and italic spans in OpenDocument paragraphs and slide text, including inherited text styles. [#25](https://github.com/DocTwill/doctwill/issues/25)
