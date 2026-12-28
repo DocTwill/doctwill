@@ -157,7 +157,7 @@ fn ends_sentence(text: &str) -> bool {
 }
 
 /// Two boxes on one line: they share at least half the height of the lower.
-fn same_line(a: &Rect, b: &Rect) -> bool {
+pub(super) fn same_line(a: &Rect, b: &Rect) -> bool {
     let low = a.y.max(b.y);
     let high = (a.y + a.height).min(b.y + b.height);
     let least = a.height.min(b.height).max(0.1);
