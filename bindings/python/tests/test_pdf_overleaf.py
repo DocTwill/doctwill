@@ -249,3 +249,22 @@ def test_a_bold_figure_caption_can_still_interrupt_a_continuation(tmp_path):
     )
     assert MORE in doc.content
     assert doc.content.count("Figure 4") == 1
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize(
+    ("annotation", "size"),
+    [("Q", 10), ("West 12", 10), ("Average annual cost 2015", 10), ("Survey area", 8)],
+)
+def test_bold_chart_annotations_do_not_start_a_new_statement(tmp_path, where, annotation, size):
+    first, second = broken(MORE, ROOM)[:2], broken(MORE, ROOM)[2:]
+    mark = (annotation, 72, size, "Times-Bold")
+    left = [*lines(WORDS, THIRD), *first]
+    right = [*second, *lines(LAST, FOURTH)]
+    if where == "before":
+        left.extend(["", mark])
+    else:
+        right[:0] = [mark, ""]
+    doc = pages(tmp_path, left, right)
+    assert MORE in doc.content
+    assert doc.content.count(annotation) == 1
