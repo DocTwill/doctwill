@@ -1,5 +1,9 @@
 # Results against five other readers
 
+**30 December 2026** · [DocTwill 0.7.0 benchmark report (PDF)](../benchmarks/doctwill-report.pdf) · [Graded questions](../benchmarks/questions/graded-0.7.0/README.md) · [Protocol](../benchmarks/claims/CONDITIONS-070.md)
+
+The first seven pages cover the release rerun and the follow-up on main. The detailed comparison below and the historical appendix retain their original versions.
+
 DocTwill and five other readers read the same files: [Apache Tika](https://tika.apache.org/) 4.3.0,
 [Xberg](https://github.com/xberg-io/xberg) 1.5.5 (formerly Kreuzberg) and
 [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, each with its default settings;
@@ -10,7 +14,7 @@ LaTeX ([Formulas](formulas.md)); this option was off in every test. † marks th
 model; DocTwill, Tika, Xberg and MarkItDown read by rules. Tika gives Markdown by default, and that stands in the tables
 as Tika; its plain text stands below it, and a lead of DocTwill over Tika is claimed only where both show it ([rule
 24](../benchmarks/claims/CONDITIONS-040.md)). Newer versions were out and not measured: PyMuPDF4LLM 2.3 and Docling
-2.159.2. Every number of DocTwill on this page was measured with 0.5.0, but for time and memory, which were measured
+2.159.2. Every DocTwill result in the historical tables below was measured with 0.5.0, but for time and memory, which were measured
 with 0.4.0 ([rule 29](../benchmarks/claims/CONDITIONS-050.md)), and three counts that name 0.4.0 in their place. Handing
 a page to a large language model is another approach, which this page does not measure. No set of questions is blind for
 0.5.0: all six were public before it was finished. Some of the [rules](../benchmarks/claims/CONDITIONS-040.md) were
