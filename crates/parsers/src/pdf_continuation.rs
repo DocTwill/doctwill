@@ -85,6 +85,7 @@ impl Tracker {
         let table = out.doc.tables.len();
         let width = r.fields[0].len();
         let positions = r.column_rules;
+        let ruled = !positions.is_empty();
         let simple = positions.len() == width + 1
             && (2..=96).contains(&width)
             && r.fields.len() >= 2
@@ -141,6 +142,22 @@ impl Tracker {
             });
         }
         let source = Source::Page { page };
+        if !inherited
+            && ruled
+            && let Some(width) = panels(&r.fields, &r.merges)
+        {
+            let last = r.fields.len() - 1;
+            for start in (0..r.fields[0].len()).step_by(width) {
+                out.prose(&r.fields[0][start], Kind::Caption, source.clone(), None)?;
+                let part: Vec<_> = r.fields[1..last]
+                    .iter()
+                    .map(|row| row[start..start + width].to_vec())
+                    .collect();
+                doctwill_renderers::headed_grid(out, &part, vec![], source.clone(), 1)?;
+                out.prose(&r.fields[last][start], Kind::Text, source.clone(), None)?;
+            }
+            return Ok(());
+        }
         if !inherited {
             return doctwill_renderers::grid(out, &r.fields, r.merges, source);
         }
@@ -185,6 +202,47 @@ impl Tracker {
         });
         Ok(())
     }
+}
+
+/// Independent panels each have their own title and numeric summary,
+/// with identical column names between. A shared row label or a span
+/// crossing a panel boundary keeps the whole grid together.
+fn panels(rows: &[Vec<String>], merges: &[doctwill_core::Merge]) -> Option<usize> {
+    let [titles, labels, body @ .., summaries] = rows else {
+        return None;
+    };
+    let width = merges.first()?.colspan;
+    let count = titles.len().checked_div(width)?;
+    if width < 2
+        || count < 2
+        || count * width != titles.len()
+        || body.len() < 3
+        || merges.len() != count * 2
+        || rows.iter().any(|row| row.len() != titles.len())
+        || !labels.iter().all(|s| s.contains(char::is_alphabetic))
+        || labels.chunks(width).any(|p| p != &labels[..width])
+        || !body
+            .iter()
+            .flatten()
+            .all(|s| crate::ruled::subrows::amount(s))
+    {
+        return None;
+    }
+    for (i, m) in merges.iter().enumerate() {
+        let c = i % count * width;
+        let row = if i < count { 1 } else { rows.len() };
+        if (m.row, m.column, m.rowspan, m.colspan) != (row, c + 1, 1, width)
+            || titles[c].is_empty()
+            || !summaries[c].contains(char::is_numeric)
+            || !summaries[c].contains(char::is_alphabetic)
+            || [titles, summaries]
+                .iter()
+                .any(|r| r[c + 1..c + width].iter().any(|s| !s.is_empty()))
+        {
+            return None;
+        }
+    }
+    Some(width)
 }
 
 #[cfg(test)]

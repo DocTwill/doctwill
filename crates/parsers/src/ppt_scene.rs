@@ -284,8 +284,8 @@ struct Holds {
     /// Its place among the embedded objects of the shared reader, and the number of the object if
     /// somebody sees it.
     object: Option<(usize, Option<u32>)>,
-    /// Its place among the tables of the shared reader.
-    grid: Option<usize>,
+    /// Its place among the tables of the shared reader, and the end of its cell texts.
+    grid: Option<(usize, usize)>,
 }
 
 /// The title of a slide.
@@ -669,7 +669,7 @@ impl Stage<'_> {
             own.sort_unstable();
             given.sort_unstable();
             if own == given {
-                holds[at].grid = Some(place);
+                holds[at].grid = Some((place, self.ends[end - 1]));
                 within[at..end].fill(true);
                 next = tables.next();
             }
@@ -896,6 +896,14 @@ fn drawn(words: &str, [_, top, _, bottom]: [f64; 4]) -> Vec<slide_titles::Line> 
 }
 
 impl Page {
+    /// The ranges of cell texts belonging to groups matched to the shared reader's tables.
+    pub(crate) fn cell_texts(&self) -> impl Iterator<Item = (usize, Range<usize>)> {
+        self.holds.iter().filter_map(|own| {
+            let (table, end) = own.grid?;
+            Some((table, own.texts.start..end))
+        })
+    }
+
     /// Put the elements of the slide into this order. `spans` tells for each of its texts which elements
     /// are its own, if that is known. `chart` gives an object that is a chart another name. Gives the
     /// pictures of the slide that have a place among them.
@@ -949,7 +957,7 @@ impl Page {
                 }
                 _ => art,
             }));
-            let table = own.grid.and_then(|place| tables.get(place));
+            let table = own.grid.and_then(|(place, _)| tables.get(place));
             elements.extend(table.and_then(|&place| parts[place].take()));
             let object = own.object.and_then(|(place, _)| objects.get(place));
             let object = object.and_then(|&place| parts[place].take());

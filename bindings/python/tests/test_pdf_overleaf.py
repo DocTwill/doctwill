@@ -191,3 +191,80 @@ def test_the_word_that_the_end_of_a_page_cuts_is_whole(tmp_path):
     head = "bour and of the boats for three evenings before it wrote its list to the county."
     found = pages(tmp_path, [*lines(WORDS, THIRD), foot], [head, *lines(FIFTH)])
     assert texts(found) == [WORDS, THIRD, foot[:-1] + head, FIFTH]
+
+
+def test_full_width_table_precedes_text_resuming_in_one_column(tmp_path):
+    """A spanning table opens the page before either column starts."""
+    path = tmp_path / "wide.pdf"
+    canvas = Canvas(str(path), invariant=1)
+    canvas.setFont(TIMES, 10)
+    first, second = broken(MORE, 210)[:2], broken(MORE, 210)[2:]
+    for i, line in enumerate([*broken(WORDS, 210), *broken(THIRD, 210), *first]):
+        canvas.drawString(72, 740 - 13 * i, line)
+    canvas.showPage()
+    canvas.setFont(TIMES, 10)
+    canvas.grid([72, 222, 372, 522], [760 - 18 * i for i in range(5)])
+    for i, row in enumerate(
+        [("Year", "Output", "Capacity"), ("1710", "9", "17"), ("1762", "8", "14"), ("1850", "4", "9")]
+    ):
+        for j, cell in enumerate(row):
+            canvas.drawString(76 + 150 * j, 748 - 18 * i, cell)
+    for i, line in enumerate([*second, *broken(LAST, 210)]):
+        canvas.drawString(72, 661 - 13 * i, line)
+    for i, line in enumerate(broken(FOURTH, 210)):
+        canvas.drawString(312, 661 - 13 * i, line)
+    canvas.save()
+    doc = doctwill.load(path)
+    assert doc.content.index("Capacity") < doc.content.index(second[0])
+    assert doc.content.count("Capacity") == 1
+    assert doc.blocks[doc.tables[0]["start_block"]]["source"]["page"] == 2
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("label", ["DUTY MANAGER", "Chief Engineer"])
+def test_a_bold_label_stays_before_its_statement_across_a_page_break(tmp_path, where, label):
+    """A new speaker can complete the previous speaker's sentence."""
+    first, second = broken(MORE, ROOM)[:2], broken(MORE, ROOM)[2:]
+    mark = (label, 72, 10, "Times-Bold")
+    left = [*lines(WORDS, THIRD), *first]
+    right = [*second, *lines(LAST, FOURTH)]
+    if where == "before":
+        left.extend(["", mark])
+    else:
+        right[:0] = [mark, ""]
+    doc = pages(tmp_path, left, right)
+    text = doc.content
+    assert text.index(first[-1]) < text.index(label) < text.index(second[0]), text
+    raw = text.encode()
+    blocks = [(raw[b["start"] : b["end"]].decode(), b["source"]["page"]) for b in doc.blocks]
+    assert [page for words, page in blocks if label in words] == [1 if where == "before" else 2]
+
+
+def test_a_bold_figure_caption_can_still_interrupt_a_continuation(tmp_path):
+    first, second = broken(MORE, ROOM)[:2], broken(MORE, ROOM)[2:]
+    doc = pages(
+        tmp_path,
+        [*lines(WORDS, THIRD), *first],
+        [("Figure 4. Side view", 72, 10, "Times-Bold"), "", *second, *lines(LAST, FOURTH)],
+    )
+    assert MORE in doc.content
+    assert doc.content.count("Figure 4") == 1
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize(
+    ("annotation", "size"),
+    [("Q", 10), ("West 12", 10), ("Average annual cost 2015", 10), ("Survey area", 8)],
+)
+def test_bold_chart_annotations_do_not_start_a_new_statement(tmp_path, where, annotation, size):
+    first, second = broken(MORE, ROOM)[:2], broken(MORE, ROOM)[2:]
+    mark = (annotation, 72, size, "Times-Bold")
+    left = [*lines(WORDS, THIRD), *first]
+    right = [*second, *lines(LAST, FOURTH)]
+    if where == "before":
+        left.extend(["", mark])
+    else:
+        right[:0] = [mark, ""]
+    doc = pages(tmp_path, left, right)
+    assert MORE in doc.content
+    assert doc.content.count(annotation) == 1

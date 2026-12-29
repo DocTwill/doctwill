@@ -49,6 +49,31 @@ def test_drawing_records_own_only_their_data(tmp_path):
     assert "```" not in doc.render("text")
 
 
+@pytest.mark.parametrize("ext", ["dxf", "jsonl", "md"])
+@pytest.mark.parametrize("count", [1, 16])
+def test_literal_picture_names_are_searchable(tmp_path, ext, count):
+    from test_cad_lettering import _drawing as lettering
+
+    # These are source strings. They only resemble DocTwill's generated image references.
+    refs = [f"![Plan](img-{i:012x}.png)" for i in range(count)]
+    path = tmp_path / f"example.{ext}"
+    if ext == "dxf":
+        lettering(path, refs)
+    elif ext == "jsonl":
+        path.write_text("\n".join(json.dumps({"name": ref}) for ref in refs))
+    else:
+        path.write_text("```\n" + "\n".join(refs) + "\n```")
+    (doc,) = doctwill.ingest(path)
+    assert not doc.images
+    items = [(text, p) for text, p in doc.records() if p["kind"] in {"cad", "record", "code"}]
+    assert items and all(any(ref in p["text"] for _, p in items) for ref in refs)
+    for text, packet in items:
+        for ref in refs:
+            if ref in packet["text"]:
+                assert ref in text and ref in packet.layers[0]["text"]
+                assert any(ref in unit["text"] and ref in unit["excerpt"] for unit in packet.units)
+
+
 def test_docx_anchors_escape_attributes_and_keep_literal_markup_as_data(tmp_path):
     path = tmp_path / "guide.docx"
     title = '<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>' + paragraph("Parts")

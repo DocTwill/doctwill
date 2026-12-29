@@ -3892,6 +3892,8 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
     let mut places = 0usize;
     // Gaps across drawn spaces: their advance and the moves around them.
     let mut spaces: Vec<f32> = Vec::new();
+    let mut first = None;
+    let mut varied = false;
     let mut before: Option<Glyph> = None;
     let mut gap = 0.0f32;
     let mut spaced = false;
@@ -3911,6 +3913,7 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
                         spaced = true;
                         continue;
                     }
+                    varied |= *first.get_or_insert(code) != code;
                     let glyph = if text.is_empty()
                         || !text
                             .chars()
@@ -3961,7 +3964,10 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
             open().fold(0.0, f32::max),
         );
         let alike = most < 1.5 * least && 4 * open().count() >= 3 * places;
-        if moves.len() >= 3 && alike {
+        // Evenly spaced copies of one glyph can be a row of marks.
+        // Without another glyph or a word gap there is no evidence
+        // to override the ordinary separation between them.
+        if varied && moves.len() >= 3 && alike {
             let bound = 0.75 * font.map_or(250.0, FontInfo::get_space_glyph_width);
             if most < bound {
                 return Some(-bound);
@@ -4125,6 +4131,11 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
         space = false;
     }
     if spaces.is_empty() {
+        // A wider gap between two runs of the same mark separates groups,
+        // but adds no evidence that either group is a tracked word.
+        if line.iter().all(|s| s.text == first.text) {
+            return None;
+        }
         places -= spaced_by_gaps(&moves, first.font_size)?;
     } else if !numbers.is_empty() {
         let limit = tracking_threshold(&moves, &pairs, &spaces, places - numbers.len())?;

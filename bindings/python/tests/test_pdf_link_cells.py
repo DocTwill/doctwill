@@ -209,3 +209,40 @@ def test_unaligned_captions_outside_tables_keep_only_their_own_links(tmp_path):
         "https://example.org/two",
     ]
     assert doc.content.rstrip().endswith("Retrieve")
+
+
+def test_indexing_a_merged_table_keeps_link_labels_without_their_markup(tmp_path):
+    doc = rows_of_links(tmp_path / "plans.pdf")
+    # A table with the same visible words and no annotations should give the same index.
+    unlinked = re.sub(r'<a href="[^"]+" rel="noopener noreferrer nofollow">([^<]+)</a>', r"\1", doc.content)
+    original, blocks = doc.content, list(doc.blocks)
+    expected = doctwill.index_text(unlinked)
+    assert expected.count("Retrieve") == 8 and "<td" not in expected
+    assert doctwill.index_text(doc.content) == expected
+    assert doc.content == original and doc.blocks == blocks
+    assert doc.render("html").count("https://example.org/file/") == 8
+
+
+def test_indexing_literal_or_incomplete_table_links_preserves_the_input():
+    link = '<a href="https://example.org/path" rel="noopener noreferrer nofollow">manual</a>'
+    row = f"<tr><td>{link}</td></tr>"
+    for literal in (
+        link,
+        f"```html\n{row}\n```",
+        row.replace("</a>", ""),
+        row.replace("nofollow", "external"),
+        row.replace("</a>", "</td><td></a>"),
+    ):
+        assert doctwill.index_text(literal) == literal
+
+
+@pytest.mark.parametrize(
+    "address", ["https://host.example/a?b=1&amp;c=4", "mailto:desk@example.org", "#note"]
+)
+def test_merged_index_preserves_text_on_each_side_of_link_labels(address):
+    def row(label):
+        return f'<tr><td colspan="2">Before {label} after</td><td>Desk</td></tr>'
+
+    text = "M&amp;M<br>O<sub>2</sub>"
+    link = f'<a href="{address}" rel="noopener noreferrer nofollow">{text}</a>'
+    assert doctwill.index_text(row(link + link)) == doctwill.index_text(row(text + text))

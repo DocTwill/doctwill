@@ -5,7 +5,7 @@
 //! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
 //! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
 //! everything unrecognized come back unchanged.
-use doctwill_core::{is_amount, is_covered, scripts, silent::without_forms};
+use doctwill_core::{is_amount, is_covered, plain, scripts, silent::without_forms};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -553,6 +553,42 @@ fn frame(line: &str) -> bool {
     ) || line.starts_with("<!-- Merged: R") && line.trim_end().ends_with(" -->")
 }
 
+/// The writer puts links inside HTML cells. Remove just their wrappers before
+/// reading the row so labels, including scripts and line breaks, stay in one cell.
+/// A malformed link, or one crossing a cell boundary, is not our markup.
+fn link_labels(mut row: &str) -> Option<String> {
+    let mut out = String::with_capacity(row.len());
+    let mut inside = false;
+    while row.contains(plain::ANCHOR) {
+        let (before, _, label, after) = plain::html_link(row)?;
+        for (i, _) in before.match_indices('<') {
+            let tag = &before[i..];
+            if tag.starts_with("<td") || tag.starts_with("<th") {
+                inside = true;
+            } else if tag.starts_with("</td>") || tag.starts_with("</th>") {
+                inside = false;
+            }
+        }
+        if !inside || label.trim().is_empty() {
+            return None;
+        }
+        if label.match_indices('<').any(|(i, _)| {
+            let rest = &label[i..];
+            rest.as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/')
+                && !INSIDE.iter().any(|tag| rest.starts_with(tag))
+        }) {
+            return None;
+        }
+        out.push_str(before);
+        out.push_str(label);
+        row = after;
+    }
+    out.push_str(row);
+    Some(out)
+}
+
 /// Appends the cells of one `<tr>` line, which can lack its start or end where `cut` allows it.
 /// Returns false for any other markup. Cell text is escaped, so a `<` before a letter or a slash
 /// can only belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left
@@ -576,6 +612,16 @@ fn markup(
     if !(head || first) || !(tail || last) || !(head || tail || inner()) {
         return false;
     }
+    let labels;
+    let line = if line.contains(plain::ANCHOR) {
+        let Some(text) = link_labels(line) else {
+            return false;
+        };
+        labels = text;
+        &labels
+    } else {
+        line
+    };
     let start = out.len();
     let keep = |filled: bool| match keep {
         Keep::Words if line.starts_with("<tr><th") => Keep::All,

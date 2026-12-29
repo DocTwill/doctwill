@@ -202,7 +202,11 @@ def project(packet: dict, text: str) -> str:
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return typed(packet, text)
-    text = unlinked(_undivided(packet, text) if "figures" in packet else text)
+    if "figures" in packet:
+        text = _undivided(packet, text)
+    # CAD lettering and object records contain literal text, never Markdown links.
+    if kind != "cad":
+        text = unlinked(text)
     places = figures(packet)
     if places:
         # The empty lines between a table and its text have no word.
@@ -238,8 +242,8 @@ def _tabular(packet, text, rows):
 def passage(packet: dict) -> str:
     """The stored index text, or the same view of a packet that had no room to repeat itself."""
     if packet.get("index_text"):
-        return pictured(packet["index_text"])
-    text = pictured(packet["text"])
+        return pictured(packet["index_text"], packet)
+    text = pictured(packet["text"], packet)
     plain = project(packet, text)
     if plain == text:
         return plain
@@ -258,9 +262,11 @@ def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
     return (body[0], body[1:]) if re.search(r"\w", header) else ("", body)
 
 
-def pictured(text):
-    """A text without the ids of its pictures, which no question asks for."""
-    return _PICTURE.sub(lambda sign: sign[1] or "", text) if "](img-" in text else text
+def pictured(text, packet=None):
+    """Remove generated picture ids. Code, drawing objects and records carry literal strings."""
+    if "](img-" not in text or packet and packet.get("kind") in {"cad", "code", "record"}:
+        return text
+    return _PICTURE.sub(lambda sign: sign[1] or "", text)
 
 
 def unlinked(text):

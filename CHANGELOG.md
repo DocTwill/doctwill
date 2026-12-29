@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PDF tables keep aligned measurements on separate rows under merged headings and distinguish repeated pairs of subcolumns. Tables spanning two columns stay above the text that resumes below them.
+
 ## 0.7.0 (28 December 2026)
 
 DocTwill can now join a PDF paragraph across pages while retaining a source block for each page. It recognizes more lists, form controls and text decorations. Word and PowerPoint gain better section and table detection. PowerPoint notes and comments can be included in document text on request.

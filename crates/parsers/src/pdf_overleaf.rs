@@ -52,7 +52,20 @@ pub(super) struct Page<'a> {
 
 impl<'a> Page<'a> {
     fn text(&self, i: usize) -> Option<&str> {
-        text(self.doc, i)
+        let words = text(self.doc, i)?;
+        // A short, bold name in the body type can introduce a new speaker.
+        // Small print, isolated marks and values can instead label a figure.
+        if let Some(name) = words.strip_prefix("**").and_then(|s| s.strip_suffix("**"))
+            && !long(name)
+            && name.split_whitespace().nth(1).is_some()
+            && name
+                .split_whitespace()
+                .all(|w| w.chars().all(char::is_alphabetic))
+            && self.size(i) > 0.93 * self.body()
+        {
+            return None;
+        }
+        Some(words)
     }
 
     /// The place of a block, from the foot of the page.
@@ -171,7 +184,7 @@ impl<'a> Page<'a> {
     /// as large as those of the page, if nothing but notes, captions, tables and pictures stand below it.
     fn feet(&self) -> Vec<Foot> {
         let (mut feet, mut body, mut lines) = (Vec::new(), None, None);
-        let texts = self.blocks.clone().rev().filter(|&i| !beside(self.doc, i));
+        let texts = self.blocks.clone().rev().filter(|&i| !beside(self, i));
         for i in texts.take(MOST) {
             let Some(words) = self.text(i) else {
                 break;
@@ -201,14 +214,48 @@ impl<'a> Page<'a> {
         feet
     }
 
+    /// A grid spanning both columns establishes the reading order at
+    /// the top of the page. Don't pull the start of just one column
+    /// above the grid and leave its neighbour behind.
+    fn spans_columns(&self, head: usize) -> bool {
+        let Some(column) = self.place(head) else {
+            return false;
+        };
+        let table = |i: usize| matches!(self.doc.blocks[i].kind, Kind::Table | Kind::TableHeader);
+        let Some(grid) = (self.blocks.start..head).find_map(|i| {
+            if !table(i) {
+                return None;
+            }
+            let rect = self.place(i)?;
+            (rect.width > 1.5 * column.width && rect.x < column.right() && rect.right() > column.x)
+                .then_some(rect)
+        }) else {
+            return false;
+        };
+        (head + 1..self.blocks.end).take(MOST).any(|i| {
+            self.text(i).is_some_and(long)
+                && self.place(i).is_some_and(|other| {
+                    let beside = other.x >= column.right() || other.right() <= column.x;
+                    beside
+                        && other.x < grid.right()
+                        && other.right() > grid.x
+                        && other.y < column.y + column.height
+                        && column.y < other.y + other.height
+                })
+        })
+    }
+
     /// The text at the head of the page in which the open sentence of another page goes on.
     fn head(&self, lines: &[Line<'a>], foot: &Foot) -> Option<usize> {
-        let texts = self.blocks.clone().filter(|&i| !beside(self.doc, i));
+        let texts = self.blocks.clone().filter(|&i| !beside(self, i));
         for i in texts.take(MOST) {
             let words = self.text(i).filter(|words| !words.starts_with("- "))?;
             let text = self.start(lines, i)?;
             if text.size() > 0.93 * foot.text.size() {
-                return (label(words).is_none() && foot.text.turns_over(&text)).then_some(i);
+                return (label(words).is_none()
+                    && foot.text.turns_over(&text)
+                    && !self.spans_columns(i))
+                .then_some(i);
             }
         }
         None
@@ -362,12 +409,12 @@ fn long(text: &str) -> bool {
 }
 
 /// Whether a block is none of the running text: a table, a picture, a caption or the words of a picture.
-fn beside(doc: &Document, i: usize) -> bool {
+fn beside(page: &Page, i: usize) -> bool {
     use Kind::{Caption, Image, Table, TableHeader, TableRow};
-    let kind = doc.blocks[i].kind;
+    let kind = page.doc.blocks[i].kind;
     let words = |text: &str| !long(text) && !ends_sentence(text) || label(text).is_some();
     matches!(kind, Caption | Image | Table | TableHeader | TableRow)
-        || text(doc, i).is_some_and(words)
+        || page.text(i).is_some_and(words)
 }
 
 /// Whether the middle of a run stands in this place.
