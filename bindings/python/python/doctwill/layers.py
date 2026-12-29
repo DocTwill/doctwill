@@ -237,7 +237,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
 
     def add(kind: LayerKind, text, sources, span=None, names="", key=None, repeated=False):
         if key is None:
-            text = pictured(text)
+            text = pictured(text, packet)
             key = " ".join(text.split())
         # A unit is dropped only for another one that gives the same words too: a search may embed the units alone, and
         # they must cover the passage even where the scope layer repeats one of them, as the column names of a table
@@ -316,7 +316,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     own = set()
     repeated = set()
     for i, (text, start, end, cited, names) in enumerate(pieces):
-        clean = pictured(text)
+        clean = pictured(text, packet)
         if clean is not text:
             keys[i] = " ".join(clean.split())
             pieces[i] = (clean, start, end, cited, names)
