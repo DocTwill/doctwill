@@ -218,3 +218,34 @@ def test_full_width_table_precedes_text_resuming_in_one_column(tmp_path):
     assert doc.content.index("Capacity") < doc.content.index(second[0])
     assert doc.content.count("Capacity") == 1
     assert doc.blocks[doc.tables[0]["start_block"]]["source"]["page"] == 2
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("label", ["DUTY MANAGER", "Chief Engineer"])
+def test_a_bold_label_stays_before_its_statement_across_a_page_break(tmp_path, where, label):
+    """A new speaker can complete the previous speaker's sentence."""
+    first, second = broken(MORE, ROOM)[:2], broken(MORE, ROOM)[2:]
+    mark = (label, 72, 10, "Times-Bold")
+    left = [*lines(WORDS, THIRD), *first]
+    right = [*second, *lines(LAST, FOURTH)]
+    if where == "before":
+        left.extend(["", mark])
+    else:
+        right[:0] = [mark, ""]
+    doc = pages(tmp_path, left, right)
+    text = doc.content
+    assert text.index(first[-1]) < text.index(label) < text.index(second[0]), text
+    raw = text.encode()
+    blocks = [(raw[b["start"] : b["end"]].decode(), b["source"]["page"]) for b in doc.blocks]
+    assert [page for words, page in blocks if label in words] == [1 if where == "before" else 2]
+
+
+def test_a_bold_figure_caption_can_still_interrupt_a_continuation(tmp_path):
+    first, second = broken(MORE, ROOM)[:2], broken(MORE, ROOM)[2:]
+    doc = pages(
+        tmp_path,
+        [*lines(WORDS, THIRD), *first],
+        [("Figure 4. Side view", 72, 10, "Times-Bold"), "", *second, *lines(LAST, FOURTH)],
+    )
+    assert MORE in doc.content
+    assert doc.content.count("Figure 4") == 1

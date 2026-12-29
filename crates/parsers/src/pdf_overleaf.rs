@@ -385,6 +385,17 @@ fn text(doc: &Document, i: usize) -> Option<&str> {
     let block = doc.blocks.get(i)?;
     let text = doc.content.get(block.start..block.end)?;
     let plain = block.kind == Kind::Text && block.reading.is_none();
+    // A short line set entirely in bold can introduce a different speaker
+    // or section. Don't move it across either half of a sentence. Numbered
+    // captions remain beside the running text, even when set in bold.
+    if let Some(name) = text.strip_prefix("**").and_then(|s| s.strip_suffix("**"))
+        && !name.contains("**")
+        && name.contains(char::is_alphabetic)
+        && !long(name)
+        && label(name).is_none()
+    {
+        return None;
+    }
     (plain && !text.is_empty() && !text.starts_with(['`', '|', '<', '#'])).then_some(text)
 }
 
