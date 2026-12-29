@@ -271,3 +271,16 @@ def test_negative_tc_tj_array_preserves_last_glyph_ink_edge(tmp_path):
     }
     text = " ".join(doctwill.load(str(write(tmp_path / "neg_tc_edge.pdf", objects))).content.split())
     assert "RANGERS" in text, text
+
+
+@pytest.mark.parametrize("mark, count, gap", [(b"V", 6, 180), (b"o", 11, 200), (b"T", 5, 160)])
+def test_an_array_of_repeated_marks_alone_does_not_establish_word_tracking(tmp_path, mark, count, gap):
+    """A run of identical marks is also a row of labels at fixed pitch. It has
+    no second glyph width or word boundary to establish a tracked word."""
+    text = read(tmp_path, tracked([mark * count], gap, b""))
+    assert text.split() == [mark.decode()] * count
+
+
+@pytest.mark.parametrize("word", [b"BOOKKEEPER", b"ILLNESS", b"FREE", b"ooooh"])
+def test_repeated_letters_within_a_tracked_word_stay_together(tmp_path, word):
+    assert read(tmp_path, tracked([word], 180, b"")) == word.decode()
