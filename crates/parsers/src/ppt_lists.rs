@@ -679,6 +679,10 @@ fn within<'a>(text: &'a [u8], data: &'a [u8], outline: &mut [Option<Text<'a>>]) 
 struct Marked<'a> {
     texts: Vec<Text<'a>>,
     marks: Vec<Marks>,
+    /// Cells of a matched table cannot supply the marks or position of a
+    /// slide text, even where both have exactly the same words.
+    cells: Vec<Option<usize>>,
+    table: Option<usize>,
     /// The place after the last text that was asked for.
     next: usize,
     /// How many texts may still be looked at: a few times all of them, so that a file whose texts
@@ -692,6 +696,8 @@ impl<'a> Marked<'a> {
             looks: 1000 + 4 * texts.len(),
             texts,
             marks,
+            cells: Vec::new(),
+            table: None,
             next: 0,
         }
     }
@@ -709,7 +715,10 @@ impl<'a> Marked<'a> {
             .chain(0..self.next.min(count))
             .take(self.looks)
             .inspect(|_| self.looks -= 1)
-            .find(|&place| self.texts[place].is(text))?;
+            .find(|&place| {
+                (self.cells.is_empty() || self.cells[place] == self.table)
+                    && self.texts[place].is(text)
+            })?;
         self.next = place + 1;
         Some(place)
     }
@@ -1326,6 +1335,17 @@ pub(crate) fn apply(
         }
         let mut spans = vec![None; found.len()];
         let mut marked = Marked::new(found, marks);
+        // Only restrict matching if all cell ranges are known. A group
+        // with extra text may still yield a valid table and list marks.
+        if !slide.tables.is_empty()
+            && let Some(page) = &plan
+            && page.cell_texts().count() == slide.tables.len()
+        {
+            marked.cells.resize(marked.texts.len(), None);
+            for (table, range) in page.cell_texts() {
+                marked.cells[range].fill(Some(table));
+            }
+        }
         // The notes of a slide stand beside its text.
         let runs = slide.text_runs.iter();
         let runs = runs.filter(|run| run.text_type != TextType::Notes);
@@ -1351,7 +1371,8 @@ pub(crate) fn apply(
                 _ => None,
             });
         marked.next = 0;
-        for (table, grid) in tables.zip(&slide.tables) {
+        for (index, (table, grid)) in tables.zip(&slide.tables).enumerate() {
+            marked.table = Some(index);
             let rows = table.rows.iter_mut().zip(&grid.rows);
             for (cell, runs) in rows.flat_map(|(row, runs)| row.cells.iter_mut().zip(runs)) {
                 marked.list(&mut cell.content, runs.iter(), (None, &[]), |_, _| {});
