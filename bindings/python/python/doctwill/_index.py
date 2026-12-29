@@ -202,7 +202,11 @@ def project(packet: dict, text: str) -> str:
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return typed(packet, text)
-    text = unlinked(_undivided(packet, text) if "figures" in packet else text)
+    if "figures" in packet:
+        text = _undivided(packet, text)
+    # CAD lettering and object records contain literal text, never Markdown links.
+    if kind != "cad":
+        text = unlinked(text)
     places = figures(packet)
     if places:
         # The empty lines between a table and its text have no word.

@@ -4,6 +4,7 @@ import re
 from itertools import cycle, islice, permutations
 
 import doctwill
+import pytest
 from doctwill._index import passage
 from doctwill._native import cad_lettering
 
@@ -124,6 +125,44 @@ def test_a_drawing_in_capitals_is_indexed_in_lower_case(tmp_path):
     assert stated and all("NOTES" in _index(p) for p in stated)
     records = [p for p in _drawn(packets) if '"text":"PUMP ROOM"' in p["text"]]
     assert records and all('"text":"PUMP ROOM"' in _index(p) for p in records)
+
+
+@pytest.mark.parametrize("count", [1, 12])
+def test_drawing_references_are_literal_in_search_and_evidence(tmp_path, count):
+    # A drawing names another sheet in plain lettering. Its reference is not a Markdown link.
+    labels = [f"管線 [detail](west-{i}.dxf) 17 m² ```" for i in range(count)]
+    path = _drawing(tmp_path / "layout.dxf", labels)
+    doc = doctwill.load(path)
+    raw = doc.content.encode()
+    blocks = [b for b in doc.blocks if b["kind"] == "record"]
+    assert len(blocks) == count
+    for block in blocks:
+        start, end = block["start"], block["end"]
+        assert raw[:start].endswith(b"````\n") and raw[end:].startswith(b"\n````")
+        assert any(label in raw[start:end].decode() for label in labels)
+
+    packets = _drawn(_packets(path))
+    records = [p for p in packets if '"type":"TEXT"' in p["text"]]
+    assert records and (count == 1 or any(len(p.units) > 1 for p in records))
+    assert all(any(label in p["text"] for p in records) for label in labels)
+    for packet in packets:
+        index = _index(packet)
+        for label in labels:
+            if label in packet["text"]:
+                assert label.replace("²", "2") in index
+        for unit in packet.units:
+            for ref in re.findall(r"\[detail\]\([^)]+\)", packet["text"][slice(*unit["span"])]):
+                assert ref in unit["text"]
+            a, b = unit["excerpt_span"]
+            assert unit["excerpt"][unit["lead"] :] == packet["text"][a:b]
+            assert set(unit["source_ids"]) <= {e["id"] for e in packet["evidence"]}
+
+
+def test_an_actual_markdown_link_is_still_indexed_by_its_label(tmp_path):
+    path = tmp_path / "notes.md"
+    path.write_text("See [detail](west.dxf) for the dimensions.")
+    (packet,) = _packets(path)
+    assert "detail" in _index(packet) and "west.dxf" not in _index(packet)
 
 
 def test_a_drawing_that_mixes_both_keeps_its_capitals(tmp_path):
