@@ -975,6 +975,11 @@ fn build(
         let records = records.flatten();
         // Reserve a place for every remaining physical row.
         let room = (limit.min(50_000) / nc).saturating_sub(values.len() + nr - r - 1);
+        let records = records.or_else(|| {
+            (r > 0 && wide[r - 1] && !shared && !bar(r))
+                .then(|| subrows::measurements(&lines, room))
+                .flatten()
+        });
         if let Some(rows) = records.filter(|v| (nr + values.len() + v.len()) * nc <= limit) {
             values.extend(rows);
         } else if r > 0

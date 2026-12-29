@@ -201,6 +201,37 @@ impl<'a> Page<'a> {
         feet
     }
 
+    /// A grid spanning both columns establishes the reading order at
+    /// the top of the page. Don't pull the start of just one column
+    /// above the grid and leave its neighbour behind.
+    fn spans_columns(&self, head: usize) -> bool {
+        let Some(column) = self.place(head) else {
+            return false;
+        };
+        let table = |i: usize| matches!(self.doc.blocks[i].kind, Kind::Table | Kind::TableHeader);
+        let Some(grid) = (self.blocks.start..head).find_map(|i| {
+            if !table(i) {
+                return None;
+            }
+            let rect = self.place(i)?;
+            (rect.width > 1.5 * column.width && rect.x < column.right() && rect.right() > column.x)
+                .then_some(rect)
+        }) else {
+            return false;
+        };
+        (head + 1..self.blocks.end).take(MOST).any(|i| {
+            self.text(i).is_some_and(long)
+                && self.place(i).is_some_and(|other| {
+                    let beside = other.x >= column.right() || other.right() <= column.x;
+                    beside
+                        && other.x < grid.right()
+                        && other.right() > grid.x
+                        && other.y < column.y + column.height
+                        && column.y < other.y + other.height
+                })
+        })
+    }
+
     /// The text at the head of the page in which the open sentence of another page goes on.
     fn head(&self, lines: &[Line<'a>], foot: &Foot) -> Option<usize> {
         let texts = self.blocks.clone().filter(|&i| !beside(self.doc, i));
@@ -208,7 +239,10 @@ impl<'a> Page<'a> {
             let words = self.text(i).filter(|words| !words.starts_with("- "))?;
             let text = self.start(lines, i)?;
             if text.size() > 0.93 * foot.text.size() {
-                return (label(words).is_none() && foot.text.turns_over(&text)).then_some(i);
+                return (label(words).is_none()
+                    && foot.text.turns_over(&text)
+                    && !self.spans_columns(i))
+                .then_some(i);
             }
         }
         None

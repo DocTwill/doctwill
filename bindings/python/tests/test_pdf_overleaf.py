@@ -191,3 +191,30 @@ def test_the_word_that_the_end_of_a_page_cuts_is_whole(tmp_path):
     head = "bour and of the boats for three evenings before it wrote its list to the county."
     found = pages(tmp_path, [*lines(WORDS, THIRD), foot], [head, *lines(FIFTH)])
     assert texts(found) == [WORDS, THIRD, foot[:-1] + head, FIFTH]
+
+
+def test_full_width_table_precedes_text_resuming_in_one_column(tmp_path):
+    """A spanning table opens the page before either column starts."""
+    path = tmp_path / "wide.pdf"
+    canvas = Canvas(str(path), invariant=1)
+    canvas.setFont(TIMES, 10)
+    first, second = broken(MORE, 210)[:2], broken(MORE, 210)[2:]
+    for i, line in enumerate([*broken(WORDS, 210), *broken(THIRD, 210), *first]):
+        canvas.drawString(72, 740 - 13 * i, line)
+    canvas.showPage()
+    canvas.setFont(TIMES, 10)
+    canvas.grid([72, 222, 372, 522], [760 - 18 * i for i in range(5)])
+    for i, row in enumerate(
+        [("Year", "Output", "Capacity"), ("1710", "9", "17"), ("1762", "8", "14"), ("1850", "4", "9")]
+    ):
+        for j, cell in enumerate(row):
+            canvas.drawString(76 + 150 * j, 748 - 18 * i, cell)
+    for i, line in enumerate([*second, *broken(LAST, 210)]):
+        canvas.drawString(72, 661 - 13 * i, line)
+    for i, line in enumerate(broken(FOURTH, 210)):
+        canvas.drawString(312, 661 - 13 * i, line)
+    canvas.save()
+    doc = doctwill.load(path)
+    assert doc.content.index("Capacity") < doc.content.index(second[0])
+    assert doc.content.count("Capacity") == 1
+    assert doc.blocks[doc.tables[0]["start_block"]]["source"]["page"] == 2

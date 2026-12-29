@@ -119,7 +119,7 @@ fn filled(row: &[String]) -> Vec<(usize, &str)> {
 /// How many of the first rows are a caption with a number: "Table 3" with its title behind it, in
 /// the next field or in the next row, and the lines that go on with the title in small letters. A
 /// list of tables has a number in other rows too.
-fn captioned(rows: &[Vec<String>]) -> usize {
+pub(super) fn captioned(rows: &[Vec<String>]) -> usize {
     let Some(top) = rows.first().map(|row| filled(row)) else {
         return 0;
     };

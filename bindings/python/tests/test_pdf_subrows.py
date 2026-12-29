@@ -350,3 +350,70 @@ def test_a_wrapped_heading_names_one_column(tmp_path, column):
     doc = doctwill.load(path)
     assert rows(doc.content) == [headers, *data], doc.content
     assert doc.tables[0]["headers"] == headers
+
+
+def grouped_columns(path, groups, measurements, *, offset=0):
+    """One band holds the column labels and all the readings, printed down each column."""
+    page = canvas(path)
+    step = 68
+    left = 48
+    page.setFont("Helvetica", 10)
+    for group, title in enumerate(groups):
+        x = left + 2 * step * group
+        page.rect(x, 710, 2 * step, 20)
+        page.drawCentredString(x + step, 717, title)
+        for j, label in enumerate(("Start", "Finish")):
+            col = 2 * group + j
+            edge = x + j * step
+            page.rect(edge, 700 - 16 * len(measurements), step, 10 + 16 * len(measurements))
+            page.drawCentredString(edge + step / 2, 702, label)
+            for i, row in enumerate(measurements):
+                page.drawCentredString(edge + step / 2, 686 - 16 * i + (offset if col == 1 else 0), row[col])
+    page.save()
+    return doctwill.load(path, include_table_cells=True)
+
+
+@pytest.mark.parametrize("groups", [["Delta", "Hill"], ["Ridge", "Valley", "Coast"]])
+def test_merged_groups_above_stacked_measurements(tmp_path, groups):
+    readings = [[str(10 * i + j) for j in range(2 * len(groups))] for i in range(1, 5)]
+    doc = grouped_columns(tmp_path / "groups.pdf", groups, readings)
+    assert rows(doc.content) == [groups, ["Start", "Finish"] * len(groups), *readings]
+    (table,) = doc.tables
+    assert table["rows"] == len(readings) + 2
+    assert table["headers"] == [f"{g} / {label}" for g in groups for label in ("Start", "Finish")]
+    (item,) = doctwill.ingest(tmp_path / "groups.pdf")
+    units = [unit["excerpt"] for packet in item.chunks for unit in packet.units]
+    assert any(f"{groups[-1]} / Finish" in u and " | ".join(readings[-1]) in u for u in units)
+    assert [c["colspan"] for c in table["cells"] if c["row"] == 1] == [2] * len(groups)
+
+
+@pytest.mark.parametrize("offset, last", [(6, "37"), (0, "(37)")])
+def test_unaligned_or_qualified_lines_stay_in_their_cells(tmp_path, offset, last):
+    readings = [["13", "14", "15", "16"], ["23", "24", "25", "26"], ["33", "34", "35", last]]
+    doc = grouped_columns(tmp_path / "notes.pdf", ["Bay", "Field"], readings, offset=offset)
+    assert doc.tables[0]["rows"] == 2
+
+
+def test_independent_panels_keep_their_own_summary(tmp_path):
+    path = tmp_path / "panels.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, title in enumerate(["Pond", "River"]):
+        x = 48 + i * 160
+        page.rect(x, 710, 160, 20)
+        page.drawCentredString(x + 80, 717, title)
+        for j, name in enumerate(["Morning", "Evening"]):
+            left = x + j * 80
+            page.rect(left, 630, 80, 80)
+            page.drawCentredString(left + 40, 696, name)
+            for n in range(3):
+                page.drawCentredString(left + 40, 680 - 16 * n, str(20 * i + 2 * n + j + 1))
+        page.rect(x, 610, 160, 20)
+        page.drawCentredString(x + 80, 617, f"Mean = {20 * i + 3}.5")
+    page.save()
+    doc = doctwill.load(path, include_table_cells=True)
+    assert [t["columns"] for t in doc.tables] == [2, 2]
+    assert rows(doc.content)[:4] == [["Morning", "Evening"], ["1", "2"], ["3", "4"], ["5", "6"]]
+    assert doc.content.index("Pond") < doc.content.index("Mean = 3.5") < doc.content.index("River")
+    assert doc.content.index("River") < doc.content.index("Mean = 23.5")
+    assert all(t["source"]["page"] == 1 for t in doc.tables)

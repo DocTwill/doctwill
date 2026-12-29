@@ -186,6 +186,34 @@ fn split(fields: &[&[Piece]], room: usize, rules: Option<&[f32]>) -> Option<Spli
     Some(Split { rows, group })
 }
 
+/// Below a merged heading the subheadings can share a single ruled band
+/// with all the readings. Each column must independently show the same
+/// baselines, starting with a label. Keep wrapped notes and ranges intact.
+pub(super) fn measurements(lines: &[Vec<Piece>], room: usize) -> Option<Vec<Vec<String>>> {
+    let first = lines.first()?;
+    if lines.len() < 2 || first.len() < 4 || first.len() > room {
+        return None;
+    }
+    for column in lines {
+        if column.len() != first.len()
+            || !name(&column[0].text())
+            || !column.windows(2).all(|w| w[0].y - w[1].y > 0.5 * w[0].em)
+            || !column
+                .iter()
+                .zip(first)
+                .all(|(p, q)| p.level() && level(p, q))
+            || !column[1..].iter().all(|p| amount(&p.text()))
+        {
+            return None;
+        }
+    }
+    Some(
+        (0..first.len())
+            .map(|i| lines.iter().map(|c| c[i].text()).collect())
+            .collect(),
+    )
+}
+
 /// An explicit spanning cell owns its original text, independently of
 /// the lines of the other columns. Its ending boundary will move with them.
 pub(super) fn drawn(

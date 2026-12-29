@@ -97,6 +97,19 @@ impl Tables {
         if let Some((first, _)) = &prefix {
             doctwill_renderers::grid(out, first, vec![], Source::Page { page })?;
         }
+        // Some tags describe a group as a single cell, including its
+        // subheadings. Never override explicit spans or a declared header.
+        if shape.is_none() {
+            let start = titled::captioned(&rows);
+            if let Some(fields) = paired_columns(&rows[start..]) {
+                let source = Source::Page { page };
+                if let Some(title) = titled::lift(&mut rows, &mut Vec::new()) {
+                    out.prose(&title, Kind::Caption, source.clone(), None)?;
+                }
+                doctwill_renderers::headed_grid(out, &fields, vec![], source, 1)?;
+                return Ok(true);
+            }
+        }
         let (mut merges, header) = if let Some((mut merges, header)) = shape {
             printed.sparse(&mut rows, &mut merges);
             printed.part(&mut rows, &mut merges);
@@ -140,6 +153,86 @@ impl Tables {
         let header = shape.header_rows.checked_rem(shape.rows).unwrap_or(0);
         Some((merges.collect(), header))
     }
+}
+
+/// Repeated, separately padded labels under distinct groups, with a
+/// matching pair of measurements below. A single dash in a pair is a
+/// missing value. A range or a wrapped phrase is not a pair.
+fn paired_columns(rows: &[Vec<String>]) -> Option<Vec<Vec<String>>> {
+    let [groups, labels, _, _, ..] = rows else {
+        return None;
+    };
+    let width = groups.len();
+    if !(3..=64).contains(&width)
+        || rows.len() * width > 25_000
+        || rows.iter().any(|r| r.len() != width)
+        || !groups[0].is_empty()
+        || groups[1..].iter().any(String::is_empty)
+        || labels[0].is_empty()
+    {
+        return None;
+    }
+    fn pair(s: &str) -> Option<(&str, &str)> {
+        let (a, b) = s.split_once(char::is_whitespace)?;
+        let b = b.trim_start();
+        (!a.is_empty() && !b.is_empty() && !b.contains(char::is_whitespace)).then_some((a, b))
+    }
+    let mut header = vec![labels[0].clone()];
+    let mut previous = None;
+    let mut repeated = false;
+    for (group, label) in groups[1..].iter().zip(&labels[1..]) {
+        let (a, b) = pair(label)?;
+        if a == b
+            || !label.contains("  ")
+            || !a.contains(char::is_alphabetic)
+            || !b.contains(char::is_alphabetic)
+        {
+            return None;
+        }
+        header.extend([format!("{group} / {a}"), format!("{group} / {b}")]);
+        repeated |= previous == Some((a, b));
+        previous = Some((a, b));
+    }
+    if !repeated {
+        return None;
+    }
+    let mut fields = vec![header];
+    let mut records = 0;
+    // Preserve a padded reading verbatim, including zeros on either
+    // side of an uncertainty sign.
+    let amount = |s: &str| {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) || crate::ruled::subrows::amount(s)
+    };
+    let value = |s: &str| {
+        matches!(s, "-" | "–" | "—" | "−")
+            || amount(s)
+            || s.split_once('±')
+                .is_some_and(|(a, b)| amount(a) && amount(b))
+    };
+    for row in &rows[2..] {
+        let mut line = vec![row[0].clone()];
+        let mut padded = false;
+        for cell in &row[1..] {
+            if cell.is_empty() || cell.chars().all(char::is_alphabetic) {
+                line.extend([cell.clone(), String::new()]);
+                continue;
+            }
+            let (a, b) = pair(cell)?;
+            if !value(a) || !value(b) {
+                return None;
+            }
+            padded |= cell.contains("  ");
+            line.extend([a.to_owned(), b.to_owned()]);
+        }
+        if row[1..].iter().any(|s| !s.is_empty()) {
+            if !padded {
+                return None;
+            }
+            records += 1;
+        }
+        fields.push(line);
+    }
+    (records >= 2).then_some(fields)
 }
 
 /// A table that a page shows only in its Markdown, below its caption in a document of its own. Its

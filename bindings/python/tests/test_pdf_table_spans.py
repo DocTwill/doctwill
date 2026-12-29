@@ -854,3 +854,75 @@ def test_a_row_that_is_wider_by_itself_keeps_its_columns(tmp_path):
     doc = doctwill.load(printed_again(tmp_path / "a.pdf", DEPOTS, last=("", "")))
     for word in ("Depot", "Coal", *DEPOTS[0], *DEPOTS[1], "03.5", "13.5"):
         assert word in doc.content, doc.content
+
+
+def packed(path, fields):
+    return tagged(path, [[[("TD", c, s, "") for c, s in enumerate(row)] for row in fields]])
+
+
+@pytest.mark.parametrize("labels", [("Low", "High"), ("Input", "Output")])
+def test_repeated_subheadings_separate_padded_pairs(tmp_path, labels):
+    heading = "    ".join(labels)
+    fields = [
+        ["", "Canal", "Creek", "Inlet"],
+        ["Station", heading, heading, heading],
+        ["Northern", "", "", ""],
+        ["Swan", "-    -", "4.2   6.1", "3   5"],
+        ["Jetty", "0.4   1", "8.5  9.1", "5    7"],
+        ["Landing", "2    4", "8.3   9.6", "6    9"],
+    ]
+    path = packed(tmp_path / "paired.pdf", fields)
+    doc = doctwill.load(path, include_table_cells=True)
+    at = grid(doc)
+    assert [at[1, c] for c in range(1, 8)] == [
+        "Station",
+        *(f"{site} / {value}" for site in fields[0][1:] for value in labels),
+    ]
+    assert [at[3, c] for c in range(1, 8)] == ["Swan", "-", "-", "4.2", "6.1", "3", "5"]
+    assert doc.tables[0]["headers"][4] == f"Creek / {labels[1]}"
+    assert doc.content.count("Northern") == 1
+    assert f"Creek / {labels[1]}" in unit_of(path, "6.1")
+
+
+@pytest.mark.parametrize("name, value", [("Net    total", "3   6"), ("Low    High", "3 - 6")])
+def test_unproven_column_splits_leave_the_original_fields(tmp_path, name, value):
+    fields = [
+        ["", "Bay", "Hill"],
+        ["Site", "Low    High", name],
+        ["Dock", "1   2", value],
+        ["Wall", "7   8", "5   9"],
+        ["Pier", "2   5", "6   7"],
+    ]
+    doc = doctwill.load(packed(tmp_path / "control.pdf", fields))
+    assert value in doc.content
+    assert "colspan" not in doc.content
+    assert "Low    High" in doc.content
+
+
+def test_uncertainty_stays_with_its_measurement_in_a_paired_column(tmp_path):
+    fields = [
+        ["Table 4: Recorded volumes during testing", "", ""],
+        ["", "West", "East"],
+        ["Source", "Mean   Limit", "Mean   Limit"],
+        ["Tank", r"1.23\2610,4   4.5", "9.4   12"],
+        ["Spring", r"2.1\261003   3.7", "-   -"],
+        ["Lake", "2   4", "007   8"],
+    ]
+    doc = doctwill.load(packed(tmp_path / "volumes.pdf", fields), include_table_cells=True)
+    assert doc.content.count("Table 4") == 1
+    assert grid(doc)[2, 2] == "1.23±0,4"
+    assert grid(doc)[2, 3] == "4.5"
+    assert grid(doc)[3, 2] == "2.1±003"
+    assert grid(doc)[4, 4] == "007"
+
+
+def test_inferred_groups_keep_their_names_beside_each_column_in_markdown(tmp_path):
+    fields = [
+        ["", "Warehouse", "Shop"],
+        ["Month", "Min    Max", "Min    Max"],
+        ["May", "3   8", "5   7"],
+        ["June", "5   9", "6   9"],
+    ]
+    doc = doctwill.load(packed(tmp_path / "stocks.pdf", fields))
+    assert "| Month | Warehouse / Min | Warehouse / Max | Shop / Min | Shop / Max |" in doc.content
+    assert "| May | 3 | 8 | 5 | 7 |" in doc.content
