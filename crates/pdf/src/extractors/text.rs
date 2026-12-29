@@ -4131,6 +4131,11 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
         space = false;
     }
     if spaces.is_empty() {
+        // A wider gap between two runs of the same mark separates groups,
+        // but adds no evidence that either group is a tracked word.
+        if line.iter().all(|s| s.text == first.text) {
+            return None;
+        }
         places -= spaced_by_gaps(&moves, first.font_size)?;
     } else if !numbers.is_empty() {
         let limit = tracking_threshold(&moves, &pairs, &spaces, places - numbers.len())?;

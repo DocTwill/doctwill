@@ -141,3 +141,18 @@ def test_positive_tj_offset_cancelling_word_spacing_keeps_line_intact(tmp_path):
     }
     doc = doctwill.load(write(tmp_path / "tj_tw_cancel.pdf", objects))
     assert "1. 49" in doc.content
+
+
+@pytest.mark.parametrize("mark, count, spacing", [("x", 7, 0.2), ("P", 6, 0.25), ("w", 8, 0.3)])
+def test_groups_of_identical_positioned_marks_are_not_tracked_words(tmp_path, mark, count, spacing):
+    """Two sets of the same regularly spaced tick labels have no word evidence.
+    The larger gap in the middle only shows where one group ends."""
+    text = f"{mark * count} {mark * count}"
+    got = positioned(tmp_path, text, spacing=spacing, blanks=False)
+    single = positioned(tmp_path, mark * count, spacing=spacing, blanks=False)
+    assert got == f"{single} {single}"
+
+
+def test_tracked_words_with_repeated_letters_and_a_gap(tmp_path):
+    text = "Reserve seats"
+    assert positioned(tmp_path, text, spacing=0.25, blanks=False) == text
