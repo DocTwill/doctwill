@@ -1,5 +1,7 @@
 # Benchmark and verification report
 
+**30 December 2026** · [DocTwill 0.7.0 benchmark report (PDF)](doctwill-report.pdf) · [Graded questions](questions/graded-0.7.0/README.md) · [Protocol](claims/CONDITIONS-070.md)
+
 [Research note](STUDY.md) · [Interactive report](report.html) · [All scores](scores.csv) · [Source QA](qa/README.md)
 
 [questions/](questions/README.md) holds the questions, answers and file lists of the six question sets, with scripts to fetch the files, ask and score. The search behind it is in [hybrid/](hybrid/README.md), the graders are in [answers/](answers/README.md).

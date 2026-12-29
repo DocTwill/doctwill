@@ -151,7 +151,9 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 
 ## How does it compare?
 
-These tables report 0.5.0 and earlier measurements. See the [0.7.0 changes and measurements](CHANGELOG.md#070-28-december-2026) for the latest release.
+The [0.7.0 benchmark report (PDF)](benchmarks/doctwill-report.pdf) covers the full RAG rerun and a separate check of the fixes merged after release. On the 3,625 main questions, `ingest()` scored 87.3% across all files and 88.4% with the file known. [Recount the results](benchmarks/questions/graded-0.7.0/README.md).
+
+The detailed tables below retain the 0.5.0 comparison and earlier measurements. See the [0.7.0 changelog](CHANGELOG.md#070-28-december-2026) for release details.
 
 Six readers, the same files. `load()` gives a file's text, `ingest()` passages for search. PyMuPDF4LLM is made for PDF. † reads the layout
 of PDF pages with a trained model.
