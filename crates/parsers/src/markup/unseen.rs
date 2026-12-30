@@ -784,7 +784,7 @@ impl Unseen {
             fallback += usize::from(tag == "noscript");
             let visible = visibility(attrs.get("style"))
                 .unwrap_or_else(|| frames.last().is_none_or(|frame| frame.visible));
-            let pictures = usize::from(tag == "img");
+            let pictures = usize::from(tag == "img" || super::elements::image_button(node));
             let lit = (0, if visible { pictures } else { 0 });
             frames.push(Frame {
                 part,

@@ -98,6 +98,11 @@ fn written(src: &str) -> Option<String> {
 /// Use an inline lazy source only when no normal source is set. Do not
 /// fetch a URL or choose between multiple responsive alternatives.
 fn picture_source(image: &Node) -> Option<String> {
+    // Image submit controls display only src. Neither a form's submitted
+    // value nor a responsive candidate is the label of its button.
+    if image.tag() == "input" {
+        return image.attr("src");
+    }
     let src = image
         .attr("src")
         .filter(|s| !s.trim().is_empty())
@@ -130,13 +135,12 @@ fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Handle
     let Some(data) = data else {
         let shown = elements::image(handlers, el);
         // A part of the same message is read where it stands.
-        let address = src.or_else(|| elements::attribute(el.node, "data-src"));
-        let part = address.as_deref().is_some_and(|a| {
+        let part = src.as_deref().is_some_and(|a| {
             a.trim()
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("cid:"))
         });
-        if shown.is_some() && address.is_some_and(|a| !a.trim().is_empty()) && !part {
+        if shown.is_some() && src.is_some_and(|a| !a.trim().is_empty()) && !part {
             found.linked += 1;
         }
         return shown;
@@ -263,8 +267,8 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String, cell: &mut St
             .iter()
             .for_each(|part| cell_pictures(part, found, slots, cell));
     }
-    if let Node::Html(_) = node
-        && node.tag() == "img"
+    if let Node::Html(element) = node
+        && (node.tag() == "img" || elements::image_button(element))
         && let Some(data) = picture_source(node).as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
@@ -634,23 +638,29 @@ fn converter(
         // Nothing here runs scripts, so the text for that case applies.
         .scripting_enabled(false)
         .add_handler(vec!["figure"], figure)
-        .add_handler(vec!["img"], move |handlers: &dyn Handlers, el: &Element| {
-            let picture = match &found {
-                Some(found) => slot(found, handlers, el),
-                None => elements::image(handlers, el),
-            };
-            // With OCR a slot stands at the place of a picture, and no words.
-            let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
-            if !found.as_ref().is_some_and(slots)
-                && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
-            {
-                said.push(picture.content.trim().to_owned());
-            }
-            if picture.is_some() {
-                shown.fetch_add(1, Ordering::Relaxed);
-            }
-            picture
-        })
+        .add_handler(
+            vec!["img", "input"],
+            move |handlers: &dyn Handlers, el: &Element| {
+                if el.tag == "input" && !elements::image_button(el.node) {
+                    return handlers.fallback(el);
+                }
+                let picture = match &found {
+                    Some(found) => slot(found, handlers, el),
+                    None => elements::image(handlers, el),
+                };
+                // With OCR a slot stands at the place of a picture, and no words.
+                let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+                if !found.as_ref().is_some_and(slots)
+                    && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
+                {
+                    said.push(picture.content.trim().to_owned());
+                }
+                if picture.is_some() {
+                    shown.fetch_add(1, Ordering::Relaxed);
+                }
+                picture
+            },
+        )
         .add_handler(
             // The elements that hold the copy of a formula for the eye.
             vec!["span", "nobr"],
