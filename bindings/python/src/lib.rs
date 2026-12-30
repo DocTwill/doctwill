@@ -308,6 +308,7 @@ struct Located<'a> {
 #[derive(serde::Serialize)]
 struct TableLayout<'a> {
     start_block: usize,
+    single_block_grid: bool,
     rows: usize,
     columns: usize,
     merges: bool,
@@ -579,6 +580,7 @@ impl PyDocument {
             .iter()
             .map(|table| TableLayout {
                 start_block: table.start_block,
+                single_block_grid: table.single_block_grid(&self.0),
                 rows: table.rows,
                 columns: table.columns,
                 merges: !table.merges.is_empty(),

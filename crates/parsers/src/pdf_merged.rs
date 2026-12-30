@@ -8,7 +8,10 @@ use super::{
     crowded::Printed,
     titled,
 };
-use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source, scripts};
+use doctwill_core::{
+    Builder, Document, Error, Format, Kind, Limits, Merge, Result, Source, Table, TableCell, marks,
+    scripts,
+};
 use doctwill_pdf::{PdfDocument, structure::TableShape};
 use std::path::Path;
 
@@ -235,6 +238,122 @@ fn paired_columns(rows: &[Vec<String>]) -> Option<Vec<Vec<String>>> {
     (records >= 2).then_some(fields)
 }
 
+/// Record grids written as one block after the last pass that edits the
+/// page text. Keep that block and its byte offsets intact for citations.
+pub(super) fn register(out: &mut Builder) -> Result<()> {
+    let doc = &mut out.doc;
+    let mut found = Vec::new();
+    let mut existing = doc.tables.iter().peekable();
+    for (at, block) in doc.blocks.iter().enumerate() {
+        if block.kind != Kind::Table || block.reading.is_some() {
+            continue;
+        }
+        while existing.next_if(|t| t.end_block <= at).is_some() {}
+        if existing.peek().is_some_and(|t| t.start_block <= at) {
+            continue;
+        }
+        let Some(text) = doc.plain_text(at) else {
+            continue;
+        };
+        let Some((rows, columns)) = dimensions(&text) else {
+            continue;
+        };
+        if rows.saturating_mul(columns) > out.limits.max_cells {
+            return Err(Error::Limit("max_cells", out.limits.max_cells));
+        }
+        let mut header = doctwill_renderers::Header::default();
+        let mut values = out.include_table_cells.then(Vec::new);
+        let mut sample = Vec::new();
+        for (i, line) in text.lines().enumerate().filter(|(i, _)| *i != 1) {
+            let row = i.max(1);
+            if values.is_none() && row > doctwill_renderers::Header::ROWS {
+                break;
+            }
+            let mut fields = cells(line);
+            for (c, field) in fields.iter_mut().enumerate() {
+                let plain = scripts::plain_of(field);
+                let words = marks::unlinked(&plain);
+                if let Some(values) = &mut values
+                    && !words.is_empty()
+                {
+                    values.push(TableCell::single(row, c + 1, &words));
+                }
+                if words.as_ref() != field {
+                    *field = words.into_owned();
+                }
+            }
+            if row <= doctwill_renderers::Header::ROWS {
+                header.row(fields.iter().map(String::as_str));
+                sample.push(fields);
+            }
+        }
+        let (headers, header_rows) = header.read(&[], 0, None);
+        let mut table = Table {
+            source: block.source.clone(),
+            start_block: at,
+            end_block: at + 1,
+            rows,
+            columns,
+            headers,
+            header_rows,
+            header_table: None,
+            cells: values,
+            merges: Vec::new(),
+            range: None,
+            parent_cell: None,
+        };
+        refine(&mut table, &sample);
+        found.push(table);
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    // Ruled continuations already refer to the original table list.
+    if let Some(links) = doc.metadata.fields.get_mut("table_continuations")
+        && let Some(links) = links.as_array_mut()
+    {
+        for link in links {
+            for key in ["table", "previous"] {
+                if let Some(i) = link[key].as_u64().map(|i| i as usize)
+                    && let Some(table) = doc.tables.get(i)
+                {
+                    let earlier = found.partition_point(|t| t.start_block < table.start_block);
+                    link[key] = (i + earlier).into();
+                }
+            }
+        }
+    }
+    doc.tables.extend(found);
+    doc.tables.sort_by_key(|t| t.start_block);
+    Ok(())
+}
+
+/// Only accept rectangular, framed rows with a full rule under the first.
+/// Count separators before allocating cells. An escaped pipe is data.
+fn dimensions(text: &str) -> Option<(usize, usize)> {
+    let rule = text.lines().nth(1)?.trim();
+    let rule = rule.strip_prefix('|')?.strip_suffix('|')?;
+    let mut columns = 0;
+    for cell in rule.split('|') {
+        let dash = cell.trim();
+        if dash.len() < 3 || !dash.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        columns += 1;
+    }
+    let mut lines = 0;
+    for line in text.lines() {
+        let row = line.trim().strip_prefix('|')?.strip_suffix('|')?;
+        if row.ends_with('\\')
+            || row.matches('|').count() - row.matches("\\|").count() + 1 != columns
+        {
+            return None;
+        }
+        lines += 1;
+    }
+    (columns >= 2 && lines >= 3).then_some((lines - 1, columns))
+}
+
 /// A table that a page shows only in its Markdown, below its caption in a document of its own. Its
 /// passages are then cut like those of every other table. Markdown puts the first row above a rule,
 /// whether it names the columns or not, and here its rows are looked at.
@@ -247,15 +366,19 @@ pub fn page_table(text: &str, caption: Option<&str>) -> Result<Document> {
     // By now its raised and lowered text has tags.
     let rows = fields(&scripts::untagged(text));
     doctwill_renderers::grid(&mut out, &rows, Vec::new(), source)?;
-    if let Some(table) = out.doc.tables.last_mut()
-        && table.header_rows.len() > 1
-    {
-        let (names, last) = tiers(&rows, &table.header_rows, table.columns);
+    if let Some(table) = out.doc.tables.last_mut() {
+        refine(table, &rows);
+    }
+    Ok(out.doc)
+}
+
+fn refine(table: &mut Table, rows: &[Vec<String>]) {
+    if table.header_rows.len() > 1 {
+        let (names, last) = tiers(rows, &table.header_rows, table.columns);
         let plain = |name: &String| scripts::plain(name).into_owned();
         table.headers = names.iter().map(plain).collect();
         table.header_rows.drain(..table.header_rows.len() - last);
     }
-    Ok(out.doc)
 }
 
 /// The names of columns with several rows of them, and how many of these rows they take, from the
@@ -358,4 +481,45 @@ fn fits(shape: &TableShape, rows: &[Vec<String>]) -> bool {
                     covered.all(|c| rows[r][c].is_empty())
                 })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_rectangular_table_blocks_add_entries_and_continuations_keep_their_targets() {
+        let mut out = Builder::new(Path::new(""), Format::Pdf, &[], Limits::default()).unwrap();
+        let page = Source::Page { page: 1 };
+        let grid = "| Port | Rent |\n|---|---|\n| Bay | 17 |";
+        out.block(grid, Kind::Text, page.clone(), None).unwrap();
+        for text in [
+            "| short | fragment |\n| longer | fragment |",
+            "| Label |\n|---|\n| Value |",
+            "| Item | Value |\n|---|---|\n| Missing |",
+            "| Item | Value |\n|---| |\n| Day | 3 |",
+            "| Item | Value |\n|---|---|",
+        ] {
+            out.block(text, Kind::Table, page.clone(), None).unwrap();
+        }
+        let first = out.doc.blocks.len();
+        out.block(grid, Kind::Table, page, None).unwrap();
+        for page in [2, 3] {
+            doctwill_renderers::grid(&mut out, &fields(grid), vec![], Source::Page { page })
+                .unwrap();
+        }
+        out.field(
+            "table_continuations",
+            serde_json::json!([{"table": 1, "previous": 0}]),
+        );
+        let original = out.doc.content.clone();
+        register(&mut out).unwrap();
+        register(&mut out).unwrap();
+        assert_eq!(out.doc.content, original);
+        assert_eq!(out.doc.tables.len(), 3);
+        assert_eq!(out.doc.tables[0].start_block, first);
+        let links = &out.doc.metadata.fields["table_continuations"];
+        assert_eq!(links[0]["table"], 2);
+        assert_eq!(links[0]["previous"], 1);
+    }
 }

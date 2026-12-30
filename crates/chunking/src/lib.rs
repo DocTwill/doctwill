@@ -234,7 +234,12 @@ fn make_passages<'a>(
     let mut boundary = 0usize;
     let mut used = 0;
     let id = |block: usize| format!("{}:b{}", doc.metadata.sha256, block + 1);
-    let mut tables = doc.tables.iter().enumerate().peekable();
+    let mut tables = doc
+        .tables
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.single_block_grid(doc))
+        .peekable();
     let aside = doc.aside();
     let titles = Titles::read(doc);
     // A table can claim its title only when the first piece is made.

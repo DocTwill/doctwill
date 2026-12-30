@@ -16,9 +16,9 @@ def stock(first, count=36):
 
 
 def packets(tmp_path, *pages, **more):
-    """The passages of a table that has these rows on each page. It is none of the native tables."""
+    """The passages of a table that has these rows on each page. Each table occupies a single block."""
     path = tagged(tmp_path / "a.pdf", [cells(rows) for rows in pages], **more)
-    assert not doctwill.load(path).tables
+    assert len(doctwill.load(path).tables) == len(pages)
     (item,) = doctwill.ingest(path)
     return [packet for packet in item.chunks if packet["kind"] == "table"]
 
@@ -111,3 +111,40 @@ def test_a_table_of_hyphens_alone_hides_no_other_text(tmp_path):
     (item,) = doctwill.ingest(path)
     assert item.status == "ok" and not item.warnings
     assert "Site 101 " in item.chunks[0]["text"] and item.chunks[0]["evidence"][0]["page"] == 1
+
+
+def test_text_grid_registers_sparse_cells_on_its_original_block(tmp_path):
+    rows = [*NAMES, *stock(3, 2), ["A|B", "3", "", "8", "14"]]
+    path = tagged(tmp_path / "amounts.pdf", [cells(rows), cells(NAMES + stock(21, 2))])
+    base = doctwill.load(path)
+    full = doctwill.load(path, include_table_cells=True)
+    assert len([b for b in full.blocks if b["kind"] == "table"]) == 2
+    assert len(base.tables) == len(full.tables) == 2
+    assert full.content == base.content and full.blocks == base.blocks
+    assert all("cells" not in t for t in base.tables)
+    for page, table in enumerate(full.tables, 1):
+        assert table["source"]["page"] == page
+        assert table["end_block"] == table["start_block"] + 1
+        block = full.blocks[table["start_block"]]
+        assert block["kind"] == "table" and block["source"] == table["source"]
+        assert (table["rows"], table["columns"]) == (4 if page == 1 else 3, 5)
+        assert table["headers"] == NAMES[0] and table["header_rows"] == [1]
+        assert table["merges"] == []
+    values = {(c["row"], c["column"]): c["text"] for c in full.tables[0]["cells"]}
+    assert values == {(r, c): v for r, row in enumerate(rows, 1) for c, v in enumerate(row, 1) if v}
+    assert r"A\|B" in full.content and "A|B" in full.render("html")
+    assert full.to_dict()["tables"] == full.tables
+    assert [p["text"] for p in full.passages()] == full.content.split("\n\n")
+    assert [p["sources"][0]["page"] for p in full.passages()] == [1, 2]
+    (item,) = doctwill.ingest(path)
+    assert item.status == "ok"
+    assert all(sum(name in p["text"] for p in item.chunks) == 1 for name in ("Site 3 ", "Site 21 "))
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_text_grid_respects_max_cells(tmp_path, requested):
+    rows = NAMES + stock(4, 3)
+    path = tagged(tmp_path / "limit.pdf", [cells(rows)])
+    with pytest.raises(doctwill.LimitError, match="max_cells"):
+        doctwill.load(path, max_cells=19, include_table_cells=requested)
+    assert len(doctwill.load(path, max_cells=20, include_table_cells=requested).tables) == 1

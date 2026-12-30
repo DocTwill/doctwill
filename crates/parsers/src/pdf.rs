@@ -3186,7 +3186,7 @@ fn write<'p>(
     rules.finish(&mut out.doc, out.limits.max_output_bytes);
     overleaf.join(&mut out.doc);
     counted_titles(&mut out.doc, out.limits.max_output_bytes);
-    Ok(())
+    merged::register(out)
 }
 
 /// A series of numbered headings in the body type. Exclude illustrations

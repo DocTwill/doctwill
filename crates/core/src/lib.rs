@@ -855,6 +855,19 @@ pub struct Table {
 }
 
 impl Table {
+    /// A PDF table that has one block for the whole grid. Its lines
+    /// already supply their own rule and escaping for passage readers.
+    #[doc(hidden)]
+    pub fn single_block_grid(&self, doc: &Document) -> bool {
+        doc.metadata.format == Format::Pdf
+            && self.rows > 1
+            && self.end_block.checked_sub(self.start_block) == Some(1)
+            && doc
+                .blocks
+                .get(self.start_block)
+                .is_some_and(|b| b.kind == Kind::Table)
+    }
+
     /// Whether a row, counted from one, is a heading of the rows below it: it names the columns, or it is
     /// a title as wide as the table right above such rows.
     pub fn heads(&self, row: usize) -> bool {
