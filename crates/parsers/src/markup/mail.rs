@@ -152,7 +152,10 @@ impl Reader<'_, '_> {
         let pictures = pictures(message);
         let mut names = vec![];
         let mut attached = vec![];
-        let (parts, duplicates) = selected(message, self.out)?;
+        let mut versions = html::Versions::new(self.out.limits);
+        let (parts, duplicates) = selected(message, self.out, &mut versions)?;
+        // OCR and image extraction use a different HTML converter with picture slots.
+        let mut prepared = versions.into_prepared().filter(|_| self.session.is_none());
         if place.is_none() {
             self.out.field(
                 "attachment_count",
@@ -181,7 +184,12 @@ impl Reader<'_, '_> {
                         self.out.prose(&name, Kind::Text, source(id), None)?;
                     }
                     let parent = if place.is_some() { level } else { 0 };
-                    self.text(part, text, source(id), parent)?;
+                    let page = if prepared.as_ref().is_some_and(|(at, _)| *at == id) {
+                        prepared.take().map(|(_, page)| page)
+                    } else {
+                        None
+                    };
+                    self.text(part, text, source(id), parent, page)?;
                 }
                 PartType::Text(_) | PartType::Html(_) if readable(part) => {
                     names.extend(label(part));
@@ -251,7 +259,7 @@ impl Reader<'_, '_> {
                     let mark = marks::own(&("#".repeat(usize::from(level + 1)) + " "));
                     self.out
                         .prose(&(mark + &title), Kind::Heading, source(id), Some(level + 1))?;
-                    self.text(part, text, source(id), level + 1)?;
+                    self.text(part, text, source(id), level + 1, None)?;
                 }
                 _ => {}
             }
@@ -259,10 +267,25 @@ impl Reader<'_, '_> {
         Ok(names)
     }
 
-    fn text(&mut self, part: &MessagePart, raw: &str, source: Source, parent: u8) -> Result<()> {
+    fn text(
+        &mut self,
+        part: &MessagePart,
+        raw: &str,
+        source: Source,
+        parent: u8,
+        prepared: Option<html::Page>,
+    ) -> Result<()> {
         if is(part, "text", "html") {
             let start = self.out.doc.blocks.len();
-            match html_reading(self.out, self.session.as_deref_mut(), raw)? {
+            let shows = if let Some(page) = prepared {
+                page.note_unseen(self.out);
+                let shows = page.shows();
+                page.write(self.out)?;
+                shows
+            } else {
+                html_reading(self.out, self.session.as_deref_mut(), raw)?
+            };
+            match shows {
                 html::Shows::Words => self.words = true,
                 html::Shows::Pictures | html::Shows::Described => self.pictures = true,
                 html::Shows::Nothing => {}
@@ -969,10 +992,13 @@ fn addresses_in(text: &str, found: &mut HashSet<String>) {
 /// RFC 2046 alternatives replace one another's words. A related or mixed
 /// container inside an alternative can also hold pictures, files and mail.
 /// Read those after the chosen body, before the next sibling attachment.
-fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)> {
+fn selected(
+    message: &Message,
+    out: &mut Builder,
+    versions: &mut html::Versions,
+) -> Result<(Vec<usize>, usize)> {
     let mut pending = vec![(0, false, false)];
     let mut leaves = Vec::new();
-    let mut versions = html::Versions::new(out.limits);
     while let Some((id, other, version)) = pending.pop() {
         let Some(part) = message.parts.get(id) else {
             continue;
@@ -980,7 +1006,7 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
         if let PartType::Multipart(children) = &part.body {
             let alternative = is(part, "multipart", "alternative");
             let chosen = alternative
-                .then(|| choose(message, children, &mut versions))
+                .then(|| choose(message, children, versions))
                 .flatten();
             // A program that shows the HTML version hides these.
             let missing = chosen.map_or(0, |(_, missing)| missing);

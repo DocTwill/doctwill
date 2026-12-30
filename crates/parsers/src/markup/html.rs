@@ -304,6 +304,11 @@ const MOST_IDLE: usize = 8;
 /// nothing of a page, and what it needs goes on to the next document.
 pub(super) struct Reader(Option<Kit>);
 
+#[cfg(test)]
+thread_local! {
+    static CONVERSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Reader {
     pub(super) fn new(limits: Limits) -> Self {
         let kit = IDLE.try_lock().ok().and_then(|mut idle| {
@@ -402,6 +407,8 @@ impl Kit {
             true => elements::parted(text),
             false => text,
         };
+        #[cfg(test)]
+        CONVERSIONS.set(CONVERSIONS.get() + 1);
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
@@ -1427,6 +1434,8 @@ pub(super) struct Versions {
     reader: Option<Reader>,
     places: HashMap<usize, bool>,
     told: HashMap<usize, Option<Told>>,
+    /// Keep at most one prepared page until this message's alternatives have been chosen.
+    prepared: Option<(usize, Page)>,
 }
 
 impl Versions {
@@ -1437,7 +1446,12 @@ impl Versions {
             reader: None,
             places: HashMap::new(),
             told: HashMap::new(),
+            prepared: None,
         }
+    }
+
+    pub(super) fn into_prepared(self) -> Option<(usize, Page)> {
+        self.prepared
     }
 
     /// Whether the HTML version, these numbered parts, says more than the plain one, `said`: a table in
@@ -1455,7 +1469,7 @@ impl Versions {
         }
         for &(id, page) in pages {
             if !self.told.contains_key(&id) {
-                let told = self.read(page);
+                let told = self.read(id, page);
                 self.told.insert(id, told);
             }
         }
@@ -1474,20 +1488,24 @@ impl Versions {
         (few && (joins || told.iter().any(|told| told.table))).then_some(missing)
     }
 
-    fn read(&mut self, page: &str) -> Option<Told> {
+    fn read(&mut self, id: usize, page: &str) -> Option<Told> {
         let reader = (self.reader).get_or_insert_with(|| Reader::new(self.limits));
-        let page = reader.read(&markup(page), self.limits, &mut self.left, None);
-        let page = page.ok()?;
+        let text = markup(page);
+        let page = reader.read(&text, self.limits, &mut self.left, None).ok()?;
         let mut told = Told {
             words: HashSet::new(),
             table: false,
             joined: HashSet::new(),
         };
         told.add(&scripts::untagged(&page.text));
-        for plan in page.tables.into_iter().flatten() {
-            let plan = plan.ok()?;
+        for plan in page.tables.iter().flatten() {
+            let plan = plan.as_ref().ok()?;
             told.table |= plan.places();
             plan.texts(&mut |text| told.add(text));
+        }
+        // A page with local references needs another walk to collect its anchors.
+        if (told.table || !told.joined.is_empty()) && !text.contains('#') {
+            self.prepared = Some((id, page));
         }
         Some(told)
     }
@@ -1652,6 +1670,31 @@ pub(crate) fn html_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selected_html_mail_body_is_converted_once() {
+        let mail = concat!(
+            "Subject: Inventory\r\nMIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=part\r\n\r\n",
+            "--part\r\nContent-Type: text/plain\r\n\r\nSite Pumps Valves East 3 5 West 4 2\r\n",
+            "--part\r\nContent-Type: text/html\r\n\r\n",
+            "<p hidden>Private</p><table><tr><th>Site<th>Pumps<th>Valves",
+            "<tr><td>East<td>3<td>5<tr><td>West<td>4<td>2</table>\r\n",
+            "--part--\r\n",
+        );
+        CONVERSIONS.set(0);
+        let doc = crate::Services::default()
+            .load(
+                std::path::Path::new("inventory.eml"),
+                mail.as_bytes().to_vec(),
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(doc.tables.len(), 1);
+        assert_eq!(doc.content.matches("East").count(), 1);
+        assert!(!doc.content.contains("Private"));
+        assert_eq!(CONVERSIONS.get(), 1);
+    }
 
     fn read(page: &str, limits: Limits) -> Result<doctwill_core::Document> {
         let path = std::path::Path::new("a.html");
