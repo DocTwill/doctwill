@@ -304,7 +304,7 @@ pub(crate) struct Dates {
 impl Dates {
     /// A date, a time or both, as the serial number tells. Durations have no such form.
     pub fn write(self, serial: f64) -> Option<String> {
-        if !(0.0..2_958_466.0).contains(&serial) {
+        if !crate::display::DAYS.contains(&serial) {
             return None;
         }
         let date =

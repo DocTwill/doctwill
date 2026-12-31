@@ -13,7 +13,7 @@ use ooxml_numfmt::{
 use std::{borrow::Cow, sync::LazyLock};
 
 /// Excel's last day, 9999-12-31, is 2,958,465.
-const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
+pub(crate) const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
 const LAST_DAY: f64 = 2_958_465.0;
 /// Below it a number holds every whole number.
 const TWO_53: f64 = 9_007_199_254_740_992.0;
