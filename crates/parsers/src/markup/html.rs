@@ -98,6 +98,9 @@ fn written(src: &str) -> Option<String> {
 /// Use an inline lazy source only when no normal source is set. Do not
 /// fetch a URL or choose between multiple responsive alternatives.
 fn picture_source(image: &Node) -> Option<String> {
+    if image.tag() == "video" {
+        return image.attr("poster");
+    }
     // Image submit controls display only src. Neither a form's submitted
     // value nor a responsive candidate is the label of its button.
     if image.tag() == "input" {
@@ -268,7 +271,7 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String, cell: &mut St
             .for_each(|part| cell_pictures(part, found, slots, cell));
     }
     if let Node::Html(element) = node
-        && (node.tag() == "img" || elements::image_button(element))
+        && elements::picture(element)
         && let Some(data) = picture_source(node).as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
@@ -646,9 +649,9 @@ fn converter(
         .scripting_enabled(false)
         .add_handler(vec!["figure"], figure)
         .add_handler(
-            vec!["img", "input"],
+            vec!["img", "input", "video"],
             move |handlers: &dyn Handlers, el: &Element| {
-                if el.tag == "input" && !elements::image_button(el.node) {
+                if !elements::picture(el.node) || el.tag == "video" && found.is_none() {
                     return handlers.fallback(el);
                 }
                 let picture = match &found {
@@ -664,6 +667,14 @@ fn converter(
                 }
                 if picture.is_some() {
                     shown.fetch_add(1, Ordering::Relaxed);
+                }
+                if el.tag == "video" {
+                    // Keep the existing fallback text and links after the poster.
+                    let mut body = handlers.fallback(el)?;
+                    if let Some(picture) = picture {
+                        body.content.insert_str(0, &picture.content);
+                    }
+                    return Some(body);
                 }
                 picture
             },

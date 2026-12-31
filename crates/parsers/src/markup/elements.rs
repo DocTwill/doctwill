@@ -508,11 +508,17 @@ pub(super) fn announced(el: &Element) -> bool {
         && !(dot("width") && dot("height"))
 }
 
-pub(super) fn image_button(node: &Dom) -> bool {
-    node.tag_name() == Some("input")
-        && node
+/// Elements that display a still picture. A video has one only when it
+/// names a poster, independently of its media sources.
+pub(super) fn picture(node: &Dom) -> bool {
+    match node.tag_name() {
+        Some("img") => true,
+        Some("input") => node
             .attr("type")
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("image")),
+        Some("video") => node.attr("poster").is_some_and(|p| !p.trim().is_empty()),
+        _ => false,
+    }
 }
 
 pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
@@ -521,8 +527,9 @@ pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     }
     let get = |name| attribute(el.node, name);
     // A page that loads its pictures late keeps their place in `data-src`.
-    let url = get("src").and_then(|src| target(&src)).or_else(|| {
-        if el.tag == "input" {
+    let source = if el.tag == "video" { "poster" } else { "src" };
+    let url = get(source).and_then(|src| target(&src)).or_else(|| {
+        if el.tag != "img" {
             return None;
         }
         target(&get("data-src")?)
