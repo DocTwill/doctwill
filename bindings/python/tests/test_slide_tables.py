@@ -107,3 +107,90 @@ def test_distant_or_unlike_labels_do_not_reorder_tables(tmp_path, change):
     assert (
         content.index("West team") < content.index("East team") < content.index("Lake") < content.index("Bay")
     )
+
+
+@pytest.mark.parametrize("extend", [(0, 1), (1, 0), (1, 1)])
+@pytest.mark.parametrize("stale", [False, True])
+def test_values_of_merged_slide_cells_belong_to_the_origin_only(tmp_path, extend, stale):
+    """An editor can leave a text body in a covered cell. Only the origin is drawn."""
+    show = Presentation()
+    slide = show.slides.add_slide(show.slide_layouts[6])
+    table = slide.shapes.add_table(4, 4, 0, 0, 8000000, 4000000).table
+    for c, name in enumerate(["District", "Early", "Late", "Total"]):
+        table.cell(0, c).text = name
+    for r in range(1, 4):
+        table.cell(r, 0).text = f"Zone {r}"
+        table.cell(r, 3).text = str(200 + r)
+    table.cell(1, 1).text = "Combined"
+    dr, dc = extend
+    table.cell(1, 1).merge(table.cell(1 + dr, 1 + dc))
+    if stale:
+        table.cell(1 + dr, 1 + dc).text = "Old amount"
+    table.cell(3, 1).text = "New amount"
+    path = tmp_path / "results.pptx"
+    show.save(path)
+    doc = doctwill.load(path, include_table_cells=True)
+    (found,) = doc.tables
+    assert (found["rows"], found["columns"]) == (4, 4)
+    assert found["merges"] == [{"row": 2, "column": 2, "rowspan": 1 + dr, "colspan": 1 + dc}]
+    values = {(v["row"], v["column"]): v["text"] for v in found["cells"]}
+    assert values[2, 2] == "Combined" and values[4, 2] == "New amount"
+    assert [values[r + 1, 4] for r in range(1, 4)] == ["201", "202", "203"]
+    (item,) = doctwill.ingest(path)
+    assert "Old amount" not in doc.content + repr(doc.tables) + repr(item.chunks)
+
+
+@pytest.mark.parametrize("blank", ["empty-element", "empty-body", "merged-origin"])
+def test_a_blank_drawingml_cell_does_not_shift_the_next_amount(tmp_path, blank):
+    """The text and property children of a DrawingML table cell are optional."""
+    show = Presentation()
+    slide = show.slides.add_slide(show.slide_layouts[6])
+    table = slide.shapes.add_table(3, 4, 0, 0, 8000000, 4000000).table
+    rows = [["Area", "Low", "High", "Total"], ["Bay", "", "45", "87"], ["Hill", "12", "20", "32"]]
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            table.cell(r, c).text = value
+    if blank == "merged-origin":
+        table.cell(1, 2).text = ""
+        table.cell(1, 1).merge(table.cell(1, 2))
+    if blank != "empty-body":
+        cell = table.cell(1, 1)._tc
+        for child in list(cell):
+            cell.remove(child)
+    path = tmp_path / "limits.pptx"
+    show.save(path)
+    doc = doctwill.load(path, include_table_cells=True)
+    (found,) = doc.tables
+    values = {(v["row"], v["column"]): v["text"] for v in found["cells"]}
+    assert values.get((2, 4)) == "87" and values.get((3, 4)) == "32", values
+    if blank == "merged-origin":
+        assert found["merges"] == [{"row": 2, "column": 2, "rowspan": 1, "colspan": 2}]
+    else:
+        assert values[2, 3] == "45"
+    (item,) = doctwill.ingest(path)
+    (packet,) = [packet for packet in item.chunks if packet["kind"] == "table"]
+    assert packet["data"]["shape"] == [3, 4]
+    assert packet["evidence"][0]["slide"] == 1
+    assert "| Bay |  |" in packet["text"] and "| 87 |" in packet["text"]
+
+
+def test_a_hidden_table_with_empty_cells_does_not_supply_values(tmp_path):
+    show = Presentation()
+    slide = show.slides.add_slide(show.slide_layouts[6])
+    for hidden in (True, False):
+        frame = slide.shapes.add_table(2, 3, 0, 0, 7000000, 2000000)
+        if hidden:
+            frame._element.nvGraphicFramePr.cNvPr.set("hidden", "1")
+        for c, value in enumerate(["Room", "Low", "High"]):
+            frame.table.cell(0, c).text = value
+        frame.table.cell(1, 0).text = "North"
+        cell = frame.table.cell(1, 1)._tc
+        for child in list(cell):
+            cell.remove(child)
+        frame.table.cell(1, 2).text = "Suppressed" if hidden else "Visible"
+    path = tmp_path / "covered.pptx"
+    show.save(path)
+    doc = doctwill.load(path, include_table_cells=True)
+    (grid,) = doc.tables
+    assert "Suppressed" not in doc.content + repr(grid)
+    assert "| North |  | Visible |" in doc.content

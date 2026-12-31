@@ -2184,6 +2184,8 @@ struct Frame {
 /// What an open element of the shape tree is to this pass.
 enum Role {
     Other,
+    Table,
+    Row,
     /// A shape, with the lengths of the findings when it began, so that they can
     /// be taken back when it turns out to be hidden.
     Shape {
@@ -2632,6 +2634,17 @@ pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
             },
             _ if tree != Some(true) || open.is_empty() => {}
             Event::Start(ref tag) | Event::Empty(ref tag) => {
+                // The shared table reader counts only start tags. An empty
+                // DrawingML cell occupies its own column and may start a span.
+                // Preserve its attributes and let hidden-shape removal discard
+                // this edit along with the rest of the frame.
+                if matches!(event, Event::Empty(_))
+                    && tag.local_name().as_ref() == "tc"
+                    && matches!(open.last().map(|node| &node.role), Some(Role::Row))
+                {
+                    let close = format!("></{}>", tag.name().as_ref());
+                    found.edits.push((end - 2..end, close));
+                }
                 let role = begin(&mut found, &mut open, tag, start..end);
                 open.push(Open { start, role });
                 if matches!(event, Event::Empty(_)) {
@@ -2755,6 +2768,8 @@ fn begin(
                 _ => Role::Other,
             }
         }
+        "tbl" if sp.is_some_and(|at| found.shapes[at].kind == Kind::Other) => Role::Table,
+        "tr" if matches!(open[parent].role, Role::Table) => Role::Row,
         "txBody" => Role::Body(matches!(open[parent].role, Role::Shape { .. })),
         "bodyPr" => {
             found.backward |= tag.attributes_raw().contains(UPRIGHT);
