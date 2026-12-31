@@ -92,6 +92,17 @@ class Archive(unittest.TestCase):
         self.assertIsNotNone(held, said)
         self.assertFalse(set(EXCLUDE) & set(held))
 
+    def test_the_public_report_stays_out_of_the_document_free_archive(self):
+        self.write("benchmarks/doctwill-report.pdf", "%PDF-1.7\n")
+        held, said = self.pack()
+        self.assertIsNotNone(held, said)
+        self.assertNotIn("benchmarks/doctwill-report.pdf", held)
+        self.assertIn("benchmarks/scores.csv", held)
+
+    def test_a_report_name_in_another_directory_does_not_bypass_the_document_check(self):
+        self.write("benchmarks/other/doctwill-report.pdf", "%PDF-1.7\n")
+        self.refused("document file benchmarks/other/doctwill-report.pdf")
+
     def test_a_repository_without_published_lists_still_has_an_archive(self):
         for name in ("SHA256SUMS", "x/questions.jsonl", "x/answers.jsonl"):
             (self.repo / LISTS / name).unlink()

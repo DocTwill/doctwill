@@ -1,6 +1,6 @@
 # Results against five other readers
 
-**30 December 2026** · [DocTwill 0.7.0 benchmark report (PDF)](../benchmarks/doctwill-report.pdf) · [Graded questions](../benchmarks/questions/graded-0.7.0/README.md) · [Protocol](../benchmarks/claims/CONDITIONS-070.md)
+**30 December 2026** · [DocTwill 0.7.0 benchmark report (PDF)](https://github.com/DocTwill/doctwill/raw/d959825464fa929d56c012ca0e013902bdce7075/benchmarks/doctwill-report.pdf) · [Graded questions](../benchmarks/questions/graded-0.7.0/README.md) · [Protocol](../benchmarks/claims/CONDITIONS-070.md)
 
 The first seven pages cover the release rerun and the follow-up on main. The detailed comparison below and the historical appendix retain their original versions.
 
