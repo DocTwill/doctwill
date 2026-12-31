@@ -13,7 +13,7 @@ use ooxml_numfmt::{
 use std::{borrow::Cow, sync::LazyLock};
 
 /// Excel's last day, 9999-12-31, is 2,958,465.
-const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
+pub(crate) const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
 const LAST_DAY: f64 = 2_958_465.0;
 /// Below it a number holds every whole number.
 const TWO_53: f64 = 9_007_199_254_740_992.0;
@@ -592,6 +592,33 @@ impl Style {
                 .first()
                 .is_some_and(|s| matches!(s.rule, Rule::Date(_) | Rule::Iso)),
         }
+    }
+
+    /// A numeric year, month and day with no separators, in the section used for this value.
+    pub fn compact_date(&self, serial: f64, options: &FormatOptions) -> bool {
+        use DatePart::{Day, Day2, Month, Month2, Year2, Year4};
+        let Self::Sections { numbers, .. } = self else {
+            return false;
+        };
+        let Some(section) = choose(serial, numbers) else {
+            return false;
+        };
+        let epoch = match options.date_system {
+            DateSystem::Date1904 => 1462.0,
+            DateSystem::Date1900 => 0.0,
+        };
+        if !matches!(section.rule, Rule::Date(_))
+            || serial < 0.0
+            || !(1.0..DAYS.end).contains(&(serial + epoch))
+        {
+            return false;
+        }
+        let parts = section.format.sections()[0].parts();
+        let has = |f: fn(&FormatPart) -> bool| parts.iter().any(f);
+        parts.len() == 3
+            && has(|p| matches!(p, FormatPart::DatePart(Year2 | Year4)))
+            && has(|p| matches!(p, FormatPart::DatePart(Month | Month2)))
+            && has(|p| matches!(p, FormatPart::DatePart(Day | Day2)))
     }
 
     /// Which values the format keeps to itself, as [`masks`] tells it of one value: those above

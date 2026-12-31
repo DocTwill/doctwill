@@ -141,6 +141,95 @@ def test_index_text_has_names_and_dates_and_no_amounts(tmp_path):
         assert number in packet["text"] and number not in packet["index_text"]
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "xlsm"])
+@pytest.mark.parametrize("format_code", ["yyyymmdd", "ddmmyyyy", "yyyy-mm-dd"])
+def test_compact_worksheet_dates_distinguish_otherwise_identical_books(tmp_path, kind, format_code):
+    from datetime import datetime
+    from io import BytesIO
+
+    from test_macro_passages import project
+
+    def dispatch(year, amount):
+        path = tmp_path / f"dispatch.{kind}"
+        with writer.Workbook(path) as book:
+            if kind == "xlsm":
+                book.add_vba_project(BytesIO(project("Sub Show()\r\nEnd Sub")), is_stream=True)
+            sheet = book.add_worksheet("Dispatch")
+            day = book.add_format({"num_format": format_code})
+            elapsed = book.add_format({"num_format": "[s]"})
+            names = ["Stop", "Carrier", "Shipped", "Charge", "Elapsed"]
+            sheet.write_row("A1", names, book.add_format({"bold": True}))
+            for r in range(1, 81):
+                sheet.write_row(r, 0, [f"Depot {r}", "North Freight"])
+                sheet.write_datetime(r, 2, datetime(year, 11, 23), day)
+                sheet.write_number(r, 3, amount)
+                sheet.write_number(r, 4, 1.5, elapsed)
+            sheet.set_row(80, None, None, {"hidden": True})
+            sheet.write_datetime(80, 2, datetime(1991, 11, 23), day)
+        (doc,) = doctwill.ingest(path)
+        packets = rows(doc)
+        displayed = format_code.replace("yyyy", str(year)).replace("mm", "11").replace("dd", "23")
+        units = [unit for packet in packets for unit in packet.units]
+        assert len(units) > 1
+        for unit in units:
+            assert displayed in unit["excerpt"] and str(amount) in unit["excerpt"]
+            assert "1991" not in unit["excerpt"] and "1991" not in unit["text"]
+            assert str(amount) not in unit["text"]
+            assert "129600" in unit["excerpt"] and "129600" not in unit["text"]
+            assert count_tokens(unit["text"]) <= 384
+        return [p["index_text"] for p in packets], [u["text"] for u in units], displayed
+
+    passages, target, day = dispatch(2024, 31415926)
+    assert (passages, target) == dispatch(2024, 27182818)[:2]
+    rest, other, later = dispatch(2025, 31415926)
+    assert target != other
+    assert all(day in text and later not in text for text in passages + target)
+    assert all(later in text and day not in text for text in rest + other)
+
+
+@pytest.mark.parametrize("date_1904", [False, True])
+def test_only_complete_compact_calendar_dates_escape_amount_filtering(tmp_path, date_1904):
+    from datetime import datetime
+
+    when = datetime(2024, 11, 23, 12, 34, 56)
+    path = tmp_path / "schedule.xlsx"
+    with writer.Workbook(path, {"date_1904": date_1904}) as book:
+        sheet = book.add_worksheet("Deliveries")
+        formats = ["yyyymmdd", "ddmmyyyy", "yymmdd", "yyyymm", "mmdd", "dd", "mm", "hhmmss", "[s]"]
+        styles = [book.add_format({"num_format": code}) for code in formats]
+        labels = ["Item", "Town", *(f"Field {n}" for n in range(len(styles))), "Amount"]
+        sheet.write_row("A1", labels, book.add_format({"bold": True}))
+        for r in range(1, 8):
+            sheet.write_row(r, 0, [f"Load {r}", "Seattle"])
+            for n, style in enumerate(styles, 2):
+                sheet.write_datetime(r, n, when, style)
+            sheet.write_number(r, len(labels) - 1, 20241124)
+    (doc,) = doctwill.ingest(path)
+    (packet,) = rows(doc)
+    line = next(line for line in packet["text"].splitlines() if line.startswith("Load 1"))
+    assert "20241123 | 23112024 | 241123 | 202411 | 1123 | 23 | 11 | 123456" in line
+    assert line.endswith(" | 20241124")
+    for index in (packet["index_text"], packet.units[0]["text"]):
+        assert next(line for line in index.splitlines() if line.startswith("Load 1")) == (
+            "Load 1 | Seattle | 20241123 | 23112024 | 241123"
+        )
+
+
+def test_a_date_format_outside_the_calendar_still_shows_an_amount(tmp_path):
+    path = tmp_path / "totals.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        day = book.add_format({"num_format": "yyyymmdd"})
+        sheet.write_row("A1", ["Line", "Station", "Reading"], book.add_format({"bold": True}))
+        for r in range(1, 9):
+            sheet.write_row(r, 0, [f"Line {r}", "Terminal"])
+            sheet.write_number(r, 2, 41415926, day)
+    (doc,) = doctwill.ingest(path)
+    (packet,) = rows(doc)
+    assert "41415926" in packet["text"]
+    assert "41415926" not in packet["index_text"]
+
+
 def whole_text(doc):
     return "\n".join(p["text"] for p in doc.chunks)
 

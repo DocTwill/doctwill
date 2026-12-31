@@ -1103,7 +1103,15 @@ impl Found<'_> {
                                             book.cell((r, c), &words, *style, &text);
                                         }
                                         None => {
-                                            book.cell((r, c), cell.get_value(), *style, &text);
+                                            let value = cell.get_value();
+                                            let stored = book.cell((r, c), value, *style, &text);
+                                            if let DataRef::DateTime(date) = value
+                                                && !date.is_duration()
+                                                && let Some(format) = styles.get(*style)
+                                            {
+                                                stored.compact_date =
+                                                    format.compact_date(date.as_f64(), opts);
+                                            }
                                         }
                                     }
                                     if let Some(end) = gauge.end(book.used(), r, behind) {
