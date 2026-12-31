@@ -2,15 +2,14 @@
 
 ## Unreleased
 
-- In XLSX and XLSM, worksheet search text keeps complete dates written as digits without separators. [#526](https://github.com/DocTwill/doctwill/issues/526)
+## 0.7.1 (31 December 2026)
 
-- In PowerPoint tables, a blank cell written as a self-closing XML element now keeps the following values under the right headings. [#525](https://github.com/DocTwill/doctwill/issues/525)
-- OCR and image extraction now pick up embedded video posters in HTML. The reader leaves the video itself alone. [#50](https://github.com/DocTwill/doctwill/issues/50)
-- PDF grids rendered in one Markdown block now appear in `load().tables` with their page, dimensions and headers. Use `include_table_cells=True` for cell values. [#88](https://github.com/DocTwill/doctwill/issues/88)
-- Visible HTML image buttons with embedded pictures support OCR and image extraction. Hidden buttons stay out of OCR, and external URLs are never fetched. [#50](https://github.com/DocTwill/doctwill/issues/50)
-- When a multipart email needs its HTML table, the reader can reuse the page it parsed to compare alternatives. [#57](https://github.com/DocTwill/doctwill/issues/57)
-
-- PDF tables keep aligned measurements on separate rows under merged headings and distinguish repeated pairs of subcolumns. Tables spanning two columns stay above the text that resumes below them.
+- **Excel.** Search text in XLSX and XLSM keeps dates displayed without separators, such as `20261231`. The cell format must include the year, month and day. [#526](https://github.com/DocTwill/doctwill/issues/526)
+- **PowerPoint.** A blank table cell written as a self-closing XML element keeps the following values under the right headings. In older PPT and PPS files, table cells keep their own positions and list formatting when a slide label has the same text. [#525](https://github.com/DocTwill/doctwill/issues/525) · [#522](https://github.com/DocTwill/doctwill/pull/522)
+- **PDF.** Rectangular grids written in a single Markdown block now appear in `load().tables` with their page, dimensions and headers. Use `include_table_cells=True` for cell values. Tables keep aligned measurements on separate rows under merged headings and preserve reading order across columns. [#88](https://github.com/DocTwill/doctwill/issues/88) · [#519](https://github.com/DocTwill/doctwill/issues/519)
+- **CAD and code.** Search text keeps literal filenames that look like image references in drawings, code and JSON Lines records. [#522](https://github.com/DocTwill/doctwill/pull/522)
+- **HTML.** OCR and image extraction now pick up embedded image buttons and video posters. Hidden images stay out of OCR. The reader skips the video and never downloads external images. [#50](https://github.com/DocTwill/doctwill/issues/50)
+- **Email.** When a multipart message needs its HTML table, the reader can reuse the page it parsed to compare alternatives. [#57](https://github.com/DocTwill/doctwill/issues/57)
 
 ## 0.7.0 (28 December 2026)
 
