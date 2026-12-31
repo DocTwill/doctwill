@@ -28,7 +28,7 @@ doctwill report.pdf                  # the command comes with it; or without an 
 | `doctwill.load(path)` | A `Document` with text, blocks, tables, metadata and warnings. Its `chunks()` splits individual blocks by character count. For search, use [`load(path, retain_input=True).search_chunks()`](docs/loaders.md#search-chunks-from-a-document). | Inspecting the document and its text offsets |
 | `doctwill.ingest(source)` | Each file has a status, warnings and `doc.chunks` containing search passages, units and citations. | Indexing a file, folder, ZIP, TAR or list |
 
-[Website](https://www.doctwill.com) · [Guides and FAQ](https://www.doctwill.com/docs) · [Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.7.0) · [Changes](docs/migration.md)
+[Website](https://www.doctwill.com) · [Guides and FAQ](https://www.doctwill.com/docs) · [Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.7.1) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -153,7 +153,7 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 
 The [0.7.0 benchmark report (PDF)](benchmarks/doctwill-report.pdf) covers the full RAG rerun and a separate check of the fixes merged after release. On the 3,625 main questions, `ingest()` scored 87.3% across all files and 88.4% with the file known. [Recount the results](benchmarks/questions/graded-0.7.0/README.md).
 
-The detailed tables below retain the 0.5.0 comparison and earlier measurements. See the [0.7.0 changelog](CHANGELOG.md#070-28-december-2026) for release details.
+The detailed tables below retain the 0.5.0 comparison and earlier measurements. See the [0.7.1 changelog](CHANGELOG.md#071-31-december-2026) for the latest reader fixes.
 
 Six readers, the same files. `load()` gives a file's text, `ingest()` passages for search. PyMuPDF4LLM is made for PDF. † reads the layout
 of PDF pages with a trained model.
@@ -403,7 +403,7 @@ It can do what the Python calls can do: [all options](docs/convert.md#command-li
 the name of a service behind `--ocr` or `--video`, and one line says before the first request how many pictures go where.
 
 The same command exists as a program of its own that needs no Python. The
-[0.7.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.7.0) includes it for Linux (x86-64 and ARM64), macOS
+[0.7.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.7.1) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source).

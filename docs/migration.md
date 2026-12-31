@@ -1,5 +1,11 @@
 # Migrating to DocTwill
 
+## Changes since 0.7.0
+
+- **PDF tables.** If you also parse Markdown to find missing tables, check the block range against `doc.tables` first. A single table block can now have a table entry. The `max_cells` limit applies to these grids even when cell output is off.
+- **Search indexes.** Reingest affected files to pick up changes to PDF reading order, PowerPoint columns, compact Excel dates and literal filenames in CAD and code. Replace passages and citation offsets together.
+- **Images.** When you opt into OCR or image extraction, visible HTML image buttons and video posters can add pictures. If you use a hosted OCR provider, those embedded images can reach the provider too.
+
 ## Changes since 0.6.0
 
 - **PDF citations.** A paragraph can span two pages. Its parts still have separate blocks with their own page numbers. Use each block’s UTF-8 byte range to cite it. A numbered footnote can follow the continued sentence, so blocks need not be in page order. Explicit location markers keep page breaks.
