@@ -1207,7 +1207,7 @@ fn hidden_pictures(
             }
             if !refs.is_empty() {
                 if sheets.contains(&index) || !style && (unseen::within(element) || node.copy()) {
-                    if (node.tag() == "img" || super::elements::image_button(element))
+                    if super::elements::picture(element)
                         && selected.contains(&index)
                         && unseen.counts.iter().any(|c| c.0 == "pictures")
                     {
