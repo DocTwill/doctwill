@@ -105,8 +105,6 @@ impl<'a> Frame<'a> {
     fn speaks(&self, i: usize, cell: &Cell) -> bool {
         let amount = match cell.kind {
             Kind::Error | Kind::Missing => true,
-            // A compact date or time can look like a plain amount. Durations have no date serial.
-            Kind::Date if crate::display::DAYS.contains(&cell.number) => false,
             _ => is_amount(self.table.sheet.shown(cell), i == 0),
         };
         !amount || i == 0 || i < self.table.labels
