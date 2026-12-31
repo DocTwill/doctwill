@@ -105,6 +105,7 @@ impl<'a> Frame<'a> {
     fn speaks(&self, i: usize, cell: &Cell) -> bool {
         let amount = match cell.kind {
             Kind::Error | Kind::Missing => true,
+            Kind::Date if cell.compact_date => false,
             _ => is_amount(self.table.sheet.shown(cell), i == 0),
         };
         !amount || i == 0 || i < self.table.labels

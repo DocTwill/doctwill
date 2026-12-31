@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In XLSX and XLSM, worksheet search text keeps complete dates written as digits without separators. [#526](https://github.com/DocTwill/doctwill/issues/526)
+
 - In PowerPoint tables, a blank cell written as a self-closing XML element now keeps the following values under the right headings. [#525](https://github.com/DocTwill/doctwill/issues/525)
 - OCR and image extraction now pick up embedded video posters in HTML. The reader leaves the video itself alone. [#50](https://github.com/DocTwill/doctwill/issues/50)
 - PDF grids rendered in one Markdown block now appear in `load().tables` with their page, dimensions and headers. Use `include_table_cells=True` for cell values. [#88](https://github.com/DocTwill/doctwill/issues/88)

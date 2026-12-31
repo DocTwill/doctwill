@@ -38,6 +38,8 @@ pub(crate) struct Cell {
     pub column: u32,
     pub style: u32,
     pub kind: Kind,
+    /// A complete calendar date that is displayed as digits alone.
+    pub compact_date: bool,
     /// Index of the single formula behind an array result, or u32::MAX.
     array: u32,
     at: u32,
@@ -304,7 +306,7 @@ pub(crate) struct Dates {
 impl Dates {
     /// A date, a time or both, as the serial number tells. Durations have no such form.
     pub fn write(self, serial: f64) -> Option<String> {
-        if !(0.0..2_958_466.0).contains(&serial) {
+        if !crate::display::DAYS.contains(&serial) {
             return None;
         }
         let date =
@@ -531,7 +533,7 @@ impl Book {
         value: &DataRef<'_>,
         style: usize,
         shown: &str,
-    ) {
+    ) -> &mut Cell {
         let raw = match value {
             DataRef::String(text) => Some(text.as_str()),
             DataRef::SharedString(text) => Some(*text),
@@ -572,12 +574,14 @@ impl Book {
             column,
             style: style as u32,
             kind,
+            compact_date: false,
             array: u32::MAX,
             at: sheet.text.len() as u32,
             len: text.len() as u32,
             number,
         });
         sheet.text.push_str(&text);
+        sheet.cells.last_mut().unwrap()
     }
 
     /// Leaves out the formulas of the sheet that was read last whose cells do not tell them.
