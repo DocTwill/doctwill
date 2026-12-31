@@ -508,15 +508,25 @@ pub(super) fn announced(el: &Element) -> bool {
         && !(dot("width") && dot("height"))
 }
 
+pub(super) fn image_button(node: &Dom) -> bool {
+    node.tag_name() == Some("input")
+        && node
+            .attr("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+}
+
 pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if !announced(el) {
         return None;
     }
     let get = |name| attribute(el.node, name);
     // A page that loads its pictures late keeps their place in `data-src`.
-    let url = ["src", "data-src"]
-        .into_iter()
-        .find_map(|name| target(&get(name)?));
+    let url = get("src").and_then(|src| target(&src)).or_else(|| {
+        if el.tag == "input" {
+            return None;
+        }
+        target(&get("data-src")?)
+    });
     let alt = get("alt").or_else(|| get("title"));
     let words = alt.as_deref().unwrap_or_default();
     let Some(url) = url.filter(|_| !el.context.literal) else {
@@ -552,6 +562,17 @@ pub(super) fn shown(node: &Node) -> Result<Option<String>> {
             Some(match kind.as_str() {
                 "checkbox" | "radio" if node.attr("checked").is_some() => "[x]".to_owned(),
                 "checkbox" | "radio" => "[ ]".to_owned(),
+                "image"
+                    if node.attr("aria-hidden").as_deref() != Some("true")
+                        && !matches!(
+                            node.attr("role").as_deref(),
+                            Some("presentation" | "none")
+                        ) =>
+                {
+                    node.attr("alt")
+                        .or_else(|| node.attr("title"))
+                        .unwrap_or_default()
+                }
                 "hidden" | "password" | "submit" | "reset" | "button" | "image" | "file"
                 | "color" | "range" => String::new(),
                 _ => line(&node.attr("value").unwrap_or_default()),

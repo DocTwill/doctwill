@@ -636,7 +636,12 @@ impl Charts {
 fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
     let lines: HashSet<_> = charts.lines.values().copied().collect();
     let mut places: Vec<Place> = Vec::new();
-    let mut tables = doc.tables.iter().enumerate().peekable();
+    let mut tables = doc
+        .tables
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.single_block_grid(doc))
+        .peekable();
     let mut pictures = doc.pictures.iter().flatten().copied().peekable();
     let mut pictured = None;
     // Whether the block before was the number of a title alone.

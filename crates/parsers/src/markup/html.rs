@@ -98,6 +98,11 @@ fn written(src: &str) -> Option<String> {
 /// Use an inline lazy source only when no normal source is set. Do not
 /// fetch a URL or choose between multiple responsive alternatives.
 fn picture_source(image: &Node) -> Option<String> {
+    // Image submit controls display only src. Neither a form's submitted
+    // value nor a responsive candidate is the label of its button.
+    if image.tag() == "input" {
+        return image.attr("src");
+    }
     let src = image
         .attr("src")
         .filter(|s| !s.trim().is_empty())
@@ -130,13 +135,12 @@ fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Handle
     let Some(data) = data else {
         let shown = elements::image(handlers, el);
         // A part of the same message is read where it stands.
-        let address = src.or_else(|| elements::attribute(el.node, "data-src"));
-        let part = address.as_deref().is_some_and(|a| {
+        let part = src.as_deref().is_some_and(|a| {
             a.trim()
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("cid:"))
         });
-        if shown.is_some() && address.is_some_and(|a| !a.trim().is_empty()) && !part {
+        if shown.is_some() && src.is_some_and(|a| !a.trim().is_empty()) && !part {
             found.linked += 1;
         }
         return shown;
@@ -263,8 +267,8 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String, cell: &mut St
             .iter()
             .for_each(|part| cell_pictures(part, found, slots, cell));
     }
-    if let Node::Html(_) = node
-        && node.tag() == "img"
+    if let Node::Html(element) = node
+        && (node.tag() == "img" || elements::image_button(element))
         && let Some(data) = picture_source(node).as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
@@ -299,6 +303,11 @@ const MOST_IDLE: usize = 8;
 /// Reads the pages of one document: the document itself, or every HTML value inside of one. It keeps
 /// nothing of a page, and what it needs goes on to the next document.
 pub(super) struct Reader(Option<Kit>);
+
+#[cfg(test)]
+thread_local! {
+    static CONVERSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Reader {
     pub(super) fn new(limits: Limits) -> Self {
@@ -398,6 +407,8 @@ impl Kit {
             true => elements::parted(text),
             false => text,
         };
+        #[cfg(test)]
+        CONVERSIONS.set(CONVERSIONS.get() + 1);
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
@@ -634,23 +645,29 @@ fn converter(
         // Nothing here runs scripts, so the text for that case applies.
         .scripting_enabled(false)
         .add_handler(vec!["figure"], figure)
-        .add_handler(vec!["img"], move |handlers: &dyn Handlers, el: &Element| {
-            let picture = match &found {
-                Some(found) => slot(found, handlers, el),
-                None => elements::image(handlers, el),
-            };
-            // With OCR a slot stands at the place of a picture, and no words.
-            let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
-            if !found.as_ref().is_some_and(slots)
-                && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
-            {
-                said.push(picture.content.trim().to_owned());
-            }
-            if picture.is_some() {
-                shown.fetch_add(1, Ordering::Relaxed);
-            }
-            picture
-        })
+        .add_handler(
+            vec!["img", "input"],
+            move |handlers: &dyn Handlers, el: &Element| {
+                if el.tag == "input" && !elements::image_button(el.node) {
+                    return handlers.fallback(el);
+                }
+                let picture = match &found {
+                    Some(found) => slot(found, handlers, el),
+                    None => elements::image(handlers, el),
+                };
+                // With OCR a slot stands at the place of a picture, and no words.
+                let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+                if !found.as_ref().is_some_and(slots)
+                    && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
+                {
+                    said.push(picture.content.trim().to_owned());
+                }
+                if picture.is_some() {
+                    shown.fetch_add(1, Ordering::Relaxed);
+                }
+                picture
+            },
+        )
         .add_handler(
             // The elements that hold the copy of a formula for the eye.
             vec!["span", "nobr"],
@@ -1417,6 +1434,8 @@ pub(super) struct Versions {
     reader: Option<Reader>,
     places: HashMap<usize, bool>,
     told: HashMap<usize, Option<Told>>,
+    /// Keep at most one prepared page until this message's alternatives have been chosen.
+    prepared: Option<(usize, Page)>,
 }
 
 impl Versions {
@@ -1427,7 +1446,12 @@ impl Versions {
             reader: None,
             places: HashMap::new(),
             told: HashMap::new(),
+            prepared: None,
         }
+    }
+
+    pub(super) fn into_prepared(self) -> Option<(usize, Page)> {
+        self.prepared
     }
 
     /// Whether the HTML version, these numbered parts, says more than the plain one, `said`: a table in
@@ -1445,7 +1469,7 @@ impl Versions {
         }
         for &(id, page) in pages {
             if !self.told.contains_key(&id) {
-                let told = self.read(page);
+                let told = self.read(id, page);
                 self.told.insert(id, told);
             }
         }
@@ -1464,20 +1488,24 @@ impl Versions {
         (few && (joins || told.iter().any(|told| told.table))).then_some(missing)
     }
 
-    fn read(&mut self, page: &str) -> Option<Told> {
+    fn read(&mut self, id: usize, page: &str) -> Option<Told> {
         let reader = (self.reader).get_or_insert_with(|| Reader::new(self.limits));
-        let page = reader.read(&markup(page), self.limits, &mut self.left, None);
-        let page = page.ok()?;
+        let text = markup(page);
+        let page = reader.read(&text, self.limits, &mut self.left, None).ok()?;
         let mut told = Told {
             words: HashSet::new(),
             table: false,
             joined: HashSet::new(),
         };
         told.add(&scripts::untagged(&page.text));
-        for plan in page.tables.into_iter().flatten() {
-            let plan = plan.ok()?;
+        for plan in page.tables.iter().flatten() {
+            let plan = plan.as_ref().ok()?;
             told.table |= plan.places();
             plan.texts(&mut |text| told.add(text));
+        }
+        // A page with local references needs another walk to collect its anchors.
+        if (told.table || !told.joined.is_empty()) && !text.contains('#') {
+            self.prepared = Some((id, page));
         }
         Some(told)
     }
@@ -1642,6 +1670,31 @@ pub(crate) fn html_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selected_html_mail_body_is_converted_once() {
+        let mail = concat!(
+            "Subject: Inventory\r\nMIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=part\r\n\r\n",
+            "--part\r\nContent-Type: text/plain\r\n\r\nSite Pumps Valves East 3 5 West 4 2\r\n",
+            "--part\r\nContent-Type: text/html\r\n\r\n",
+            "<p hidden>Private</p><table><tr><th>Site<th>Pumps<th>Valves",
+            "<tr><td>East<td>3<td>5<tr><td>West<td>4<td>2</table>\r\n",
+            "--part--\r\n",
+        );
+        CONVERSIONS.set(0);
+        let doc = crate::Services::default()
+            .load(
+                std::path::Path::new("inventory.eml"),
+                mail.as_bytes().to_vec(),
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(doc.tables.len(), 1);
+        assert_eq!(doc.content.matches("East").count(), 1);
+        assert!(!doc.content.contains("Private"));
+        assert_eq!(CONVERSIONS.get(), 1);
+    }
 
     fn read(page: &str, limits: Limits) -> Result<doctwill_core::Document> {
         let path = std::path::Path::new("a.html");

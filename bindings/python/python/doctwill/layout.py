@@ -768,7 +768,9 @@ class DocumentGraph:
         }
         if self._numbers is not None:
             beside["names"] = names and self._table(lookup[names])["headers"]
-        if index is None or native is None:
+        # A PDF grid in one block needs the same temporary row blocks as
+        # an unregistered fragment. Keep its original table and block IDs.
+        if index is None or native is None or self._tables[index].get("single_block_grid"):
             from ._native import _page_table
 
             # The caption is the first block of a document that holds nothing else but the table.

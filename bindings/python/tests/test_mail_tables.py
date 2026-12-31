@@ -124,6 +124,35 @@ def test_a_stub_gives_way_to_the_table():
     assert "Your program" not in doc.content
 
 
+def test_the_selected_page_keeps_internal_anchors():
+    links = '<h2 id="orders">Order summary</h2><a href="#orders">Continue</a>'
+    doc = doctwill.load_bytes("orders.eml", mail(PLAIN, page(ROWS, links)))
+    assert len(doc.tables) == 1
+    anchors = doc.metadata["internal_anchors"]
+    assert anchors["fragments"] == ["orders"]
+    block = doc.blocks[anchors["ids"]["orders"]]
+    assert "Order summary" in doc.content.encode()[block["start"] : block["end"]].decode()
+
+
+def test_the_selected_page_keeps_picture_slots_and_visibility():
+    from base64 import b64encode
+
+    from test_ocr_objects import read, scan
+
+    uri = "data:image/png;base64," + b64encode(scan("Scheme")).decode()
+    more = f'<img src="{uri}"><span hidden>Private</span>'
+    data = mail(PLAIN, page(ROWS, more))
+    plain = doctwill.load_bytes("orders.eml", data)
+    extracted = doctwill.load_bytes("orders.eml", data, extract_images=True)
+    doc, _, reader = read("orders.eml", data)
+    for view in [plain, extracted, doc]:
+        assert len(view.tables) == 1 and "Private" not in view.content
+        assert view.metadata["hidden_content"] == {"text": 1}
+    assert not plain.images and not plain.readings
+    assert len(extracted.images) == 1
+    assert len(reader.seen) == 1 and "PICTURE 1" in doc.content
+
+
 def test_words_of_the_plain_version_alone_are_counted(tmp_path):
     def counts(plain):
         doc = doctwill.load_bytes("orders.eml", mail(plain, page(ROWS)))

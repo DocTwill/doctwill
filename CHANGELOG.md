@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PDF grids rendered in one Markdown block now appear in `load().tables` with their page, dimensions and headers. Use `include_table_cells=True` for cell values. [#88](https://github.com/DocTwill/doctwill/issues/88)
+- Visible HTML image buttons with embedded pictures support OCR and image extraction. Hidden buttons stay out of OCR, and external URLs are never fetched. [#50](https://github.com/DocTwill/doctwill/issues/50)
+- When a multipart email needs its HTML table, the reader can reuse the page it parsed to compare alternatives. [#57](https://github.com/DocTwill/doctwill/issues/57)
+
 - PDF tables keep aligned measurements on separate rows under merged headings and distinguish repeated pairs of subcolumns. Tables spanning two columns stay above the text that resumes below them.
 
 ## 0.7.0 (28 December 2026)
