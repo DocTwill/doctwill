@@ -1,6 +1,6 @@
 # Right or wrong, question by question
 
-Recount the 0.7.0 results in the [benchmark report](../../doctwill-report.pdf) from these six files. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
+Recount the 0.7.0 results in the [benchmark report](https://github.com/DocTwill/doctwill/raw/d959825464fa929d56c012ca0e013902bdce7075/benchmarks/doctwill-report.pdf) from these six files. A row stands for one question, one reader and one way of searching. This does it, with Python alone:
 
 ```sh
 python benchmarks/questions/graded-0.7.0/shares.py                # all questions together, then every set

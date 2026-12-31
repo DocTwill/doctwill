@@ -97,6 +97,9 @@ paths = git("ls-tree", "-r", "--name-only", sha, "--", "benchmarks", "docs", tex
 paths = sorted(p for p in paths if p) + ["LICENSE-APACHE", "LICENSE-MIT", "THIRD-PARTY-NOTICES.txt"]
 missing = sorted(set(EXCLUDE) - set(paths))
 assert not missing, f"exclusions not found at {sha}: {missing}"
+# The published report is distributed separately. Older releases predate it.
+if "benchmarks/doctwill-report.pdf" in paths:
+    EXCLUDE["benchmarks/doctwill-report.pdf"] = "public report available from the repository"
 kept = [p for p in paths if p not in EXCLUDE]
 
 public = {}
